@@ -67,12 +67,22 @@ test('SSE handler authenticates local streams, replays cursors, emits changes, a
     assert.match(response.headers['content-type'], /^text\/event-stream/);
     const initial = response.chunks.join('');
     assert.match(initial, /event: ready/);
+    assert.match(initial, /"cursor":0\}/);
     assert.match(initial, /id: 1\nevent: document.changed/);
     assert.doesNotMatch(initial, /"content"/);
 
     space.propose({ docId: 'doc', baseVersion: 0, from: 0, to: 1, expected: 'a', replacement: 'A', operationId: 'proposal' });
     assert.match(response.chunks.join(''), /id: 2\nevent: document.changed/);
     assert.match(response.chunks.join(''), /"kinds":\["suggestions"\]/);
+
+    // A cursor past the retained window is not a resume point: ready reports the
+    // current cursor the following reset establishes, never the stale request.
+    const stale = createResponse();
+    handler(createRequest('/cospace-events?after=999&runtimeId=runtime-1', { 'x-cospace-token': 'local-token' }), stale);
+    const staleText = stale.chunks.join('');
+    assert.match(staleText, /event: ready\ndata: \{"runtimeId":"runtime-1","cursor":2\}/);
+    assert.match(staleText, /event: reset\ndata: \{"runtimeId":"runtime-1","cursor":2\}/);
+    assert.doesNotMatch(staleText, /999/);
     handler.closeAll();
     assert.equal(response.ended, true);
     const lastLength = response.chunks.join('').length;

@@ -1,6 +1,6 @@
 import { COSPACE_EVENTS_PATH } from './http-handler.js';
 
-/** Small SSE adapter shared by the local daemon and admitted DSH route. */
+/** Small SSE adapter shared by the local daemon and an admitted host route. */
 export function createChangeStreamHandler(space, { token, runtimeId = 'host' } = {}) {
   const streams = new Set();
   const handler = (req, res) => {
@@ -34,7 +34,10 @@ export function createChangeStreamHandler(space, { token, runtimeId = 'host' } =
     req.on?.('close', () => { if (!req.complete) close(); });
     const unsubscribe = space.subscribeChanges(event => send('document.changed', { documentId: event.documentId, revision: event.revision, kinds: event.kinds, ...(event.deleted ? { deleted: true } : {}), runtimeId }, event.cursor));
     const snapshot = space.getChangesAfter(after);
-    send('ready', { runtimeId, cursor: after });
+    // `ready` reports the cursor this stream continues from: the requested
+    // cursor while it is still resumable, otherwise the current one that the
+    // following `reset` hands the client as its new baseline.
+    send('ready', { runtimeId, cursor: snapshot.reset ? snapshot.cursor : after });
     if (snapshot.reset) send('reset', { runtimeId, cursor: snapshot.cursor });
     else for (const event of snapshot.events) send('document.changed', { documentId: event.documentId, revision: event.revision, kinds: event.kinds, ...(event.deleted ? { deleted: true } : {}), runtimeId }, event.cursor);
     const heartbeat = setInterval(() => { if (!stream.closed && !res.write(': keep-alive\n\n')) stream.pending.push(''); }, 25000);
