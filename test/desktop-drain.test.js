@@ -44,6 +44,40 @@ test('desktop drain refuses new sessions, preserves existing sessions, and can b
   assert.equal((await post('__cospace/mcp/session', { action: 'open', id: 'new-agent-session-123' })).status, 200);
 });
 
+test('desktop change streams require UI token and page session, stay outside inFlight, and close on drain', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-events-drain-'));
+  const versionHome = path.join(root, 'version');
+  await mkdir(path.join(versionHome, 'web'), { recursive: true });
+  await writeFile(path.join(versionHome, 'web/index.html'), '<html><!--COSPACE_TOKEN--></html>');
+  const service = await startLocalService({ dataHome: path.join(root, 'data'), runtimeHome: path.join(root, 'runtime'), versionHome });
+  t.after(async () => { await service.close(); await rm(root, { recursive: true, force: true }); });
+
+  const page = await (await fetch(service.url)).text();
+  const sessionId = page.match(/window\.__COSPACE_UI_SESSION_ID__="([0-9a-f-]+)"/)?.[1];
+  assert.ok(sessionId);
+  const eventsUrl = `${service.url}cospace-events?after=0&runtimeId=runtime`;
+  assert.equal((await fetch(`${eventsUrl}&sessionId=${sessionId}`)).status, 403);
+  assert.equal((await fetch(eventsUrl, { headers: { 'x-cospace-token': service.uiToken } })).status, 403);
+
+  const stream = await fetch(`${eventsUrl}&sessionId=${sessionId}`, { headers: { 'x-cospace-token': service.uiToken } });
+  assert.equal(stream.status, 200);
+  assert.match(stream.headers.get('content-type'), /^text\/event-stream/);
+  const reader = stream.body.getReader();
+  const first = await reader.read();
+  assert.match(new TextDecoder().decode(first.value), /event: ready/);
+
+  const headers = { 'content-type': 'application/json', 'x-cospace-rpc-token': service.rpcToken };
+  const drain = await fetch(`${service.url}__cospace/control/drain`, { method: 'POST', headers, body: JSON.stringify({ action: 'start' }) });
+  const state = (await drain.json()).result;
+  assert.equal(state.inFlight, 0);
+  assert.equal(state.activeUiSessions, 1);
+  assert.equal((await reader.read()).done, true);
+
+  const uiHeaders = { 'content-type': 'application/json', 'x-cospace-token': service.uiToken };
+  await fetch(`${service.url}__cospace/ui/session`, { method: 'POST', headers: uiHeaders, body: JSON.stringify({ action: 'close', id: sessionId }) });
+  await fetch(`${service.url}__cospace/control/drain`, { method: 'POST', headers, body: JSON.stringify({ action: 'cancel' }) });
+});
+
 test('desktop startup recovers an abandoned drain but never clears a live update marker', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-drain-recover-'));
   const versionHome = path.join(root, 'version');

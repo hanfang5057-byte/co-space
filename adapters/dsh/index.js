@@ -1,10 +1,12 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { createHostApi } from '../../packages/host-api/src/index.js';
 import { SpaceService } from '../../packages/review-core/src/space-service.js';
 import { CollaborationStore } from '../../packages/review-core/src/collaboration-store.js';
 import { createHttpHandler, COSPACE_API_PATH } from '../../packages/transport-http/http-handler.js';
+import { createChangeStreamHandler } from '../../packages/transport-http/change-stream.js';
 import { createToolSpecs, TOOL_GUIDANCE } from '../../packages/transport-mcp/handlers.js';
 import { createSendTargetResolver } from './server/send-target.js';
 import { createUserResolver } from './server/user.js';
@@ -74,11 +76,13 @@ export function apply(ctx, config) {
     // deployment cannot be 403-ed by a same-origin comparison in the handler.
     const dispatch = createHttpHandler(api, { sameOriginGuard: false });
     const handler = (req, res) => dispatch(req, res);
+    const events = createChangeStreamHandler(space, { runtimeId: randomUUID() });
     // The handler answers exactly this path; an exact route leaves every other
     // path to the host instead of claiming the whole `/cospace-api/*` prefix.
     scope.effect(() => {
       const dispose = scope.webServer.register({ kind: 'exact', path: COSPACE_API_PATH, auth: 'required', handler });
-      return () => { dispose(); api.close(); };
+      const disposeEvents = scope.webServer.register({ kind: 'exact', path: '/cospace-events', auth: 'required', handler: (req, res) => events(req, res) });
+      return () => { events.closeAll(); disposeEvents(); dispose(); api.close(); };
     }, 'dsh-space: UI API');
   });
   registerReviewCard(ctx, { space });

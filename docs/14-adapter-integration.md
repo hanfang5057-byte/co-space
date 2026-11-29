@@ -37,6 +37,7 @@ Host capabilities are optional actions around those domain operations. The curre
 | Navigation | open document, register deep links | Browser route and local links | DSH sidebar resource and plugin route |
 | Files | choose import file, save export | Browser picker/download and any separately authorized local service | Browser-supported export; absent capabilities use a clear fallback |
 | UI/runtime | notifications, lifecycle, windows, shortcuts, update events | Browser/local-service functions subject to permission | Only functions exposed by the plugin host |
+| Document sync | subscribe to document state changes | Shared SSE client over the token-protected local runtime | Shared SSE client over a host-admitted `auth: 'required'` route |
 | Local runtime | manage local service, choose storage location | Potentially available to a separately installed local process | Not assumed; DSH owns its plugin lifecycle and data path |
 
 The “full local WebApp” column is a design ceiling, not a guarantee. A browser API may require a user gesture, permission, secure context, or a live local service. The adapter reports what is usable in the current session.
@@ -74,6 +75,7 @@ The contract surface is intentionally capability-oriented and composed of option
 {
   capabilities: resolvedCapabilities,
   core: { request(method, args, options) },
+  changes: { subscribe(listener, onStatus) },
   conversation: {
     current, getCurrent(), create(options), open(id), send(request), insertReferences(items),
   },
@@ -88,7 +90,7 @@ The contract surface is intentionally capability-oriented and composed of option
 }
 ```
 
-Groups and methods are optional. Their presence must agree with the negotiated capability set. `core.request` is the only required operation for the shared review UI; adapters can expose it through HTTP, an in-process transport, or another transport without changing UI domain behavior. Host methods are called only after checking the matching capability. Do not pass raw host contexts, filesystem handles, arbitrary command execution, credentials, or unrestricted service locators into shared UI.
+Groups and methods are optional. Their presence must agree with the negotiated capability set. `core.request` is the only required operation for the shared review UI; adapters can expose it through HTTP, an in-process transport, or another transport without changing UI domain behavior. `changes.subscribe` is the optional neutral document-change feed (`documents.changes.subscribe`); the shared transport owns SSE parsing, reconnection, cursor recovery, and same-origin connection sharing. The host adapter registers and authenticates only its route. If unavailable, shared UI uses summary polling. Host methods are called only after checking the matching capability. Do not pass raw host contexts, filesystem handles, arbitrary command execution, credentials, or unrestricted service locators into shared UI.
 
 The capability registry is versioned and uses stable names. A new optional capability can be added compatibly. Renaming/removing a capability or changing its semantics requires a new contract version and an adapter migration note. Capability names identify user-visible host functions, not low-level SDK method names.
 

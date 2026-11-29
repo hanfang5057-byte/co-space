@@ -3,9 +3,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DATA_LAYOUT_VERSION } from '../data-layout.js';
 
-const REVIEW_SCHEMA = 'markdown-text-v3';
+const REVIEW_SCHEMA = 'markdown-text-v4';
 const DATA_LAYOUT = DATA_LAYOUT_VERSION;
-const MIGRATION_ID = 'sqlite-schema-v3';
+const MIGRATION_ID = 'sqlite-schema-v4';
 const LEGACY_COLLABORATION_ID = 'legacy-collaboration-v1';
 const fail = (code, message, details = {}) => { throw Object.assign(new Error(message), { code, details }); };
 const tables = new Set([
@@ -26,7 +26,8 @@ function schema(db) {
   db.exec(`
     CREATE TABLE review_documents (
       id TEXT PRIMARY KEY, version INTEGER NOT NULL CHECK(typeof(version)='integer' AND version >= 0), content TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT ''
+      created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+      ui_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(ui_revision)='integer' AND ui_revision >= 0)
     );
     CREATE TABLE review_suggestions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,6 +90,29 @@ function schema(db) {
     CREATE INDEX space_comment_completions_doc_idx ON space_comment_completions(doc_id);
     CREATE INDEX space_comment_results_doc_idx ON space_comment_results(doc_id);
     CREATE INDEX space_comments_request_id_idx ON space_comments(request_id);
+  `);
+}
+
+function createRevisionTriggers(db) {
+  db.exec(`
+    CREATE TRIGGER review_documents_revision AFTER UPDATE OF content,version,updated_at ON review_documents
+      WHEN OLD.content IS NOT NEW.content OR OLD.version IS NOT NEW.version OR OLD.updated_at IS NOT NEW.updated_at
+      BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.id; END;
+    CREATE TRIGGER review_suggestions_revision_insert AFTER INSERT ON review_suggestions BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER review_suggestions_revision_update AFTER UPDATE ON review_suggestions
+      WHEN OLD.status IS NOT NEW.status OR OLD.base_version IS NOT NEW.base_version OR OLD.from_pos IS NOT NEW.from_pos OR OLD.to_pos IS NOT NEW.to_pos OR OLD.expected IS NOT NEW.expected OR OLD.replacement IS NOT NEW.replacement OR OLD.author IS NOT NEW.author OR OLD.explanation IS NOT NEW.explanation
+      BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER review_suggestions_revision_delete AFTER DELETE ON review_suggestions BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=OLD.doc_id; END;
+    CREATE TRIGGER space_comments_revision_insert AFTER INSERT ON space_comments BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER space_comments_revision_update AFTER UPDATE ON space_comments
+      WHEN OLD.status IS NOT NEW.status OR OLD.request_id IS NOT NEW.request_id OR OLD.from_pos IS NOT NEW.from_pos OR OLD.to_pos IS NOT NEW.to_pos OR OLD.doc_version IS NOT NEW.doc_version
+      BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER space_comments_revision_delete AFTER DELETE ON space_comments BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=OLD.doc_id; END;
+    CREATE TRIGGER comment_results_revision_insert AFTER INSERT ON space_comment_results BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER comment_results_revision_update AFTER UPDATE ON space_comment_results
+      WHEN OLD.suggestion_ids IS NOT NEW.suggestion_ids OR OLD.status IS NOT NEW.status OR OLD.reason IS NOT NEW.reason
+      BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER comment_results_revision_delete AFTER DELETE ON space_comment_results BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=OLD.doc_id; END;
   `);
 }
 
@@ -174,7 +198,7 @@ function migrateLegacyProcessing(snapshot) {
 
 function restoreRows(db, snapshot) {
   const insert = (table, columns, row) => db.prepare(`INSERT INTO "${table}" (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`).run(...columns.map(column => pick(row, column, null)));
-  for (const row of snapshot.review_documents) insert('review_documents', ['id', 'version', 'content', 'created_at', 'updated_at'], { ...row, created_at: pick(row, 'created_at', ''), updated_at: pick(row, 'updated_at', '') });
+  for (const row of snapshot.review_documents) insert('review_documents', ['id', 'version', 'content', 'created_at', 'updated_at', 'ui_revision'], { ...row, created_at: pick(row, 'created_at', ''), updated_at: pick(row, 'updated_at', ''), ui_revision: pick(row, 'ui_revision', 0) });
   for (const row of snapshot.review_suggestions) insert('review_suggestions', ['id', 'doc_id', 'status', 'base_version', 'from_pos', 'to_pos', 'expected', 'replacement', 'before_context', 'after_context', 'created_order', 'author', 'created_at', 'explanation'], { ...row, author: pick(row, 'author', 'Agent'), created_at: pick(row, 'created_at', ''), explanation: pick(row, 'explanation', '') });
   for (const row of snapshot.review_operations) insert('review_operations', ['id', 'fingerprint', 'result'], row);
   for (const row of snapshot.review_changes) insert('review_changes', ['doc_id', 'version', 'from_pos', 'to_pos', 'inserted_length', 'suggestion_order'], { ...row, suggestion_order: pick(row, 'suggestion_order', 0) });
@@ -187,17 +211,17 @@ function restoreRows(db, snapshot) {
   for (const row of snapshot.cospace_migrations ?? []) db.prepare('INSERT OR IGNORE INTO cospace_migrations(id) VALUES(?)').run(row.id);
 }
 
-function makePreMigrationBackup(db, databasePath) {
+function makePreMigrationBackup(db, databasePath, suffix = 'pre-v3') {
   if (!databasePath || databasePath === ':memory:' || !existsSync(databasePath)) return;
-  const backupPath = `${databasePath}.pre-v3.bak`;
+  const backupPath = `${databasePath}.${suffix}.bak`;
   if (existsSync(backupPath)) {
     const backup = new DatabaseSync(backupPath, { readOnly: true, timeout: 5000 });
     try {
-      if (backup.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') fail('DATA_MIGRATION_INVALID', 'Existing pre-v3 backup failed integrity validation', { backupPath });
+      if (backup.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') fail('DATA_MIGRATION_INVALID', `Existing ${suffix} backup failed integrity validation`, { backupPath });
       const count = (connection, table) => hasTable(connection, table) ? connection.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n : 0;
       const sourceCounts = ['review_documents', 'review_suggestions', 'space_comments'].map(table => count(db, table));
       const backupCounts = ['review_documents', 'review_suggestions', 'space_comments'].map(table => count(backup, table));
-      if (sourceCounts.some((value, index) => value !== backupCounts[index])) fail('DATA_MIGRATION_INVALID', 'Existing pre-v3 backup row counts do not match the source database', { backupPath });
+      if (sourceCounts.some((value, index) => value !== backupCounts[index])) fail('DATA_MIGRATION_INVALID', `Existing ${suffix} backup row counts do not match the source database`, { backupPath });
     } finally { backup.close(); }
     return;
   }
@@ -213,11 +237,11 @@ function makePreMigrationBackup(db, databasePath) {
   finally { source.close(); }
   const backup = new DatabaseSync(backupPath, { readOnly: true, timeout: 5000 });
   try {
-    if (backup.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') fail('DATA_MIGRATION_INVALID', 'Pre-v3 backup failed integrity validation', { backupPath });
+    if (backup.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') fail('DATA_MIGRATION_INVALID', `${suffix} backup failed integrity validation`, { backupPath });
     const count = (connection, table) => hasTable(connection, table) ? connection.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n : 0;
     const sourceCounts = ['review_documents', 'review_suggestions', 'space_comments'].map(table => count(db, table));
     const backupCounts = ['review_documents', 'review_suggestions', 'space_comments'].map(table => count(backup, table));
-    if (sourceCounts.some((count, index) => count !== backupCounts[index])) fail('DATA_MIGRATION_INVALID', 'Pre-v3 backup row counts do not match the source database', { backupPath });
+    if (sourceCounts.some((count, index) => count !== backupCounts[index])) fail('DATA_MIGRATION_INVALID', `${suffix} backup row counts do not match the source database`, { backupPath });
   } finally { backup.close(); }
 }
 
@@ -225,7 +249,7 @@ function migrateReviewSchema(db, databasePath) {
   const hasDocuments = hasTable(db, 'review_documents');
   const hasMeta = hasTable(db, 'space_meta');
   const version = hasMeta ? db.prepare("SELECT value FROM space_meta WHERE key='schema'").get()?.value : null;
-  const supported = ['markdown-text-v1', 'markdown-text-v2', REVIEW_SCHEMA];
+  const supported = ['markdown-text-v1', 'markdown-text-v2', 'markdown-text-v3', REVIEW_SCHEMA];
   if ((hasDocuments || hasMeta) && !supported.includes(version)) {
     fail('UNSUPPORTED_SCHEMA', 'Unmarked or unsupported review database; original data was preserved', { schema: version ?? null });
   }
@@ -241,7 +265,8 @@ function migrateReviewSchema(db, databasePath) {
       db.exec('COMMIT');
       return;
     }
-    if (lockedVersion === 'markdown-text-v1' || lockedVersion === 'markdown-text-v2') makePreMigrationBackup(db, databasePath);
+    if (lockedVersion === 'markdown-text-v1' || lockedVersion === 'markdown-text-v2') makePreMigrationBackup(db, databasePath, 'pre-v3');
+    else if (lockedVersion === 'markdown-text-v3') makePreMigrationBackup(db, databasePath, 'pre-v4');
     const sourceVersion = version ?? 'new';
     const snapshot = snapshotTables(db);
     if (version === 'markdown-text-v1' || version === 'markdown-text-v2') {
@@ -253,6 +278,7 @@ function migrateReviewSchema(db, databasePath) {
     }
     schema(db);
     restoreRows(db, snapshot);
+    createRevisionTriggers(db);
     db.prepare("INSERT INTO space_meta(key,value) VALUES('schema',?)").run(REVIEW_SCHEMA);
     db.prepare('INSERT INTO cospace_data_layout(id,version) VALUES(1,?)').run(DATA_LAYOUT);
     db.prepare('INSERT OR IGNORE INTO cospace_migrations(id) VALUES(?)').run(MIGRATION_ID);

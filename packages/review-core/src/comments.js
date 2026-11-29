@@ -173,7 +173,6 @@ export class CommentStore {
       const prior=this.db.prepare('SELECT suggestion_ids,operation_id FROM space_comment_results WHERE comment_id=?').get(commentId);
       const existing=prior?parse(prior.suggestion_ids):[];
       const allPresent=suggestionIds.every(id=>existing.includes(id));
-      if(comment.status==='processed'&&!allPresent) fail('COMMENT_ALREADY_PROCESSED','Comment was already processed',{commentId});
       const merged=[...new Set([...existing,...suggestionIds])].sort((a,b)=>a-b);
       if(!allPresent) {
         this.db.prepare(`INSERT INTO space_comment_results(comment_id,doc_id,suggestion_ids,operation_id,updated_at,status,reason) VALUES(?,?,?,?,?,'pending',NULL) ON CONFLICT(comment_id) DO UPDATE SET suggestion_ids=excluded.suggestion_ids,operation_id=excluded.operation_id,updated_at=excluded.updated_at,status='pending',reason=NULL`).run(commentId,docId,JSON.stringify(merged),nonempty(operationId)?operationId:(prior?.operation_id||`batch:${suggestionIds[0]}`),new Date().toISOString());
@@ -241,8 +240,8 @@ export class CommentStore {
   }
   findSend(operationId) {
     if(!nonempty(operationId)) return undefined;
-    const row=this.db.prepare('SELECT session_id,status FROM space_comment_sends WHERE id=?').get(operationId);
-    return row ? {sessionId:row.session_id,status:row.status} : undefined;
+    const row=this.db.prepare('SELECT session_id,status,doc_id FROM space_comment_sends WHERE id=?').get(operationId);
+    return row ? {sessionId:row.session_id,status:row.status,docId:row.doc_id} : undefined;
   }
   prepareSend({docId,commentIds,sessionId,operationId}) {
     if(!nonempty(docId)||!nonempty(sessionId)||!nonempty(operationId)||!Array.isArray(commentIds)||!commentIds.length||commentIds.some(x=>!nonempty(x))||new Set(commentIds).size!==commentIds.length) fail('INVALID_INPUT','Choose comments and a current session');

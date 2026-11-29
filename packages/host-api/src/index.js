@@ -14,6 +14,7 @@ export function createHostApi({ home, prompt, getUser, resolveTarget, space: pro
     switch (method) {
       case 'listSpaces': return space.listSpaces();
       case 'listDocuments': return space.listDocuments();
+      case 'getDocumentSummaries': return space.getDocumentSummaries();
       case 'createDocument': {
         // The caller's operation id also names the document, so a retried
         // creation replays its stored result instead of adding another file.

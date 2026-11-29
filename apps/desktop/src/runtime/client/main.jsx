@@ -2,7 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { SpaceApp } from '../../../../../packages/review-ui/src/SpaceApp.jsx';
 import { documentIdFromUrl, documentUrlFor } from '../../../../../packages/review-ui/src/document-navigation.js';
-import { api } from '../../../../../packages/transport-http/client.js';
+import { api, subscribeDocumentChanges } from '../../../../../packages/transport-http/client.js';
 import { ADAPTER_CONTRACT_VERSION, resolveAdapterCapabilities } from '../../../../../packages/adapter-contract/src/index.js';
 import '../../../../../packages/review-ui/src/space.css';
 import './shell.css';
@@ -22,14 +22,15 @@ const declaration = {
   id: 'desktop',
   version: '0.1.20',
   contractVersion: ADAPTER_CONTRACT_VERSION,
-  capabilities: ['files.export.save', 'clipboard.write', 'identity.current.read'],
+  capabilities: ['files.export.save', 'clipboard.write', 'identity.current.read', 'documents.changes.subscribe'],
 };
-const available = ['identity.current.read'];
+const available = ['identity.current.read', 'documents.changes.subscribe'];
 if (typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function') available.push('files.export.save');
 if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') available.push('clipboard.write');
 
 const adapter = {
   core: { request: api },
+  changes: { subscribe: subscribeDocumentChanges },
   prompts: { mcpReady: true },
   files: { saveExport },
   clipboard: { writeText: text => navigator.clipboard.writeText(text) },

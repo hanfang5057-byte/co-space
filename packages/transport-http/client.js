@@ -1,5 +1,108 @@
 /** Browser transport to the CoSpace Host HTTP route; every surface shares it. */
-import { COSPACE_API_PATH } from './http-handler.js';
+import { COSPACE_API_PATH, COSPACE_EVENTS_PATH } from './http-handler.js';
+
+const changeSubscribers = new Set();
+let changeController = null;
+let reconnectTask = null;
+let lastCursor = 0;
+let eventRuntimeId = null;
+let connectionState = 'idle';
+const changeChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('cospace-document-changes-v1') : null;
+const canShareConnection = () => Boolean(changeChannel && typeof navigator !== 'undefined' && navigator.locks?.request);
+const setConnectionState = (state, broadcast = true) => { if (connectionState === state) return; connectionState = state; for (const item of changeSubscribers) item.onStatus?.(state); if (broadcast && canShareConnection()) changeChannel.postMessage({ source: 'cospace', state }); };
+const publishChange = event => { for (const item of changeSubscribers) { try { item.listener(event); } catch {} } };
+if (changeChannel) changeChannel.onmessage = ({ data }) => {
+  if (!canShareConnection() || data?.source !== 'cospace') return;
+  if (data.state) setConnectionState(data.state, false);
+  if (data.event) {
+    if (data.event.runtimeId && eventRuntimeId && data.event.runtimeId !== eventRuntimeId) lastCursor = 0;
+    if (data.event.runtimeId) eventRuntimeId = data.event.runtimeId;
+    if (Number.isSafeInteger(data.event.cursor)) lastCursor = Math.max(lastCursor, data.event.cursor);
+    publishChange(data.event);
+  }
+};
+
+async function consumeEvents(signal) {
+  const token = window.__COSPACE_LOCAL_TOKEN__;
+  while (!signal.aborted && changeSubscribers.size && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+    setConnectionState('connecting');
+    try {
+      const sessionId = window.__COSPACE_UI_SESSION_ID__;
+      const response = await fetch(`${COSPACE_EVENTS_PATH}?after=${lastCursor}&runtimeId=${encodeURIComponent(eventRuntimeId || '')}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''}`, { headers: token ? { 'x-cospace-token': token } : {}, signal, cache: 'no-store' });
+      if (!response.ok || !response.body) throw new Error(`Event stream failed: ${response.status}`);
+      setConnectionState('connected');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let type = 'message';
+      let id = '';
+      while (!signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, boundary).replaceAll('\r', ''); buffer = buffer.slice(boundary + 2);
+          type = 'message'; id = '';
+          let data = '';
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) type = line.slice(6).trim();
+            else if (line.startsWith('id:')) id = line.slice(3).trim();
+            else if (line.startsWith('data:')) data += line.slice(5).trim();
+          }
+          if (!data) continue;
+          let payload; try { payload = JSON.parse(data); } catch { continue; }
+          if (type === 'ready') {
+            const changedRuntime = Boolean(eventRuntimeId && payload.runtimeId !== eventRuntimeId);
+            if (changedRuntime) { lastCursor = 0; const reset = { type: 'reset', runtimeId: payload.runtimeId }; publishChange(reset); if (canShareConnection()) changeChannel.postMessage({ source: 'cospace', event: reset }); }
+            eventRuntimeId = payload.runtimeId;
+            if (!changedRuntime) lastCursor = Math.max(lastCursor, payload.cursor || 0);
+            const event = { type: 'ready', ...payload }; publishChange(event); if (canShareConnection()) changeChannel.postMessage({ source: 'cospace', event });
+          } else if (type === 'reset') {
+            lastCursor = payload.cursor || 0;
+            const event = { type: 'reset', ...payload }; publishChange(event); if (canShareConnection()) changeChannel.postMessage({ source: 'cospace', event });
+          } else if (id && Number.isSafeInteger(Number(id))) {
+            const cursor = Number(id);
+            if (cursor > lastCursor) { lastCursor = cursor; const event = { type: 'changed', ...payload, cursor }; publishChange(event); if (canShareConnection()) changeChannel.postMessage({ source: 'cospace', event }); }
+          }
+        }
+      }
+      await reader.cancel().catch(() => {});
+      if (!signal.aborted) setConnectionState('disconnected');
+    } catch (error) {
+      if (!signal.aborted) setConnectionState('disconnected');
+    }
+    if (signal.aborted || !changeSubscribers.size) break;
+    await new Promise(resolve => { const timer = setTimeout(resolve, 1000 + Math.random() * 1000); signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); });
+  }
+}
+
+export function subscribeDocumentChanges(listener, onStatus) {
+  const subscription = { listener, onStatus };
+  changeSubscribers.add(subscription);
+  onStatus?.(connectionState);
+  const start = () => {
+    if (reconnectTask || !changeSubscribers.size || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    changeController = new AbortController();
+    const signal = changeController.signal;
+    const run = async () => {
+      if (!canShareConnection()) return consumeEvents(signal);
+      try { return await navigator.locks.request('cospace-document-change-stream-v1', { mode: 'exclusive', signal }, () => consumeEvents(signal)); }
+      catch (error) { if (signal.aborted) return; return consumeEvents(signal); }
+    };
+    reconnectTask = run().catch(error => { if (!signal.aborted) setConnectionState('disconnected'); }).finally(() => {
+      reconnectTask = null; changeController = null;
+      if (changeSubscribers.size) start();
+    });
+  };
+  const onVisibility = () => {
+    if (document.visibilityState === 'hidden') { changeController?.abort(); setConnectionState('idle', false); }
+    else start();
+  };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+  start();
+  return () => { if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility); changeSubscribers.delete(subscription); if (!changeSubscribers.size) changeController?.abort(); };
+}
 
 /** Map a non-JSON Host rejection to the code the UI localizes. */
 function rejectionCode(status) {

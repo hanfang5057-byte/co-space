@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +6,7 @@ import { CollaborationStore } from '../../review-core/src/collaboration-store.js
 import { SpaceService } from '../../review-core/src/space-service.js';
 import { createHostApi } from '../../host-api/src/index.js';
 import { createHttpHandler } from '../../transport-http/http-handler.js';
+import { createChangeStreamHandler } from '../../transport-http/change-stream.js';
 import { endpointFile, LOCAL_PROTOCOL_VERSION, secretFile } from './paths.js';
 import { readDataLayout, DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 
@@ -68,6 +69,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
   space.markInterruptedUnknown();
   const api = createHostApi({ home: dataHome, space, collaboration, markInterrupted: false });
   const uiHandler = createHttpHandler(api, { token: secrets.uiToken });
+  const eventHandler = createChangeStreamHandler(space, { token: secrets.uiToken, runtimeId: randomUUID() });
   const webRoot = path.join(versionHome, 'web');
   const runtimeId = path.basename(runtimeHome);
   const mcpSessions = new Map();
@@ -79,7 +81,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     const expiredBefore = Date.now() - mcpSessionTtlMs;
     for (const [id, touchedAt] of mcpSessions) if (touchedAt < expiredBefore) mcpSessions.delete(id);
     const expiredUiBefore = Date.now() - uiSessionTtlMs;
-    for (const [id, touchedAt] of uiSessions) if (touchedAt < expiredUiBefore) uiSessions.delete(id);
+    for (const [id, touchedAt] of uiSessions) if (touchedAt < expiredUiBefore) { uiSessions.delete(id); eventHandler.closeSession(id); }
   };
   const sessionTimer = setInterval(pruneSessions, sessionSweepIntervalMs);
   sessionTimer.unref?.();
@@ -97,6 +99,13 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
         return;
       }
       if (upgradeRunning) { json(res, 503, { error: { code: 'UPDATE_IN_PROGRESS', message: 'Service update in progress' } }); return; }
+      if (req.method === 'GET' && req.url?.startsWith('/cospace-events')) {
+        if (draining) { json(res, 503, { error: { code: 'SERVICE_DRAINING', message: 'CoSpace is preparing an update.' } }); return; }
+        pruneSessions();
+        const sessionId = new URL(req.url, `http://${expectedHost}`).searchParams.get('sessionId');
+        if (!sessionId || !uiSessions.has(sessionId)) { res.writeHead(403); res.end(); return; }
+        eventHandler(req, res); return;
+      }
       inFlight++;
       counted = true;
       if (req.method === 'POST' && req.url === '/__cospace/mcp/session') {
@@ -119,7 +128,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
         if (!/^[0-9a-f-]{36}$/i.test(input.id || '')) { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session id' } }); return; }
         if (draining && (input.action === 'open' || (input.action === 'heartbeat' && !uiSessions.has(input.id)))) { json(res, 503, { error: { code: 'SERVICE_DRAINING', message: 'CoSpace is preparing an update.' } }); return; }
         if (input.action === 'open' || input.action === 'heartbeat') uiSessions.set(input.id, Date.now());
-        else if (input.action === 'close') uiSessions.delete(input.id);
+        else if (input.action === 'close') { uiSessions.delete(input.id); eventHandler.closeSession(input.id); }
         else { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session action' } }); return; }
         json(res, 200, { result: { activeUiSessions: uiSessions.size } });
         return;
@@ -153,6 +162,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
         if (input.action === 'start') {
           if (upgradeRunning) { json(res, 409, { error: { code: 'UPDATE_IN_PROGRESS', message: 'Another update is already in progress.' } }); return; }
           draining = true;
+          eventHandler.closeAll();
         } else if (input.action === 'cancel') draining = false;
         pruneSessions();
         if (input.action === 'finish') {
@@ -171,7 +181,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
         let html = await readFile(path.join(webRoot, 'index.html'), 'utf8');
         const uiSessionId = randomBytes(18).toString('hex');
         uiSessions.set(uiSessionId, Date.now());
-        html = html.replace('<!--COSPACE_TOKEN-->', `<script>window.__COSPACE_LOCAL_TOKEN__=${JSON.stringify(secrets.uiToken)};(()=>{const id=${JSON.stringify(uiSessionId)},token=${JSON.stringify(secrets.uiToken)},base='http://${host}:'+location.port;const send=action=>fetch(base+'/__cospace/ui/session',{method:'POST',headers:{'content-type':'application/json','x-cospace-token':token},body:JSON.stringify({id,action}),keepalive:action==='close'}).catch(()=>{});let timer;const start=()=>{clearInterval(timer);send('open');timer=setInterval(()=>send('heartbeat'),20000)};start();addEventListener('pagehide',()=>{clearInterval(timer);send('close')});addEventListener('pageshow',event=>{if(event.persisted)start()})})()</script>`);
+        html = html.replace('<!--COSPACE_TOKEN-->', `<script>window.__COSPACE_LOCAL_TOKEN__=${JSON.stringify(secrets.uiToken)};window.__COSPACE_UI_SESSION_ID__=${JSON.stringify(uiSessionId)};(()=>{const id=${JSON.stringify(uiSessionId)},token=${JSON.stringify(secrets.uiToken)},base='http://${host}:'+location.port;const send=action=>fetch(base+'/__cospace/ui/session',{method:'POST',headers:{'content-type':'application/json','x-cospace-token':token},body:JSON.stringify({id,action}),keepalive:action==='close'}).catch(()=>{});let timer;const start=()=>{clearInterval(timer);send('open');timer=setInterval(()=>send('heartbeat'),20000)};start();addEventListener('pagehide',()=>{clearInterval(timer);send('close')});addEventListener('pageshow',event=>{if(event.persisted)start()})})()</script>`);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(html);
         return;
@@ -221,6 +231,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
   let closing;
   const close = () => closing ??= (async () => {
     clearInterval(sessionTimer);
+    eventHandler.closeAll();
     await new Promise(resolve => {
       server.close(resolve);
       server.closeIdleConnections?.();

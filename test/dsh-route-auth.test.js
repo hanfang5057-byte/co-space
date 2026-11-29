@@ -10,7 +10,7 @@ import { apply } from '../adapters/dsh/index.js';
  * harness only records the registration and never supplies `connection`.
  */
 function createHarness() {
-  let route;
+  const routes = [];
   const disposers = [];
   const ctx = {
     get: () => undefined,
@@ -23,13 +23,13 @@ function createHarness() {
     systemPrompt: { section: () => () => {}, getSectionOrder: () => 0 },
     webServer: {
       register: value => {
-        route = value;
+        routes.push(value);
         return () => {};
       },
     },
   };
   apply(ctx);
-  return { route, dispose: () => disposers.reverse().forEach(dispose => dispose?.()) };
+  return { routes, route: routes.find(value => value.path === '/cospace-api'), dispose: () => disposers.reverse().forEach(dispose => dispose?.()) };
 }
 
 function request(body, headers = {}) {
@@ -61,6 +61,24 @@ test('the CoSpace HTTP route delegates admission to the Host with auth required'
     // The handler answers exactly this path; every other path stays with the Host.
     assert.equal(route.kind, 'exact');
     assert.equal(route.path, '/cospace-api');
+    assert.equal(route.auth, 'required');
+    assert.equal(typeof route.handler, 'function');
+  } finally {
+    dispose();
+    if (previous === undefined) delete process.env.DSH_SPACE_HOME;
+    else process.env.DSH_SPACE_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the document event stream uses the same required Host admission', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'space-route-events-auth-'));
+  const previous = process.env.DSH_SPACE_HOME;
+  process.env.DSH_SPACE_HOME = home;
+  const { routes, dispose } = createHarness();
+  try {
+    const route = routes.find(value => value.path === '/cospace-events');
+    assert.equal(route.kind, 'exact');
     assert.equal(route.auth, 'required');
     assert.equal(typeof route.handler, 'function');
   } finally {

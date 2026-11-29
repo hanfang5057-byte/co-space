@@ -13,6 +13,7 @@
     "files.export.save",
     "clipboard.write",
     "navigation.document.open",
-    "navigation.deepLink.register"
+    "navigation.deepLink.register",
+    "documents.changes.subscribe"
   ]
 }

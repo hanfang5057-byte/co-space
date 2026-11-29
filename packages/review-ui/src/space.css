@@ -130,6 +130,10 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-doc-button[aria-current] { background: var(--cospace-surface-raised); border-color: var(--cospace-border); color: var(--cospace-comment); box-shadow: inset 3px 0 0 var(--cospace-comment); }
 .space-app .space-new-document { background: transparent; border-color: var(--cospace-border); font-size: 12px; }
 .space-main { background: var(--cospace-surface-canvas); }
+.space-remote-change { display:flex; flex:none; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; border-block-end:1px solid var(--cospace-border); background:var(--cospace-surface-raised); color:var(--cospace-text-primary); font-size:.9rem; }
+.space-remote-change > div { display:flex; gap:8px; flex:none; }
+.space-remote-change button { border:1px solid var(--cospace-border); border-radius:var(--cospace-radius-control); padding:6px 10px; background:var(--cospace-surface-paper); color:var(--cospace-text-primary); cursor:pointer; }
+.space-remote-change button:last-child { border-color:var(--cospace-accent); color:var(--cospace-accent); }
 .space-paper-wrap { padding: 32px; scrollbar-width: thin; scrollbar-color: var(--cospace-border-strong) transparent; }
 .space-app .space-doc-stage, .space-app .space-doc-stage.has-annotations { grid-template-columns: minmax(0,1fr) 280px; gap: 44px; min-inline-size: 1044px; max-inline-size: 1180px; }
 .space-comment-rail { background: transparent; border: 0; border-radius: 0; padding: 14px 14px 20px; align-self: stretch; }

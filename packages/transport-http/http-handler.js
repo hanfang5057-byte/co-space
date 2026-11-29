@@ -1,5 +1,6 @@
 /** Host-neutral JSON HTTP transport for the review UI. */
 export const COSPACE_API_PATH = '/cospace-api';
+export const COSPACE_EVENTS_PATH = '/cospace-events';
 
 /**
  * Build one JSON POST handler for the review API.

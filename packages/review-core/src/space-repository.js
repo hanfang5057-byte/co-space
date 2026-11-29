@@ -26,12 +26,16 @@ export class SpaceRepository {
         suggestionIds: [result.suggestion.id],
         operationId: batchOperationId('suggest-link', input.docId, input.commentId, [input.operationId]),
       });
+      if (linked.replay) {
+        const comment = this.comments.list(input.docId).find(item => item.id === input.commentId);
+        return { ...result, comment: { commentId: input.commentId, suggestionIds: linked.suggestionIds, replay: true, status: comment?.status ?? 'processed' } };
+      }
       const completion = this.comments.completeProcessingInTransaction({
         docId: input.docId,
         operationId: batchOperationId('suggest-complete', input.docId, input.commentId, [input.operationId]),
         results: [{ commentId: input.commentId, suggestionIds: linked.suggestionIds }],
       });
-      return { ...result, comment: { ...completion.results[0], status: 'processed' } };
+      return { ...result, comment: { ...completion.results[0], suggestionIds: linked.suggestionIds, replay: false, status: 'processed' } };
     });
   }
   proposeBatch({ docId, baseVersion, commentId, suggestions }) {
@@ -56,7 +60,7 @@ export class SpaceRepository {
           operationId: batchOperationId('batch-complete', docId, commentId, suggestions.map(item => item.operationId)),
           results: [{ commentId, suggestionIds: linked.suggestionIds }],
         });
-        comment = completion.results[0];
+        comment = { ...completion.results[0], suggestionIds: linked.suggestionIds, replay: linked.replay && completion.replay };
       }
       return { docId, baseVersion, results, ...(comment ? { comment: { ...comment, status: 'processed' } } : {}) };
     });
@@ -79,8 +83,9 @@ export class SpaceRepository {
   finishSend(input) { return this.comments.finishSend(input); }
   markInterruptedUnknown() { return this.comments.markInterruptedUnknown(); }
   listDocuments() {
-    return this.store.db.prepare("SELECT id,content,version,created_at,updated_at,(SELECT COUNT(*) FROM review_suggestions s WHERE s.doc_id=d.id AND s.status IN ('pending','conflicted')) AS pending FROM review_documents d ORDER BY COALESCE(NULLIF(updated_at,''), NULLIF(created_at,'')) DESC, rowid DESC").all();
+    return this.store.db.prepare("SELECT id,content,version,ui_revision,created_at,updated_at,(SELECT COUNT(*) FROM review_suggestions s WHERE s.doc_id=d.id AND s.status IN ('pending','conflicted')) AS pending FROM review_documents d ORDER BY COALESCE(NULLIF(updated_at,''), NULLIF(created_at,'')) DESC, rowid DESC").all();
   }
+  getDocumentRevision(id) { return this.store.db.prepare('SELECT ui_revision FROM review_documents WHERE id=?').get(id)?.ui_revision ?? null; }
   listSuggestions(id, status) {
     const doc = this.readDocument(id);
     const allowed = new Set(['all', 'pending', 'accepted', 'rejected', 'conflicted']);
