@@ -19,7 +19,7 @@ test('host comment bridge requires explicit action and treats unconfirmed receip
    assert.equal(sent.length,0);
    const payload={docId:'d',sessionId:'session-1',commentIds:[note.id],operationId:'send-1'};
    assert.equal((await host.dispatch('sendComments',payload)).status,'unknown');
-   assert.equal(sent.length,1);assert.equal(sent[0].sessionId,'session-1');assert.match(sent[0].content[0].text,/^space:d\n/);assert.match(sent[0].content[0].text,/space_document_read/);assert.match(sent[0].content[0].text,/space_comment_complete/);assert.doesNotMatch(sent[0].content[0].text,/clarify/);assert.match(sent[0].content[0].text,new RegExp(note.id));
+   assert.equal(sent.length,1);assert.equal(sent[0].sessionId,'session-1');assert.match(sent[0].content[0].text,/^space:d\n/);assert.match(sent[0].content[0].text,/space_document_read/);assert.match(sent[0].content[0].text,/space_suggest_batch/);assert.doesNotMatch(sent[0].content[0].text,/clarify/);assert.match(sent[0].content[0].text,new RegExp(note.id));
    assert.equal((await host.dispatch('sendComments',payload)).status,'unknown');assert.equal(sent.length,1);
  } finally {host.close();rmSync(home,{recursive:true,force:true});}
 });
@@ -166,8 +166,8 @@ test('plugin registers native agent tools and the web route against the same hom
   try {
     apply(ctx, { home });
     assert.deepEqual(registeredTools.map(definition => definition.name).sort(), [
-      'space_comment_complete', 'space_comment_list', 'space_document_create', 'space_document_find',
-      'space_document_outline', 'space_document_read', 'space_document_read_range', 'space_review_summary',
+      'space_comment_list', 'space_document_create', 'space_document_find',
+      'space_document_outline', 'space_document_read', 'space_document_read_range',
       'space_suggest', 'space_suggest_batch', 'space_suggestion_get', 'space_suggestion_list',
     ]);
     for (const definition of registeredTools) {
@@ -278,7 +278,7 @@ test('sending without a conversation resolves a target once and reuses it on ret
     assert.equal(first.workspace.workspaceId, 'w1');
     assert.equal(sent.length, 1);
     assert.equal(sent[0].sessionId, 'created-session');
-    assert.match(sent[0].content[0].text,/space_comment_complete/);
+    assert.match(sent[0].content[0].text,/space_suggest_batch/);
     assert.doesNotMatch(sent[0].content[0].text,/clarify/);
     assert.equal(resolved, 1);
     const retry = await host.dispatch('sendComments', payload);

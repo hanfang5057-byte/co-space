@@ -1,7 +1,9 @@
-import { ReviewStore } from './review-core.js';
+import { createHash } from 'node:crypto';
+import { ReviewError, ReviewStore } from './review-core.js';
 import { CommentStore } from './comments.js';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const batchOperationId = (kind, docId, commentId, operationIds) => `${kind}:${createHash('sha256').update(JSON.stringify([docId, commentId, operationIds])).digest('hex').slice(0, 48)}`;
 const agentTypes = new Set(['workbuddy', 'claude', 'codex', 'deepseek', 'glm', 'agent']);
 const normalizeAgent = value => { const key = typeof value === 'string' ? value.trim().toLowerCase() : ''; return agentTypes.has(key) ? key : 'agent'; };
 
@@ -15,6 +17,56 @@ export class SpaceRepository {
   createDocument(input) { return this.store.createDocument(input); }
   readDocument(id) { return this.store.readDocument(id); }
   propose(input) { return this.store.propose(input); }
+  proposeWithComment(input) {
+    return this.store.transaction(() => {
+      const result = this.store.propose(input);
+      const linked = this.comments.recordSuggestionsInTransaction({
+        docId: input.docId,
+        commentId: input.commentId,
+        suggestionIds: [result.suggestion.id],
+        operationId: batchOperationId('suggest-link', input.docId, input.commentId, [input.operationId]),
+      });
+      const completion = this.comments.completeProcessingInTransaction({
+        docId: input.docId,
+        operationId: batchOperationId('suggest-complete', input.docId, input.commentId, [input.operationId]),
+        results: [{ commentId: input.commentId, suggestionIds: linked.suggestionIds }],
+      });
+      return { ...result, comment: { ...completion.results[0], status: 'processed' } };
+    });
+  }
+  proposeBatch({ docId, baseVersion, commentId, suggestions }) {
+    if (!Array.isArray(suggestions) || suggestions.length < 1 || suggestions.length > 50) throw new ReviewError('INVALID_INPUT', 'Batch must contain 1 to 50 suggestions');
+    if (new Set(suggestions.map(item => item.operationId)).size !== suggestions.length) throw new ReviewError('INVALID_INPUT', 'Suggestion operation IDs must be unique');
+    return this.store.transaction(() => {
+      const results = suggestions.map((item, index) => {
+        const result = this.store.propose({ docId, baseVersion, ...item });
+        return { index, operationId: item.operationId, success: true, suggestion: result.suggestion };
+      });
+      let comment;
+      if (commentId) {
+        const suggestionIds = results.map(item => item.suggestion.id);
+        const linked = this.comments.recordSuggestionsInTransaction({
+          docId,
+          commentId,
+          suggestionIds,
+          operationId: batchOperationId('batch-link', docId, commentId, suggestions.map(item => item.operationId)),
+        });
+        const completion = this.comments.completeProcessingInTransaction({
+          docId,
+          operationId: batchOperationId('batch-complete', docId, commentId, suggestions.map(item => item.operationId)),
+          results: [{ commentId, suggestionIds: linked.suggestionIds }],
+        });
+        comment = completion.results[0];
+      }
+      return { docId, baseVersion, results, ...(comment ? { comment: { ...comment, status: 'processed' } } : {}) };
+    });
+  }
+  decideBatch(decisions) {
+    if (!Array.isArray(decisions) || decisions.length < 1 || decisions.length > 50) throw new ReviewError('INVALID_INPUT', 'Batch must contain 1 to 50 decisions');
+    if (new Set(decisions.map(item => item.suggestionId)).size !== decisions.length || new Set(decisions.map(item => item.operationId)).size !== decisions.length) throw new ReviewError('INVALID_INPUT', 'Decision suggestion IDs and operation IDs must be unique');
+    if (new Set(decisions.map(item => item.docId)).size !== 1) throw new ReviewError('INVALID_INPUT', 'All decisions must target one document');
+    return this.store.transaction(() => decisions.map(item => this.store.decide(item)));
+  }
   decide(input) { return this.store.decide(input); }
   updateContent(input) { return this.store.updateContent(input); }
   createComment(input) { return this.comments.create(input); }

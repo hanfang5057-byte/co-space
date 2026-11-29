@@ -37,10 +37,10 @@ export function createRemoteServices(endpoint) {
       createDocument: args => call('createDocument', args),
       readDocument: id => call('readDocument', { id }),
       propose: args => call('propose', args),
+      proposeWithComment: args => call('proposeWithComment', args),
+      proposeBatch: args => call('proposeBatch', args),
       listSuggestions: (id, status) => call('listSuggestions', { id, status }),
-      completeCommentProcessing: args => call('completeCommentProcessing', args),
       listComments: id => call('listComments', { id }),
-      linkCommentSuggestion: args => call('linkCommentSuggestion', args),
     },
     collaboration: { readInstructions: docId => call('readInstructions', { docId }) },
   };

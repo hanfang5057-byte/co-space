@@ -56,7 +56,10 @@ export class SpaceService {
     return this.repository.deleteDocument(id);
   }
   propose(input) { return this.repository.propose(input); }
+  proposeWithComment(input) { return this.repository.proposeWithComment(input); }
+  proposeBatch(input) { return this.repository.proposeBatch(input); }
   decide(input) { return this.repository.decide(input); }
+  decideBatch(decisions) { return this.repository.decideBatch(decisions); }
   updateContent(input) { return this.repository.updateContent(input); }
   createComment(input) { return this.repository.createComment(input); }
   deleteComment(input) { return this.repository.deleteComment(input); }

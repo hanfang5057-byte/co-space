@@ -30,7 +30,6 @@ test('MCP tools await asynchronous Local Server services', async () => {
     async readDocument(id) { return documents.get(id); },
     async propose(input) { return { suggestion: input }; },
     async listSuggestions(id) { return { id, suggestions: [{ id: 1, status: 'pending' }] }; },
-    async completeCommentProcessing(input) { return { results: input.results, replay: false }; },
   };
   const server = createMcpServer(service, null, {
     reviewUrl: 'http://127.0.0.1:43127/',
@@ -54,7 +53,6 @@ test('MCP tools await asynchronous Local Server services', async () => {
     assert.equal(proposed.suggestion.replacement, 'x');
     assert.equal(proposed.reviewUrl, created.reviewUrl);
     assert.equal(proposed.documentLink, created.documentLink);
-    assert.equal((await call(client, 'space_comment_complete', { docId: created.reference, operationId: 'async-comment', results: [{ commentId: 'c1', suggestionIds: [] }] })).replay, false);
   } finally {
     await client.close().catch(() => {});
     await server.close().catch(() => {});
@@ -74,7 +72,7 @@ test('the Space MCP server scopes tools to named documents and processes comment
 
     const tools = await client.listTools();
     const names = tools.tools.map(tool => tool.name);
-    for (const name of ['space_document_create', 'space_document_read', 'space_suggest', 'space_suggestion_list', 'space_comment_complete']) {
+    for (const name of ['space_document_create', 'space_document_read', 'space_suggest', 'space_suggestion_list', 'space_suggest_batch']) {
       assert.ok(names.includes(name), `missing ${name}`);
     }
     assert.equal(names.includes('space_list'), false);
@@ -113,23 +111,11 @@ test('the Space MCP server scopes tools to named documents and processes comment
       to: from + 'world'.length,
       expected: 'world',
       replacement: 'Space',
+      commentId: comment.id,
       operationId: 'agent-suggest-1',
     });
     assert.equal(proposed.suggestion.expected, 'world');
 
-    const completed = await call(client, 'space_comment_complete', {
-      docId: created.id,
-      operationId: 'agent-comment-complete-1',
-      results: [{ commentId: comment.id, suggestionIds: [proposed.suggestion.id] }],
-    });
-    assert.equal(completed.results[0].commentId, comment.id);
-    assert.equal(completed.replay, false);
-    const completionReplay = await call(client, 'space_comment_complete', {
-      docId: created.id,
-      operationId: 'agent-comment-complete-1',
-      results: [{ commentId: comment.id, suggestionIds: [proposed.suggestion.id] }],
-    });
-    assert.equal(completionReplay.replay, true);
     const withProcessing = await call(client, 'space_document_read', { id: created.id });
     assert.equal(withProcessing.comments[0].status, 'processed');
     assert.equal(withProcessing.comments[0].body, 'Clarify the ending');
