@@ -12,7 +12,7 @@ WorkBuddy 接入使用已安装的 CoSpace 程序和 `--mcp` 参数，AppImage �
 
 ## 开发
 
-桌面端开发和打包需要 Node.js 24 或更高版本。在仓库根目录执行 `npm install` 后，运行 `npm run dev:desktop` 启动开发版，运行 `npm run smoke --workspace apps/desktop` 验证 sidecar 与 MCP。开发版会监视桌面 UI，改动后重新构建并整页刷新；Node 服务/MCP 或共享包改动需要重启开发命令。启动时会安全停止空闲的旧版本服务；若 Agent 或审阅页面仍连接，会提示先断开。`npm run package:desktop:local` 会按当前操作系统构建本机调试包并启动它：Apple 芯片 macOS 打开 `.app`，Windows 打开 NSIS 安装器，Linux 启动 AppImage。Intel Mac 不受支持。Linux 本地调试不构建 deb；正式构建矩阵包括 macOS arm64 和 Linux deb/AppImage。完整桌面构建还需 Rust 工具链及相应平台依赖。
+桌面端开发和打包需要 Node.js 24 或更高版本、Rust 工具链及相应平台依赖。在仓库根目录执行 `npm ci` 安装依赖，再运行 `npm run doctor:desktop` 检查 Tauri CLI、Cargo workspace 和本机平台工具链；macOS 还需要 Xcode Command Line Tools。若 Rust 已安装但当前 shell 找不到 Cargo，先运行 `source "$HOME/.cargo/env"`，再从同一终端启动开发命令。运行 `npm run dev:desktop` 启动开发版，运行 `npm run smoke --workspace apps/desktop` 验证打包的共享核心 HTTP 服务、UI 会话认证及并发 MCP stdio 客户端。开发版会监视桌面 UI，改动后重新构建并整页刷新；Node 服务/MCP 或共享包改动需要重启开发命令。启动时会安全停止空闲的旧版本服务；若 Agent 或审阅页面仍连接，会提示先断开。`npm run package:desktop:local` 会按当前操作系统构建本机调试包并启动它：Apple 芯片 macOS 打开 `.app`，Windows 打开 NSIS 安装器，Linux 启动 AppImage。Intel Mac 不受支持。Linux 本地调试不构建 deb；正式构建矩阵包括 macOS arm64 和 Linux deb/AppImage。
 
 ## 发布
 

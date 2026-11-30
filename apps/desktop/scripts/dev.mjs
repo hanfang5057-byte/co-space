@@ -6,12 +6,13 @@ import { reconcileLocalServiceVersion } from './reconcile-local-service.mjs';
 import { localServiceStatus, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
 import { endpointFile, resolveDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 import desktop from '../package.json' with { type: 'json' };
+import { resolveBuildEnvironment } from './build-environment.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tauriCli = path.resolve(appDir, '../../node_modules/@tauri-apps/cli/tauri.js');
+const { env, tauriCli } = await resolveBuildEnvironment();
 
 function run(command, args, options = {}) {
-  return spawn(command, args, { cwd: appDir, stdio: 'inherit', ...options });
+  return spawn(command, args, { cwd: appDir, env, stdio: 'inherit', ...options });
 }
 
 const prepare = process.env.npm_execpath

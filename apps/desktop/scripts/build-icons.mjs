@@ -8,7 +8,12 @@ import { fileURLToPath } from 'node:url';
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(appDir, '../..');
 const require = createRequire(import.meta.url);
-const tauriCli = require.resolve('@tauri-apps/cli/tauri.js');
+let tauriCli;
+try {
+  tauriCli = require.resolve('@tauri-apps/cli/tauri.js');
+} catch {
+  throw new Error('Tauri CLI is missing. From the repository root run `npm ci` (include development dependencies), then retry.');
+}
 const source = path.join(repoRoot, 'assets/cospace-icon.svg');
 const output = await mkdtemp(path.join(os.tmpdir(), 'cospace-desktop-icons-'));
 const iconDir = path.join(appDir, 'src-tauri/icons');

@@ -13,6 +13,7 @@ on:
   push:
     branches:
       - main
+      - v2
     paths:
       - '.github/workflows/build-desktop.yml'
       - 'apps/desktop/**'
@@ -57,14 +58,20 @@ jobs:
         name: Resolve desktop release intent
         env:
           INTENT_EVENT: ${{ github.event_name }}
+          INTENT_BRANCH: ${{ github.ref_name }}
           INTENT_ROUTE: ${{ github.event.inputs.route }}
           INTENT_BEFORE: ${{ github.event.before }}
         run: |
-          args=(--event "$INTENT_EVENT")
-          if [ "$INTENT_EVENT" = "push" ] && [ -n "$INTENT_BEFORE" ] && [ "$INTENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+          if [ "$INTENT_BRANCH" = "v2" ]; then
+            # The integration branch validates platform builds but never publishes releases.
+            args=(--event pull_request)
+          else
+            args=(--event "$INTENT_EVENT")
+          fi
+          if [ "$INTENT_EVENT" = "push" ] && [ "$INTENT_BRANCH" != "v2" ] && [ -n "$INTENT_BEFORE" ] && [ "$INTENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
             args+=(--before "$INTENT_BEFORE")
           fi
-          if [ "$INTENT_EVENT" = "workflow_dispatch" ] && [ -n "$INTENT_ROUTE" ]; then
+          if [ "$INTENT_EVENT" = "workflow_dispatch" ] && [ "$INTENT_BRANCH" != "v2" ] && [ -n "$INTENT_ROUTE" ]; then
             args+=(--mode "$INTENT_ROUTE")
           fi
           node apps/desktop/scripts/release-intent.mjs "${args[@]}"

@@ -19,22 +19,14 @@ function MigrationGate() {
   const [source, setSource] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
-  const headers = { 'x-cospace-token': window.__COSPACE_LOCAL_TOKEN__ };
   React.useEffect(() => {
-    fetch('/local/migration', { headers }).then(async response => {
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error?.message || '无法检查本地数据');
-      setSource(body.sourceHome); setState(body);
-    }).catch(reason => setState({ error: reason.message }));
+    invoke('desktop_migration_status').then(body => { setSource(body.sourceHome); setState(body); })
+      .catch(reason => setState({ error: String(reason) }));
   }, []);
   async function choose(action) {
     setBusy(true); setError('');
     try {
-      const response = await fetch('/local/migration', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ action, sourceHome: source }) });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error?.message || '操作失败');
-      await window.__COSPACE_UI_SESSION__?.open();
-      setState({ required: false });
+      await invoke('desktop_complete_migration', { action, sourceHome: action === 'migrate' ? source : null });
     } catch (reason) { setError(reason.message); }
     finally { setBusy(false); }
   }
@@ -61,9 +53,7 @@ function App() {
   React.useEffect(() => {
     const refreshServiceIndicator = async () => {
       try {
-        const response = await fetch('/local/service-status', { headers: { 'x-cospace-token': window.__COSPACE_LOCAL_TOKEN__ }, cache: 'no-store' });
-        if (!response.ok) throw new Error();
-        const status = await response.json();
+        const status = await invoke('desktop_service_status');
         setServiceIndicator(status.running && status.compatible ? 'healthy' : status.running ? 'warning' : 'offline');
       } catch { setServiceIndicator('unknown'); }
     };
@@ -110,9 +100,8 @@ function App() {
 function AgentSetup() {
   const [agent, setAgent] = React.useState(null), [scanState, setScanState] = React.useState('checking'), [scanMessage, setScanMessage] = React.useState('正在检查…'), [working, setWorking] = React.useState(null), [resultDialog, setResultDialog] = React.useState(null);
   const dialogRef = React.useRef(null);
-  const headers = { 'x-cospace-token': window.__COSPACE_LOCAL_TOKEN__ };
-  const scan = async () => { setScanState('checking'); setScanMessage('正在检查 WorkBuddy…'); try { const result = await fetch('/local/agents', { headers }); if (!result.ok) throw new Error(); const agents = await result.json(); setAgent(agents.find(item => item.id === 'workbuddy') || { id: 'workbuddy', name: 'WorkBuddy', detected: false }); setScanState('ready'); setScanMessage(''); } catch { setScanState('error'); setScanMessage('检查失败，请重试'); } };
-  const connect = async id => { setWorking(id); setScanMessage('正在接入 MCP 并安装 Skill…'); try { const result=await fetch('/local/agents/connect',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({id})}); const body=await result.json(); if(!result.ok)throw new Error(body.error?.message||'接入失败'); await scan(); setResultDialog({ mcpPath: body.mcpPath }); } catch(error) { setScanMessage(error.message); } finally { setWorking(null); } };
+  const scan = async () => { setScanState('checking'); setScanMessage('正在检查 WorkBuddy…'); try { const agents = await invoke('detect_workbuddy'); setAgent(agents.find(item => item.id === 'workbuddy') || { id: 'workbuddy', name: 'WorkBuddy', detected: false }); setScanState('ready'); setScanMessage(''); } catch { setScanState('error'); setScanMessage('检查失败，请重试'); } };
+  const connect = async id => { setWorking(id); setScanMessage('正在接入 MCP 并安装 Skill…'); try { const body=await invoke('connect_workbuddy',{id}); await scan(); setResultDialog({ mcpPath: body.mcpPath }); } catch(error) { setScanMessage(String(error)); } finally { setWorking(null); } };
   React.useEffect(() => { scan(); }, []);
   React.useEffect(() => {
     if (!resultDialog) return undefined;
@@ -152,9 +141,7 @@ function ServiceSettings({ onUpdating }) {
   const refresh = async () => {
     setChecking(true); setError('');
     try {
-      const response = await fetch('/local/service-status', { headers: { 'x-cospace-token': window.__COSPACE_LOCAL_TOKEN__ }, cache: 'no-store' });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error?.message || '无法读取服务状态');
+      const body = await invoke('desktop_service_status');
       setStatus(body);
     } catch (reason) { setStatus(null); setError(reason.message || '无法读取服务状态'); }
     finally { setChecking(false); }
@@ -177,10 +164,7 @@ function DesktopUpdate({ onUpdating }) {
   const [status, setStatus] = React.useState(null);
   const [message, setMessage] = React.useState('');
   const updateRequest = async action => {
-    const response = await fetch('/local/update', { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-token': window.__COSPACE_LOCAL_TOKEN__ }, body: JSON.stringify({ action }) });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error?.message || '更新操作失败');
-    return body.result;
+    return invoke('desktop_update_request', { action });
   };
   async function check() {
     setPhase('checking'); setMessage('');
@@ -219,7 +203,7 @@ function DesktopUpdate({ onUpdating }) {
       catch { setPhase('stopped'); setMessage(`服务状态不确定：${String(error)}。请重新打开 CoSpace 恢复。`); }
       return;
     }
-    try { await invoke('install_prepared_update', { localToken: window.__COSPACE_LOCAL_TOKEN__ }); }
+    try { await invoke('install_prepared_update'); }
     catch (error) { setPhase('stopped'); setMessage(`更新未完成：${String(error)}。请重新打开 CoSpace 恢复，数据会保留。`); }
   }
   return <section className="desktop-update" aria-labelledby="desktop-update-title">

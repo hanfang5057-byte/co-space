@@ -2,6 +2,8 @@
 
 状态：已发布首个稳定版本。本文描述目标架构和迁移计划；实际实现与已发布产品仍以代码及 `docs/16-release-process.md` 为准。独立 Local Server 工作区、其 npm 更新器以及旧版网站安装器均已退役移除。
 
+关于进一步将 Desktop 宿主原生化、同时保持 DSH 与 Desktop 共用唯一审阅核心的分阶段方案，见 [24 · Desktop Rust 原生化方案](24-desktop-rust-native-migration-plan.md)。该方案尚未实施，不改变本文描述的当前 Node 打包架构。
+
 ## 目标与产品决策
 
 以 Tauri 桌面应用取代独立 Local Server npm 产品。用户安装一次 CoSpace，无需自行安装 Node.js、npm 或 npx；Agent 通过本机 stdio MCP 使用文档，用户在桌面窗口审阅。文档和审阅记录仍保存在本机，离线可用；检查更新需要联网。DSH 插件保持独立产品、运行时和数据目录，共享审阅核心与能力契约。

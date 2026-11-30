@@ -25,7 +25,8 @@ The mapping to industry practice:
 | --- | --- | --- | --- |
 | Progress save, shared code only | PR merge to `main` (matching paths) | `CI` verify + desktop sidecar smoke | None |
 | Progress save touching desktop code | PR merge to `main` (matching paths) | `CI` + `Build CoSpace Desktop` preview matrix (unsigned, 14-day artifacts) | None |
-| Integration pull request | PR into `dev` or `main` | `CI`; desktop changes also run the `Build CoSpace Desktop` preview matrix | None |
+| Integration pull request | PR into `dev`, `v2`, or `main` | `CI`; desktop changes also run the `Build CoSpace Desktop` preview matrix | None |
+| Desktop integration push | Direct push to `v2` (matching paths) | `CI` verify + Linux sidecar smoke + `Build CoSpace Desktop` macOS arm64/Linux x64 preview matrix; release routing is disabled on `v2` | None |
 | DSH prerelease preview | merge to `main` with `release/npm-version.json` = `X.Y.Z-rc.n` | `Publish DSH plugin` | npm dist-tag `rc` + prerelease GitHub Release; `latest` untouched |
 | DSH stable release | merge to `main` with `release/npm-version.json` = `X.Y.Z` | `Publish DSH plugin` | npm `latest` + automatically merged market metadata PR + tag `vX.Y.Z` + GitHub Release |
 | Desktop release | merge a release PR to `main` that bumps the six desktop version sources | `Build CoSpace Desktop` verify → authorize tag → `Stage signed desktop release` | Published signed GitHub Release + verified manifest PR auto-merge and Pages deployment |
@@ -58,13 +59,13 @@ Every numbered step is an *ensure* step: a re-run repairs whatever is missing an
 
 ### `Build CoSpace Desktop` (build-desktop.yml)
 
-Pull requests into `dev` or `main` build the preview matrix. Pushes to `main` first resolve **intent** (`apps/desktop/scripts/release-intent.mjs`):
+Pull requests into `dev`, `v2`, or `main` build the preview matrix. Pushes to `main` first resolve **intent** (`apps/desktop/scripts/release-intent.mjs`) and may authorize a release. Every workflow run dispatched against `v2`, including pushes, is treated as a preview, so integration builds can never create a release tag:
 
 - `release` — the desktop version changed in the pushed range: run the shared checks and sidecar smoke, verify all six version sources agree, verify the tag is new and increasing, then create the annotated `desktop-vX.Y.Z` tag and dispatch `Stage signed desktop release` on it. A tag pushed with `GITHUB_TOKEN` does not fire push events, so the dispatch is explicit — the same limitation the DSH publish workflow handles for the Pages deployment.
 - `preview` — desktop code changed without a version bump: run the checks, then build the unsigned matrix (macOS arm64, Linux x64) and upload 14-day artifacts, including the Linux deb/AppImage launcher smokes.
 - `none` — only shared code changed: leave it to `CI`; the desktop matrix is not spent on it.
 
-`dev` is the shared integration branch: short-lived work branches merge into it by PR, then a release PR merges `dev` into `main` with the intended version bump. Merging that PR triggers publication after the required checks pass. If code is already in `main`, a separate version-only PR can trigger the same release. Direct pushes to `dev` do not trigger these workflows; PRs into `dev` and `main` run the always-on CI and, for desktop changes, the path-filtered preview build. `workflow_dispatch` offers the two build routes manually, so a release whose merge to `main` failed after the version bump can be resumed with `route: release` — the tag guard rejects anything already tagged. Runs on the same ref are serialized (never cancelled mid-release).
+`dev` is the shared integration branch: short-lived work branches merge into it by PR, then a release PR merges `dev` into `main` with the intended version bump. Merging that PR triggers publication after the required checks pass. If code is already in `main`, a separate version-only PR can trigger the same release. Direct pushes to `dev` do not trigger these workflows; direct pushes to `v2` run CI and the desktop preview matrix for matching changes. PRs into `dev`, `v2`, and `main` run the always-on CI and, for desktop changes, the path-filtered preview build. `workflow_dispatch` offers the two build routes manually, so a release whose merge to `main` failed after the version bump can be resumed with `route: release` — the tag guard rejects anything already tagged. Runs on the same ref are serialized (never cancelled mid-release).
 
 ### `Stage signed desktop release` (stage-desktop-release.yml)
 

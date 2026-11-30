@@ -4,7 +4,7 @@
   "version": "0.2.1",
   "identifier": "com.cospace.desktop",
   "build": {
-    "frontendDist": "../launcher"
+    "frontendDist": "../build/webapp"
   },
   "app": {
     "windows": [

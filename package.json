@@ -31,6 +31,7 @@
     "build:dsh": "npm run build:client && node scripts/build-dsh.mjs && node scripts/build-market.mjs",
     "dev:dsh": "node scripts/dev-dsh.mjs",
     "dev:desktop": "npm run dev --workspace @cospace/desktop",
+    "doctor:desktop": "npm run doctor --workspace @cospace/desktop",
     "package:desktop:local": "npm run package:local --workspace apps/desktop",
     "version:desktop": "node apps/desktop/scripts/set-version.mjs",
     "build:site": "node scripts/build-site.mjs",
@@ -42,5 +43,8 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "markdown-it": "^15.0.3"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }

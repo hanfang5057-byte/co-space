@@ -46,7 +46,7 @@ The dependency direction is inward from each product edge. The review core does 
 
 The standalone WorkBuddy Connector was removed as an active product and adapter. Its implementation, build paths, website install flow, and current-product documentation are no longer part of the workspace. `docs/10-workbuddy-connector-development-plan.md` and `docs/17-workbuddy-agent-install-design.md` are retained as historical records and must not be treated as implementation or release plans. Desktop's WorkBuddy MCP/Skill setup remains under `apps/desktop/`; it is an Agent client integration owned by the Desktop product, not a separate entry in `adapters/`. Historical references do not participate in builds or runtime behavior.
 
-The independent Local Server npm product has been retired from the workspace. Already published packages and user data remain available; the legacy website installer is retained until the desktop release and migration guidance are available. Desktop development and platform acceptance are tracked in [20 · Desktop Product Plan](20-desktop-product-plan.md).
+The independent Local Server npm product has been retired from the workspace. Already published packages and user data remain available; the legacy website installer is retained until the desktop release and migration guidance are available. Desktop development and platform acceptance are tracked in [20 · Desktop Product Plan](20-desktop-product-plan.md); the proposed Rust-native migration that preserves the shared review core is tracked in [24 · Desktop Rust Native Migration Plan](24-desktop-rust-native-migration-plan.md).
 
 ## Core boundary
 

@@ -181,7 +181,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
         let html = await readFile(path.join(webRoot, 'index.html'), 'utf8');
         const uiSessionId = randomBytes(18).toString('hex');
         uiSessions.set(uiSessionId, Date.now());
-        html = html.replace('<!--COSPACE_TOKEN-->', `<script>window.__COSPACE_LOCAL_TOKEN__=${JSON.stringify(secrets.uiToken)};window.__COSPACE_UI_SESSION_ID__=${JSON.stringify(uiSessionId)};(()=>{const id=${JSON.stringify(uiSessionId)},token=${JSON.stringify(secrets.uiToken)},base='http://${host}:'+location.port;const send=action=>fetch(base+'/__cospace/ui/session',{method:'POST',headers:{'content-type':'application/json','x-cospace-token':token},body:JSON.stringify({id,action}),keepalive:action==='close'}).catch(()=>{});let timer;const start=()=>{clearInterval(timer);send('open');timer=setInterval(()=>send('heartbeat'),20000)};start();addEventListener('pagehide',()=>{clearInterval(timer);send('close')});addEventListener('pageshow',event=>{if(event.persisted)start()})})()</script>`);
+        html = html.replace('<!--COSPACE_TOKEN-->', `<script>window.__COSPACE_LOCAL_TOKEN__=${JSON.stringify(secrets.uiToken)};window.__COSPACE_UI_SESSION_ID__=${JSON.stringify(uiSessionId)};(()=>{const id=${JSON.stringify(uiSessionId)},token=${JSON.stringify(secrets.uiToken)},base='http://${host}:'+location.port;const send=action=>fetch(base+'/__cospace/ui/session',{method:'POST',headers:{'content-type':'application/json','x-cospace-token':token},body:JSON.stringify({id,action}),keepalive:action==='close'});let timer,paused=false;const open=()=>{paused=false;clearInterval(timer);timer=setInterval(()=>send('heartbeat').catch(()=>{}),20000);return send('open')};const pause=()=>{paused=true;clearInterval(timer);return send('close')};const close=()=>{clearInterval(timer);return send('close')};window.__COSPACE_UI_SESSION__={open,pause,close};open().catch(()=>{});addEventListener('pagehide',()=>close().catch(()=>{}));addEventListener('pageshow',event=>{if(event.persisted&&!paused)open().catch(()=>{})})})()</script>`);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(html);
         return;
@@ -226,7 +226,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
   const tempPath = `${endpointPath}.${process.pid}.tmp`;
   await writeFile(tempPath, `${JSON.stringify(endpoint)}\n`, { mode: 0o600 });
   await rename(tempPath, endpointPath);
-  await rm(path.join(runtimeHome, 'start.lock'), { force: true });
+  if (process.env.COSPACE_NATIVE_MANAGER !== '1') await rm(path.join(runtimeHome, 'start.lock'), { force: true });
 
   let closing;
   const close = () => closing ??= (async () => {

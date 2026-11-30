@@ -6,5 +6,5 @@
   "remote": {
     "urls": ["http://127.0.0.1:*"]
   },
-  "permissions": ["allow-save-export", "allow-desktop-update"]
+  "permissions": ["allow-save-export", "allow-desktop-update", "allow-agent-integration", "allow-local-migration"]
 }

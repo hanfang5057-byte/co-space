@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveBuildEnvironment } from './build-environment.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(appDir, '../..');
+const { env, tauriCli } = await resolveBuildEnvironment();
 const targets = { darwin: ['app'], win32: ['msi', 'nsis'], linux: ['deb', 'appimage'] };
 const supported = targets[process.platform];
 if (!supported) throw new Error(`Unsupported Tauri platform: ${process.platform}`);
@@ -13,9 +15,8 @@ if (!bundles.length || bundles.some(bundle => !supported.includes(bundle))) {
 }
 const target = bundles.join(',');
 
-const cli = path.join(repoRoot, 'node_modules/@tauri-apps/cli/tauri.js');
 const config = path.join(appDir, 'src-tauri/tauri.conf.json');
-const args = [cli, 'build', '--config', config, '--bundles', target];
+const args = [tauriCli, 'build', '--config', config, '--bundles', target];
 const publicKey = process.env.COSPACE_UPDATER_PUBLIC_KEY;
 const overlay = {};
 if (publicKey) {
@@ -34,6 +35,7 @@ if (process.platform === 'win32' && process.env.COSPACE_RELEASE === '1') {
 if (Object.keys(overlay).length) args.push('--config', JSON.stringify(overlay));
 const result = spawnSync(process.execPath, args, {
   cwd: repoRoot,
+  env,
   stdio: 'inherit',
 });
 if (result.error) throw result.error;

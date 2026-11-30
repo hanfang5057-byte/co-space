@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('Desktop packaging requires Node.js 24 or later');
-const repoRoot = path.resolve(appDir, '../..');
 const tauri = path.join(appDir, 'src-tauri');
 const resources = path.join(tauri, 'resources');
 const binaries = path.join(tauri, 'binaries');
@@ -21,8 +20,6 @@ await rm(resources, { recursive: true, force: true });
 await rm(binaries, { recursive: true, force: true });
 await mkdir(path.join(resources, 'desktop'), { recursive: true });
 await mkdir(path.join(resources, 'desktop/runtime'), { recursive: true });
-await mkdir(path.join(resources, 'dist'), { recursive: true });
-await mkdir(path.join(resources, 'node_modules'), { recursive: true });
 await mkdir(binaries, { recursive: true });
 
 const bundleOptions = {
@@ -30,16 +27,10 @@ const bundleOptions = {
   platform: 'node',
   format: 'cjs',
   target: 'node24',
-  external: ['jsonc-parser'],
   define: { 'import.meta.url': '__bundleFileUrl' },
   banner: { js: 'const __bundleFileUrl = require("node:url").pathToFileURL(__filename).href;' },
   sourcemap: false,
 };
-await build({
-  entryPoints: [path.join(appDir, 'src/server/index.js')],
-  outfile: path.join(resources, 'desktop/server.bundle.cjs'),
-  ...bundleOptions,
-});
 await build({
   entryPoints: [path.join(appDir, 'src/mcp/index.js')],
   outfile: path.join(resources, 'desktop/mcp-entry.bundle.cjs'),
@@ -47,8 +38,6 @@ await build({
 });
 await cp(path.join(appDir, 'src/agent/skill'), path.join(resources, 'desktop/skill'), { recursive: true });
 await cp(path.join(appDir, 'build/runtime'), path.join(resources, 'desktop/runtime'), { recursive: true });
-await cp(path.join(repoRoot, 'node_modules/jsonc-parser'), path.join(resources, 'node_modules/jsonc-parser'), { recursive: true });
-await cp(path.join(appDir, 'build/webapp'), path.join(resources, 'dist/webapp'), { recursive: true });
 const runtime = 'cospace-node';
 await cp(process.execPath, path.join(binaries, `${runtime}-${target}${suffix}`));
 if (process.platform !== 'win32') await chmod(path.join(binaries, `${runtime}-${target}`), 0o755);

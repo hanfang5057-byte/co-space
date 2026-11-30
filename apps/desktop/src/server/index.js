@@ -4,12 +4,10 @@ import { mkdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { ensureLocalDaemon, localServiceStatus } from '../../../../packages/local-runtime/src/manager.js';
-import { detectAgentIntegrations, connectAgent } from '../agent/integration.js';
+import { ensureLocalDaemon } from '../../../../packages/local-runtime/src/manager.js';
 import { migrationStatus, resolveWebHome } from '../shared/paths.js';
 import { migrateLocalProfile } from '../migration.js';
-import { createDesktopUpdateCoordinator, recoverDesktopUpdate } from '../update-coordinator.js';
+import { recoverDesktopUpdate } from '../update-coordinator.js';
 import { resolveRuntimeHome } from '../../../../packages/local-runtime/src/paths.js';
 import desktop from '../../package.json' with { type: 'json' };
 
@@ -27,7 +25,6 @@ export async function startWebApp({ port = Number(process.env.COSPACE_PORT || 0)
   const initialMigration = migrationStatus();
   let migrationRequired = initialMigration.required && path.resolve(home) === initialMigration.destinationHome;
   let service;
-  let updateCoordinator;
   let starting;
   let migrationBusy = false;
   if (!migrationRequired) await recoverDesktopUpdate({ dataHome: path.resolve(home), runtimeHome: resolveRuntimeHome({ dataHome: path.resolve(home) }), version: desktop.version });
@@ -35,7 +32,6 @@ export async function startWebApp({ port = Number(process.env.COSPACE_PORT || 0)
     const endpoint = await ensureLocalDaemon({ dataHome: path.resolve(home), sourceVersionHome: runtimeDist, version: desktop.version, blockDuringDesktopUpdate: true });
     if (endpoint.version !== desktop.version) throw Object.assign(new Error('CoSpace service version differs from the installed desktop app. Disconnect Agents and restart the service.'), { code: 'DESKTOP_SERVICE_VERSION_MISMATCH' });
     service = endpoint;
-    updateCoordinator = createDesktopUpdateCoordinator({ ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` }, desktop.version);
   })().catch(error => { starting = undefined; throw error; });
   if (!migrationRequired) await startService();
   const token = randomBytes(32).toString('base64url');
@@ -102,36 +98,6 @@ export async function startWebApp({ port = Number(process.env.COSPACE_PORT || 0)
       } catch { res.writeHead(400); res.end(); }
       return;
     }
-    if (req.url === '/local/update') {
-      if (reject(req, res)) return;
-      if (!updateCoordinator) { res.writeHead(503); res.end(); return; }
-      if (req.method === 'GET') {
-        res.writeHead(updateCoordinator.isReady() ? 200 : 409, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify({ ready: updateCoordinator.isReady() })); return;
-      }
-      if (req.method === 'POST') {
-        try {
-          let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 1024) throw new Error('Request too large'); }
-          const { action } = JSON.parse(body);
-          if (!['begin', 'status', 'cancel', 'finish'].includes(action)) throw new Error('Invalid update action');
-          const result = await updateCoordinator[action]();
-          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify({ result: result || null }));
-        } catch (error) { res.writeHead(409, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify({ error: { code: error.code || 'UPDATE_FAILED', message: error.message } })); }
-        return;
-      }
-    }
-    if (req.url === '/local/service-status' && req.method === 'GET') {
-      if (reject(req, res)) return;
-      try {
-        const status = await localServiceStatus({ dataHome: home });
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify({ running: status.running, compatible: status.compatible ?? false, version: status.version ?? null, activeMcpClients: status.activeMcpClients ?? 0, activeUiSessions: status.activeUiSessions ?? 0 }));
-      } catch (error) {
-        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify({ error: { code: error.code || 'SERVICE_STATUS_FAILED', message: error.message } }));
-      }
-      return;
-    }
     if (req.url === '/local/migration') {
       if (reject(req, res)) return;
       if (req.method === 'GET') {
@@ -159,23 +125,6 @@ export async function startWebApp({ port = Number(process.env.COSPACE_PORT || 0)
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify({ ready: true }));
         } catch (error) { res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify({ error: { code: error.code || 'MIGRATION_FAILED', message: error.message } })); }
         finally { if (ownsMigration) migrationBusy = false; }
-        return;
-      }
-    }
-    if (req.url?.startsWith('/local/agents')) {
-      if (reject(req, res)) return;
-      if (req.method === 'GET' && req.url === '/local/agents') {
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(await detectAgentIntegrations())); return;
-      }
-      if (req.method === 'POST' && req.url === '/local/agents/connect') {
-        try {
-          let body=''; for await (const chunk of req) { body += chunk; if (body.length > 4096) throw new Error('Request too large'); }
-          const { id } = JSON.parse(body);
-          const packagedMcp = path.join(root, 'desktop/mcp-entry.bundle.cjs');
-          const mcpEntry = existsSync(packagedMcp) ? packagedMcp : path.resolve(here, '../mcp/index.js');
-          const result = await connectAgent(id, { entry: mcpEntry, dataHome: home, runtimeDist });
-          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(result));
-        } catch (error) { res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: { code: error.code || 'CONNECT_FAILED', message: error.message } })); }
         return;
       }
     }
