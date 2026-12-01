@@ -44,9 +44,6 @@
     "resources": {
       "resources/": ""
     },
-    "externalBin": [
-      "binaries/cospace-node"
-    ],
     "macOS": {
       "entitlements": "./Entitlements.plist"
     }

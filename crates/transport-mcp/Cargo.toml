@@ -1,0 +1,19 @@
+[package]
+name = "cospace-transport-mcp"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+percent-encoding = "2"
+url = "2"
+base64 = "0.22"
+regex = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
+cospace-review-core = { path = "../review-core" }

@@ -18,10 +18,11 @@ const target = bundles.join(',');
 const config = path.join(appDir, 'src-tauri/tauri.conf.json');
 const args = [tauriCli, 'build', '--config', config, '--bundles', target];
 const publicKey = process.env.COSPACE_UPDATER_PUBLIC_KEY;
-const overlay = {};
+const overlay = { bundle: { externalBin: [] } };
 if (publicKey) {
   if (!process.env.TAURI_SIGNING_PRIVATE_KEY) throw new Error('Signed updater builds require TAURI_SIGNING_PRIVATE_KEY');
-  overlay.bundle = { createUpdaterArtifacts: true };
+  overlay.bundle ??= {};
+  overlay.bundle.createUpdaterArtifacts = true;
   overlay.plugins = { updater: { pubkey: publicKey, requireSignedVersion: true } };
 } else if (process.env.COSPACE_RELEASE === '1') {
   throw new Error('Release builds require COSPACE_UPDATER_PUBLIC_KEY and TAURI_SIGNING_PRIVATE_KEY');

@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/review-core", "crates/local-runtime", "crates/transport-mcp", "bindings/node"]
+exclude = ["apps/desktop/src-tauri"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"

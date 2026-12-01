@@ -52,14 +52,14 @@ const satisfies = version => range.startsWith('>=') && compare(version, range.sl
 
 test('the DSH engine requirement is an open floor, not a capped range', () => {
   assert.match(range, /^>=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
-  assert.equal(range, '>=0.2.3-alpha.2');
+  assert.equal(range, '>=0.2.3-alpha.3');
   assert.ok(!range.includes('<'), 'a caret or upper bound would reject later DSH majors');
   assert.ok(!range.includes('||'), 'one floor keeps the supported surface single and reviewable');
 });
 
 test('the floor accepts the verified version and everything newer', () => {
   for (const version of [
-    '0.2.3-alpha.2', // the version this adapter is verified against
+    '0.2.3-alpha.3', // the lowest host version verified with the native module
     '0.2.3-alpha.3',
     '0.2.3',
     '0.2.4-alpha.1', // includePrerelease: later prereleases are accepted too
@@ -83,7 +83,7 @@ test('every install surface advertises the same DSH floor', async () => {
     'apps/site/index.html',
   ]) {
     const text = await readFile(path.join(root, file), 'utf8');
-    assert.match(text, /0\.2\.3-alpha\.2/, `${file} must name the supported DSH floor`);
+    assert.match(text, /0\.2\.3-alpha\.3/, `${file} must name the supported DSH floor`);
     assert.doesNotMatch(text, /0\.2\.2-rc\.5/, `${file} still advertises the retired DSH floor`);
   }
 });

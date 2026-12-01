@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { access, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { reconcileLocalServiceVersion } from './reconcile-local-service.mjs';
+import { reconcileLocalServiceVersion } from './reconcile-rust-service.mjs';
 import { resolveBuildEnvironment } from './build-environment.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

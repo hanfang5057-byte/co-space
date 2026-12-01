@@ -1,14 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { commentProcessingPrompt } from '@cospace/adapter-contract/prompts';
-import { SpaceService, documentWithTitle } from '../../review-core/src/space-service.js';
-import { CollaborationStore } from '../../review-core/src/collaboration-store.js';
+function documentWithTitle(title) {
+  const value = title.trim().slice(0, 100);
+  return `# ${value}\n\n\n`;
+}
 
 /** Host-facing façade. All mutations share the document store used by the agent tools. */
-export function createHostApi({ home, prompt, getUser, resolveTarget, space: providedSpace, collaboration: providedCollaboration, markInterrupted = true }) {
-  const ownsSpace = !providedSpace;
-  const ownsCollaboration = !providedCollaboration;
-  const space = providedSpace || new SpaceService(home);
-  const collaboration = providedCollaboration || new CollaborationStore(home);
+export function createHostApi({ prompt, getUser, resolveTarget, space, collaboration, markInterrupted = true }) {
+  if (!space || !collaboration) throw new TypeError('Host API requires shared space and collaboration services');
   if (markInterrupted) space.markInterruptedUnknown();
   const dispatch = async (method, args = {}) => {
     switch (method) {
@@ -86,5 +85,5 @@ export function createHostApi({ home, prompt, getUser, resolveTarget, space: pro
       default: throw Object.assign(new Error('未知操作'),{code:'METHOD_NOT_FOUND'});
     }
   };
-  return { dispatch, space, collaboration, close() { if (ownsCollaboration) collaboration.close(); if (ownsSpace) space.close(); } };
+  return { dispatch, space, collaboration, close() {} };
 }

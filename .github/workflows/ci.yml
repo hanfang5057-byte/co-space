@@ -39,6 +39,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - run: npm ci
       - run: npm run check
       - run: npm run verify:dsh-package
@@ -46,7 +47,7 @@ jobs:
       - run: npm run build:site
 
   desktop-smoke:
-    name: Desktop sidecar smoke
+    name: Desktop Rust runtime smoke
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
@@ -55,6 +56,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - run: npm ci
       - run: npm run prepare:tauri --workspace @cospace/desktop
       - run: npm run smoke --workspace @cospace/desktop

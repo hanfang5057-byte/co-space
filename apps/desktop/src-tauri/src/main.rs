@@ -24,32 +24,21 @@ fn app_resources(context: &tauri::Context<tauri::Wry>) -> Result<PathBuf, Box<dy
     Ok(tauri::utils::platform::resource_dir(context.package_info(), &environment)?)
 }
 
-fn node_binary() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let executable = tauri::utils::platform::current_exe()?;
-    let directory = executable.parent().ok_or("应用路径无效")?;
-    Ok(directory.join(if cfg!(windows) {
-        "cospace-node.exe"
-    } else {
-        "cospace-node"
-    }))
-}
-
 // The installed app is the MCP launcher. For AppImage this keeps the image
-// mounted until Node's MCP stdio adapter exits.
+// mounted until the Rust MCP stdio adapter exits.
 fn run_mcp(context: tauri::Context<tauri::Wry>) -> Result<i32, Box<dyn std::error::Error>> {
     let resources = app_resources(&context)?;
     let data_home = desktop_home()?;
     let migration = migration_paths()?;
     if !migration.1.exists() { return Err("请先打开 CoSpace 桌面应用并完成本地空间设置。".into()); }
     let version = context.package_info().version.to_string();
-    let node = node_binary()?;
     let runtime = resources.join("desktop/runtime");
     let service = tauri::async_runtime::block_on(async {
         native_runtime::recover_desktop_update(&data_home, &version, &runtime).await?;
-        native_runtime::ensure_local_daemon(&data_home, &runtime, &version, &node).await
+        native_runtime::ensure_local_daemon(&data_home, &runtime, &version).await
     })?;
-    let status = Command::new(node)
-        .arg(resources.join("desktop/mcp-entry.bundle.cjs"))
+    let mcp = native_runtime::native_mcp_binary(&data_home, &runtime, &version)?;
+    let status = Command::new(mcp)
         .env("COSPACE_DESKTOP_MCP_URL", format!("http://{}:{}/", service.host, service.port))
         .env("COSPACE_DESKTOP_MCP_RPC_TOKEN", service.rpc_token()?)
         .env("COSPACE_DESKTOP_MCP_VERSION", version)
@@ -79,9 +68,7 @@ fn trusted_local_or_service(window: &tauri::WebviewWindow) -> Result<Url, String
     let expected = window.state::<TrustedOrigin>().0.lock().map_err(|_| "窗口状态不可用")?.clone();
     if let Some(expected) = expected {
         if url.scheme() == expected.scheme() && url.host_str() == expected.host_str() && url.port_or_known_default() == expected.port_or_known_default() { return Ok(url); }
-    } else if url.scheme() == "tauri" && url.host_str() == Some("localhost") {
-        return Ok(url);
-    } else if is_tauri_dev_server(&url) {
+    } else if (url.scheme() == "tauri" && url.host_str() == Some("localhost")) || is_tauri_dev_server(&url) {
         return Ok(url);
     }
     Err("不允许此页面执行本地操作".into())
@@ -90,9 +77,9 @@ fn trusted_local_or_service(window: &tauri::WebviewWindow) -> Result<Url, String
 fn is_tauri_dev_server(url: &Url) -> bool {
     #[cfg(debug_assertions)]
     {
-        return url.scheme() == "http"
+        url.scheme() == "http"
             && url.host_str().is_some_and(|host| matches!(host, "localhost" | "127.0.0.1"))
-            && url.port().is_some();
+            && url.port().is_some()
     }
     #[cfg(not(debug_assertions))]
     {
@@ -153,9 +140,8 @@ async fn open_local_service(
     let resources = app.path().resource_dir().map_err(|error| error.to_string())?;
     let runtime = resources.join("desktop/runtime");
     let version = app.package_info().version.to_string();
-    let node = node_binary().map_err(|error| error.to_string())?;
     native_runtime::recover_desktop_update(data_home, &version, &runtime).await?;
-    let service = native_runtime::ensure_local_daemon(data_home, &runtime, &version, &node).await?;
+    let service = native_runtime::ensure_local_daemon(data_home, &runtime, &version).await?;
     let address = format!("http://{}:{}/", service.host, service.port);
     if let Some(window) = window {
         let current = window.url().map_err(|error| error.to_string())?;

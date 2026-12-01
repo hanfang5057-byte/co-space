@@ -5,7 +5,7 @@ import { computeDesktopIntent } from '../apps/desktop/scripts/release-intent.mjs
 test('a desktop version bump on a push routes to release staging', () => {
   const intent = computeDesktopIntent({
     event: 'push',
-    filesChanged: ['apps/desktop/package.json', 'packages/review-core/src/review-core.js'],
+    filesChanged: ['apps/desktop/package.json', 'crates/review-core/src/review.rs'],
     versionBefore: '0.1.19',
     versionAfter: '0.1.20',
   });
@@ -16,7 +16,7 @@ test('a desktop version bump on a push routes to release staging', () => {
 test('desktop code changes without a version bump route to preview', () => {
   const intent = computeDesktopIntent({
     event: 'push',
-    filesChanged: ['apps/desktop/src/server/index.js'],
+    filesChanged: ['apps/desktop/src-tauri/src/main.rs'],
     versionBefore: '0.1.20',
     versionAfter: '0.1.20',
   });

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { endpointFile, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
+import { endpointFile, resolveRuntimeHome } from './rust-runtime-paths.mjs';
 import desktop from '../package.json' with { type: 'json' };
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,9 +18,9 @@ const triple = triples[process.platform]?.[process.arch];
 if (!triple) throw new Error(`Unsupported smoke target: ${process.platform}-${process.arch}`);
 const tauri = path.join(appDir, 'src-tauri');
 const resources = path.join(tauri, 'resources');
-const runtime = path.join(tauri, 'binaries', `cospace-node-${triple}${process.platform === 'win32' ? '.exe' : ''}`);
 const coreRuntime = path.join(resources, 'desktop/runtime');
-const mcpEntry = path.join(resources, 'desktop/mcp-entry.bundle.cjs');
+const daemonBinary = path.join(coreRuntime, `daemon${process.platform === 'win32' ? '.exe' : ''}`);
+const mcpBinary = path.join(coreRuntime, `mcp${process.platform === 'win32' ? '.exe' : ''}`);
 const legacyServerBundle = path.join(resources, 'desktop/server.bundle.cjs');
 const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-desktop-smoke-'));
 const dataHomePath = path.join(home, 'data');
@@ -75,7 +75,7 @@ function requestMcp(runtimeProcess, method, params) {
 }
 
 async function startMcp(rpcToken, url, index) {
-  const child = spawn(runtime, [mcpEntry], {
+  const child = spawn(mcpBinary, [], {
     cwd: resources,
     env: {
       ...smokeEnv,
@@ -134,7 +134,9 @@ async function startMcp(rpcToken, url, index) {
 }
 
 try {
-  await Promise.all([readFile(runtime), readFile(path.join(coreRuntime, 'daemon.cjs')), readFile(mcpEntry)]);
+  await Promise.all([readFile(daemonBinary), readFile(mcpBinary)]);
+  const metadata = JSON.parse(await readFile(path.join(coreRuntime, 'package.json'), 'utf8'));
+  if (metadata.backend !== 'rust') throw new Error('Desktop runtime package must use the shared Rust core.');
   try {
     await readFile(legacyServerBundle);
     throw new Error('The retired Node WebApp host bundle must not be packaged.');
@@ -144,7 +146,7 @@ try {
 
   const dataHome = path.resolve(dataHomePath);
   const runtimeHome = resolveRuntimeHome({ dataHome, env: smokeEnv });
-  daemon = spawn(runtime, [path.join(coreRuntime, 'daemon.cjs')], {
+  daemon = spawn(daemonBinary, [], {
     cwd: resources,
     env: {
       ...smokeEnv,
@@ -152,6 +154,7 @@ try {
       COSPACE_RUNTIME_HOME: runtimeHome,
       COSPACE_VERSION_HOME: coreRuntime,
       COSPACE_PACKAGE_VERSION: desktop.version,
+      COSPACE_NATIVE_MANAGER: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -161,7 +164,7 @@ try {
   const baseUrl = `http://${endpoint.host}:${endpoint.port}/`;
   const healthResponse = await fetch(new URL('__cospace/health', baseUrl));
   const health = await healthResponse.json();
-  if (healthResponse.status !== 200 || health.version !== desktop.version || health.updaterEnabled !== false) {
+  if (healthResponse.status !== 200 || health.version !== desktop.version || health.updaterEnabled !== false || health.implementation !== 'rust') {
     throw new Error(`Packaged core health check failed: ${JSON.stringify(health)}`);
   }
 

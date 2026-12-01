@@ -1,6 +1,6 @@
 # Desktop Rust 原生化方案
 
-状态：阶段一宿主层改造已实现；阶段一整体验收尚未全部关闭。Desktop UI 仍是 React/WebView，侧边栏不是原生控件；阶段一聚焦由 Rust 接管桌面生命周期和系统集成，没有把 UI 组件迁成 SwiftUI/原生控件。Desktop 仍随包携带 Node 运行时，Node 进程只承载共享 JS 核心服务及 MCP 适配层；Tauri/Rust 管理产品启动、进程、数据迁移、备份、配置、服务健康和更新排空。阶段二、三尚未开始。当前产品和发布事实以代码、[09 · 宿主与适配器架构](09-host-adapters-architecture.md)、[20 · Desktop 产品方案](20-desktop-product-plan.md) 和 [16 · 发布流程](16-release-process.md) 为准。
+状态：阶段一宿主层改造已实现，仍缺真实 updater 与故障诊断对照。阶段二路线已选定为 Rust 唯一共享核心、DSH 使用 Node-API、Desktop 直接链接 Rust；43 项核心差分、macOS arm64 DSH alpha.3 真实宿主和 Desktop 无 Node 运行路径均已验证。阶段三生产路径已在本分支切换：DSH 常规打包携带平台原生模块，Desktop 默认构建 Rust daemon 与 MCP，不再打包 Node；本机 macOS arm64 `.app` 与 DSH 隔离包 smoke 通过。尚未发布，跨平台 CI 结果、DSH 客户端插槽/升级卸载、完整评论界面和真实桌面升级回退仍未验收。Desktop UI 仍是 React/WebView，侧边栏不是原生控件；侧边栏原生化是独立 UI 工作。当前产品和发布事实以代码、[09 · 宿主与适配器架构](09-host-adapters-architecture.md)、[20 · Desktop 产品方案](20-desktop-product-plan.md) 和 [16 · 发布流程](16-release-process.md) 为准。
 
 ## 阶段一实施记录
 
@@ -17,6 +17,18 @@
 - 未在本机验收：macOS 上真实更新下载安装，以及同一启动故障注入下迁移前后的诊断效果对照。当前机器 `security find-identity -v -p codesigning` 返回 0 个有效签名身份；WorkBuddy 配置逻辑有 fixture 回归测试，但没有写入用户实际配置；`review-core` 和 DSH 运行时代码未由此次原生化改动修改。
 - 阶段一尚未完全验收：macOS arm64 本机的体积、启动和 RSS 对照，以及 Rust 生命周期回归已完成；仍缺真实更新安装与故障诊断对照。Linux/Windows 目标机验证按用户决定暂缓；正式 Developer ID 签名/公证不属于项目当前发布策略。当前 `.app` 体积增加约 0.5%，UI 建立会话慢约 101 ms，MCP 启动到 `tools/list` 慢约 13 ms，而进程树空闲 RSS 下降约 33%；这些本机数据用于说明实际收益与代价，不能外推为其他平台或正式发布包结果。原生化侧边栏应作为独立 UI 工作评估和排期，不应算作当前阶段一已交付。
 
+## 阶段二实施记录（路线已选定）
+
+- 已建立 Cargo workspace：`crates/review-core`、`crates/local-runtime`、`crates/transport-mcp`、`bindings/node`；覆盖文档、建议、评论、协作指令、v4 存储与 v1–v3 迁移、变更事件、本机 HTTP/MCP 表面和 Node-API 绑定。
+- `npm run test:rust-conformance` 当前 43 项通过，包含服务级随机差分、评论处理与协作指令、外部推进版本下的冲突分支、JS/Rust 交替读写同一数据库、宿主层标题/ID 推导，以及 HTTP/MCP 共享核心和 Node-API 加载；另有 Rust 单元测试覆盖 UTF-16 边界、ECMAScript trim 和孤立代理项 JSON 归一化。
+- 已处理此前记录的兼容边界：Rust JSON 边界将孤立代理项按 JS/SQLite 语义归一为 U+FFFD；错误 `details` 的有无与 JS 一致，已有 Node-API/HTTP 回归覆盖；Node-API 现在将 JS 按本机 `Intl.Collator` 排好的评论 ID 顺序传给 Rust，避免 ICU 版本差异改变旧幂等指纹。Rust 独立 HTTP/MCP 入口仍按操作系统 locale 排序，目标宿主和旧记录回放继续作为切换门禁（详见 [25](25-rust-shared-core-architecture.md)）。本轮 Node-API 回归验证了孤立代理项读回、复杂字符排序和幂等重放。
+- 决策：Rust crate 是唯一生产核心；Desktop 直接调用，DSH 通过 Node-API 绑定调用。选 Node-API 是因为 DSH 保留现有 JS 宿主接口，桌面不需要跨语言桥接；WASM 不作为目标路线。
+- Rust crate 与 Node-API 绑定已成为本地默认构建路径。DSH 隔离 npm 包会加载本机原生模块；发布工作流已配置 macOS arm64、Linux x64、Windows x64 模块矩阵。Desktop 默认资源包含 Rust daemon 和 MCP，不含 Node；macOS arm64 `.app` 在 PATH 无 Node 的隔离 HOME 中完成 MCP 文档创建/读取。
+- Desktop Tauri 生产入口只启动 Rust daemon/MCP，不查找或回退到旁置 Node 可执行文件。旧 JavaScript 核心、Local Runtime 与差分套件现已从仓库删除；相关 Host/MCP 测试通过 Rust Node-API 执行。
+- Desktop 从旧版 JS daemon 升级时会先持有启动锁，再用本地 RPC 凭据请求旧 daemon 安全退出；旧 daemon 忙碌、协议不兼容、凭据缺失或退出状态不明时拒绝启动 Rust，不会强杀或删除用户数据。进程级升级测试验证了空闲旧 daemon 退出后由 Rust 接管。
+- 本机包 smoke 验证认证 UI/API、两个并发 MCP 会话共用 daemon 和 10 个工具；本机 `.app` 34.57 MiB，Rust MCP 无系统 Node smoke 通过。这些是 macOS arm64 本地证据，不代表矩阵 CI、签名安装或 updater 验收完成。
+- 阶段三生产路径切换已完成，但尚未发布。跨平台 CI、DSH 客户端插槽/升级卸载、完整评论 UI 和真实 updater 回退仍待验收。
+
 ## 目标与边界
 
 - Desktop 优先使用 Tauri/Rust 承担桌面生命周期、系统集成、本地服务、MCP stdio 入口和进程管理。
@@ -29,7 +41,7 @@
 
 ## 当前基线
 
-Desktop 的 Tauri 壳、文件/系统操作和生命周期管理由 Rust 承担。Rust 使用本机回环 HTTP 与 Node 核心服务交互，服务协议由 `LOCAL_PROTOCOL_VERSION` 约束，并通过随机凭据认证；Node 进程加载共享 `review-core`、`host-api`、HTTP transport 和 MCP SDK。`prepare-tauri.mjs` 仍将 Node 可执行文件带入应用包，Rust 分别启动核心 daemon 与无窗口 `--mcp` stdio 适配层。旧的 Node `src/server/index.js` 仅保留给开发/兼容命令，不进入 Tauri 应用资源。
+Desktop 的 Tauri 壳、服务、文件/系统操作、MCP 入口和生命周期管理由 Rust 承担。Rust daemon 直接链接共享 `review-core`，经本机回环 HTTP 为 React/WebView 提供 API；独立 Rust MCP 可执行文件连接同一服务并提供 stdio。`prepare-tauri.mjs` 只复制 Rust daemon、MCP 与 UI 资源，应用包不包含 Node 可执行文件或 Node 服务/MCP bundle。旧 Node 实现仅保留作差分测试 oracle 和尚未迁移的开发/兼容代码，不是 Desktop 生产后端。
 
 关键入口包括：
 
@@ -38,8 +50,8 @@ Desktop 的 Tauri 壳、文件/系统操作和生命周期管理由 Rust 承担�
 - `apps/desktop/src-tauri/src/native_migration.rs`：原生 SQLite 导入、在线快照备份和版本标记。
 - `apps/desktop/src/server/index.js`：仅用于开发/兼容入口；不随 Tauri 资源打包。
 - `apps/desktop/src/mcp/index.js`：MCP 启动与本地服务连接。
-- `packages/local-runtime/src/service.js`、`manager.js`、`mcp-client.js`：服务 API、生命周期和 MCP 客户端。
-- `packages/review-core/`、`packages/host-api/`、`packages/transport-http/`、`packages/transport-mcp/`：共享业务核心、宿主 API 与传输。
+- `crates/local-runtime/`、`crates/transport-mcp/`：Desktop Rust daemon、本机 HTTP 和 MCP 生命周期。
+- `crates/review-core/`、`bindings/node/`、`packages/host-api/`、transports：共享 Rust 核心、DSH 绑定、宿主 API 与传输。
 
 ## 三阶段实施方案
 
@@ -85,11 +97,11 @@ Desktop 的 Tauri 壳、文件/系统操作和生命周期管理由 Rust 承担�
 - DSH npm 包仍将所需实现完整打包，不依赖私有 workspace 包、系统安装 Node 或未验证的动态下载。
 - 对构建体积、启动时间、内存、跨平台支持、维护成本和发布复杂度作量化比较。
 
-**决策门：** 进入核心实现迁移前，必须另行获得用户对共享核心实现改造的明确授权。现有仓库规则禁止未经明确同意修改 `packages/review-core/src/review-core.js` 或改变其行为；本方案本身不构成对后续核心重写的授权。
+**决策记录：** 用户已明确授权 Rust 重构、切换默认生产路径并移除旧内核相关实现。JS 核心在迁移差分测试期间保留为测试 oracle；领域行为由 Rust 与差分套件共同守护。
 
-### 阶段三：统一核心实现并移除 Desktop Node
+### 阶段三：统一核心实现并移除 Desktop Node（实施中）
 
-**目标：** 在阶段二证明共享核心可行且获准实施后，让 Rust 成为 Desktop 的原生宿主和 MCP 入口，并确保 DSH 继续复用同一核心。
+**目标：** 让 Rust 成为 Desktop 的宿主、服务和 MCP 入口，并确保 DSH 继续复用同一核心。用户已明确授权切换生产路径并清理旧内核相关实现。
 
 **工作范围：**
 

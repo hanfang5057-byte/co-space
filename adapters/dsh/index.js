@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { createHostApi } from '../../packages/host-api/src/index.js';
-import { SpaceService } from '../../packages/review-core/src/space-service.js';
-import { CollaborationStore } from '../../packages/review-core/src/collaboration-store.js';
+import rustServices from '../../bindings/node/js/services.cjs';
 import { createHttpHandler, COSPACE_API_PATH } from '../../packages/transport-http/http-handler.js';
 import { createChangeStreamHandler } from '../../packages/transport-http/change-stream.js';
 import { createToolSpecs, TOOL_GUIDANCE } from '../../packages/transport-mcp/handlers.js';
@@ -28,11 +28,28 @@ export const Config = z.object({
 });
 
 export function apply(ctx, config) {
+  const require = createRequire(import.meta.url);
+  const target = `${process.platform}-${process.arch}`;
+  let native;
+  try {
+    native = require(`./native/${target}/cospace.node`);
+  } catch (cause) {
+    if (cause.code !== 'MODULE_NOT_FOUND') throw cause;
+    throw Object.assign(new Error(`This DSH package does not include the Rust core for ${target}.`), {
+      code: 'UNSUPPORTED_PLATFORM',
+      cause,
+    });
+  }
+  return activate(ctx, config, home => rustServices.createServices(native, home));
+}
+
+// The service factory keeps host registration testable without duplicating
+// DSH capabilities or depending on a particular native module loader.
+export function activate(ctx, config, createServices) {
   const home = resolveSpaceHome(config);
   // One document service backs the UI API, the review card, and the agent
   // tools, so a user decision and an Agent read cannot disagree.
-  const space = new SpaceService(home);
-  const collaboration = new CollaborationStore(home);
+  const { space, collaboration } = createServices(home);
   ctx.effect(() => () => {
     try { collaboration.close(); } catch { /* draining best effort */ }
     try { space.close(); } catch { /* draining best effort */ }

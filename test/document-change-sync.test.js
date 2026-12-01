@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { SpaceService } from '../packages/review-core/src/space-service.js';
+import { SpaceService } from './support/rust-services.js';
 import { createChangeStreamHandler } from '../packages/transport-http/change-stream.js';
 
 test('SpaceService publishes committed visible changes once and ignores idempotent replays', () => {

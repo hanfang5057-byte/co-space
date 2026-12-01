@@ -24,7 +24,7 @@
     "package": "node scripts/package.mjs",
     "package:local": "node scripts/package-local.mjs",
     "smoke": "node scripts/smoke-sidecar.mjs",
-    "web": "npm run build:runtime && npm run build && node src/server/index.js",
-    "mcp": "npm run build:runtime && node src/mcp/index.js"
+    "web": "npm run dev",
+    "mcp": "cargo run -p cospace-transport-mcp"
   }
 }

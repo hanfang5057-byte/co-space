@@ -145,7 +145,7 @@ UI 完整读取已包含正文、待处理/冲突建议及评论；因此高频�
 
 ### Desktop
 
-在 `packages/local-runtime/` 增加受本地 UI token 保护的变化订阅路由，并复用该运行时现有的 UI 会话生命周期。事件端点必须遵守本地 Host 校验和服务 drain/update 规则，并额外满足：
+在 `crates/local-runtime/` 增加受本地 UI token 保护的变化订阅路由，并复用该运行时现有的 UI 会话生命周期。事件端点必须遵守本地 Host 校验和服务 drain/update 规则，并额外满足：
 
 - 订阅流不计入 `inFlight` 请求计数。否则一个后台标签页挂着的订阅会让 `/__cospace/control/stop` 与 drain 的 `finish` 持续返回忙，更新永远无法开始；drain 开始时主动结束所有订阅流。
 - 关闭流程会等待在途连接，`closeIdleConnections()` 不会关闭活跃长连接。订阅流必须在 `close` 之前显式销毁，否则进程退不出去。
@@ -261,6 +261,6 @@ DSH 复用相同的事件载荷、修订号、游标、同步协调器和恢复�
 - [19 · Web Theme Contract](19-web-theme-contract.md)：共享 UI 的宿主主题边界。
 - [23 · SQLite Schema Upgrade Plan](23-sqlite-schema-upgrade-plan.md)：`counter` 形态或摘要字段需要的 schema 变更流程。
 - `packages/review-ui/src/SpaceApp.jsx`：当前工作台轮询基线。
-- `packages/local-runtime/src/service.js`：Desktop 本地服务、UI 会话、drain/stop 与 HTTP 路由。
+- `crates/local-runtime/src/http.rs`：Desktop 本地服务、UI 会话、drain/stop 与 HTTP 路由。
 - `adapters/dsh/index.js`：DSH API 路由注册、认证准入与 `SpaceService` 生命周期。
 - DSH 源码（以下为 DSH 仓库内相对路径，按 `engines.dsh` 声明的版本核对）：`packages/host/webserver/src/index.ts` 的路由、准入与压缩行为；`packages/client/connection/src/rpc-host.ts` 的准入决策；`packages/host/authentication-token/src/index.ts` 的浏览器凭据到 Peer 的映射。

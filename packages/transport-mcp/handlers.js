@@ -10,7 +10,6 @@
  */
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { documentFromMarkdown } from '../review-core/src/space-service.js';
 import { COMMON_INSTRUCTIONS, TOOL_NAMES } from '../agent-contract/src/index.js';
 import { requireVersion, page, outline, readRange, findMatches } from './document-tools.js';
 
@@ -40,6 +39,11 @@ const opId = z.string().min(1).max(200).describe('Generate a unique operation ID
 const status = z.enum(['all', 'pending', 'accepted', 'rejected', 'conflicted']).optional().describe('Decision status to return; omit or use "all" for the complete history.');
 const id = z.string().min(1).max(200);
 
+function documentFromMarkdown(text) {
+  if (typeof text !== 'string') throw Object.assign(new Error('text must be a string'), { code: 'INVALID_INPUT' });
+  return text;
+}
+
 /**
  * Transport-neutral behavioral guidance shared by every registration surface.
  * Naming, framing, and endpoint text belong to each transport; this text
@@ -62,8 +66,8 @@ export const TOOL_GUIDANCE = [
 
 /**
  * Build every agent tool as a plain specification.
- * @param {object} service - review-core SpaceService.
- * @param {object|null} collaboration - review-core CollaborationStore.
+ * @param {object} service - Rust-backed SpaceService facade.
+ * @param {object|null} collaboration - Rust-backed collaboration facade.
  * @param {object} [options] - surface-specific enrichment.
  * @param {string} [options.reviewUrl] - absolute review UI URL; tools attach a per-document link.
  * @param {(docId: string) => string} [options.documentLinkFor] - host resource link builder.

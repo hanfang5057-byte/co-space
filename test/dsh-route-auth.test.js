@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { apply } from '../adapters/dsh/index.js';
+import { activate } from '../adapters/dsh/index.js';
+import { createServices } from './support/rust-services.js';
 
 /**
  * Minimal Host context: admission belongs to `webServer.register`, so the
@@ -28,7 +29,7 @@ function createHarness() {
       },
     },
   };
-  apply(ctx);
+  activate(ctx, {}, home => createServices(home));
   return { routes, route: routes.find(value => value.path === '/cospace-api'), dispose: () => disposers.reverse().forEach(dispose => dispose?.()) };
 }
 

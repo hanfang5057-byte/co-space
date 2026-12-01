@@ -1,6 +1,6 @@
 # CoSpace Desktop
 
-Tauri 桌面入口使用随包 Node 运行时、本地服务和共享审阅 UI。Agent 使用 stdio MCP；用户数据默认位于 `~/.cospace/desktop`，可通过 `COSPACE_DESKTOP_HOME` 指定。首次启动可选择导入旧 Local Server 数据或创建新空间。导入前需停止旧服务，源文件会保留；新旧空间不会同步。DSH 数据保持独立。
+Tauri 桌面入口使用 Rust 本地服务和 MCP、共享审阅 UI。安装包不需要 Node.js；Agent 使用 stdio MCP。用户数据默认位于 `~/.cospace/desktop`，可通过 `COSPACE_DESKTOP_HOME` 指定。首次启动可选择导入旧 Local Server 数据或创建新空间。导入前需停止旧服务，源文件会保留；新旧空间不会同步。DSH 数据保持独立。
 
 [![CoSpace 桌面端：左侧文档工作台与 Agent 接入，右侧文档中高亮标出评论位置并浮出评论卡片。](../../assets/preview-desktop.png)](../../assets/preview-desktop.png)
 
@@ -12,7 +12,7 @@ WorkBuddy 接入使用已安装的 CoSpace 程序和 `--mcp` 参数，AppImage �
 
 ## 开发
 
-桌面端开发和打包需要 Node.js 24 或更高版本、Rust 工具链及相应平台依赖。在仓库根目录执行 `npm ci` 安装依赖，再运行 `npm run doctor:desktop` 检查 Tauri CLI、Cargo workspace 和本机平台工具链；macOS 还需要 Xcode Command Line Tools。若 Rust 已安装但当前 shell 找不到 Cargo，先运行 `source "$HOME/.cargo/env"`，再从同一终端启动开发命令。运行 `npm run dev:desktop` 启动开发版，运行 `npm run smoke --workspace apps/desktop` 验证打包的共享核心 HTTP 服务、UI 会话认证及并发 MCP stdio 客户端。开发版会监视桌面 UI，改动后重新构建并整页刷新；Node 服务/MCP 或共享包改动需要重启开发命令。启动时会安全停止空闲的旧版本服务；若 Agent 或审阅页面仍连接，会提示先断开。`npm run package:desktop:local` 会按当前操作系统构建本机调试包并启动它：Apple 芯片 macOS 打开 `.app`，Windows 打开 NSIS 安装器，Linux 启动 AppImage。Intel Mac 不受支持。Linux 本地调试不构建 deb；正式构建矩阵包括 macOS arm64 和 Linux deb/AppImage。
+桌面端开发和打包需要 Node.js 24 或更高版本、Rust 工具链及相应平台依赖；Node.js 用于前端构建和开发工具，不是安装包运行依赖。在仓库根目录执行 `npm ci` 安装依赖，再运行 `npm run doctor:desktop` 检查 Tauri CLI、Cargo workspace 和本机平台工具链；macOS 还需要 Xcode Command Line Tools。若 Rust 已安装但当前 shell 找不到 Cargo，先运行 `source "$HOME/.cargo/env"`，再从同一终端启动开发命令。运行 `npm run dev:desktop` 启动开发版，运行 `npm run smoke --workspace apps/desktop` 验证 Rust HTTP 服务、UI 会话认证及并发 MCP stdio 客户端。开发版会监视桌面 UI，改动后重新构建并整页刷新；Rust daemon/MCP 或共享包改动需要重新构建并重启。启动时会安全停止空闲的旧版本服务；若 Agent 或审阅页面仍连接，会提示先断开。`npm run package:desktop:local` 会按当前操作系统构建本机调试包并启动它：Apple 芯片 macOS 打开 `.app`，Windows 打开 NSIS 安装器，Linux 启动 AppImage。Intel Mac 不受支持。Linux 本地调试不构建 deb；正式构建矩阵包括 macOS arm64 和 Linux deb/AppImage。
 
 ## 发布
 

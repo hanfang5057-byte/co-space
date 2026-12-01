@@ -16,7 +16,7 @@ CoSpace 提供两个产品入口，当前可用状态和安装方式见[官网](
 
 | 入口 | 适用场景 | 安装与状态 |
 | --- | --- | --- |
-| DSH 插件 | 在 DSH 对话中引用文档并审阅建议 | npm 包 `dsh-plugin-space`；在 DSH 的 Plugins 页面添加，或运行 `dsh plugin add dsh-plugin-space`。当前发布版需要 Node.js 24+、DSH `0.2.3-alpha.2` 及以上。 |
+| DSH 插件 | 在 DSH 对话中引用文档并审阅建议 | npm 包 `dsh-plugin-space`；在 DSH 的 Plugins 页面添加，或运行 `dsh plugin add dsh-plugin-space`。当前 Rust 原生版需要 Node.js 24+、DSH `0.2.3-alpha.3` 及以上。 |
 | 桌面端 | 为支持 stdio MCP 的 Agent 提供本地文档工作台 | 已发布：macOS（Apple 芯片）与 Linux（deb/AppImage）安装包见 [Releases](https://github.com/hanfang5057-byte/co-space/releases)；Intel Mac 不受支持。安装与迁移说明见[官网](https://hanfang5057-byte.github.io/co-space/)与[桌面端说明](apps/desktop/README.md)。旧版 Local Server 已停止分发，其数据可在桌面端首次启动时导入。 |
 
 如需从插件市场发现 DSH 插件，可将[市场索引](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json)添加到 DSH 的 Custom plugin indexes。
@@ -33,7 +33,7 @@ CoSpace 将文档保存为 Markdown。Agent 对已有文档提交有版本约束
 
 ## 架构
 
-一个共享审阅核心服务于 DSH 插件和桌面端。共享包不依赖具体宿主；适配器和应用通过 host API、能力契约与通用传输层接入。桌面端使用 `local-runtime`，DSH 保持独立运行时和数据边界。
+一个 Rust 审阅核心服务于 DSH 插件和桌面端：DSH 通过 Node-API 调用，桌面端直接链接。两个产品保持独立运行时和数据目录；DSH 与桌面 UI 通过各自宿主接入 Rust 核心。
 
 详细边界、新增入口流程和审阅语义见[系统架构](docs/09-host-adapters-architecture.md)、[适配器接入规范](docs/14-adapter-integration.md)和[审阅内核说明](docs/07-review-core.md)。
 

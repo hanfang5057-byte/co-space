@@ -3,8 +3,7 @@ import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
-import { resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
+import { stopIdleRustService } from './rust-runtime-paths.mjs';
 
 if (process.platform !== 'linux') throw new Error('Linux package smoke requires Linux');
 const deb = process.argv[2] === '--deb';
@@ -49,6 +48,6 @@ try {
 } finally {
   if (child.exitCode === null && child.signalCode === null) { child.kill(); await closed; }
   lines.close();
-  await stopLocalDaemon({ dataHome, runtimeHome: resolveRuntimeHome({ dataHome, env }) });
+  await stopIdleRustService({ dataHome, env });
   await rm(home, { recursive: true, force: true });
 }

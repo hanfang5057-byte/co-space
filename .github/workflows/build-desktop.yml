@@ -77,7 +77,7 @@ jobs:
           node apps/desktop/scripts/release-intent.mjs "${args[@]}"
 
   verify:
-    name: Verify workspace and desktop sidecar
+    name: Verify workspace and desktop Rust runtime
     needs: intent
     if: needs.intent.outputs.mode != 'none'
     runs-on: ubuntu-latest
@@ -87,6 +87,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - run: npm ci
       - run: npm run check
       - run: npm run prepare:tauri --workspace @cospace/desktop

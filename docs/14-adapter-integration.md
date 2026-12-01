@@ -19,13 +19,13 @@ flowchart LR
   TRANSPORT --> CORE
 ```
 
-`packages/review-core` owns domain behavior and persistence. It must not import adapter code, adapter metadata, host SDKs, React, browser globals, host identifiers, or the adapter contract. An adapter constructs the core service, chooses storage and lifecycle, and exposes it through one or more transports. The UI depends on the neutral adapter contract for optional host integrations and calls the core through a transport API.
+`crates/review-core` owns domain behavior and persistence. It must not depend on adapter code, host SDKs, React, browser globals, host identifiers, or the adapter contract. DSH opens the core through `bindings/node/`; Desktop links it into the local runtime. Each product owns its storage location and lifecycle. Shared UI depends on the neutral adapter contract for optional host integrations.
 
 The contract package describes the boundary. It is not a service locator, plugin registry, or permission bypass. No central core switch such as `if (host === 'dsh')` is allowed.
 
 ## Core API and host capabilities are separate
 
-The core API is the stable set of product operations: list and create documents, read content and review state, submit suggestions, decide suggestions, and manage comments. MCP, HTTP, and any future in-process transport expose the same domain semantics. Adding a host must not require changing `review-core.js` or adding host-specific branches to the core. `packages/host-api/` composes the shared service facade for DSH and Desktop; optional host callbacks are passed into it by the product edge.
+The core API is the stable set of product operations: list and create documents, read content and review state, submit suggestions, decide suggestions, and manage comments. Rust MCP, Rust HTTP, and the DSH Node-API facade expose the same domain semantics. Adding a host must not add host-specific branches to the Rust core. `packages/host-api/` composes DSH's JavaScript UI facade from injected Rust services; Desktop calls its Rust HTTP service directly.
 
 Host capabilities are optional actions around those domain operations. The current contract registry is in `packages/adapter-contract/src/index.js` and the matching TypeScript declarations are in `packages/adapter-contract/src/index.d.ts`.
 
@@ -119,7 +119,7 @@ The shared UI receives `{ capabilities, conversation }` for optional conversatio
 2. Select the shared core and transports it needs. Construct one core service per intended storage boundary and own its startup, shutdown, locking, and error reporting in the adapter.
 3. Implement only the declared capabilities. Translate host APIs to the contract's input/output shapes at the adapter edge; do not copy review rules into the adapter.
 4. Expose the core operations through a supported transport. HTTP services must bind only to an explicitly intended interface and apply origin/authentication protections; a loopback address alone is not authentication.
-5. Pass the neutral bridge to shared UI. Confirm that every absent capability has an intentional fallback and that no host SDK or host identifier enters `packages/review-core` or generic transports.
+5. Pass the neutral bridge to shared UI. Confirm that every absent capability has an intentional fallback and that no host SDK or host identifier enters `crates/review-core` or generic transports.
 6. Keep build, packaging, release metadata, and tests inside the adapter or a small adapter-owned script. Root scripts may call a declared product command but must not contain host-specific implementation branches.
 7. Build and inspect the adapter artifact, then run shared checks and the target host's acceptance flow. Removing the adapter should remove its directory and product entry points without edits to the core or remaining adapter.
 
@@ -129,7 +129,7 @@ An adapter is removable when its package/runtime directory, product entry point,
 
 Review changes against these invariants:
 
-- No import edge from `packages/review-core` to `adapters/`, the host contract, UI, transports, or a host SDK.
+- No dependency edge from `crates/review-core` to adapters, the host contract, UI, transports, or a host SDK.
 - No host name, SDK object, host URI, or host environment variable in core domain code.
 - No host-specific branch in the generic transport packages.
 - Every shared UI host operation is optional and capability-gated.

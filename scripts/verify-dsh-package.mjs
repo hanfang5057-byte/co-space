@@ -12,6 +12,7 @@ import { TOOL_NAMES } from '../packages/agent-contract/src/index.js';
 const root = path.resolve(import.meta.dirname, '..');
 const packageRoot = path.join(root, 'dist/dsh-plugin');
 const manifest = JSON.parse(await readFile(path.join(packageRoot, 'package.json'), 'utf8'));
+const nativeTargets = ['darwin-arm64', 'linux-x64', 'win32-x64'];
 
 assert.equal(manifest.name, 'dsh-plugin-space');
 assert.equal(manifest.description, brand.description.en);
@@ -19,6 +20,10 @@ assert.equal(manifest.private, undefined, 'the staged npm package must be publis
 assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml');
 for (const file of ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'locale/en.json', 'locale/zh.json']) {
   await access(path.join(packageRoot, file));
+}
+await access(path.join(packageRoot, 'native', `${process.platform}-${process.arch}`, 'cospace.node'));
+if (process.env.COSPACE_REQUIRE_DSH_NATIVE_MATRIX === '1') {
+  for (const target of nativeTargets) await access(path.join(packageRoot, 'native', target, 'cospace.node'));
 }
 for (const [locale, language] of [['zh', 'zh'], ['en', 'en']]) {
   const data = JSON.parse(await readFile(path.join(packageRoot, 'locale', `${locale}.json`), 'utf8'));
@@ -50,6 +55,7 @@ const home = await mkdtemp(path.join(tmpdir(), 'space-pack-check-'));
 const isolatedPackage = await mkdtemp(path.join(tmpdir(), 'space-package-load-'));
 await writeFile(path.join(isolatedPackage, 'package.json'), '{"type":"module"}\n');
 await cp(path.join(packageRoot, 'index.js'), path.join(isolatedPackage, 'index.js'));
+await cp(path.join(packageRoot, 'native'), path.join(isolatedPackage, 'native'), { recursive: true });
 // Mirror the dependency layout a real `dsh plugin add` install gets, so the
 // load below cannot be masked by workspace node_modules. Dependencies are
 // copied with their declared dependency closure.

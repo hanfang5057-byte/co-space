@@ -38,7 +38,7 @@ Connector 负责向 Agent 暴露受控的 CoSpace 文档工具。它不是 WorkB
 
 | 仓库路径 | 现状 | 方案中的用途 |
 | --- | --- | --- |
-| `packages/review-core/` | 已有 SpaceService、SQLite 持久化和事务语义 | 唯一领域写入路径；保持现有审阅行为 |
+| `crates/review-core/` | Rust SpaceService、SQLite 持久化和事务语义 | 唯一领域写入路径；保持现有审阅行为 |
 | `packages/transport-mcp/server.js` | 提供指定文档创建/读取、建议提交/查询和评论处理完成工具；不提供文档枚举 | DSH 与 WorkBuddy 共用工具定义；WorkBuddy 运行入口负责 stdio 生命周期 |
 | `packages/transport-http/` | 已有宿主无关 HTTP handler | 由 WorkBuddy runtime 适配层绑定 API facade，保持同源请求契约 |
 | `packages/review-ui/` | 已有审阅 UI 组件 | 嵌入 `apps/review-web` 的独立页面壳，补齐自动初始化状态、连接状态和待审入口 |
@@ -46,7 +46,7 @@ Connector 负责向 Agent 暴露受控的 CoSpace 文档工具。它不是 WorkB
 | `apps/review-web/` | 预留占位 | 实现独立审阅站点资源；由本机 HTTP 服务提供 |
 | 根 `package.json` / 构建脚本 | 目前只包含 DSH 产品构建 | 新增 `build:workbuddy`、`pack:workbuddy`、`verify:workbuddy-package`，隔离输出至 `dist/workbuddy-connector/` |
 
-不得手工改动 `packages/review-core/src/review-core.js` 的行为；新增宿主能力应通过既有 SpaceService、MCP/HTTP facade 和 runtime 装配完成。
+新增宿主能力应通过 Rust SpaceService、MCP/HTTP facade 和 runtime 装配；领域行为只在 `crates/review-core/` 实现。
 
 ## 目标结构与运行模型
 

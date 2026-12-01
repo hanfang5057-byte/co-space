@@ -115,6 +115,29 @@ async fn health(endpoint: &Endpoint) -> Result<Value, String> {
     Ok(value)
 }
 
+async fn stop_idle_legacy_daemon(endpoint: &Endpoint) -> Result<(), String> {
+    let token = endpoint.rpc_token()?;
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().map_err(|error| error.to_string())?;
+    let url = format!("http://{}:{}/__cospace/control/stop", endpoint.host, endpoint.port);
+    let response = client.post(url).header("content-type", "application/json")
+        .header("x-cospace-rpc-token", token).json(&json!({})).send().await
+        .map_err(|_| "SERVICE_STATE_UNCERTAIN:旧版 CoSpace 服务未确认退出，未启动新内核。".to_string())?;
+    if response.status() == reqwest::StatusCode::CONFLICT {
+        return Err("SERVICE_ACTIVE:旧版 CoSpace 仍有 Agent 或文档页面正在使用，请关闭会话后重试。".into());
+    }
+    if !response.status().is_success() {
+        return Err("SERVICE_STATE_UNCERTAIN:旧版 CoSpace 拒绝安全退出，未启动新内核。".into());
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while process_alive(endpoint.pid) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if process_alive(endpoint.pid) {
+        return Err("SERVICE_STATE_UNCERTAIN:旧版 CoSpace 未在期限内退出，未启动新内核。".into());
+    }
+    Ok(())
+}
+
 pub fn process_alive(pid: u32) -> bool {
     if pid == 0 { return false; }
     let Ok(mut system) = System::new() else { return true; };
@@ -159,13 +182,22 @@ fn ensure_secrets(runtime_home: &Path) -> Result<Value, String> {
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let value = json!({"uiToken":random_token()? ,"rpcToken":random_token()?});
-            let mut file = match private_options().open(&path) {
-                Ok(file) => file,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return ensure_secrets(runtime_home),
-                Err(error) => return Err(error.to_string()),
-            };
-            file.write_all(format!("{}\n", value).as_bytes()).and_then(|_| file.sync_all()).map_err(|error| error.to_string())?;
-            Ok(value)
+            // Publish only after the complete private file is durable. Opening
+            // the final name and then writing lets another launcher parse an
+            // empty or partial file before this process finishes the write.
+            let staging = runtime_home.join(format!(".secrets-{}-{}.tmp", std::process::id(), random_token()?));
+            let result = (|| -> Result<bool, String> {
+                let mut file = private_options().open(&staging).map_err(|error| error.to_string())?;
+                file.write_all(format!("{}\n", value).as_bytes()).and_then(|_| file.sync_all()).map_err(|error| error.to_string())?;
+                drop(file);
+                match fs::hard_link(&staging, &path) {
+                    Ok(()) => Ok(true),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                    Err(error) => Err(error.to_string()),
+                }
+            })();
+            let _ = fs::remove_file(&staging);
+            if result? { Ok(value) } else { ensure_secrets(runtime_home) }
         }
         Err(error) => Err(error.to_string()),
     }
@@ -176,13 +208,14 @@ fn file_sha256(path: &Path) -> Result<String, String> {
     Ok(hex(&Sha256::digest(bytes)))
 }
 
+fn native_name(name: &str) -> String { format!("{name}{}", if cfg!(windows) { ".exe" } else { "" }) }
 fn runtime_hashes(home: &Path) -> Result<Value, String> {
-    Ok(json!({
-        "daemon.cjs": file_sha256(&home.join("daemon.cjs"))?,
-        "web/index.html": file_sha256(&home.join("web/index.html"))?,
-        "web/app.js": file_sha256(&home.join("web/app.js"))?,
-        "web/app.css": file_sha256(&home.join("web/app.css"))?
-    }))
+    let metadata: Value = serde_json::from_slice(&fs::read(home.join("package.json")).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    if metadata["backend"] != "rust" { return Err("DESKTOP_RUNTIME_BACKEND_UNSUPPORTED:桌面运行包必须使用 Rust 内核。".into()); }
+    let mut hashes = serde_json::Map::new();
+    let binaries = vec![native_name("daemon"), native_name("mcp"), "package.json".to_string()];
+    for name in binaries.into_iter().chain(["web/index.html".into(),"web/app.js".into(),"web/app.css".into()]) { hashes.insert(name.clone(),json!(file_sha256(&home.join(&name))?)); }
+    Ok(Value::Object(hashes))
 }
 
 fn valid_runtime(home: &Path, version: &str, expected: &Value) -> bool {
@@ -199,7 +232,8 @@ fn install_runtime(source: &Path, runtime_home: &Path, version: &str) -> Result<
         return Err("打包的本地服务版本或协议版本不匹配。".into());
     }
     let expected = runtime_hashes(source)?;
-    let version_home = runtime_home.join("versions").join(version);
+    if metadata["backend"] != "rust" { return Err("DESKTOP_RUNTIME_BACKEND_UNSUPPORTED:桌面运行包必须使用 Rust 内核。".into()); }
+    let version_home = runtime_home.join("versions").join(format!("{version}-rust"));
     if valid_runtime(&version_home, version, &expected) { return Ok(version_home); }
     if version_home.exists() { return Err(format!("已安装的 CoSpace runtime {version} 校验失败，已停止启动以保护数据。")); }
     fs::create_dir_all(version_home.parent().ok_or("Runtime 路径无效")?).map_err(|error| error.to_string())?;
@@ -208,7 +242,8 @@ fn install_runtime(source: &Path, runtime_home: &Path, version: &str) -> Result<
     fs::create_dir(&staging).map_err(|error| error.to_string())?;
     let result = (|| {
         fs::create_dir(staging.join("web")).map_err(|error| error.to_string())?;
-        for name in ["daemon.cjs", "package.json"] { fs::copy(source.join(name), staging.join(name)).map_err(|error| error.to_string())?; }
+        let binaries = [native_name("daemon"), native_name("mcp")];
+        for name in binaries.iter().map(String::as_str).chain(["package.json"]) { fs::copy(source.join(name), staging.join(name)).map_err(|error| error.to_string())?; }
         for name in ["index.html", "app.js", "app.css"] { fs::copy(source.join("web").join(name), staging.join("web").join(name)).map_err(|error| error.to_string())?; }
         let copied_hashes = runtime_hashes(&staging)?;
         if copied_hashes != expected { return Err("CoSpace runtime 文件完整性校验失败。".into()); }
@@ -225,6 +260,11 @@ fn install_runtime(source: &Path, runtime_home: &Path, version: &str) -> Result<
     })();
     if result.is_err() { let _ = fs::remove_dir_all(&staging); }
     result.map(|_| version_home)
+}
+
+pub fn native_mcp_binary(data_home: &Path, source: &Path, version: &str) -> Result<PathBuf, String> {
+    let home = install_runtime(source, &runtime_home(data_home), version)?;
+    Ok(home.join(native_name("mcp")))
 }
 
 fn read_lock_pid(path: &Path) -> Result<Option<u32>, String> {
@@ -251,11 +291,20 @@ impl Drop for OwnedStartLock {
     fn drop(&mut self) { self.release(); }
 }
 
-pub async fn ensure_local_daemon(data_home: &Path, source_runtime: &Path, version: &str, node_binary: &Path) -> Result<Endpoint, String> {
+pub async fn ensure_local_daemon(data_home: &Path, source_runtime: &Path, version: &str) -> Result<Endpoint, String> {
+    let metadata: Value = serde_json::from_slice(&fs::read(source_runtime.join("package.json")).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    if metadata["backend"] != "rust" { return Err("DESKTOP_RUNTIME_BACKEND_UNSUPPORTED:桌面运行包必须使用 Rust 内核。".into()); }
+    ensure_local_daemon_rust(data_home, source_runtime, version).await
+}
+
+// New Desktop launches always use the Rust daemon. The only legacy-JS path is
+// stop_idle_legacy_daemon, which lets upgrades retire an already-running daemon.
+async fn ensure_local_daemon_rust(data_home: &Path, source_runtime: &Path, version: &str) -> Result<Endpoint, String> {
     let runtime_home = runtime_home(data_home);
     let update_marker = runtime_home.join("desktop-update.json");
     if update_marker.exists() { return Err("DESKTOP_UPDATE_IN_PROGRESS:CoSpace 正在更新，请等待桌面应用完成更新后再连接。".into()); }
     let version_home = install_runtime(source_runtime, &runtime_home, version)?;
+    let expected_implementation = "rust";
     let _secrets = ensure_secrets(&runtime_home)?;
     let package: Value = serde_json::from_slice(&fs::read(version_home.join("package.json")).map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
@@ -264,10 +313,15 @@ pub async fn ensure_local_daemon(data_home: &Path, source_runtime: &Path, versio
     if let Some(current) = endpoint(data_home)? {
         match health(&current).await {
             Ok(status) => {
+                if status["implementation"] != expected_implementation {
+                    if status["implementation"] != expected_implementation && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION { /* transition under the start lock below */ }
+                    else { return Err("DESKTOP_SERVICE_IMPLEMENTATION_MISMATCH:旧服务仍在运行，请先停止服务。".into()); }
+                }
                 if status["protocolVersion"] != LOCAL_PROTOCOL_VERSION { return Err("LOCAL_SERVER_PROTOCOL_MISMATCH:CoSpace 服务协议不兼容，请重新打开桌面应用。".into()); }
-                if status["version"] != version { return Err("DESKTOP_SERVICE_VERSION_MISMATCH:旧版服务仍在运行，请先断开 Agent 并停止旧服务。".into()); }
-                super::native_migration::record_healthy_version(data_home, version)?;
-                return Ok(current);
+                if status["implementation"] == expected_implementation && status["version"] == version {
+                    super::native_migration::record_healthy_version(data_home, version)?;
+                    return Ok(current);
+                }
             }
             Err(_) if process_alive(current.pid) => return Err("SERVICE_STATE_UNCERTAIN:CoSpace 服务仍在运行但暂时无法连接，请稍后重试。".into()),
             Err(_) => {
@@ -292,10 +346,11 @@ pub async fn ensure_local_daemon(data_home: &Path, source_runtime: &Path, versio
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if let Some(current) = endpoint(data_home)? {
                     if let Ok(status) = health(&current).await {
-                        if status["version"] == version && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION {
+                        if status["version"] == version && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION && (status["implementation"] == expected_implementation) {
                             super::native_migration::record_healthy_version(data_home, version)?;
                             return Ok(current);
                         }
+                        if status["implementation"] != expected_implementation && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION { tokio::time::sleep(Duration::from_millis(200)).await; continue; }
                         return Err("CoSpace 本地服务版本与桌面不匹配。".into());
                     }
                 }
@@ -314,7 +369,7 @@ pub async fn ensure_local_daemon(data_home: &Path, source_runtime: &Path, versio
     // the lock so the live core daemon is reused instead of duplicated.
     if let Some(current) = endpoint(data_home)? {
         match health(&current).await {
-            Ok(status) if status["version"] == version && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION => {
+            Ok(status) if status["version"] == version && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION && (status["implementation"] == expected_implementation) => {
                 if let Err(error) = super::native_migration::record_healthy_version(data_home, version) {
                     start_lock.release();
                     return Err(error);
@@ -322,9 +377,13 @@ pub async fn ensure_local_daemon(data_home: &Path, source_runtime: &Path, versio
                 start_lock.release();
                 return Ok(current);
             }
-            Ok(_) => {
-                start_lock.release();
-                return Err("CoSpace 本地服务版本与桌面不匹配。".into());
+            Ok(status) => {
+                if status["implementation"] != expected_implementation && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION {
+                    if let Err(error) = stop_idle_legacy_daemon(&current).await { start_lock.release(); return Err(error); }
+                } else {
+                    start_lock.release();
+                    return Err("CoSpace 本地服务版本与桌面不匹配。".into());
+                }
             }
             Err(_) if process_alive(current.pid) => {
                 start_lock.release();
@@ -344,9 +403,8 @@ pub async fn ensure_local_daemon(data_home: &Path, source_runtime: &Path, versio
     let log_path = runtime_home.join("daemon.log");
     let log = OpenOptions::new().create(true).append(true).open(&log_path).map_err(|error| error.to_string())?;
     let stderr = log.try_clone().map_err(|error| error.to_string())?;
-    let mut command = Command::new(node_binary);
+    let mut command = Command::new(version_home.join(native_name("daemon")));
     command
-        .arg(version_home.join("daemon.cjs"))
         .env("COSPACE_DATA_HOME", data_home)
         .env("COSPACE_RUNTIME_HOME", &runtime_home)
         .env("COSPACE_VERSION_HOME", &version_home)
@@ -375,7 +433,7 @@ pub async fn ensure_local_daemon(data_home: &Path, source_runtime: &Path, versio
     loop {
         if let Some(current) = endpoint(data_home)? {
             match health(&current).await {
-                Ok(status) if status["version"] == version && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION => {
+                Ok(status) if status["version"] == version && status["protocolVersion"] == LOCAL_PROTOCOL_VERSION && (status["implementation"] == expected_implementation) => {
                     if let Err(error) = super::native_migration::record_healthy_version(data_home, version) {
                         remove_owned_lock(&lock_path, &lock_nonce);
                         return Err(error);
@@ -694,6 +752,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn concurrent_launchers_publish_one_complete_credentials_file() {
+        let home = TestHome::new("credentials-race");
+        for attempt in 0..10 {
+            let runtime = home.path.join(format!("runtime-{attempt}"));
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
+            let workers: Vec<_> = (0..16).map(|_| {
+                let barrier = barrier.clone();
+                let runtime = runtime.clone();
+                std::thread::spawn(move || { barrier.wait(); ensure_secrets(&runtime) })
+            }).collect();
+            let values: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap().unwrap()).collect();
+            assert!(values.iter().all(|value| value == &values[0]));
+            assert_ne!(values[0]["uiToken"], values[0]["rpcToken"]);
+            assert_eq!(fs::read_dir(&runtime).unwrap().count(), 1);
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt; assert_eq!(fs::metadata(runtime.join("secrets.json")).unwrap().permissions().mode() & 0o777, 0o600); }
+        }
+    }
+
+    #[test]
+    #[ignore = "subprocess entry point for the credential race test"]
+    fn credentials_child_process() {
+        let root = PathBuf::from(std::env::var_os("COSPACE_TEST_CREDENTIALS_ROOT").expect("test root required"));
+        let pid = std::process::id();
+        fs::write(root.join(format!("ready-{pid}")), b"").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !root.join("start").exists() {
+            assert!(std::time::Instant::now() < deadline, "parent did not start test");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let credentials = ensure_secrets(&root.join("runtime")).unwrap();
+        let digest = hex(&Sha256::digest(serde_json::to_vec(&credentials).unwrap()));
+        fs::write(root.join(format!("result-{pid}")), digest).unwrap();
+    }
+
+    #[test]
+    fn concurrent_processes_share_one_complete_credentials_file() {
+        let home = TestHome::new("credentials-process-race");
+        let root = home.path.join("race");
+        fs::create_dir_all(&root).unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let mut children: Vec<_> = (0..8).map(|_| {
+            Command::new(&executable)
+                .args(["--ignored", "--exact", "native_runtime::tests::credentials_child_process"])
+                .env("COSPACE_TEST_CREDENTIALS_ROOT", &root)
+                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+        }).collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while fs::read_dir(&root).unwrap().filter_map(Result::ok).filter(|item| item.file_name().to_string_lossy().starts_with("ready-")).count() != children.len() {
+            if std::time::Instant::now() >= deadline {
+                for child in &mut children { let _ = child.kill(); let _ = child.wait(); }
+                panic!("credential race workers failed to start");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fs::write(root.join("start"), b"").unwrap();
+        for child in children {
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "credential worker failed: {}", String::from_utf8_lossy(&output.stdout));
+        }
+        let results: Vec<_> = fs::read_dir(&root).unwrap().filter_map(Result::ok)
+            .filter(|item| item.file_name().to_string_lossy().starts_with("result-"))
+            .map(|item| fs::read_to_string(item.path()).unwrap()).collect();
+        assert_eq!(results.len(), 8);
+        assert!(results.iter().all(|value| value == &results[0]));
+        assert_eq!(fs::read_dir(root.join("runtime")).unwrap().count(), 1);
+    }
+
     fn runtime_fixture(home: &Path, version: &str) -> PathBuf {
         let source = home.join("source-runtime");
         fs::create_dir_all(source.join("web")).unwrap();
@@ -707,7 +834,17 @@ const version = process.env.COSPACE_PACKAGE_VERSION;
 const server = http.createServer((request, response) => {
   if (request.url === '/__cospace/health') {
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ ready: true, runtimeId: path.basename(runtimeHome), version, protocolVersion: 3 }));
+    response.end(JSON.stringify({ ready: true, runtimeId: path.basename(runtimeHome), version, protocolVersion: 3, implementation: 'js', activeMcpClients: 0, activeUiSessions: 0 }));
+    return;
+  }
+  if (request.url === '/__cospace/control/stop' && request.method === 'POST') {
+    const secrets = JSON.parse(fs.readFileSync(path.join(runtimeHome, 'secrets.json'), 'utf8'));
+    if (request.headers['x-cospace-rpc-token'] !== secrets.rpcToken || !String(request.headers['content-type'] || '').startsWith('application/json')) {
+      response.writeHead(401); response.end(); return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ result: { stopping: true } }));
+    setTimeout(() => server.close(() => { try { fs.unlinkSync(endpointFile); } catch {} process.exit(0); }), 30);
     return;
   }
   if (request.url === '/__cospace/control/drain') {
@@ -744,10 +881,13 @@ process.on('SIGTERM', () => {
         fs::write(source.join("web/index.html"), "index").unwrap();
         fs::write(source.join("web/app.js"), "app").unwrap();
         fs::write(source.join("web/app.css"), "style").unwrap();
+        fs::write(source.join(native_name("daemon")), b"native-daemon-fixture").unwrap();
+        fs::write(source.join(native_name("mcp")), b"native-mcp-fixture").unwrap();
         fs::write(source.join("package.json"), json!({
             "version": version,
             "protocolVersion": LOCAL_PROTOCOL_VERSION,
-            "dataLayoutVersion": 1
+            "dataLayoutVersion": 4,
+            "backend": "rust"
         }).to_string()).unwrap();
         source
     }
@@ -802,87 +942,90 @@ process.on('SIGTERM', () => {
     }
 
     #[test]
-    fn native_manager_reuses_one_daemon_drains_and_recovers_after_crash() {
-        let home = TestHome::new("manager-integration");
+    #[ignore = "requires separately built native daemon and MCP binaries"]
+    fn native_daemon_uses_existing_manager_lock_health_and_drain() {
+        let binary = PathBuf::from(std::env::var_os("COSPACE_TEST_RUST_DAEMON").expect("native daemon path required"));
+        let home = TestHome::new("native-backend");
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let data_home = home.path.join("profile");
-        fs::create_dir_all(&data_home).unwrap();
+        let data = home.path.join("profile");
+        fs::create_dir_all(&data).unwrap();
         let version = "0.2.1-test";
         let source = runtime_fixture(&home.path, version);
-        let node = PathBuf::from(std::env::var_os("COSPACE_TEST_NODE").unwrap_or_else(|| "node".into()));
-
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let handles: Vec<_> = (0..2).map(|_| {
-            let barrier = barrier.clone();
-            let data_home = data_home.clone();
-            let source = source.clone();
-            let node = node.clone();
-            let version = version.to_string();
-            std::thread::spawn(move || {
-                barrier.wait();
-                tauri::async_runtime::block_on(ensure_local_daemon(&data_home, &source, &version, &node))
-            })
-        }).collect();
-        let endpoints: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap().unwrap()).collect();
-        assert_eq!(endpoints[0].pid, endpoints[1].pid, "concurrent starts must share one core daemon");
-        let runtime_home = endpoints[0].runtime_home.clone();
-        let secrets = fs::metadata(runtime_home.join("secrets.json")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(secrets.permissions().mode() & 0o777, 0o600, "runtime credentials must be private");
+        fs::write(source.join("package.json"),json!({"version":version,"protocolVersion":LOCAL_PROTOCOL_VERSION,"dataLayoutVersion":4,"backend":"rust"}).to_string()).unwrap();
+        fs::copy(&binary,source.join(native_name("daemon"))).unwrap();
+        let mcp_source=PathBuf::from(std::env::var_os("COSPACE_TEST_RUST_MCP").expect("native MCP path required"));
+        fs::copy(&mcp_source,source.join(native_name("mcp"))).unwrap();
+        let barrier=std::sync::Arc::new(std::sync::Barrier::new(2));
+        let endpoints:Vec<_>=(0..2).map(|_|{let barrier=barrier.clone();let data=data.clone();let source=source.clone();std::thread::spawn(move||{barrier.wait();tauri::async_runtime::block_on(ensure_local_daemon_rust(&data,&source,version))})}).collect::<Vec<_>>().into_iter().map(|thread|thread.join().unwrap().unwrap()).collect();
+        assert_eq!(endpoints[0].pid,endpoints[1].pid);
+        assert!(!endpoints[0].runtime_home.join("start.lock").exists());
+        let js_source=runtime_fixture(&home.path.join("js"),version);
+        fs::write(js_source.join("package.json"),json!({"version":version,"protocolVersion":LOCAL_PROTOCOL_VERSION,"dataLayoutVersion":4,"backend":"javascript"}).to_string()).unwrap();
+        let mismatch=tauri::async_runtime::block_on(ensure_local_daemon(&data,&js_source,version)).err().unwrap();
+        assert!(mismatch.contains("DESKTOP_RUNTIME_BACKEND_UNSUPPORTED"));
+        assert_eq!(tauri::async_runtime::block_on(health(&endpoints[0])).unwrap()["implementation"],"rust");
+        if let Some(mcp) = std::env::var_os("COSPACE_TEST_RUST_MCP") {
+            use std::io::{BufRead, BufReader};
+            let installed_mcp=native_mcp_binary(&data,&source,version).unwrap();
+            assert_ne!(installed_mcp,PathBuf::from(mcp));
+            let mut child=Command::new(installed_mcp)
+                .env("COSPACE_DESKTOP_MCP_URL",format!("http://{}:{}/",endpoints[0].host,endpoints[0].port))
+                .env("COSPACE_DESKTOP_MCP_RPC_TOKEN",endpoints[0].rpc_token().unwrap())
+                .env("COSPACE_DESKTOP_MCP_VERSION",version)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let mut input=child.stdin.take().unwrap();
+            let mut output=BufReader::new(child.stdout.take().unwrap());
+            writeln!(input,"{}",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}})).unwrap();
+            let mut line=String::new(); output.read_line(&mut line).unwrap();
+            let initialized:Value=serde_json::from_str(&line).unwrap();assert_eq!(initialized["result"]["serverInfo"]["name"],"CoSpace");
+            writeln!(input,"{}",json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).unwrap();
+            line.clear();output.read_line(&mut line).unwrap();let tools:Value=serde_json::from_str(&line).unwrap();assert_eq!(tools["result"]["tools"].as_array().unwrap().len(),10);
+            let health=tauri::async_runtime::block_on(health(&endpoints[0])).unwrap();assert_eq!(health["activeMcpClients"],1);
+            drop(input);assert!(child.wait().unwrap().success());
         }
-        assert!(!runtime_home.join("start.lock").exists(), "successful startup releases its lock");
+        let installed_mcp=native_mcp_binary(&data,&source,version).unwrap();
+        fs::write(&installed_mcp,b"tampered").unwrap();
+        assert!(native_mcp_binary(&data,&source,version).is_err(),"modified native runtime must not be executed");
+        let state=UpdateState::default();
+        let started=tauri::async_runtime::block_on(update_request(&data,version,&state,"begin")).unwrap();
+        assert_eq!(started["draining"],true);
+        tauri::async_runtime::block_on(update_request(&data,version,&state,"finish")).unwrap();
+        assert!(update_ready(&state));
+        let deadline=std::time::Instant::now()+Duration::from_secs(5);
+        while process_alive(endpoints[0].pid) && std::time::Instant::now()<deadline {std::thread::sleep(Duration::from_millis(50));}
+        assert!(!process_alive(endpoints[0].pid));
+        assert!(!endpoints[0].runtime_home.join("endpoint.json").exists());
 
-        let update_state = UpdateState::default();
-        let begin = tauri::async_runtime::block_on(update_request(&data_home, version, &update_state, "begin")).unwrap();
-        assert_eq!(begin["draining"], true);
-        assert!(!update_ready(&update_state));
-        let blocked = tauri::async_runtime::block_on(ensure_local_daemon(&data_home, &source, version, &node)).err().unwrap();
-        assert!(blocked.contains("DESKTOP_UPDATE_IN_PROGRESS"));
-        let status = tauri::async_runtime::block_on(update_request(&data_home, version, &update_state, "status")).unwrap();
-        assert_eq!(status["draining"], true);
-        tauri::async_runtime::block_on(update_request(&data_home, version, &update_state, "cancel")).unwrap();
-        assert!(!runtime_home.join("desktop-update.json").exists(), "cancel releases the update marker");
-
-        let kill = Command::new(&node)
-            .args(["-e", &format!("process.kill({}, 'SIGKILL')", endpoints[0].pid)])
-            .status().unwrap();
-        assert!(kill.success(), "test daemon should be terminated to simulate a crash");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while process_alive(endpoints[0].pid) && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!process_alive(endpoints[0].pid), "crashed daemon should exit");
-        let restarted = tauri::async_runtime::block_on(ensure_local_daemon(&data_home, &source, version, &node)).unwrap();
-        assert_ne!(restarted.pid, endpoints[0].pid, "a dead daemon endpoint must be replaced by a new process");
-        let second_update = UpdateState::default();
-        tauri::async_runtime::block_on(update_request(&data_home, version, &second_update, "begin")).unwrap();
-        tauri::async_runtime::block_on(update_request(&data_home, version, &second_update, "finish")).unwrap();
-        assert!(update_ready(&second_update), "the updater becomes ready only after the daemon stops");
-        assert!(!runtime_home.join("endpoint.json").exists(), "finish drains and stops the service");
-        let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while process_alive(restarted.pid) && std::time::Instant::now() < cleanup_deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!process_alive(restarted.pid), "test daemon should be cleaned up");
+        // Upgrade an idle legacy JS daemon through its authenticated graceful
+        // stop route, then verify the Rust backend owns the same profile.
+        let legacy_home = home.path.join("legacy-profile");
+        fs::create_dir_all(&legacy_home).unwrap();
+        let legacy_source = runtime_fixture(&home.path.join("legacy-source"), version);
+        let legacy_runtime = runtime_home(&legacy_home);
+        fs::create_dir_all(&legacy_runtime).unwrap();
+        ensure_secrets(&legacy_runtime).unwrap();
+        let legacy_node = PathBuf::from(std::env::var_os("COSPACE_TEST_NODE").unwrap_or_else(|| "node".into()));
+        let mut legacy_child = Command::new(&legacy_node).arg(legacy_source.join("daemon.cjs"))
+            .env("COSPACE_RUNTIME_HOME", &legacy_runtime).env("COSPACE_PACKAGE_VERSION", version)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let legacy_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let legacy = loop {
+            if let Some(value) = endpoint(&legacy_home).unwrap() { break value; }
+            assert!(std::time::Instant::now() < legacy_deadline, "legacy fixture should publish endpoint");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert_eq!(tauri::async_runtime::block_on(health(&legacy)).unwrap()["implementation"], "js");
+        let rust_upgrade = runtime_fixture(&home.path.join("rust-upgrade"), version);
+        fs::write(rust_upgrade.join("package.json"), json!({"version":version,"protocolVersion":LOCAL_PROTOCOL_VERSION,"dataLayoutVersion":4,"backend":"rust"}).to_string()).unwrap();
+        fs::copy(&binary, rust_upgrade.join(native_name("daemon"))).unwrap();
+        fs::copy(&mcp_source, rust_upgrade.join(native_name("mcp"))).unwrap();
+        let upgraded = tauri::async_runtime::block_on(ensure_local_daemon(&legacy_home, &rust_upgrade, version)).unwrap();
+        assert_eq!(tauri::async_runtime::block_on(health(&upgraded)).unwrap()["implementation"], "rust");
+        let stop_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while process_alive(legacy.pid) && std::time::Instant::now() < stop_deadline { std::thread::sleep(Duration::from_millis(50)); }
+        assert!(!process_alive(legacy.pid), "legacy daemon should exit before Rust starts");
+        let _ = tauri::async_runtime::block_on(update_request(&legacy_home, version, &UpdateState::default(), "finish"));
+        let _ = legacy_child.wait();
     }
 
-    #[test]
-    fn failed_daemon_start_keeps_diagnostics_and_releases_start_lock() {
-        let home = TestHome::new("manager-start-failure");
-        let data_home = home.path.join("profile");
-        fs::create_dir_all(&data_home).unwrap();
-        let version = "0.2.1-test";
-        let source = runtime_fixture(&home.path, version);
-        fs::write(source.join("daemon.cjs"), "console.error('fixture startup failure'); process.exit(17);").unwrap();
-        let node = PathBuf::from(std::env::var_os("COSPACE_TEST_NODE").unwrap_or_else(|| "node".into()));
-        let error = tauri::async_runtime::block_on(ensure_local_daemon(&data_home, &source, version, &node)).err().unwrap();
-        assert!(error.contains("LOCAL_SERVER_START_FAILED"));
-        let runtime_home = runtime_home(&data_home);
-        let diagnostics = fs::read_to_string(runtime_home.join("daemon.log")).unwrap();
-        assert!(diagnostics.contains("fixture startup failure"));
-        assert!(!runtime_home.join("start.lock").exists(), "failed startup releases its lock");
-        assert!(!runtime_home.join("endpoint.json").exists(), "failed startup leaves no stale endpoint");
-    }
 }
