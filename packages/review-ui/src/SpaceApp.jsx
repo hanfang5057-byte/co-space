@@ -1062,7 +1062,12 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   },[adapter.navigation]);
   const documentsSnapshot=useRef(null);
   const reloadDocs=useCallback(async()=>{const list=await call('listDocuments');const signature=JSON.stringify(list);if(signature!==documentsSnapshot.current){documentsSnapshot.current=signature;setDocuments(list)}return list;},[call]);
-  useEffect(()=>{let cancelled=false;reloadDocs().catch(e=>{if(!cancelled)setError(errorText(e,translateNow.current))});return()=>{cancelled=true}},[reloadDocs]);
+  useEffect(()=>{
+    if(docId) return;
+    let cancelled=false;
+    reloadDocs().catch(e=>{if(!cancelled)setError(errorText(e,translateNow.current))});
+    return()=>{cancelled=true};
+  },[docId,reloadDocs]);
   const changeConnection=useRef('idle');
   useEffect(()=>{
     const subscribe=supportsCapability(adapter.capabilities,'documents.changes.subscribe')?adapter.changes?.subscribe:undefined;

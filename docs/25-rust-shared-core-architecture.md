@@ -1,6 +1,6 @@
 # Rust 共享核心工程架构设计
 
-状态：Rust 已成为唯一核心，旧 JavaScript 核心、JavaScript Local Runtime 和差分套件已删除。DSH 通过 Node-API 加载 Rust 核心，Desktop daemon 与 MCP 直接链接 Rust。macOS arm64 隔离包和无系统 Node `.app` smoke 已通过；矩阵 CI、客户端插槽/升级卸载、完整评论 UI、正式 updater 和非 macOS 安装仍待验收。本文记录实现边界和未完成门禁，不代表已发布。Desktop 与 DSH 保持独立数据目录。
+状态：Rust 已成为唯一核心，旧 JavaScript 核心、JavaScript Local Runtime 和差分套件已删除。DSH 通过 Node-API 加载 Rust 核心，Desktop daemon 与 MCP 直接链接 Rust。DSH `0.2.3-alpha.3` 隔离 profile 已通过宿主 API 与认证测试；本轮另验证了 DSH `main`/`sidebar.panellist` 插槽、临时包升级和卸载；macOS arm64 隔离包和无系统 Node `.app` smoke 已通过，GUI 评论持久化与建议接受/拒绝也已通过。返回文档首页时统计没有及时更新的问题已修复并在新包复验。临时签名 updater 通过 loopback HTTP 测试通道完成 macOS arm64 0.2.1→0.2.2 安装、重启和更新前文档读取验证；危险 HTTP 选项和一次性密钥只用于测试包。正式签名/HTTPS 发布通道及安装失败回滚仍待验收。其他 DSH 客户端插槽、真实发布版本间升级、跨平台 CI 和非 macOS 安装仍待验收。本文记录实现边界和未完成门禁，不代表已发布。Desktop 与 DSH 保持独立数据目录。
 
 ## 设计出发点
 
@@ -29,7 +29,7 @@
 - `bindings/node`：Node-API 薄绑定及 `services.cjs` 适配器，DSH 从包内按平台/架构加载；不自动下载二进制。
 - Rust 实现使用单线程核心 actor 独占 SQLite 连接（`Rc`/`RefCell` 限制跨线程共享），用容量为 128 的同步消息队列提供背压；`ScopedTransaction` 在作用域异常退出时自动回滚，并以 savepoint 支持嵌套批处理。接受/拒绝决策和建议状态筛选在领域逻辑内用枚举表示，UTF-16 偏移转换显式返回边界错误，核心错误用枚举承载后再映射到兼容 JSON。这些机制约束资源所有权和失败路径，不只是把 JS 语法翻译成 Rust。
 - 2026-12-01 安装 Clippy 后，对 review-core、local-runtime、transport-mcp 与 Node-API 运行 `cargo clippy --all-targets -- -D warnings`；修正排序方式、评论锚点参数结构和迁移 schema 元组类型后通过。
-- `adapters/dsh/index.js` 的默认 `apply` 加载包内 Node-API 模块；测试接缝 `activate(ctx, config, createServices)` 允许行为基准注入旧 JS 服务。2026-12-01 已在 DSH 0.2.3-alpha.3 隔离 profile 中通过生产 tarball 和 `dsh plugin add` 实际安装并加载，客户端插槽与升级卸载仍待验证。
+- `adapters/dsh/index.js` 的默认 `apply` 加载包内 Node-API 模块；测试接缝 `activate(ctx, config, createServices)` 允许测试提供内存/临时服务工厂，不包含旧 JS 核心。已在 DSH 0.2.3-alpha.3 隔离 profile 中通过生产 tarball 和 `dsh plugin add` 实际安装并加载，注册 10 个工具并通过认证与文档操作测试；客户端槽的实际 UI 呈现及升级卸载仍待验证。
 - Desktop 默认构建 Rust daemon 和 MCP；macOS arm64 `.app` 已验证不带 Node 可执行文件，且在受限 PATH 的隔离 HOME 中创建、读取文档。
 
 ## 目标目录
@@ -86,7 +86,7 @@
 │   ├── host-api/                      # 请求、响应、错误和兼容规则
 │   └── mcp/                           # 工具定义及契约测试样例
 ├── test/
-│   ├── conformance/                   # 同样输入对照旧 JS 与 Rust 的结果
+│   ├── conformance/                   # Rust 核心、Node-API、HTTP、MCP 和宿主产品集成
 │   ├── fixtures/                      # 脱敏旧数据库及操作序列
 │   └── integration/                   # DSH、Desktop、MCP、并发与升级
 ├── scripts/                           # 构建、打包、跨平台验证
@@ -127,12 +127,12 @@ SQLite 的读写默认使用成熟库及标准事务机制，不自造数据库�
 
 1. 固化 API、错误码、MCP 和现有 SQLite 行为基准；记录可注入的时间/随机值及应忽略的非确定字段。
 2. 隔离原型验证：Rust 读旧数据、写事务及冲突锁；真实 DSH 加载 Node-API；验证 Desktop 无窗口进程与平台分发。不使用真实用户数据。
-3. 复制真实结构的测试数据库和脱敏操作序列，建立 JS/Rust 差分测试：创建、读取、建议、重叠、同位置插入顺序、UTF-16、用户决策、评论及协作指令、幂等与错误。
-4. 已获用户明确授权并完成 Rust 核心实现；迁移时保留 JS 版本作测试 oracle，生产入口只选择 Rust，避免同一产品同时写两套核心。
+3. 迁移期间在复制数据库和脱敏操作序列上完成 43 项 JS/Rust 差分验证，覆盖创建、读取、建议、重叠、同位置插入顺序、UTF-16、用户决策、评论、协作指令、幂等与错误；验证完成后按授权删除 JS oracle 和差分套件。
+4. 已完成 Rust 核心实现并切换生产入口；旧 JS 实现已从仓库删除，避免继续维护第二套领域规则。
 5. 验证 DSH、Desktop 使用同一个构建版本的核心；覆盖跨平台包安装、无窗口 MCP、UI/MCP 并发、锁、备份、回滚、断电及崩溃恢复。测量产物体积、启动、空闲内存和维护成本。
 6. 默认路径已切换。发版前仍需矩阵 CI、真实 DSH 客户端插件槽与升级/卸载、Desktop 评论 UI、签名资产和真实升级回退验收；跨平台未验收前不扩展支持声明。
 
-本设计不包含侧边栏原生化，也不改变现有 React/WebView UI。用户已明确授权切换 Rust 生产路径；Rust 与 JS 的领域行为由差分套件核对。
+本设计不包含侧边栏原生化，也不改变现有 React/WebView UI。迁移期 Rust/JS 差分验证曾作为切换门槛，完成后旧实现与差分套件均已删除。
 
 ## 本地构建和验证方式
 
@@ -151,7 +151,9 @@ npm run verify:dsh-package
 
 `npm run build:dsh` 在本机编译 Node-API 模块并生成当前平台的完整 DSH 包；正式发布工作流先收集 macOS arm64、Linux x64 和 Windows x64 模块，再将矩阵打进同一个 npm tarball。`npm run verify:dsh-package` 在隔离目录加载包，避免 workspace 源码或根目录依赖掩盖缺失文件。`npm run test:rust-dsh-host` 可在设置 `COSPACE_DSH_CLI` 等变量后，用临时 DSH profile 安装该生产包并做真实宿主测试。
 
-`npm run test:rust-conformance` 构建 Rust 二进制后运行全部 JS/Rust 对照测试，覆盖：
+迁移阶段的 `npm run test:rust-conformance` 曾执行 43 项 JS/Rust 差分用例。旧 JS oracle 删除后，此命令已改为运行 Rust crate 测试、构建各 Rust 可执行文件、构建 DSH 包，并执行保留的产品集成测试；**当前命令不再与 JS 核心作差分**。
+
+迁移阶段的 43 项差分验证曾覆盖：
 
 - 文档创建/读取、标题推导、UTF-16 范围、重叠拒绝、接受与拒绝两种顺序、同位置插入、失败回滚。
 - 评论创建、锚点解析与上下文回填、批量处理、链接与完成处理、发送准备/重试/中断恢复、删除。
@@ -169,12 +171,12 @@ npm run verify:dsh-package
 
 以下事项尚未完成，任何一项都不能被“对照测试通过”替代：
 
-- **目标版本 DSH 宿主验证仍有范围限制**：2026-12-01 在临时安装的 DSH 0.2.3-alpha.3、Node 24.22.3 和隔离 profile 中，生产 tarball 经 `dsh plugin add` 安装；真实宿主注册 10 个工具，完成创建、建议、认证后接受建议和读取，并拒绝无凭据及跨来源请求。尚未验证 DSH 桌面客户端插槽、插件升级/卸载和其他支持版本。`npm run test:rust-dsh-host` 可用 `COSPACE_DSH_CLI`、`COSPACE_DSH_NODE_DIR` 和 `COSPACE_DSH_PNPM_DIR` 指向隔离目标环境复现。
+- **目标版本 DSH 宿主验证仍有范围限制**：2026-12-01 在临时安装的 DSH 0.2.3-alpha.3、Node 26.3.0 和隔离 profile 中，生产 tarball 经 `dsh plugin add` 安装；真实宿主注册 10 个工具，完成创建、建议、认证后接受建议和读取，并拒绝无凭据及跨来源请求。本轮在 DSH Web 客户端实际看到 CoSpace 侧栏入口，打开 `main` 面板和文档编辑器；另外通过 CLI 将临时包从 0.2.0 更新到合成的 0.2.1，再卸载并确认客户端入口消失。尚未验证右侧边栏、对话文本卡片、浮层等其他客户端插槽，也未用两个真实发布版本测试升级。`npm run test:rust-dsh-host` 可用 `COSPACE_DSH_CLI`、`COSPACE_DSH_NODE_DIR` 和 `COSPACE_DSH_PNPM_DIR` 指向隔离目标环境复现宿主 API 测试。
 - **不支持的旧版 DSH 有明确安全风险**：仅对一次性隔离 profile 授予精确版本豁免后，本机 DSH 0.2.2-rc.5 虽能注册工具，但 `/cospace-api` 的无凭据请求返回 200，未满足安全门禁。临时 profile 和豁免已删除；不能放宽 `engines.dsh` 或在该旧宿主使用插件。测试对这种情况必须失败。
 - **DSH 运行时与签名**：生产 Node-API 模块已在 DSH 0.2.3-alpha.3 的真实插件进程内加载。较旧的 0.2.2-rc.5 虽可在 Electron 内加载，但无凭据 HTTP 认证不安全，已排除在最低版本之外；该安装包的独立 Node 二进制还曾因不同 Team ID 的库验证错误拒绝同一模块。仍需在发布矩阵的目标宿主进程验证签名和升级后的加载行为，不能只凭 Node-API ABI 推断通过系统验证。
-- **桌面 GUI 部分验证**：隔离 HOME 中 macOS arm64 release GUI 可进入工作台、打开文档、自动保存编辑并切回只读审阅。通过 UI/MCP 共用 Rust 服务的对照测试验证了共用数据；评论 UI 和正式更新流程未做完整人工验收。
-- **跨平台尚待 CI/目标机验收**：本机运行证据仅覆盖 macOS arm64。DSH 发布工作流配置了 macOS arm64、Linux x64 和 Windows x64 的原生模块矩阵，Desktop 发布矩阵覆盖 macOS arm64 与 Linux x64；这些 workflow 尚未在本分支 CI 中执行。Windows Desktop 仍未纳入支持的发布目标。
-- **升级与回退已做隔离演练**：在临时数据库上创建 JS 数据、制作 Desktop 版本备份、让 Rust 写入、再从备份恢复；JS 核心重新打开并读回旧内容，SQLite integrity_check 为 `ok`。差分套件也验证同一 v4 数据库在 JS/Rust 间交替读写。尚未对真实用户目录或签名安装包做升级。
+- **桌面 GUI 与更新已做隔离端到端验证**：macOS arm64 release GUI 可进入工作台、打开文档、自动保存编辑并切回只读审阅。临时文档中的锚定评论持久化；两个临时建议分别接受、拒绝后 SQLite 状态正确。返回首页计数刷新问题已修复并复验。另用一次性密钥构建测试版 0.2.1，updater 只访问 `127.0.0.1` 的 HTTP 服务，签名下载通过，排空显示 0 个 Agent/其他审阅页/请求；安装 0.2.2 并重启后服务健康，更新前创建的 `Updater persistence probe` 文档仍可读取。此测试未使用正式发布私钥或 HTTPS 发布端点，也没有注入安装中途失败验证 CoSpace 级回滚。没有触发“处理评论”发送操作。
+- **跨平台尚待 CI/目标机验收**：本机运行证据仅覆盖 macOS arm64。DSH 发布工作流配置了 macOS arm64、Linux x64 和 Windows x64 的原生模块矩阵，Desktop 发布矩阵覆盖 macOS arm64 与 Linux x64；当前分支在 GitHub Actions 没有运行记录。Windows Desktop 仍未纳入支持的发布目标。
+- **数据库备份恢复通过；更新失败回滚尚未端到端注入**：旧核心创建数据 → Rust 写入 → 恢复升级前数据库备份 → 旧核心重新打开，内容和 SQLite 完整性正确。本轮 CoSpace 隔离签名更新从 0.2.1 升至 0.2.2 并验证更新前文档保留。依赖的 Tauri updater 2.14.1 另有应用包替换失败恢复代码及 `replace_bundle_restores_the_current_bundle_when_the_move_fails` 单元测试；尚未对 CoSpace 更新安装中途失败做故障注入。正式包仍使用正式更新端点，临时 HTTP/危险选项和临时密钥没有写入仓库。
 - **现有 JS 初始化竞态**：一次 `npm run check` 的并发迁移测试出现 `DATA_LAYOUT_MISMATCH`，单测及完整检查重跑通过。JS 迁移逻辑在事务外两次检查布局表，可能在另一个进程建表时读到不一致的状态；这是待进一步确认和修复的现有路径问题。
 - **非正常 UTF-16 输入**：Rust 的 Node-API、HTTP 和 conformance JSON 边界现在会把 JSON 中未配对的 UTF-16 代理项替换为 U+FFFD，再交给 Rust 解析；有效代理项对与普通的字面量 `\\uD800` 保持原样。本机回归已覆盖 Node-API 写入/读回和 JSON helper 的有效代理对、孤立高/低代理项及字面量转义。
 - **排序细节**：Node-API 评论完成请求现在携带 Node `Intl.Collator` 排好的评论 ID 顺序，Rust 以此构造返回值和幂等指纹，因此该入口不依赖 Rust ICU 的数据版本。独立 HTTP/MCP 入口没有 JS 排序结果，仍按操作系统 locale 和 Rust ICU 排序；需要在目标平台复验已有历史幂等记录的重试行为。
@@ -184,12 +186,12 @@ npm run verify:dsh-package
 
 | 项目 | 本轮结果 | 证据和限制 |
 | --- | --- | --- |
-| 1. 核心行为一致 | **macOS 本机通过** | `npm run test:rust-conformance` 43 项通过，覆盖 Node-API 孤立代理项写入/读回、多语言及符号 ID 排序、旧幂等重放；Rust 单元测试 4 项通过。`npm run check` 187 项通过。错误 `details` 的字段有无已有 Node-API/HTTP 回归覆盖，未发现差异。 |
-| 2. DSH 实际宿主 | **macOS alpha.3 主流程通过** | DSH 0.2.3-alpha.3 + Node 24.22.3；tarball 经 `dsh plugin add` 安装，真实宿主注册 10 个工具，创建、提议、接受并读取成功；HTTP 未认证与跨来源请求被拒绝。未测客户端插槽和升级；旧 DSH 0.2.2-rc.5 曾让未认证请求返回 200，仍不得放宽最低版本。 |
-| 3. Desktop 实际使用 | **macOS arm64 已验证主要路径** | 默认 Release `.app` 没有 Node 可执行文件；受限 PATH 的隔离 HOME 下无窗口 MCP 完成 10 工具注册和文档创建/读取，GUI 工作台及文档编辑、自动保存、只读模式正常。完整评论 UI 和真实升级流程未覆盖。 |
-| 4. 数据升级与回退 | **隔离演练通过** | JS 创建数据 → Rust 写入 → 恢复升级前数据库备份 → JS 重新打开，旧内容与 SQLite 完整性检查正确；另有 43 项测试中的交替读写和迁移备份验证。未接触真实用户目录。 |
-| 5. 跨平台构建与分发 | **按用户要求暂缓** | 未完成 Linux/Windows 包安装、签名、公证与无系统 Node 运行。跨平台 Rust target 检查因缺少 Linux C 交叉编译器失败，不算通过。 |
+| 1. 核心行为一致 | **迁移期差分通过；当前 Rust 测试通过** | 切换前 43 项 JS/Rust 差分通过，随后删除 JS oracle。当前 `npm run test:rust-conformance` 运行 Rust 和产品集成测试；最近一次 `npm run check` 为 147 项通过。 |
+| 2. DSH 实际宿主 | **macOS alpha.3 主流程和部分 UI 通过** | DSH 0.2.3-alpha.3 + Node 26.3.0；真实宿主注册 10 个工具、认证和文档操作通过；Web 客户端 `sidebar.panellist` 与 `main` 可见。临时 tarball 升级、卸载通过；未测其他客户端插槽或两个真实发布版本间升级。旧 DSH 0.2.2-rc.5 曾让未认证请求返回 200，仍不得放宽最低版本。 |
+| 3. Desktop 实际使用 | **macOS arm64 GUI 核心流程及测试更新通过** | 默认 Release `.app` 无 Node；受限 PATH 下 MCP、文档创建/读取通过。GUI 评论持久化、建议接受/拒绝均通过。临时签名测试包 0.2.1→0.2.2 安装、服务重启、健康状态和更新前文档读取通过；正式发布签名/HTTPS 仍待测。 |
+| 4. 数据升级与回退 | **数据库备份恢复及更新后读回通过；故障回滚注入待验** | 旧核心与 Rust 的数据库备份恢复隔离演练通过；签名测试 updater 更新前写入的文档在 0.2.2 重启后仍可打开。Tauri updater 2.14.1 有替换失败恢复代码及单测；CoSpace 安装中途失败回滚尚未注入。 |
+| 5. 跨平台构建与分发 | **未运行本分支 CI** | 本地证据覆盖 macOS arm64；DSH 与 Desktop 的目标矩阵已配置，但本分支无 GitHub Actions 运行。Linux/Windows 包安装、签名与无系统 Node 运行仍未完成。 |
 | 6. 性能与维护成本 | **基线已测，结果有利有弊** | macOS arm64 `.app` 体积减少约 78.3%，Rust daemon 空闲 RSS 约为 JS 的 13.4%；小文档操作相近，9 KiB 正文的 Rust Node-API 路径约慢 13%。样本量与宿主覆盖不足以作发布结论。准备脚本曾漏构建 MCP 二进制，已修正为分别选择两个 bin；完整跨平台签名维护成本仍未知。 |
 | 7. 现有 JS 初始化竞态 | **本轮未复现** | `npm run check` 通过；独立 SQLite schema/migration 测试重复运行 20 次均通过。历史上出现过一次 `DATA_LAYOUT_MISMATCH`，原因未证实，不能据此断言竞态已不存在。 |
 
-旧 JavaScript 核心、JavaScript Local Runtime、差分 oracle 和只服务于它们的测试已移除；Rust 单元与产品集成测试保留。DSH 与 Desktop 的本地默认构建已切到 Rust，但未执行发布，不能据此宣称新 npm 包或安装器已发布。跨平台 CI、DSH 客户端插槽与更新回退仍是发版门禁。
+旧 JavaScript 核心、JavaScript Local Runtime、差分 oracle 和只服务于它们的测试已移除；Rust 单元与产品集成测试保留。迁移期 43 项差分通过是历史切换证据，不能在删除 oracle 后继续作为日常测试命令的描述。DSH 与 Desktop 的本地默认构建已切到 Rust，但未执行发布，不能据此宣称新 npm 包或安装器已发布。跨平台 CI、DSH 客户端槽与更新回退仍是发版门禁。
