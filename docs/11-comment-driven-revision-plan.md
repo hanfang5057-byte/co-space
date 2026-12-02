@@ -114,3 +114,4 @@ WorkBuddy 路径继续采用用户手动发送作为传输手段；评论正文�
 ## 变更记录
 
 - 2026-11-27：`space_suggest` 新增可选 `commentId`。原先由 `space_comment_complete` 独占的评论—建议关联改为两条入口共用：建议提交时携带来源评论即可当场关联，`space_comment_complete` 继续用于补录（含无需修改的评论）。关联改为增量追加，同一条评论可分多轮关联多个建议；同一建议重复关联按重放处理。删除评论仍为物理删除，不向 Agent 暴露历史。
+- 2026-11-29：Agent 工具精简，移除 `space_review_summary` 和 `space_comment_complete`；`space_suggest_batch` 增加可选单评论关联。建议、关联与评论状态在一个 SQLite 事务提交；任一项失败则整批回滚。`space_suggest` 的建议与评论关联也改为同事务。

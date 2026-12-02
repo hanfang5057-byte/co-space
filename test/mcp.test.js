@@ -3,10 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { SpaceService } from '../packages/review-core/src/space-service.js';
+import { createServices, SpaceService } from './support/node-services.js';
 import { createMcpServer } from '../packages/transport-mcp/server.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -23,6 +21,19 @@ const call = async (client, name, args = {}) => {
   return body;
 };
 
+async function connectMcp(home, client) {
+  const services = createServices(home);
+  const server = createMcpServer(services.space, services.collaboration, { documentLinkFor: id => `dsh-resource://space/${encodeURIComponent(id)}` });
+  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return async () => {
+    await client.close().catch(() => {});
+    await server.close().catch(() => {});
+    services.collaboration.close();
+    services.space.close();
+  };
+}
+
 test('MCP tools await asynchronous Local Server services', async () => {
   const documents = new Map();
   const service = {
@@ -30,7 +41,6 @@ test('MCP tools await asynchronous Local Server services', async () => {
     async readDocument(id) { return documents.get(id); },
     async propose(input) { return { suggestion: input }; },
     async listSuggestions(id) { return { id, suggestions: [{ id: 1, status: 'pending' }] }; },
-    async completeCommentProcessing(input) { return { results: input.results, replay: false }; },
   };
   const server = createMcpServer(service, null, {
     reviewUrl: 'http://127.0.0.1:43127/',
@@ -54,7 +64,6 @@ test('MCP tools await asynchronous Local Server services', async () => {
     assert.equal(proposed.suggestion.replacement, 'x');
     assert.equal(proposed.reviewUrl, created.reviewUrl);
     assert.equal(proposed.documentLink, created.documentLink);
-    assert.equal((await call(client, 'space_comment_complete', { docId: created.reference, operationId: 'async-comment', results: [{ commentId: 'c1', suggestionIds: [] }] })).replay, false);
   } finally {
     await client.close().catch(() => {});
     await server.close().catch(() => {});
@@ -63,18 +72,14 @@ test('MCP tools await asynchronous Local Server services', async () => {
 
 test('the Space MCP server scopes tools to named documents and processes comments', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-mcp-'));
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [fileURLToPath(new URL('../test/fixtures/mcp-stdio-entry.js', import.meta.url))],
-    env: { ...process.env, DSH_SPACE_HOME: home },
-  });
   const client = new Client({ name: 'space-test', version: '1.0.0' });
+  let close;
   try {
-    await client.connect(transport);
+    close = await connectMcp(home, client);
 
     const tools = await client.listTools();
     const names = tools.tools.map(tool => tool.name);
-    for (const name of ['space_document_create', 'space_document_read', 'space_suggest', 'space_suggestion_list', 'space_comment_complete']) {
+    for (const name of ['space_document_create', 'space_document_read', 'space_suggest', 'space_suggestion_list', 'space_suggest_batch']) {
       assert.ok(names.includes(name), `missing ${name}`);
     }
     assert.equal(names.includes('space_list'), false);
@@ -113,23 +118,11 @@ test('the Space MCP server scopes tools to named documents and processes comment
       to: from + 'world'.length,
       expected: 'world',
       replacement: 'Space',
+      commentId: comment.id,
       operationId: 'agent-suggest-1',
     });
     assert.equal(proposed.suggestion.expected, 'world');
 
-    const completed = await call(client, 'space_comment_complete', {
-      docId: created.id,
-      operationId: 'agent-comment-complete-1',
-      results: [{ commentId: comment.id, suggestionIds: [proposed.suggestion.id] }],
-    });
-    assert.equal(completed.results[0].commentId, comment.id);
-    assert.equal(completed.replay, false);
-    const completionReplay = await call(client, 'space_comment_complete', {
-      docId: created.id,
-      operationId: 'agent-comment-complete-1',
-      results: [{ commentId: comment.id, suggestionIds: [proposed.suggestion.id] }],
-    });
-    assert.equal(completionReplay.replay, true);
     const withProcessing = await call(client, 'space_document_read', { id: created.id });
     assert.equal(withProcessing.comments[0].status, 'processed');
     assert.equal(withProcessing.comments[0].body, 'Clarify the ending');
@@ -156,21 +149,17 @@ test('the Space MCP server scopes tools to named documents and processes comment
     assert.equal(accepted.comments[0].status, 'processed');
     assert.equal('processing' in accepted.comments[0], false);
   } finally {
-    await client.close().catch(() => {});
+    if (close) await close(); else await client.close().catch(() => {});
     rmSync(home, { recursive: true, force: true });
   }
 });
 
 test('space_suggest links a comment and settles it one suggestion at a time', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-mcp-link-'));
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [fileURLToPath(new URL('../test/fixtures/mcp-stdio-entry.js', import.meta.url))],
-    env: { ...process.env, DSH_SPACE_HOME: home },
-  });
   const client = new Client({ name: 'space-link-test', version: '1.0.0' });
+  let close;
   try {
-    await client.connect(transport);
+    close = await connectMcp(home, client);
     const created = await call(client, 'space_document_create', { text: '# Link\n\nOne two', operationId: 'link-create' });
     const service = new SpaceService(home);
     let comment;
@@ -223,7 +212,7 @@ test('space_suggest links a comment and settles it one suggestion at a time', as
     const after = (await call(client, 'space_suggestion_list', { docId: created.id })).suggestions.length;
     assert.equal(after, before);
   } finally {
-    await client.close().catch(() => {});
+    if (close) await close(); else await client.close().catch(() => {});
     rmSync(home, { recursive: true, force: true });
   }
 });

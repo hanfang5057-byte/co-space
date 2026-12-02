@@ -1,5 +1,6 @@
 /** Host-neutral JSON HTTP transport for the review UI. */
 export const COSPACE_API_PATH = '/cospace-api';
+export const COSPACE_EVENTS_PATH = '/cospace-events';
 
 /**
  * Build one JSON POST handler for the review API.
@@ -12,10 +13,13 @@ export const COSPACE_API_PATH = '/cospace-api';
  *   token). A route the host itself admits (a web-server route registered with
  *   `auth:'required'`) passes `false` so the handler never re-decides admission the
  *   host already made.
- * @returns {(req: object, res: object) => Promise<void>} dispatch handler.
+ * @returns {(req: object, res: object, peer?: object) => Promise<void>} dispatch
+ *   handler. A carrier that admits requests itself passes the admitted peer as
+ *   the trailing argument; the handler forwards it to the API untouched and
+ *   never re-decides admission.
  */
 export function createHttpHandler(api, { token, sameOriginGuard = true } = {}) {
-  return async (req,res) => {
+  return async (req,res,peer) => {
     if (token && req.headers?.['x-cospace-token'] !== token) { res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'FORBIDDEN',message:'Invalid local session'}}));return; }
     if (sameOriginGuard && req.headers?.origin && req.headers.origin !== `http://${req.headers.host}`) { res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'FORBIDDEN',message:'Cross-origin request denied'}}));return; }
     if (req.url !== undefined && req.url !== COSPACE_API_PATH) { res.writeHead(404);res.end();return; }
@@ -24,7 +28,7 @@ export function createHttpHandler(api, { token, sameOriginGuard = true } = {}) {
       let size=0;const chunks=[];
       for await (const chunk of req) { size+=chunk.length;if(size>1024*1024) throw Object.assign(new Error('请求过大'),{code:'LIMIT_EXCEEDED'}); chunks.push(chunk); }
       const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const result=await api.dispatch(input.method,input.args);
+      const result=await api.dispatch(input.method,input.args,peer);
       res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify({result}));
     } catch(error) {
       res.writeHead(400,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});

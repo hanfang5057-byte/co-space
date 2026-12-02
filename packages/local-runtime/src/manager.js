@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { open, mkdir, readFile, rm, stat, writeFile, copyFile, rename, chmod } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { desktopUpdateFile, endpointFile, LOCAL_PROTOCOL_VERSION, resolveDataHome, resolveRuntimeHome, secretFile } from './paths.js';
+import { endpointFile, LOCAL_PROTOCOL_VERSION, resolveDataHome, resolveRuntimeHome, secretFile } from './paths.js';
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -85,39 +85,38 @@ async function reachableEndpoint(runtimeHome) {
     const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/health`, { signal: AbortSignal.timeout(700) });
     const health = await response.json();
     if (!response.ok || health.ready !== true || health.runtimeId !== endpoint.runtimeId) return null;
-    return { ...endpoint, version: health.version, protocolVersion: health.protocolVersion, activeMcpClients: health.activeMcpClients || 0, activeUiSessions: health.activeUiSessions || 0 };
+    return { ...endpoint, implementation: health.implementation, version: health.version, protocolVersion: health.protocolVersion, activeMcpClients: health.activeMcpClients || 0, activeUiSessions: health.activeUiSessions || 0 };
   } catch { return null; }
 }
 
 function assertCompatible(endpoint) {
-  if (endpoint && endpoint.protocolVersion !== LOCAL_PROTOCOL_VERSION) {
-    throw Object.assign(new Error(`CoSpace service protocol ${endpoint.protocolVersion} is incompatible. Save documents, disconnect Agents and restart the desktop app.`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
+  if (endpoint && (endpoint.protocolVersion !== LOCAL_PROTOCOL_VERSION || endpoint.implementation !== 'node')) {
+    throw Object.assign(new Error(`CoSpace service protocol ${endpoint.protocolVersion} is incompatible. Save documents, disconnect Agents and restart the local service.`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
   }
 }
 
-export async function assertNoDesktopUpdate(runtimeHome) {
-  try { await stat(desktopUpdateFile(runtimeHome)); }
-  catch (error) { if (error.code === 'ENOENT') return; throw error; }
-  throw Object.assign(new Error('CoSpace 正在更新，请等待桌面应用完成更新后再连接。'), { code: 'DESKTOP_UPDATE_IN_PROGRESS' });
-}
-
-export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', blockDuringDesktopUpdate = false, node = process.execPath, timeoutMs = 20000 } = {}) {
-  const checkDesktopUpdate = async () => { if (blockDuringDesktopUpdate) await assertNoDesktopUpdate(runtimeHome); };
-  await checkDesktopUpdate();
+export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort } = {}) {
   if (!versionHome) versionHome = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version });
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   await ensureSecrets(runtimeHome);
   const useEndpoint = async current => {
-    await checkDesktopUpdate();
     const secrets = await readSecrets(runtimeHome);
     if (!secrets?.rpcToken || !secrets?.uiToken) throw new Error('CoSpace service credentials are missing; stop and restart the service to recover.');
     return { ...current, dataHome, runtimeHome, rpcToken: secrets.rpcToken, uiToken: secrets.uiToken };
   };
   const checkEndpoint = async current => {
     assertCompatible(current);
+    if (current && version !== '0.0.0' && current.version !== version) {
+      if (current.activeMcpClients > 0 || current.activeUiSessions > 0) {
+        throw Object.assign(new Error(`CoSpace ${current.version} is still in use by ${current.activeMcpClients} Agent connection(s) and ${current.activeUiSessions} review page(s). Close them before starting ${version}.`), { code: 'LOCAL_SERVER_VERSION_MISMATCH' });
+      }
+      await stopLocalDaemon({ dataHome, runtimeHome });
+      return null;
+    }
+    return current;
   };
   let endpoint = await reachableEndpoint(runtimeHome);
-  await checkEndpoint(endpoint);
+  endpoint = await checkEndpoint(endpoint);
   if (endpoint) {
     return useEndpoint(endpoint);
   }
@@ -127,9 +126,8 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
   const deadline = Date.now() + timeoutMs;
   let ownsLock = false;
   while (Date.now() < deadline) {
-    await checkDesktopUpdate();
     endpoint = await reachableEndpoint(runtimeHome);
-    await checkEndpoint(endpoint);
+    endpoint = await checkEndpoint(endpoint);
     if (endpoint) {
       return useEndpoint(endpoint);
     }
@@ -159,10 +157,9 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
 
   if (ownsLock) {
     try {
-      await checkDesktopUpdate();
-      // A daemon may have become ready while this process acquired the lock.
-      endpoint = await reachableEndpoint(runtimeHome);
-      await checkEndpoint(endpoint);
+          // A daemon may have become ready while this process acquired the lock.
+    endpoint = await reachableEndpoint(runtimeHome);
+      endpoint = await checkEndpoint(endpoint);
       if (endpoint) { await rm(lockPath, { force: true }); return useEndpoint(endpoint); }
       // Never create a second writer when a previous daemon is alive but its
       // health endpoint is temporarily unreachable.
@@ -182,6 +179,7 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
           COSPACE_RUNTIME_HOME: runtimeHome,
           COSPACE_VERSION_HOME: versionHome,
           COSPACE_PACKAGE_VERSION: version,
+          ...(devPort ? { COSPACE_DEV_PORT: String(devPort) } : {}),
         },
       });
       child.unref();
@@ -190,7 +188,7 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
 
   while (Date.now() < deadline) {
     endpoint = await reachableEndpoint(runtimeHome);
-    await checkEndpoint(endpoint);
+    endpoint = await checkEndpoint(endpoint);
     if (endpoint) {
       return useEndpoint(endpoint);
     }
@@ -202,7 +200,7 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
       if (lockInfo.nonce === nonce) await rm(lockPath, { force: true });
     } catch {}
   }
-  throw Object.assign(new Error('CoSpace service did not become ready. Restart the desktop app and try again.'), { code: 'LOCAL_SERVER_START_TIMEOUT' });
+  throw Object.assign(new Error('CoSpace service did not become ready. Restart the local service and try again.'), { code: 'LOCAL_SERVER_START_TIMEOUT' });
 }
 
 export async function localServiceStatus({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }) } = {}) {
@@ -213,23 +211,12 @@ export async function localServiceStatus({ dataHome = resolveDataHome(), runtime
 export async function stopLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), timeoutMs = 8000, allowActiveUiSessions = false } = {}) {
   const endpoint = await reachableEndpoint(runtimeHome);
   if (!endpoint) return { stopped: true, wasRunning: false };
-  if (allowActiveUiSessions && endpoint.activeMcpClients === 0 && endpoint.activeUiSessions > 0) {
-    // Development refreshes may interrupt open review pages. SIGTERM lets the
-    // daemon finish in-flight requests and close its stores before restarting.
-    try { process.kill(endpoint.pid, 'SIGTERM'); }
-    catch (error) { if (error.code !== 'ESRCH') throw error; }
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      try { await stat(endpointFile(runtimeHome)); }
-      catch (error) { if (error.code === 'ENOENT') return { stopped: true, wasRunning: true }; throw error; }
-      await sleep(150);
-    }
-    throw Object.assign(new Error('CoSpace Local Server did not stop before the timeout'), { code: 'LOCAL_SERVER_STOP_TIMEOUT' });
-  }
+  assertCompatible(endpoint);
   const secrets = await readSecrets(runtimeHome);
   const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/control/stop`, {
     method: 'POST',
-    headers: { 'x-cospace-rpc-token': secrets?.rpcToken || '' },
+    headers: { 'x-cospace-rpc-token': secrets?.rpcToken || '', ...(allowActiveUiSessions ? { 'content-type': 'application/json' } : {}) },
+    ...(allowActiveUiSessions ? { body: JSON.stringify({ allowActiveUiSessions: true }) } : {}),
     signal: AbortSignal.timeout(1500),
   });
   if (!response.ok) {

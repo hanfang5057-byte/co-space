@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(await readFile(path.join(root, 'adapters/dsh/package.json'), 'utf8'));
 const range = manifest.engines?.dsh ?? '';
+const supportedDshVersion = '0.2.3-alpha.3';
 
 /** Parse `x.y.z[-pre]`; the engine range only ever uses this shape. */
 function parse(version) {
@@ -46,34 +47,25 @@ function compare(left, right) {
   return comparePrerelease(a.pre, b.pre);
 }
 
-// DSH evaluates `engines.dsh` with semver.satisfies(version, range, { includePrerelease: true }),
-// so an open lower bound accepts later prereleases as well as later releases.
-const satisfies = version => range.startsWith('>=') && compare(version, range.slice(2)) >= 0;
+// DSH evaluates `engines.dsh` with semver.satisfies(version, range, { includePrerelease: true }).
+const satisfies = version => range === `=${supportedDshVersion}` && compare(version, supportedDshVersion) === 0;
 
-test('the DSH engine requirement is an open floor, not a capped range', () => {
-  assert.match(range, /^>=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
-  assert.equal(range, '>=0.2.3-alpha.2');
-  assert.ok(!range.includes('<'), 'a caret or upper bound would reject later DSH majors');
-  assert.ok(!range.includes('||'), 'one floor keeps the supported surface single and reviewable');
+test('the DSH engine requirement names only the host version verified so far', () => {
+  assert.equal(range, `=${supportedDshVersion}`);
 });
 
-test('the floor accepts the verified version and everything newer', () => {
-  for (const version of [
-    '0.2.3-alpha.2', // the version this adapter is verified against
-    '0.2.3-alpha.3',
-    '0.2.3',
-    '0.2.4-alpha.1', // includePrerelease: later prereleases are accepted too
-    '0.2.4',
-    '0.3.0',
-    '1.0.0-beta.1',
-    '1.0.0',
-  ]) {
-    assert.equal(satisfies(version), true, `${version} should satisfy ${range}`);
+test('the requirement rejects older and not-yet-verified DSH versions', () => {
+  assert.equal(satisfies(supportedDshVersion), true);
+  for (const version of ['0.2.3-alpha.4', '0.2.3', '0.2.4-alpha.1', '0.2.4', '0.3.0', '1.0.0']) {
+    assert.equal(satisfies(version), false, `${version} should require a separate compatibility verification`);
   }
   for (const version of ['0.2.3-alpha.1', '0.2.2', '0.2.2-rc.5', '0.1.15']) {
-    assert.equal(satisfies(version), false, `${version} should be below ${range}`);
+    assert.equal(satisfies(version), false, `${version} should not satisfy ${range}`);
   }
 });
+
+// Escaped so a bump touches the constant above and nothing else (`npm run bump:dsh`).
+const verifiedVersionPattern = supportedDshVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('every install surface advertises the same DSH floor', async () => {
   for (const file of [
@@ -83,7 +75,8 @@ test('every install surface advertises the same DSH floor', async () => {
     'apps/site/index.html',
   ]) {
     const text = await readFile(path.join(root, file), 'utf8');
-    assert.match(text, /0\.2\.3-alpha\.2/, `${file} must name the supported DSH floor`);
+    assert.match(text, new RegExp(verifiedVersionPattern), `${file} must name the verified DSH version`);
+    assert.doesNotMatch(text, new RegExp(`${verifiedVersionPattern}(?:\\s+or later|\\s+or newer|\\s+及以上)`), `${file} must not claim unverified DSH versions`);
     assert.doesNotMatch(text, /0\.2\.2-rc\.5/, `${file} still advertises the retired DSH floor`);
   }
 });

@@ -27,7 +27,7 @@ const detailsSchema = {
     const { docId, suggestionIds, summary } = value;
     if (typeof docId !== 'string' || docId === '' || docId.length > MAX_ID) return { success: false };
     if (!Array.isArray(suggestionIds) || suggestionIds.length < 1 || suggestionIds.length > MAX_SUGGESTIONS) return { success: false };
-    if (!suggestionIds.every(id => typeof id === 'string' && id !== '' && id.length <= MAX_ID)) return { success: false };
+    if (!suggestionIds.every(id => typeof id === 'string' && id !== '' && id.length <= MAX_ID) || new Set(suggestionIds).size !== suggestionIds.length) return { success: false };
     if (summary !== undefined && (typeof summary !== 'string' || summary.length > 500)) return { success: false };
     return { success: true, data: { docId, suggestionIds, summary } };
   },
@@ -48,7 +48,7 @@ Rules:
 - \`action\` is always \`cospace-review\`.
 - \`docId\` and every \`suggestionIds\` entry come from this turn's tool results; never invent them. Convert numeric suggestion IDs to decimal strings for the card.
 - List at most 50 suggestion ids and only successfully submitted suggestions whose current status is pending or conflicted. Omit failed batch items.
-- The card's accept action is a user decision: never claim suggestions were accepted until a later tool result reports it.
+- The card's accept action is a user decision and is atomic: if any listed suggestion cannot be accepted, none are accepted. Never claim suggestions were accepted unless the action reports success.
 - Keep the title and brief in the user's language. Do not repeat the card anywhere else in the answer.`;
 
 /** Whether the tool result reports a submitted suggestion that is still open. */
@@ -75,25 +75,24 @@ export function createReviewCardKind({ space, record }) {
     statusFields: ['docId', 'accepted', 'failed'],
     async act(agent, proposal) {
       const { docId, suggestionIds } = proposal.details;
-      const accepted = [];
-      const failed = [];
-      for (const suggestionId of suggestionIds) {
-        try {
-          await space.decide({
-            docId,
-            // Card JSON carries ids as strings; the store keys them as integers.
-            suggestionId: /^\d+$/.test(suggestionId) ? Number(suggestionId) : suggestionId,
-            decision: 'accept',
-            // Deterministic per card and suggestion, so a retried action replays
-            // instead of deciding twice.
-            operationId: `cospace-review:${proposal.cardId}:${suggestionId}`.slice(0, 200),
-          });
-          accepted.push(suggestionId);
-        } catch (error) {
-          failed.push({ suggestionId, code: error?.code || 'FAILED' });
-        }
+      const decisions = suggestionIds.map(suggestionId => ({
+        docId,
+        // Card JSON carries ids as strings; the store keys them as integers.
+        suggestionId: /^\d+$/.test(suggestionId) ? Number(suggestionId) : suggestionId,
+        decision: 'accept',
+        // Deterministic per card and suggestion, so a retried action replays
+        // instead of deciding twice.
+        operationId: `cospace-review:${proposal.cardId}:${suggestionId}`.slice(0, 200),
+      }));
+      let accepted = [];
+      let failed = [];
+      try {
+        await space.decideBatch(decisions);
+        accepted = [...suggestionIds];
+      } catch (error) {
+        failed = suggestionIds.map(suggestionId => ({ suggestionId, code: error?.code || 'FAILED' }));
       }
-      const phase = failed.length === 0 ? 'accepted' : accepted.length === 0 ? 'failed' : 'partial';
+      const phase = failed.length === 0 ? 'accepted' : 'failed';
       const decision = {
         cardId: proposal.cardId,
         action: REVIEW_CARD_ACTION,

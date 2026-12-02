@@ -1,0 +1,133 @@
+name: Publish Local Server npm package
+
+on:
+  push:
+    branches: [main]
+    paths: [release/local-server-version.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-local-server
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install --global npm@12.2.3
+      - run: npm ci
+      - run: npm run check
+      - name: Verify npm publisher token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::Add NPM_TOKEN to repository Actions secrets before publishing."
+            exit 1
+          fi
+          npm whoami --registry=https://registry.npmjs.org
+      - name: Verify release intent
+        id: version
+        run: |
+          if [ ! -f release/local-server-version.json ]; then
+            echo "::error::Create release/local-server-version.json in the release PR to authorize Local Server publication."
+            exit 1
+          fi
+          expected="$(node -p "require('./release/local-server-version.json').version")"
+          manifest="$(node -p "require('./apps/local-server/package.json').version")"
+          if [ -z "$expected" ] || [ "$expected" != "$manifest" ]; then
+            echo "::error::Release version $expected does not match apps/local-server/package.json $manifest"
+            exit 1
+          fi
+          echo "version=$expected" >> "$GITHUB_OUTPUT"
+      - name: Build and verify Local Server package
+        env:
+          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm run build:local
+          npm run verify-package --workspace apps/local-server
+          mkdir -p "$RUNNER_TEMP/local-server-package"
+          npm pack ./apps/local-server --pack-destination "$RUNNER_TEMP/local-server-package"
+          tarball="$RUNNER_TEMP/local-server-package/co-space-$LOCAL_SERVER_VERSION.tgz"
+          test -f "$tarball"
+          npm install --prefix "$RUNNER_TEMP/local-server-install" "$tarball"
+          mkdir -p "$RUNNER_TEMP/workbuddy-home/.workbuddy/skills"
+          printf '{"mcpServers":{"other":{"command":"other-agent"}}}\n' > "$RUNNER_TEMP/workbuddy-home/.workbuddy/mcp.json"
+          HOME="$RUNNER_TEMP/workbuddy-home" node "$RUNNER_TEMP/local-server-install/node_modules/co-space/bin/cospace-local.js" install --agent workbuddy
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            const root = process.env.HOME + "/.workbuddy";
+            const config = JSON.parse(fs.readFileSync(root + "/mcp.json", "utf8"));
+            assert.equal(config.mcpServers.other.command, "other-agent");
+            assert.equal(config.mcpServers.cospace.args[2], "co-space@latest");
+            assert.ok(fs.readFileSync(root + "/skills/cospace-review/SKILL.md", "utf8").includes("CoSpace"));
+          ' 
+          HOME="$RUNNER_TEMP/local-server-home" XDG_DATA_HOME="$RUNNER_TEMP/local-server-xdg" COSPACE_WEB_HOME="$RUNNER_TEMP/local-server-data" \
+            node "$RUNNER_TEMP/local-server-install/node_modules/co-space/bin/cospace-local.js" service status
+      - name: Check npm registry state
+        id: registry
+        env:
+          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          version="$LOCAL_SERVER_VERSION"
+          tag=latest
+          if [ "${version#*-}" != "$version" ]; then tag=rc; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if npm view "co-space@$version" version >/dev/null 2>&1; then
+            expected_integrity="sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/local-server-package/co-space-$version.tgz" | openssl base64 -A)"
+            published_integrity="$(npm view "co-space@$version" dist.integrity)"
+            if [ "$published_integrity" != "$expected_integrity" ]; then
+              echo "::error::co-space@$version already exists with different contents; refusing to treat this release as converged."
+              exit 1
+            fi
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          current="$(npm view co-space "dist-tags.$tag" 2>/dev/null || true)"
+          if [ -n "$current" ]; then
+            greatest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n1)"
+            if [ "$greatest" != "$version" ]; then
+              echo "::error::Refusing to move the $tag dist-tag backwards from $current to $version."
+              exit 1
+            fi
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Publish with provenance
+        if: steps.registry.outputs.publish == 'true'
+        env:
+          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
+          LOCAL_SERVER_TAG: ${{ steps.registry.outputs.tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish "$RUNNER_TEMP/local-server-package/co-space-$LOCAL_SERVER_VERSION.tgz" --provenance --tag "$LOCAL_SERVER_TAG"
+      - name: Verify registry version
+        env:
+          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
+          LOCAL_SERVER_TAG: ${{ steps.registry.outputs.tag }}
+          PUBLISH_NEEDED: ${{ steps.registry.outputs.publish }}
+        run: |
+          for attempt in $(seq 1 10); do
+            if [ "$(npm view "co-space@$LOCAL_SERVER_VERSION" version 2>/dev/null || true)" = "$LOCAL_SERVER_VERSION" ]; then
+              tagged="$(npm view "co-space dist-tags.$LOCAL_SERVER_TAG 2>/dev/null || true)"
+              if [ "$tagged" = "$LOCAL_SERVER_VERSION" ]; then exit 0; fi
+            fi
+            sleep 15
+          done
+          echo "::error::co-space@$LOCAL_SERVER_VERSION is not visible on npm"
+          exit 1

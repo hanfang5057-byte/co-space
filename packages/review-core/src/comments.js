@@ -3,7 +3,7 @@ import path from 'node:path';
 import { migrateDatabase } from './migrations/index.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { ReviewError } from './review-core.js';
-const fail=(code,message)=>{throw new ReviewError(code,message)};
+const fail=(code,message,details)=>{throw new ReviewError(code,message,details)};
 const nonempty=x=>typeof x==='string' && x.trim().length>0 && x.length<=4000;
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const parse=JSON.parse;
@@ -157,7 +157,33 @@ export class CommentStore {
       return {id:r.id,docId:r.doc_id,quote:r.quote,body:r.body,anchor:{from:r.from_pos,to:r.to_pos,version:r.doc_version},resolved,status:r.status,stale:resolved===null,requestId:r.request_id,createdAt:r.created_at||null,processing:{status:state?.status??(r.status==='processed'?'processed':'pending'),suggestionIds,suggestions,reason:state?.reason??null,operationId:state?.operation_id??null,updatedAt:state?.updated_at??null}};
     });
   }
+  /** Add suggestion associations without settling a comment; batches use this
+   * inside the same transaction as the suggestions they answer. */
+  recordSuggestions({docId,commentId,suggestionIds,operationId}) {
+    if(!nonempty(docId)||!nonempty(commentId)||!Array.isArray(suggestionIds)||!suggestionIds.length) fail('INVALID_INPUT','Document, comment and suggestions are required');
+    if(suggestionIds.some(id=>!Number.isSafeInteger(id)||id<=0)||new Set(suggestionIds).size!==suggestionIds.length) fail('INVALID_INPUT','Comment suggestion IDs must be unique positive integers');
+    return this.transaction(()=>this.recordSuggestionsInTransaction({docId,commentId,suggestionIds,operationId}));
+  }
+  recordSuggestionsInTransaction({docId,commentId,suggestionIds,operationId}) {
+      const comment=this.db.prepare('SELECT id,status FROM space_comments WHERE id=? AND doc_id=?').get(commentId,docId);
+      if(!comment) fail('COMMENT_NOT_FOUND','Comment not found',{commentId});
+      if(comment.status==='sending') fail('COMMENT_BUSY','Comment is being sent',{commentId});
+      const suggestionExists=this.db.prepare('SELECT id FROM review_suggestions WHERE id=? AND doc_id=?');
+      for(const suggestionId of suggestionIds) if(!suggestionExists.get(suggestionId,docId)) fail('SUGGESTION_NOT_FOUND','Suggestion does not belong to this document',{commentId,suggestionId});
+      const prior=this.db.prepare('SELECT suggestion_ids,operation_id FROM space_comment_results WHERE comment_id=?').get(commentId);
+      const existing=prior?parse(prior.suggestion_ids):[];
+      const allPresent=suggestionIds.every(id=>existing.includes(id));
+      const merged=[...new Set([...existing,...suggestionIds])].sort((a,b)=>a-b);
+      if(!allPresent) {
+        this.db.prepare(`INSERT INTO space_comment_results(comment_id,doc_id,suggestion_ids,operation_id,updated_at,status,reason) VALUES(?,?,?,?,?,'pending',NULL) ON CONFLICT(comment_id) DO UPDATE SET suggestion_ids=excluded.suggestion_ids,operation_id=excluded.operation_id,updated_at=excluded.updated_at,status='pending',reason=NULL`).run(commentId,docId,JSON.stringify(merged),nonempty(operationId)?operationId:(prior?.operation_id||`batch:${suggestionIds[0]}`),new Date().toISOString());
+        this.db.prepare("UPDATE space_comments SET status='pending' WHERE id=? AND doc_id=?").run(commentId,docId);
+      }
+      return {commentId,suggestionIds:merged,replay:allPresent};
+  }
   completeProcessing({docId,operationId,results}) {
+    return this.transaction(()=>this.completeProcessingInTransaction({docId,operationId,results}));
+  }
+  completeProcessingInTransaction({docId,operationId,results}) {
     if(!nonempty(docId)||!nonempty(operationId)||!Array.isArray(results)||!results.length) fail('INVALID_INPUT','Document, operation ID and comment results are required');
     const normalized=results.map(result=>({
       commentId:result?.commentId,
@@ -169,7 +195,6 @@ export class CommentStore {
     }
     const normalizedResults=normalized;
     const fingerprint=digest({docId,results:normalizedResults});
-    return this.transaction(()=>{
       const prior=this.db.prepare('SELECT fingerprint,result FROM space_comment_completions WHERE id=?').get(operationId);
       if(prior) {
         if(prior.fingerprint!==fingerprint) fail('OPERATION_ID_CONFLICT','Completion ID already used');
@@ -191,7 +216,6 @@ export class CommentStore {
       const result={docId,operationId,results:normalizedResults.map(({commentId,suggestionIds})=>({commentId,suggestionIds}))};
       this.db.prepare('INSERT INTO space_comment_completions(id,fingerprint,doc_id,result,created_at) VALUES(?,?,?,?,?)').run(operationId,fingerprint,docId,JSON.stringify(result),updatedAt);
       return {...result,replay:false};
-    });
   }
   /**
    * Link one suggestion to the comment it answers and settle the comment.
@@ -216,8 +240,8 @@ export class CommentStore {
   }
   findSend(operationId) {
     if(!nonempty(operationId)) return undefined;
-    const row=this.db.prepare('SELECT session_id,status FROM space_comment_sends WHERE id=?').get(operationId);
-    return row ? {sessionId:row.session_id,status:row.status} : undefined;
+    const row=this.db.prepare('SELECT session_id,status,doc_id FROM space_comment_sends WHERE id=?').get(operationId);
+    return row ? {sessionId:row.session_id,status:row.status,docId:row.doc_id} : undefined;
   }
   prepareSend({docId,commentIds,sessionId,operationId}) {
     if(!nonempty(docId)||!nonempty(sessionId)||!nonempty(operationId)||!Array.isArray(commentIds)||!commentIds.length||commentIds.some(x=>!nonempty(x))||new Set(commentIds).size!==commentIds.length) fail('INVALID_INPUT','Choose comments and a current session');

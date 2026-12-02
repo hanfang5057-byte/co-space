@@ -1,10 +1,12 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { createHostApi } from '../../packages/host-api/src/index.js';
 import { SpaceService } from '../../packages/review-core/src/space-service.js';
 import { CollaborationStore } from '../../packages/review-core/src/collaboration-store.js';
 import { createHttpHandler, COSPACE_API_PATH } from '../../packages/transport-http/http-handler.js';
+import { createChangeStreamHandler } from '../../packages/transport-http/change-stream.js';
 import { createToolSpecs, TOOL_GUIDANCE } from '../../packages/transport-mcp/handlers.js';
 import { createSendTargetResolver } from './server/send-target.js';
 import { createUserResolver } from './server/user.js';
@@ -26,11 +28,16 @@ export const Config = z.object({
 });
 
 export function apply(ctx, config) {
+  return activate(ctx, config, home => ({ space: new SpaceService(home), collaboration: new CollaborationStore(home) }));
+}
+
+// The service factory keeps host registration testable without duplicating
+// DSH capabilities or depending on a particular native module loader.
+export function activate(ctx, config, createServices) {
   const home = resolveSpaceHome(config);
   // One document service backs the UI API, the review card, and the agent
   // tools, so a user decision and an Agent read cannot disagree.
-  const space = new SpaceService(home);
-  const collaboration = new CollaborationStore(home);
+  const { space, collaboration } = createServices(home);
   ctx.effect(() => () => {
     try { collaboration.close(); } catch { /* draining best effort */ }
     try { space.close(); } catch { /* draining best effort */ }
@@ -73,12 +80,17 @@ export function apply(ctx, config) {
     // re-decide what the host already admitted, so an https or proxied DSH
     // deployment cannot be 403-ed by a same-origin comparison in the handler.
     const dispatch = createHttpHandler(api, { sameOriginGuard: false });
-    const handler = (req, res) => dispatch(req, res);
+    // Forward the admitted Peer: the API needs it to attribute the caller
+    // (for example to keep the owner's account profile owner-only) and must
+    // never re-decide the admission the Host already made.
+    const handler = (req, res, peer) => dispatch(req, res, peer);
+    const events = createChangeStreamHandler(space, { runtimeId: randomUUID() });
     // The handler answers exactly this path; an exact route leaves every other
     // path to the host instead of claiming the whole `/cospace-api/*` prefix.
     scope.effect(() => {
       const dispose = scope.webServer.register({ kind: 'exact', path: COSPACE_API_PATH, auth: 'required', handler });
-      return () => { dispose(); api.close(); };
+      const disposeEvents = scope.webServer.register({ kind: 'exact', path: '/cospace-events', auth: 'required', handler: (req, res) => events(req, res) });
+      return () => { events.closeAll(); disposeEvents(); dispose(); api.close(); };
     }, 'dsh-space: UI API');
   });
   registerReviewCard(ctx, { space });

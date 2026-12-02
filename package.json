@@ -6,41 +6,48 @@
   "license": "MIT",
   "workspaces": [
     "packages/agent-contract",
-    "packages/review-core",
     "packages/host-api",
     "packages/review-ui",
     "packages/adapter-contract",
     "packages/transport-mcp",
     "packages/transport-http",
-    "packages/local-runtime",
     "adapters/dsh",
-    "apps/desktop"
+    "packages/review-core",
+    "packages/local-runtime",
+    "apps/local-server"
   ],
   "engines": {
     "node": ">=22.22.2"
   },
   "scripts": {
-    "pretest": "npm run build:client",
+    "pretest": "npm run build:client && npm run build:local",
     "test": "node --test test/*.test.js",
-    "pretest:fast": "npm run build:client",
+    "pretest:fast": "npm run build:client && npm run build:local",
     "test:fast": "node scripts/test-fast.mjs",
-    "precheck": "node scripts/build-agent-skill.mjs --check && npm run build:client && npm run verify:architecture",
+    "precheck": "node scripts/build-agent-skill.mjs --check && npm run build:client && npm run verify:architecture && npm run build:local",
     "check": "node --test test/*.test.js",
     "build:client": "node scripts/build-client.mjs",
     "build:market": "node scripts/build-market.mjs",
     "build:dsh": "npm run build:client && node scripts/build-dsh.mjs && node scripts/build-market.mjs",
     "dev:dsh": "node scripts/dev-dsh.mjs",
-    "dev:desktop": "npm run dev --workspace @cospace/desktop",
-    "package:desktop:local": "npm run package:local --workspace apps/desktop",
-    "version:desktop": "node apps/desktop/scripts/set-version.mjs",
     "build:site": "node scripts/build-site.mjs",
     "verify:architecture": "node scripts/verify-adapter-boundaries.mjs",
     "pack:dsh": "node scripts/pack-dsh.mjs",
+    "bump:dsh": "node scripts/bump-dsh-version.mjs",
     "verify:dsh-package": "npm run build:dsh && npm run verify:architecture && node scripts/verify-dsh-package.mjs && npm pack ./dist/dsh-plugin --dry-run",
-    "check:theme": "node scripts/check-theme.mjs"
+    "check:theme": "node scripts/check-theme.mjs",
+    "build:local": "npm run build --workspace apps/local-server",
+    "dev:local": "node scripts/dev-local.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
     "markdown-it": "^15.0.3"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "katex": "0.19.1"
   }
 }

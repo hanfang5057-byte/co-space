@@ -1,6 +1,6 @@
 # WorkBuddy Agent 安装方案
 
-状态：已退役。独立 Local Server、`apps/site/legacy-local/` 安装器与 `install.sh` 分发入口均已移除；WorkBuddy 等 stdio MCP 客户端改为通过桌面应用接入，以 [20](20-desktop-product-plan.md) 和 `apps/desktop/README.md` 为准。本文保留为历史设计记录；旧的 WorkBuddy Connector 探索记录见 [10](10-workbuddy-connector-development-plan.md)，不作为当前实现状态。
+状态：历史设计，当前实现正在 Local Server 中恢复。Local Server 提供包内 `install --agent workbuddy` 命令安装 MCP 配置和 `cospace-review` Skill；当前开发分支尚未发布，不能作为公开可用入口。本文的历史脚本分发流程不代表当前实现；以 [Local Server README](../apps/local-server/README.md) 和 [27](27-local-server-restoration-followup-plan.md) 为准。旧的 WorkBuddy Connector 探索记录见 [10](10-workbuddy-connector-development-plan.md)。
 
 ## 目标与交互
 
@@ -22,7 +22,7 @@ curl -fsSL https://hanfang5057-byte.github.io/co-space/install.sh | bash
 
 用户不需要单独安装系统 Node.js。优先验证 WorkBuddy 的托管 Node 方案：官方 [Connector 文档](https://open.workbuddy.cn/docs/connector) 描述了 v5.0.0 起通过 `runtime: { type: "node", version: ">=22.22.2" }` 为 stdio MCP 准备 Node。这个承诺针对 Connector，尚不能推断直接写入用户级 `mcp.json` 也支持该字段。先在目标 WorkBuddy 版本、无系统 Node 的干净环境中验证：自定义 MCP 是否处理该声明、是否能取得符合要求的 Node 与 npm，以及是否能启动并保持 Local Server 可用。
 
-若自定义 MCP 支持，采用 WorkBuddy 托管运行时运行 `npx -y @hanfang5057/co-space@latest mcp`；不要硬编码 WorkBuddy 内部 Node 路径。如果不支持，则先验证官方支持的 Connector 安装入口是否能由 Agent 完成。若也不可用，再设计 CoSpace 自带、按平台分发且校验完整性的 Node 运行时及稳定启动器；不能假装系统 PATH 有 Node，也不能依赖未承诺稳定的 WorkBuddy 内部路径。最终采用哪条路径以实验为准，不在实现前承诺无系统 Node 的安装已可用。
+若自定义 MCP 支持，采用 WorkBuddy 托管运行时运行 `npx -y co-space@latest mcp`；不要硬编码 WorkBuddy 内部 Node 路径。如果不支持，则先验证官方支持的 Connector 安装入口是否能由 Agent 完成。若也不可用，再设计 CoSpace 自带、按平台分发且校验完整性的 Node 运行时及稳定启动器；不能假装系统 PATH 有 Node，也不能依赖未承诺稳定的 WorkBuddy 内部路径。最终采用哪条路径以实验为准，不在实现前承诺无系统 Node 的安装已可用。
 
 `install.sh` 自身不得依赖系统 Node、npm 或用户手动预装的软件。配置解析和修改所需工具必须由安装方案提供或先检测并明确报错；不能用文本替换拼接 JSON。网络下载失败、运行时版本不兼容和包仓库不可达都应输出可操作的错误，避免部分安装被报告为成功。
 

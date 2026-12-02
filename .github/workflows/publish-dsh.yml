@@ -41,10 +41,19 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - run: npm install --global npm@11.5.1
+      - run: npm install --global npm@12.2.3
       - run: npm ci
       - run: npm run check
       - run: npm run pack:dsh
+      - name: Verify npm publisher token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::Add NPM_TOKEN to repository Actions secrets before publishing."
+            exit 1
+          fi
+          npm whoami --registry=https://registry.npmjs.org
       - name: Verify staged release version
         run: |
           expected="$(node -p "require('./release/npm-version.json').version")"
@@ -66,17 +75,21 @@ jobs:
           fi
           echo "DSH_DIST_TAG=$dist_tag" >> "$GITHUB_ENV"
           if npm view "dsh-plugin-space@$version" version >/dev/null 2>&1; then
+            expected_integrity="sha512-$(openssl dgst -sha512 -binary "dist/npm-packages/dsh-plugin-space-$version.tgz" | openssl base64 -A)"
+            published_integrity="$(npm view "dsh-plugin-space@$version" dist.integrity)"
+            if [ "$published_integrity" != "$expected_integrity" ]; then
+              echo "::error::dsh-plugin-space@$version already exists with different contents; refusing to treat this release as converged."
+              exit 1
+            fi
             echo "DSH_PUBLISH_NEEDED=false" >> "$GITHUB_ENV"
-            echo "dsh-plugin-space@$version is already published; this run only verifies follow-through."
+            echo "dsh-plugin-space@$version is already published with the expected tarball integrity."
           else
-            if [ "$dist_tag" = "latest" ]; then
-              latest="$(npm view dsh-plugin-space dist-tags.latest 2>/dev/null || true)"
-              if [ -n "$latest" ]; then
-                greatest="$(printf '%s\n' "$latest" "$version" | sort -V | tail -n1)"
-                if [ "$greatest" != "$version" ]; then
-                  echo "::error::Refusing to publish $version below the current latest dist-tag $latest; bump the release version instead."
-                  exit 1
-                fi
+            current="$(npm view dsh-plugin-space "dist-tags.$dist_tag" 2>/dev/null || true)"
+            if [ -n "$current" ]; then
+              greatest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n1)"
+              if [ "$greatest" != "$version" ]; then
+                echo "::error::Refusing to move the $dist_tag dist-tag backwards from $current to $version."
+                exit 1
               fi
             fi
             echo "DSH_PUBLISH_NEEDED=true" >> "$GITHUB_ENV"
@@ -84,9 +97,10 @@ jobs:
           fi
       - name: Publish to npm
         if: env.DSH_PUBLISH_NEEDED == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish ./dist/dsh-plugin --provenance --tag "$DSH_DIST_TAG"
       - name: Verify the published version
-        if: env.DSH_PUBLISH_NEEDED == 'true'
         run: |
           published=""
           for attempt in $(seq 1 10); do
@@ -115,8 +129,27 @@ jobs:
               echo "::error::The latest dist-tag points at ${tagged:-nothing} instead of $DSH_VERSION."
               exit 1
             fi
+          else
+            tagged=""
+            for attempt in $(seq 1 6); do
+              tagged="$(npm view dsh-plugin-space dist-tags.rc 2>/dev/null || true)"
+              if [ "$tagged" = "$DSH_VERSION" ]; then break; fi
+              echo "The rc dist-tag has not settled yet (attempt $attempt of 6)."
+              sleep 10
+            done
+            if [ "$tagged" != "$DSH_VERSION" ]; then
+              echo "::error::The rc dist-tag points at ${tagged:-nothing} instead of $DSH_VERSION."
+              exit 1
+            fi
           fi
+      - name: Configure repository token for release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "GH_TOKEN=$GH_TOKEN" >> "$GITHUB_ENV"
+          git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
       - id: release-app
+        if: env.DSH_DIST_TAG == 'latest'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           app-id: ${{ vars.COSPACE_RELEASE_APP_ID }}
@@ -124,12 +157,14 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: co-space
       - name: Configure GitHub App credentials
+        if: env.DSH_DIST_TAG == 'latest'
         env:
           GH_TOKEN: ${{ steps.release-app.outputs.token }}
         run: |
           echo "GH_TOKEN=$GH_TOKEN" >> "$GITHUB_ENV"
           git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
       - name: Sync and automatically merge the market index pull request
+        if: env.DSH_DIST_TAG == 'latest'
         timeout-minutes: 45
         run: |
           git checkout -- adapters/dsh/package.json adapters/dsh/adapter.json package-lock.json

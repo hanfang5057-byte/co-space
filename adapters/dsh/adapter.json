@@ -1,6 +1,6 @@
 {
   "id": "dsh",
-  "version": "0.1.21",
+  "version": "0.2.3-rc.1",
   "contractVersion": 1,
   "capabilities": [
     "conversation.current.read",
@@ -13,6 +13,7 @@
     "files.export.save",
     "clipboard.write",
     "navigation.document.open",
-    "navigation.deepLink.register"
+    "navigation.deepLink.register",
+    "documents.changes.subscribe"
   ]
 }

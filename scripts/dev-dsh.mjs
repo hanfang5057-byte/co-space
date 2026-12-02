@@ -8,7 +8,7 @@ const root = path.resolve(import.meta.dirname, '..');
 const WATCH_PREFIXES = ['packages', 'adapters/dsh', 'assets', 'docs'];
 const IGNORED_SEGMENTS = new Set(['node_modules', 'dist', '.git']);
 const GENERATED_FILES = new Set(['adapters/dsh/client.js']);
-const SOURCE_EXTENSIONS = /\.(?:js|mjs|cjs|jsx|ts|tsx|css|json|yml|yaml|md|svg|png|webp|jpe?g)$/i;
+const SOURCE_EXTENSIONS = /\.(?:rs|toml|js|mjs|cjs|jsx|ts|tsx|css|json|yml|yaml|md|svg|png|webp|jpe?g)$/i;
 const BUILD_STEPS = ['scripts/build-client.mjs', 'scripts/build-dsh.mjs', 'scripts/build-market.mjs'];
 const BUILD_STAMP = /\d+\.\d+\.\d+\+local\.[0-9A-Z]+/;
 const DEBOUNCE_MS = 120;
@@ -112,7 +112,7 @@ async function main() {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 
-  console.log('[dev:dsh] save a source file to rebuild dist/dsh-plugin; DSH hot-reloads the client in about 0.5s');
+  console.log('[dev:dsh] save a source file to rebuild dist/dsh-plugin; reload the linked plugin in DSH if needed');
 }
 
 const invokedDirectly = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

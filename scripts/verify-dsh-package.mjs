@@ -7,11 +7,11 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
+import { TOOL_NAMES } from '../packages/agent-contract/src/index.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const packageRoot = path.join(root, 'dist/dsh-plugin');
 const manifest = JSON.parse(await readFile(path.join(packageRoot, 'package.json'), 'utf8'));
-
 assert.equal(manifest.name, 'dsh-plugin-space');
 assert.equal(manifest.description, brand.description.en);
 assert.equal(manifest.private, undefined, 'the staged npm package must be publishable');
@@ -102,11 +102,9 @@ try {
   assert.ok(plugin.Config, 'the plugin declares its Config schema');
   assert.deepEqual(plugin.inject, ['tools']);
   plugin.apply(ctx, { home });
-  assert.deepEqual([...registeredTools].sort(), [
-    'space_comment_complete', 'space_comment_list', 'space_document_create', 'space_document_find',
-    'space_document_outline', 'space_document_read', 'space_document_read_range', 'space_review_summary',
-    'space_suggest', 'space_suggest_batch', 'space_suggestion_get', 'space_suggestion_list',
-  ]);
+  // Compare with the shared contract instead of a copy: the registry drifts the
+  // moment a tool is added or folded into another one.
+  assert.deepEqual([...registeredTools].sort(), [...TOOL_NAMES].sort());
   assert.equal(registrations[0].route.path, '/cospace-api');
 } finally {
   for (const dispose of disposers.reverse()) dispose?.();

@@ -30,9 +30,9 @@
 
 ## 版本与模块边界
 
-目标审阅 schema 标记为 `markdown-text-v3`，数据布局标记为 3。前者描述审阅表结构，后者描述同一数据目录中跨模块的总体布局兼容性。
+目标审阅 schema 标记为 `markdown-text-v3`，数据布局标记为 3。此为外键和约束升级的原始版本。文档变化同步随后升级到 schema/layout v4，增加 `review_documents.ui_revision` 和可见状态修订触发器；v3 用户数据迁移前备份为 `.pre-v4.bak`，详见 [24 · 文档变化推送与拉取方案](24-document-change-sync.md)。
 
-历史数据迁移放在 `packages/review-core/src/migrations/index.js` 独立模块中。迁移器负责识别源版本、校验前置条件、建立并核验 `.pre-v3.bak` 副本、迁移表与索引、更新 schema 标记并核验结果；`review-core.js`、`comments.js` 和 `collaboration-store.js` 只调用迁移入口，不包含旧版本补列、建表或旧库导入分支。
+历史数据迁移由 `crates/review-core/src/storage/` 实现。迁移器识别源版本、校验前置条件、建立并核验备份、迁移表与索引、更新 schema 标记并核验结果；Rust review、comments 和 collaboration 服务统一调用核心存储初始化入口。
 
 后续可按迁移器覆盖范围逐步删除过期兼容逻辑：先迁移旧格式并确认仍受支持版本已覆盖，再移除分散在建表逻辑中的列补齐、旧表清理和旧 schema 兼容分支。每次删除兼容逻辑都须由版本支持策略和真实用户数据版本分布支撑，不以“迁移代码已存在”作为唯一依据。
 

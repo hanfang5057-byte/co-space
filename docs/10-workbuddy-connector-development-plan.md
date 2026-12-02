@@ -32,13 +32,13 @@
 
 Connector 负责向 Agent 暴露受控的 CoSpace 文档工具。它不是 WorkBuddy 内的面板插件，也不会读取或操作 WorkBuddy 对话数据库、账号资料、会话文件或 UI。WorkBuddy 的“连接器”是宿主加载 MCP 工具的产品能力；用户看到的市场 Connector 元数据与其底层 MCP Server 是两个不同层次。
 
-当前实现提供文档、建议和评论处理工作流。评论保存在本机；`space_document_read` 对用户指定文档默认返回评论。用户点击审阅页的处理按钮后，WorkBuddy 只复制包含文档引用的短提示词，用户手动粘贴到对话；Agent 通过工具读取评论、提交建议并调用 `space_comment_complete` 记录结果。手动要求处理评论时，提供评论 ID 则只处理指定评论；未提供时处理读取结果中的全部待处理评论。没有受支持的会话注入、会话引用卡片或 WorkBuddy 身份资料 API。用户仍在审阅 UI 接受/拒绝建议，Agent 不能直接覆盖已有正文。
+当前实现提供文档、建议和评论处理工作流。评论保存在本机；`space_document_read` 对用户指定文档默认返回评论。用户点击审阅页的处理按钮后，WorkBuddy 只复制包含文档引用的短提示词，用户手动粘贴到对话；Agent 通过工具读取评论，并在 `space_suggest` 或 `space_suggest_batch` 提交建议时记录关联。手动要求处理评论时，提供评论 ID 则只处理指定评论；未提供时处理读取结果中的全部待处理评论。没有受支持的会话注入、会话引用卡片或 WorkBuddy 身份资料 API。用户仍在审阅 UI 接受/拒绝建议，Agent 不能直接覆盖已有正文。
 
 ## 现有代码映射
 
 | 仓库路径 | 现状 | 方案中的用途 |
 | --- | --- | --- |
-| `packages/review-core/` | 已有 SpaceService、SQLite 持久化和事务语义 | 唯一领域写入路径；保持现有审阅行为 |
+| `crates/review-core/` | Rust SpaceService、SQLite 持久化和事务语义 | 唯一领域写入路径；保持现有审阅行为 |
 | `packages/transport-mcp/server.js` | 提供指定文档创建/读取、建议提交/查询和评论处理完成工具；不提供文档枚举 | DSH 与 WorkBuddy 共用工具定义；WorkBuddy 运行入口负责 stdio 生命周期 |
 | `packages/transport-http/` | 已有宿主无关 HTTP handler | 由 WorkBuddy runtime 适配层绑定 API facade，保持同源请求契约 |
 | `packages/review-ui/` | 已有审阅 UI 组件 | 嵌入 `apps/review-web` 的独立页面壳，补齐自动初始化状态、连接状态和待审入口 |
@@ -46,7 +46,7 @@ Connector 负责向 Agent 暴露受控的 CoSpace 文档工具。它不是 WorkB
 | `apps/review-web/` | 预留占位 | 实现独立审阅站点资源；由本机 HTTP 服务提供 |
 | 根 `package.json` / 构建脚本 | 目前只包含 DSH 产品构建 | 新增 `build:workbuddy`、`pack:workbuddy`、`verify:workbuddy-package`，隔离输出至 `dist/workbuddy-connector/` |
 
-不得手工改动 `packages/review-core/src/review-core.js` 的行为；新增宿主能力应通过既有 SpaceService、MCP/HTTP facade 和 runtime 装配完成。
+新增宿主能力应通过 Rust SpaceService、MCP/HTTP facade 和 runtime 装配；领域行为只在 `crates/review-core/` 实现。
 
 ## 目标结构与运行模型
 

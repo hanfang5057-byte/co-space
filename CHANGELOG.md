@@ -2,6 +2,23 @@
 
 Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product releases are recorded here. DSH package versions follow Semantic Versioning.
 
+## Unreleased
+
+- Restore the Node.js Local Server as a first-class npm package with a WorkBuddy MCP and Skill installer.
+- Keep the DSH package pinned to the host version verified by its seam checks, DSH `0.2.3-alpha.3`.
+- Forward the Host-admitted Peer to the review API and keep the signed-in account profile readable by the `owner` principal only.
+- Include DSH's bundled Node.js `26.3.0` in the verified engine range (`^24.22.3 || ^26.3.0`).
+
+## 0.2.3-rc.1 (prepared)
+
+Coordinated release candidate prepared for the DSH plugin and Local Server npm packages. It is not published yet. The release workflows will use the `rc` dist-tag and leave existing `latest` tags unchanged.
+
+- Publish the Local Server under the unscoped `co-space` name; retain and deprecate the previous `@hanfang5057/co-space` package after the new RC is visible.
+- Provide a guided WorkBuddy installer for MCP configuration and the `cospace-review` Skill.
+- Keep DSH and Local Server on the shared review core while retaining independent host lifecycles and data homes.
+- Remove retired Desktop and Rust release automation.
+- Verify each staged package from its install tarball and publish it with npm provenance through its product-specific release workflow.
+
 ## 0.2.0
 
 Major upgrade to the DSH integration and review workspace. Requires DSH `0.2.3-alpha.2` or later and Node.js 24 or later.

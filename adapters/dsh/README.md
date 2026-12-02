@@ -9,7 +9,7 @@ Review agent-proposed Markdown edits in DeepSeek Harness: the agent proposes cha
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
 - **CLI**: `dsh plugin add dsh-plugin-space`
 
-Requires DSH `0.2.3-alpha.2` or later and Node.js 24 or later. Offline installs can use the `dsh-plugin-space-<version>.tgz` attached to each [GitHub Release](https://github.com/hanfang5057-byte/co-space/releases).
+Verified with DSH `0.2.3-alpha.3` and Node.js `24.22.3+` in the 24.x line or `26.3.0+` in the 26.x line. This includes DSH's bundled Node.js `26.3.0`. Other DSH versions require compatibility verification first. Offline installs can use the `dsh-plugin-space-<version>.tgz` attached to each [GitHub Release](https://github.com/hanfang5057-byte/co-space/releases).
 
 ## Use
 
@@ -17,6 +17,10 @@ Requires DSH `0.2.3-alpha.2` or later and Node.js 24 or later. Offline installs 
 - Use the composer's **+** menu to reference one or more CoSpace documents as `space:<docId>`.
 - MCP results for a specific document include a DSH resource link (`dsh-resource://space/<id>`) that opens the document in the CoSpace sidebar.
 - Select text in a document to leave a comment; **Ask the agent to handle comments** sends only the document reference and a short instruction.
+
+## Development
+
+Run `npm run dev:dsh` at the workspace root to watch and rebuild `dist/dsh-plugin`. Link the DSH development profile to that staged package, not the workspace root; reload the plugin in DSH when needed. See the [integration guide](https://github.com/hanfang5057-byte/co-space/blob/main/docs/04-dsh-integration.md) for the linking boundary. DSH keeps its own data home, separate from Local Server.
 
 ## Data
 

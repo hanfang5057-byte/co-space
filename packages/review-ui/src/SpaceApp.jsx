@@ -1,6 +1,6 @@
 import { Fragment, createElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
-import { Trash2, Check, X, MessageSquare, Search, Plus, ArrowLeft, MoreHorizontal, CircleAlert, CircleCheck, Download, LoaderCircle, Lock, Pause, Pencil, Send, WifiOff } from 'lucide-react';
+import { Trash2, Check, X, MessageSquare, Search, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send } from 'lucide-react';
 import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.js';
 import { errorText, translate, zh } from './locale.js';
 import { MarkdownEditor } from './markdown-editor.jsx';
@@ -140,6 +140,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
   const [editing,setEditing]=useState(false);
   const [editSaveError,setEditSaveError]=useState('');
   const [editDirty,setEditDirty]=useState(false);
+  const [remoteVersion,setRemoteVersion]=useState(null);
   const [editRevision,setEditRevision]=useState(0);
   const [editInitialContent,setEditInitialContent]=useState(null);
   const [editSaveState,setEditSaveState]=useState('idle');
@@ -165,8 +166,8 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
     if(session?.docId===id&&next?.version!==session.baseVersion){
       if(!session.dirty&&!session.saving){
         session.baseVersion=next?.version??null;session.baseContent=next?.content??'';
-        setEditInitialContent(next?.content??'');setEditSaveState('idle');
-      }else session.remoteVersion=next?.version??null;
+        session.remoteVersion=null;setRemoteVersion(null);setEditInitialContent(next?.content??'');setEditSaveState('idle');
+      }else if(session.dirty&&(!session.saving||next?.content!==session.savingContent)&&session.dismissedRemoteVersion!==next?.version){session.remoteVersion=next?.version??null;setRemoteVersion(next?.version??null);}
     }
     const nextComments=next?.comments || [];
     const signature=JSON.stringify(next);
@@ -178,7 +179,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
     return next;
   },[call,autoEditDocId]);
   useEffect(()=>{
-    setEditing(false);editSessionRef.current=null;setEditInitialContent(null);setEditDirty(false);setEditRevision(0);setEditSaveState('idle');editorRef.current=null;
+    setEditing(false);editSessionRef.current=null;setEditInitialContent(null);setEditDirty(false);setEditRevision(0);setEditSaveState('idle');setRemoteVersion(null);editorRef.current=null;
     if (!docId) {
       loadSequence.current++;
       snapshot.current=null;
@@ -191,15 +192,6 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
   },[docId,reload]);
   useEffect(()=>()=>{loadSequence.current++;},[]);
   useEffect(()=>{busyRef.current=busy},[busy]);
-  useEffect(()=>{
-    if(!docId) return;
-    let stopped=false;
-    const sync=()=>{if(stopped||document.visibilityState==='hidden'||busyRef.current)return;reload(docId).catch(()=>{})};
-    const timer=setInterval(sync,2500);
-    document.addEventListener('visibilitychange',sync);
-    return()=>{stopped=true;clearInterval(timer);document.removeEventListener('visibilitychange',sync)};
-  },[docId,reload]);
-
   // Suggestion ids follow submission order; review cards follow document order.
   const suggestions=useMemo(()=>[...(doc?.suggestions || [])].sort((left,right)=>(left.from ?? 0)-(right.from ?? 0)),[doc]);
   // The annotation rows are the source of truth for the UI affordance. `editable`
@@ -229,14 +221,16 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
       }
       const content=editorRef.current?.getMarkdown();
       if(typeof content!=='string'){const error=Object.assign(new Error(t('edit.editorNotReady')),{code:'EDITOR_NOT_READY'});if(showError)setEditSaveError(errorText(error,translateNow.current));throw error;}
-      if(content===session.baseContent){session.dirty=false;setEditDirty(false);setEditSaveState('saved');return true;}
+      if(content===session.baseContent){session.dirty=false;setEditDirty(false);setRemoteVersion(null);setEditSaveState('saved');return true;}
       const revision=session.revision;
       setEditSaveState('saving');
+      session.savingContent=content;
       const saving=(async()=>{
         try{
           const result=await call('updateDocument',{docId:session.docId,baseVersion:session.baseVersion,content,operationId:requestId()});
           if(editSessionRef.current!==session)return true;
           session.baseVersion=result?.version??session.baseVersion+1;session.baseContent=content;
+          session.remoteVersion=null;setRemoteVersion(null);
           session.dirty=session.revision!==revision||editorRef.current?.getMarkdown()!==content;
           setEditDirty(session.dirty);setEditSaveState(session.dirty?'unsaved':'saved');
           void reload(session.docId).catch(()=>{});
@@ -244,7 +238,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
         }catch(error){
           if(editSessionRef.current===session){session.dirty=true;setEditDirty(true);setEditSaveState('error');if(showError)setEditSaveError(errorText(error,translateNow.current));}
           throw error;
-        }finally{session.saving=null;}
+        }finally{session.saving=null;session.savingContent=null;}
       })();
       session.saving=saving;
       await saving;
@@ -271,12 +265,12 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
     }
     modeScrollPositions.current=positions.length?positions:null;
   };
-  const startEditing=()=>{if(!canEdit){setMessage(t('edit.unavailable'));return}captureModeScroll();setMessage('');setEditSaveError('');setSelection(null);editSessionRef.current={docId,baseVersion:doc.version,baseContent:doc.content,revision:0,dirty:false,saving:null};setEditInitialContent(doc.content);setEditDirty(false);setEditRevision(0);setEditSaveState('idle');setEditing(true)};
+  const startEditing=()=>{if(!canEdit){setMessage(t('edit.unavailable'));return}captureModeScroll();setMessage('');setEditSaveError('');setSelection(null);editSessionRef.current={docId,baseVersion:doc.version,baseContent:doc.content,revision:0,dirty:false,saving:null};setEditInitialContent(doc.content);setEditDirty(false);setRemoteVersion(null);setEditRevision(0);setEditSaveState('idle');setEditing(true)};
   // `persistEdit({showError:true})` owns its own dialog, so this action stays silent to avoid stacking two modals.
   const switchToReview=()=>perform(async()=>{
     captureModeScroll();
     await persistEdit({showError:true});
-    setEditing(false);editSessionRef.current=null;setEditInitialContent(null);setEditDirty(false);setEditSaveState('idle');editorRef.current=null;
+    setEditing(false);editSessionRef.current=null;setEditInitialContent(null);setEditDirty(false);setRemoteVersion(null);setEditSaveState('idle');editorRef.current=null;
     setEditSaveError('');
     await reload(docId);
     return true;
@@ -286,10 +280,11 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
       const latest=await reload(docId);
       if(!latest)return false;
       editSessionRef.current={docId,baseVersion:latest.version,baseContent:latest.content,revision:0,dirty:false,saving:null};
-      setEditInitialContent(latest.content);setEditDirty(false);setEditRevision(0);setEditSaveState('idle');setEditSaveError('');
+      setEditInitialContent(latest.content);setEditDirty(false);setRemoteVersion(null);setEditRevision(0);setEditSaveState('idle');setEditSaveError('');
       return true;
     }catch(error){setError(errorText(error,translateNow.current));return false;}
   };
+  const keepEditDraft=()=>{const session=editSessionRef.current;if(session)session.dismissedRemoteVersion=remoteVersion;setRemoteVersion(null)};
   const dismissEditSaveError=()=>{setEditSaveError('');setMessage('')};
   const addComment=()=>perform(async()=>{
     if(!selection || !draft.trim()) throw Error(t('comment.required'));
@@ -332,7 +327,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
     } finally { await reload(docId);setActiveComment(null); }
   });
   const deleteComment=id=>perform(async()=>{await call('deleteComment',{docId,commentId:id});setActiveComment(null);await reload(docId);});
-  return {doc,setDoc,comments,active,setActive,activeComment,setActiveComment,draft,setDraft,selection,setSelection,zoom,setZoom,busy,message,setMessage,error,setError,dismissError:()=>setError(''),surface,cardRefs,commentRefs,modeScrollPositions,reload,suggestions,statusText,chooseCard,chooseFromText,decide,addComment,deleteComment,send,canCopy,canSend,canCreate,canEdit,editing,autoFocus:doc?.id===autoEditDocId,editSaveError,editDirty,editSaveState,editInitialContent,dismissEditSaveError,discardEditDraftAndReload,editorRef,startEditing,switchToReview,markEditDirty};
+  return {doc,setDoc,comments,active,setActive,activeComment,setActiveComment,draft,setDraft,selection,setSelection,zoom,setZoom,busy,message,setMessage,error,setError,dismissError:()=>setError(''),surface,cardRefs,commentRefs,modeScrollPositions,reload,suggestions,statusText,chooseCard,chooseFromText,decide,addComment,deleteComment,send,canCopy,canSend,canCreate,canEdit,editing,autoFocus:doc?.id===autoEditDocId,editSaveError,editDirty,remoteVersion,keepEditDraft,editSaveState,editInitialContent,dismissEditSaveError,discardEditDraftAndReload,editorRef,startEditing,switchToReview,markEditDirty};
 }
 
 export function ReviewZoomControls({ review, t = defaultT }) {
@@ -1039,17 +1034,10 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   const homeTitleHeadingId=useId(), homeUpdatedHeadingId=useId();
   const [deleteTarget,setDeleteTarget]=useState(null);
   const [promptTask,setPromptTask]=useState(null);
-  const [updateInfo,setUpdateInfo]=useState(null);
-  useEffect(()=>{
-    if(!adapter.updates?.getStatus) return;
-    let stopped=false;
-    const sync=async()=>{try{const status=await adapter.updates.getStatus();if(!stopped)setUpdateInfo(status)}catch{if(!stopped)setUpdateInfo(previous=>({...previous,update:{state:'offline'}}))}};
-    void sync();const timer=setInterval(sync,10000);
-    return()=>{stopped=true;clearInterval(timer)};
-  },[adapter]);
   const deleteTitleId=useId();
   const user=useCurrentUser(adapter.identity?.getCurrentUser);
   const review=useSpaceReview(api,docId,sessionId,t,adapter,autoEditDocId);
+  const syncTarget=useRef(null);syncTarget.current={docId,revision:review.doc?.revision,reload:review.reload};
   const {exporting,exportDocument}=useDocumentExport({docId,adapter});
   const preferences=useDocumentPreferences({docId,adapter,t});
   const translateNow=useRef(t); translateNow.current=t;
@@ -1065,16 +1053,54 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     return()=>window.removeEventListener('popstate',onPopState);
   },[adapter.navigation]);
   const documentsSnapshot=useRef(null);
+  const summariesSnapshot=useRef(null);
   const reloadDocs=useCallback(async()=>{const list=await call('listDocuments');const signature=JSON.stringify(list);if(signature!==documentsSnapshot.current){documentsSnapshot.current=signature;setDocuments(list)}return list;},[call]);
-  useEffect(()=>{let cancelled=false;reloadDocs().catch(e=>{if(!cancelled)setError(errorText(e,translateNow.current))});return()=>{cancelled=true}},[reloadDocs]);
   useEffect(()=>{
     if(docId) return;
-    let stopped=false;
-    const sync=()=>{if(!stopped&&document.visibilityState!=='hidden')reloadDocs().catch(()=>{})};
-    const timer=setInterval(sync,4000);
-    document.addEventListener('visibilitychange',sync);
-    return()=>{stopped=true;clearInterval(timer);document.removeEventListener('visibilitychange',sync)};
+    let cancelled=false;
+    reloadDocs().catch(e=>{if(!cancelled)setError(errorText(e,translateNow.current))});
+    return()=>{cancelled=true};
   },[docId,reloadDocs]);
+  const changeConnection=useRef('idle');
+  useEffect(()=>{
+    const subscribe=supportsCapability(adapter.capabilities,'documents.changes.subscribe')?adapter.changes?.subscribe:undefined;
+    let stopped=false, refreshTimer=null, fallbackTimer=null, delay=15000;
+    const pendingChanges=new Map();
+    let needsSnapshotSync=false;
+    const fallbackSync=async()=>{
+      const summaries=await call('getDocumentSummaries');
+      const signature=JSON.stringify(summaries);
+      if(signature!==summariesSnapshot.current){summariesSnapshot.current=signature;await reloadDocs();}
+      const active=syncTarget.current;
+      if(active?.docId){const row=summaries.find(item=>item.id===active.docId);if(!row){adapter.navigation?.setDocumentId?.(null);setDocId(null);}else if(row.revision>(active.revision??-1))active.reload(active.docId).catch(()=>{});}
+    };
+    const scheduleFallback=()=>{clearTimeout(fallbackTimer);fallbackTimer=setTimeout(()=>{if(document.visibilityState!=='hidden')fallbackSync().catch(()=>{});delay=Math.min(delay*2,120000);scheduleFallback();},delay);};
+    if(typeof subscribe!=='function') {
+      const onVisibility=()=>{if(document.visibilityState==='visible')fallbackSync().catch(()=>{});};
+      document.addEventListener('visibilitychange',onVisibility);scheduleFallback();
+      return()=>{clearTimeout(fallbackTimer);document.removeEventListener('visibilitychange',onVisibility)};
+    }
+    const refresh=event=>{
+      if(stopped||document.visibilityState==='hidden')return;
+      if(event.type==='ready'||event.type==='reset') needsSnapshotSync=true;
+      else if(event.type==='changed') pendingChanges.set(event.documentId,event);
+      else return;
+      clearTimeout(refreshTimer);
+      refreshTimer=setTimeout(()=>{
+        if(needsSnapshotSync){needsSnapshotSync=false;pendingChanges.clear();fallbackSync().catch(()=>{});return;}
+        const changes=[...pendingChanges.values()];pendingChanges.clear();
+        reloadDocs().then(list=>{
+          const active=syncTarget.current;
+          if(active?.docId&&!list.some(item=>item.id===active.docId)){adapter.navigation?.setDocumentId?.(null);setDocId(null);return;}
+          if(active?.docId&&changes.some(change=>change.documentId===active.docId)&&list.find(item=>item.id===active.docId)?.revision>(active.revision??-1))active.reload(active.docId).catch(()=>{});
+        }).catch(()=>{});
+      },120);
+    };
+    const stop=subscribe(refresh,state=>{if(stopped)return;changeConnection.current=state;if(state==='connected'){clearTimeout(fallbackTimer);delay=15000;}else if(state==='disconnected')scheduleFallback();});
+    const onVisibility=()=>{if(document.visibilityState==='visible')fallbackSync().catch(()=>{});};
+    document.addEventListener('visibilitychange',onVisibility);
+    return()=>{stopped=true;stop?.();clearTimeout(refreshTimer);clearTimeout(fallbackTimer);document.removeEventListener('visibilitychange',onVisibility)};
+  },[adapter.capabilities,adapter.changes,adapter.navigation,call,reloadDocs]);
   const newDocument=async()=>{
     setBusy(true);setError('');
     try {
@@ -1106,18 +1132,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     return sortHomeDocuments(documents.filter(item=>(!needle || (item.title || item.id || '').toLocaleLowerCase().includes(needle)) && (filter!=='pending' || item.pending>0)),sort);
   },[documents,query,filter,sort]);
   const home=!docId;
-  const updateState=updateInfo?.update?.state || (updateInfo?.updaterEnabled===false?'disabled':'checking');
-  const failureReason=['check','download','stage','switch'].includes(updateInfo?.update?.reason)?`.${updateInfo.update.reason}`:'';
-  const updateLabel=adapter.updates ? t(`update.${updateState}${updateState==='failed'?failureReason:''}`,{version:updateInfo?.update?.targetVersion||'',agents:updateInfo?.activeMcpClients||0,pages:updateInfo?.activeUiSessions||0}) : '';
-  const currentVersion=updateInfo?.version || displayVersion;
-  const UpdateStateIcon={
-    checking:LoaderCircle,current:CircleCheck,downloading:LoaderCircle,waiting:Download,
-    switching:LoaderCircle,updated:CircleCheck,failed:CircleAlert,offline:WifiOff,disabled:Pause,
-  }[updateState] || LoaderCircle;
-  const compactVersion=currentVersion.match(/^(\d+\.\d+\.\d+-dev)(?:[.+-].*)?$/)?.[1] || currentVersion;
-  const versionIndicator=adapter.updates
-    ? <span className={`space-version-badge is-${updateState}`} role="img" title={`${t('update.versionTitle')}: v${currentVersion} · ${updateLabel}`} aria-label={`${t('update.versionTitle')}: v${currentVersion}. ${updateLabel}`} aria-live={['waiting','updated','failed','offline'].includes(updateState)?'polite':'off'}><UpdateStateIcon size={12} strokeWidth={2.2} aria-hidden="true"/><span className="space-version-number">v{compactVersion}</span></span>
-    : <span className="space-build-version" title={t('build.versionTitle')}>{localBuildVersion}</span>;
+  const versionIndicator=<span className="space-build-version" title={t('build.versionTitle')}>{displayVersion}</span>;
   return <div {...themeRootProps('page', { className: 'space-app', tokens: (theme ?? adapter?.theme)?.tokens })}>
     {home ? <main className="space-home" aria-labelledby="space-home-title">
       <header className="space-home-header"><BrandLockup versionIndicator={versionIndicator}/><div className="space-header-tools">{adapter.prompts&&<button type="button" className="space-collab-trigger" onClick={()=>setPromptTask({kind:'create'})}>让 Agent 起草</button>}<button type="button" className="space-home-new" disabled={busy} onClick={newDocument}><Plus size={16} aria-hidden="true"/>{t('nav.newDocument')}</button></div></header>
@@ -1145,7 +1160,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
         review={review} sessionId={sessionId} adapter={adapter} t={t}
         showSend={!review.editing&&visibleComments.length>0}
       />
-      {!review.doc ? <main className="space-preview-loading" aria-live="polite">{review.message||t('empty.loading')}</main> : <main className="space-main"><SpaceReviewSurface review={review} user={user} t={t}/></main>}
+      {!review.doc ? <main className="space-preview-loading" aria-live="polite">{review.message||t('empty.loading')}</main> : <main className="space-main">{review.editing&&review.editDirty&&review.remoteVersion!==null&&<div className="space-remote-change" role="status"><span>{t('edit.remoteChanged')}</span><div><button type="button" onClick={review.keepEditDraft}>{t('edit.keepDraft')}</button><button type="button" onClick={()=>review.discardEditDraftAndReload()}>{t('edit.loadLatest')}</button></div></div>}<SpaceReviewSurface review={review} user={user} t={t}/></main>}
     </>}
     {!home&&<div className="space-message" role="status" aria-live="polite">{review.editSaveError ? '' : review.doc ? review.message : ''}</div>}
     <SpaceAlertDialog open={Boolean(error||review.error)} title={t('dialog.errorTitle')} description={error||review.error} closeLabel={t('dialog.close')} confirmLabel={t('dialog.dismiss')} onClose={()=>{setError('');review.dismissError()}}/>

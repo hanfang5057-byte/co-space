@@ -130,6 +130,10 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-doc-button[aria-current] { background: var(--cospace-surface-raised); border-color: var(--cospace-border); color: var(--cospace-comment); box-shadow: inset 3px 0 0 var(--cospace-comment); }
 .space-app .space-new-document { background: transparent; border-color: var(--cospace-border); font-size: 12px; }
 .space-main { background: var(--cospace-surface-canvas); }
+.space-remote-change { display:flex; flex:none; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; border-block-end:1px solid var(--cospace-border); background:var(--cospace-surface-raised); color:var(--cospace-text-primary); font-size:.9rem; }
+.space-remote-change > div { display:flex; gap:8px; flex:none; }
+.space-remote-change button { border:1px solid var(--cospace-border); border-radius:var(--cospace-radius-control); padding:6px 10px; background:var(--cospace-surface-paper); color:var(--cospace-text-primary); cursor:pointer; }
+.space-remote-change button:last-child { border-color:var(--cospace-accent); color:var(--cospace-accent); }
 .space-paper-wrap { padding: 32px; scrollbar-width: thin; scrollbar-color: var(--cospace-border-strong) transparent; }
 .space-app .space-doc-stage, .space-app .space-doc-stage.has-annotations { grid-template-columns: minmax(0,1fr) 280px; gap: 44px; min-inline-size: 1044px; max-inline-size: 1180px; }
 .space-comment-rail { background: transparent; border: 0; border-radius: 0; padding: 14px 14px 20px; align-self: stretch; }
@@ -425,7 +429,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-home-description { max-inline-size:540px; margin:14px 0 0; color:var(--cospace-text-secondary); font-family:var(--cospace-font-ui); font-size:14px; }
 .space-home-stats { display:flex; flex:none; align-items:center; gap:15px; margin-block-end:3px; color:var(--cospace-text-secondary); font-size:12px; }
 .space-home-stats span { display:grid; gap:1px; }
-.space-home-stats strong { color:var(--cospace-text-primary); font-family:Georgia,serif; font-size:23px; font-weight:500; }
+.space-home-stats strong { color:var(--cospace-text-primary); font-family:var(--cospace-font-display); font-size:23px; font-weight:500; }
 .space-home-stats i { inline-size:1px; block-size:30px; background:var(--cospace-border); }
 .space-home-content { flex:1; min-block-size:0; }
 .space-home-section-title { display:flex; align-items:center; gap:10px; margin-block-end:17px; }
@@ -467,7 +471,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-home-empty { display:grid; justify-items:center; max-inline-size:480px; margin:clamp(26px,5vh,52px) auto 48px; padding:36px 24px; border:1px dashed var(--cospace-border); border-radius:14px; text-align:center; }
 .space-empty-mark { position:relative; display:grid; place-items:center; inline-size:64px; block-size:64px; margin-block-end:19px; border:1px solid var(--cospace-border); border-radius:18px; background:var(--cospace-surface-canvas); }
 .space-empty-mark span { position:absolute; inline-size:23px; block-size:29px; border:1px solid var(--cospace-border-strong); border-radius:3px; background:var(--cospace-surface-raised); transform:rotate(-9deg); }.space-empty-mark span:nth-child(2) { transform:rotate(7deg) translate(5px,1px); }.space-empty-mark span:nth-child(3) { inline-size:4px; block-size:4px; border:0; border-radius:50%; background:var(--cospace-accent); transform:translate(8px,-5px); }
-.space-home-empty h2 { margin:0; color:var(--cospace-text-primary); font-family:Georgia,'Songti SC',serif; font-size:21px; font-weight:500; }
+.space-home-empty h2 { margin:0; color:var(--cospace-text-primary); font-family:var(--cospace-font-ui); font-size:21px; font-weight:600; }
 .space-home-empty p { max-inline-size:36ch; margin:9px 0 20px; color:var(--cospace-text-secondary); font-size:13px; }
 .space-home-message { position:sticky; inset-block-end:0; margin-inline:calc(clamp(22px,5vw,76px)*-1); padding-inline:clamp(22px,5vw,76px); background:var(--cospace-surface-raised); }
 .space-preview-top { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"brand tools"; align-items:center; gap:3px 12px; min-block-size:0; padding:4px 16px; }
@@ -477,11 +481,6 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-brand-lockup-copy { display:grid; justify-items:start; gap:2px; min-inline-size:0; line-height:1; }
 .space-brand-lockup-copy > strong { color:var(--cospace-text-primary); font-size:14px; font-weight:650; line-height:1; }
 .space-brand-lockup-version { display:flex; min-block-size:10px; align-items:center; }
-/* Inside the lockup the version is plain text, so its glyphs share the title's
-   left edge: badge chrome (border, padding, margin) would indent the number. */
-.space-brand-lockup-version .space-version-badge { gap:3px; margin:0; padding:0; border:0; border-radius:0; background:none; }
-.space-brand-lockup-version .space-version-badge svg { inline-size:10px; block-size:10px; }
-.space-brand-lockup-version .space-version-number { font-size:8px; }
 .space-brand-lockup-version .space-build-version { margin-inline-start:0; }
 .space-app .space-back { display:grid; flex:none; place-items:center; inline-size:30px; block-size:30px; min-block-size:30px; padding:6px; border:0; border-radius:8px; background:transparent; color:var(--cospace-text-secondary); }
 .space-back:hover { background:color-mix(in srgb, var(--cospace-shadow) 8%, transparent); }
@@ -677,7 +676,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-mode-switch-knob.is-saving { color:var(--cospace-accent); }
 .space-mode-switch-knob.is-saved { color:var(--cospace-success); }
 .space-mode-switch-knob.is-error { color:var(--cospace-danger); }
-.space-mode-switch-knob.is-saving svg { animation:space-update-spin 1.1s linear infinite; }
+.space-mode-switch-knob.is-saving svg { animation:space-state-spin 1.1s linear infinite; }
 
 /* Some themes reshape every corner on `*`, which can turn this thumb into a
    rounded square. A thumb, a capsule and an
@@ -710,17 +709,8 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-milkdown-root { min-height:900px; }
 .space-paper-wrap.is-editing .space-comment-layer,.space-paper-wrap.is-editing .space-anchor-layer { display:none; }
 .space-app .space-paper { padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
-.space-version-badge { display:inline-flex; flex:none; align-items:center; gap:5px; max-inline-size:max-content; margin-inline-start:2px; padding:3px 7px; border:1px solid color-mix(in srgb,currentColor 22%,transparent); border-radius:7px; background:color-mix(in srgb,currentColor 7%,var(--cospace-surface-raised)); color:var(--cospace-text-secondary); vertical-align:middle; white-space:nowrap; }
-.space-version-badge svg { display:block; flex:none; inline-size:14px; block-size:14px; padding:0; border-radius:0; background:none; }
-.space-version-number { flex:none; color:inherit; font:600 10px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:0; text-box:trim-both cap alphabetic; }
-.space-version-badge.is-checking, .space-version-badge.is-downloading, .space-version-badge.is-switching { color:var(--cospace-accent); }
-.space-version-badge.is-checking svg, .space-version-badge.is-downloading svg, .space-version-badge.is-switching svg { animation:space-update-spin 1.1s linear infinite; }
-.space-version-badge.is-current, .space-version-badge.is-updated { color:var(--cospace-success); }
-.space-version-badge.is-waiting { color:var(--cospace-comment); }
-.space-version-badge.is-failed, .space-version-badge.is-offline { color:var(--cospace-danger); }
-.space-version-badge.is-disabled { color:var(--cospace-text-secondary); }
-@keyframes space-update-spin { to { transform:rotate(360deg); } }
-@media (prefers-reduced-motion:reduce) { .space-version-badge.is-checking svg, .space-version-badge.is-downloading svg, .space-version-badge.is-switching svg, .space-mode-switch-knob.is-saving svg { animation:none; } }
+@keyframes space-state-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .space-mode-switch-knob.is-saving svg { animation:none; } }
 @container space-app (max-width:760px) {
   .space-preview-top .space-header-tools { flex-wrap:wrap; }
   .space-preview-top .space-toolbar-group { flex-wrap:wrap; }

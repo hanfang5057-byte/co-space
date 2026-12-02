@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { ReviewStore } from '../packages/review-core/src/review-core.js';
 import { CommentStore } from '../packages/review-core/src/comments.js';
+import { SpaceService } from '../packages/review-core/src/space-service.js';
 
 test('v2 migration preserves comments and converts legacy processing rows', () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-schema-v2-'));
@@ -69,6 +70,100 @@ test('v3 schema enforces relations and states and exposes document query indexes
   } finally { store.close(); }
 });
 
+test('v4 review operation expression index supports safe document deletion with malformed rows', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-operation-index-'));
+  const space = new SpaceService(home);
+  try {
+    const db = space.repository.store.db;
+    space.createDocument({ id: 'target', content: 'draft', operationId: 'create-target' });
+    db.prepare('INSERT INTO review_operations(id,fingerprint,result) VALUES(?,?,?)').run('target-op', 'fp', JSON.stringify({ id: 'target', content: 'draft', version: 0 }));
+    db.prepare('INSERT INTO review_operations(id,fingerprint,result) VALUES(?,?,?)').run('other-op', 'fp', JSON.stringify({ id: 'other', content: 'other body', version: 0 }));
+    db.prepare('INSERT INTO review_operations(id,fingerprint,result) VALUES(?,?,?)').run('malformed-op', 'fp', '{invalid json');
+    const index = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='review_operations_document_idx'").get();
+    assert.ok(index);
+    const plan = db.prepare("EXPLAIN QUERY PLAN DELETE FROM review_operations WHERE CASE WHEN json_valid(result) THEN CASE WHEN json_type(result,'$.content')='text' THEN json_extract(result,'$.id') END END=?").all('target').map(row => row.detail).join(' ');
+    assert.match(plan, /review_operations_document_idx/);
+    space.deleteDocument('target');
+    assert.equal(db.prepare('SELECT id FROM review_operations WHERE id=?').get('target-op'), undefined);
+    assert.equal(db.prepare('SELECT id FROM review_operations WHERE id=?').get('other-op').id, 'other-op');
+    assert.equal(db.prepare('SELECT id FROM review_operations WHERE id=?').get('malformed-op').id, 'malformed-op');
+  } finally { space.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('the Rust v4 schema layout preserves documents, suggestions, comments, and collaboration settings', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-rust-v4-'));
+  const file = path.join(home, 'review.sqlite');
+  let legacy = new DatabaseSync(file);
+  let store;
+  try {
+    legacy.exec(readFileSync(new URL('./fixtures/rust-review-schema-v4.sql', import.meta.url), 'utf8'));
+    legacy.exec(`
+      INSERT INTO review_documents(id,version,content,created_at,updated_at) VALUES('rust-doc',0,'Draft text','2026-01-01','2026-01-01');
+      INSERT INTO review_suggestions(doc_id,status,base_version,from_pos,to_pos,expected,replacement,before_context,after_context,created_order,author,explanation)
+        VALUES('rust-doc','pending',0,0,5,'Draft','Reviewed','',' text',1,'Agent','Clarify the wording');
+      INSERT INTO space_comments(id,doc_id,quote,body,from_pos,to_pos,doc_version,status,context_before,context_after)
+        VALUES('rust-comment','rust-doc','Draft','Please clarify',0,5,0,'pending','',' text');
+      INSERT INTO collaboration_instructions(scope,content,version,updated_at) VALUES('global','Keep the original tone',3,'2026-01-01');
+      INSERT INTO space_meta(key,value) VALUES('schema','markdown-text-v4');
+      INSERT INTO cospace_data_layout(id,version) VALUES(1,4);
+      INSERT INTO cospace_migrations(id) VALUES('sqlite-schema-v4');
+    `);
+    legacy.close(); legacy = null;
+
+    store = new ReviewStore(file);
+    assert.equal(store.readDocument('rust-doc').content, 'Draft text');
+    assert.equal(store.readDocument('rust-doc').suggestions[0].replacement, 'Reviewed');
+    assert.equal(store.db.prepare('SELECT body FROM space_comments WHERE id=?').get('rust-comment').body, 'Please clarify');
+    assert.equal(store.db.prepare("SELECT content FROM collaboration_instructions WHERE scope='global'").get().content, 'Keep the original tone');
+    assert.equal(store.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(existsSync(`${file}.pre-v4.bak`), false, 'a compatible v4 database does not need destructive migration or backup');
+  } finally { legacy?.close(); store?.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('v3 databases migrate through the unified migration module to v4 with zeroed revisions and verified backup', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-schema-v3-v4-'));
+  const file = path.join(home, 'review.sqlite');
+  let store;
+  try {
+    store = new ReviewStore(file);
+    store.createDocument({ id: 'doc', content: 'draft', operationId: 'create' });
+    store.propose({ docId: 'doc', baseVersion: 0, from: 0, to: 5, expected: 'draft', replacement: 'review', operationId: 'proposal' });
+    store.db.exec(`DROP TRIGGER review_documents_revision;
+      DROP TRIGGER review_suggestions_revision_insert;
+      DROP TRIGGER review_suggestions_revision_update;
+      DROP TRIGGER review_suggestions_revision_delete;
+      DROP TRIGGER space_comments_revision_insert;
+      DROP TRIGGER space_comments_revision_update;
+      DROP TRIGGER space_comments_revision_delete;
+      DROP TRIGGER comment_results_revision_insert;
+      DROP TRIGGER comment_results_revision_update;
+      DROP TRIGGER comment_results_revision_delete;
+      ALTER TABLE review_documents DROP COLUMN ui_revision;
+      UPDATE space_meta SET value='markdown-text-v3' WHERE key='schema';
+      UPDATE cospace_data_layout SET version=3 WHERE id=1;`);
+    store.close(); store = null;
+
+    store = new ReviewStore(file);
+    assert.equal(store.db.prepare("SELECT value FROM space_meta WHERE key='schema'").get().value, 'markdown-text-v4');
+    assert.equal(store.db.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get().version, 4);
+    assert.equal(store.readDocument('doc').revision, 0);
+    assert.equal(store.readDocument('doc').suggestions[0].replacement, 'review');
+    assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(store.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+
+    const backup = new DatabaseSync(`${file}.pre-v4.bak`, { readOnly: true });
+    try {
+      assert.equal(backup.prepare("SELECT value FROM space_meta WHERE key='schema'").get().value, 'markdown-text-v3');
+      assert.equal(backup.prepare('SELECT content FROM review_documents WHERE id=?').get('doc').content, 'draft');
+    } finally { backup.close(); }
+
+    const suggestionId = store.db.prepare('SELECT id FROM review_suggestions WHERE doc_id=?').get('doc').id;
+    store.db.prepare("UPDATE review_suggestions SET status='rejected' WHERE id=?").run(suggestionId);
+    assert.equal(store.readDocument('doc').revision, 1);
+  } finally { store?.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
 test('concurrent first opens serialize v2 migration and keep one verified backup', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-schema-race-'));
   const file = path.join(home, 'review.sqlite');
@@ -83,7 +178,7 @@ test('concurrent first opens serialize v2 migration and keep one verified backup
     await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, file])));
     const verify = new DatabaseSync(file, { readOnly: true });
     try {
-      assert.equal(verify.prepare("SELECT value FROM space_meta WHERE key='schema'").get().value, 'markdown-text-v3');
+      assert.equal(verify.prepare("SELECT value FROM space_meta WHERE key='schema'").get().value, 'markdown-text-v4');
       assert.equal(verify.prepare('SELECT count(*) AS n FROM review_documents').get().n, 1);
       assert.equal(verify.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     } finally { verify.close(); }
