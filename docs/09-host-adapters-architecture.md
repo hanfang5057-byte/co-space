@@ -7,21 +7,22 @@ This page records the current architecture. The normative adapter contract is [1
 ```mermaid
 flowchart LR
   HOST[DSH host] --> DSH[adapters/dsh]
-  DESKTOP[Desktop] --> RUNTIME[crates/local-runtime]
-  DESKTOP --> CORE[crates/review-core]
+  DESKTOP[Desktop Tauri] --> RUNTIME[Desktop daemon: crates/local-runtime]
+  DESKTOP --> RMCP[Desktop stdio: crates/transport-mcp]
   DESKTOP --> CONTRACT[adapter-contract]
   DESKTOP --> UI[review-ui]
   DSH --> CONTRACT[adapter-contract]
   DSH --> HOSTAPI[host-api]
-  HOSTAPI --> CORE
+  HOSTAPI --> NODE[bindings/node]
+  NODE --> CORE[crates/review-core]
   DSH --> UI[review-ui]
-  DSH --> MCP[packages/transport-mcp]
-  RUNTIME --> MCP[crates/transport-mcp]
-  DSH --> HTTP[transport-http]
-  RUNTIME --> HTTP[crates/local-runtime HTTP]
+  DSH --> JMCP[packages/transport-mcp]
+  JMCP --> NODE
+  DSH --> HTTP[packages/transport-http]
+  HTTP --> HOSTAPI
+  RMCP -->|authenticated loopback RPC| RUNTIME
+  RUNTIME --> CORE
   UI --> CONTRACT
-  MCP --> CORE
-  HTTP --> CORE
 ```
 
 The dependency direction is inward from each product edge. The Rust review core does not know which host is using it. DSH owns plugin registration, resource URI, account lookup, conversation/workspace integration, service lifecycle, and plugin packaging; it calls Rust through `bindings/node/`. Desktop owns its Tauri shell, Rust daemon/MCP launcher, updates and packaging; its daemon links the same Rust core directly. Desktop can configure WorkBuddy as an Agent client, but that is a Desktop feature, not a WorkBuddy host adapter. Shared UI receives a neutral adapter context and does not inspect DSH SDK objects or transport implementations.

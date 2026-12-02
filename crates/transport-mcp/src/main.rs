@@ -1,4 +1,4 @@
-//! Experimental MCP stdio transport; incomplete and not used by Desktop builds.
+//! Desktop MCP stdio transport backed by the local daemon.
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
 use reqwest::{blocking::Client, header};
 use serde_json::{json, Value};

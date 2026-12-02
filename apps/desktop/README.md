@@ -16,4 +16,4 @@ WorkBuddy 接入使用已安装的 CoSpace 程序和 `--mcp` 参数，AppImage �
 
 ## 发布
 
-发布环境与签名密钥已配置在受保护的 `desktop-release` 环境中（tag 策略限定 `desktop-v*`，需审批人批准）。每个新版本仍须按 [release process](../../docs/16-release-process.md) 在验收通过后发布：签名草稿工作流由 `desktop-vX.Y.Z` 标签自动触发（也可在标签上手动重跑），它只创建草稿，不自动发布或推广更新。开发构建默认没有可信更新公钥，不能用于发布更新；正式构建由流水线注入持久化的 `COSPACE_UPDATER_PUBLIC_KEY` 和安全保管的 `TAURI_SIGNING_PRIVATE_KEY`，并在发布前验签。
+每个新版本须按 [release process](../../docs/16-release-process.md) 在验收通过后发布。`Stage signed desktop release` 由 `desktop-vX.Y.Z` 标签触发，也可在该标签上重跑；受保护的 `desktop-release` 环境配置和审批以仓库实际设置为准。工作流构建并验证安装包与 updater 签名，创建或续传草稿，资产齐全后发布 Release，并继续验证和推广更新清单。开发构建默认没有可信更新公钥，不能用于发布更新；正式构建由流水线注入持久化的 `COSPACE_UPDATER_PUBLIC_KEY` 和安全保管的 `TAURI_SIGNING_PRIVATE_KEY`，并在发布前验签。

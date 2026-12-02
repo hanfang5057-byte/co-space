@@ -1,5 +1,4 @@
-//! Experimental Desktop service actor. Network admission and session handling
-//! must be supplied by the transport; this module is not yet a daemon.
+//! Desktop service actor; the HTTP transport owns admission and sessions.
 use cospace_review_core::service::SpaceService;
 use serde_json::{json, Value};
 use std::{

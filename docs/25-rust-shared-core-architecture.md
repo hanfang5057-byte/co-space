@@ -15,7 +15,7 @@
 - **状态：** 已采纳（2026-12-01）。
 - **背景：** Desktop 要在无 Node 的环境提供本机服务与 MCP；DSH 的宿主 API、插件生命周期和 HTTP 准入仍由 Node 宿主掌握。两端必须共用唯一的审阅规则和 SQLite 行为。
 - **备选：** Rust crate 由 Desktop 直接链接、DSH 通过 Node-API 调用；或把核心编译成 WASM，再分别接入两种宿主。
-- **决定：** 核心以 Rust crate 实现。Desktop 的 Rust daemon 和 MCP 直接依赖它；DSH 使用包内 Node-API 模块和薄 JS 适配器。HTTP 和 MCP 仅是调用同一服务的传输层。
+- **决定：** 核心以 Rust crate 实现。Desktop daemon 直接链接并持有核心服务；独立 Rust MCP 依赖核心的文本偏移工具，并通过本地 HTTP RPC 调用 daemon 中的服务。DSH 使用包内 Node-API 模块和薄 JS 适配器。
 - **理由：** 现有 Rust 核心已覆盖 SQLite 事务与迁移，43 项差分验证通过；Desktop 可直接链接，避免额外跨语言运行时；Node-API 可保留 DSH 插件 API 形状，不依赖远程下载。
 - **代价与约束：** DSH npm 包需包含目标平台原生模块，并在实际宿主进程验证签名；Rust/Node-API 的跨平台构建进入发布矩阵。WASM 不作为迁移路线。
 
@@ -27,9 +27,9 @@
 - `crates/local-runtime`：每个数据目录一个核心 actor，提供本机回环 HTTP 的 UI/MCP 表面、会话准入、更新排空和 daemon；身份、授权与进程生命周期仍归宿主。
 - `crates/transport-mcp`：按共享工具契约实现 MCP stdio（10 个工具），参数校验与错误映射与 JS 契约同源。
 - `bindings/node`：Node-API 薄绑定及 `services.cjs` 适配器，DSH 从包内按平台/架构加载；不自动下载二进制。
-- Rust 实现使用单线程核心 actor 独占 SQLite 连接（`Rc`/`RefCell` 限制跨线程共享），用容量为 128 的同步消息队列提供背压；`ScopedTransaction` 在作用域异常退出时自动回滚，并以 savepoint 支持嵌套批处理。接受/拒绝决策和建议状态筛选在领域逻辑内用枚举表示，UTF-16 偏移转换显式返回边界错误，核心错误用枚举承载后再映射到兼容 JSON。这些机制约束资源所有权和失败路径，不只是把 JS 语法翻译成 Rust。
+- Desktop 本地运行时使用单线程核心 actor 独占 SQLite 连接（`Rc`/`RefCell` 限制跨线程共享），用容量为 128 的同步消息队列提供背压；DSH 则在宿主线程通过同步 Node-API 调用独立的服务实例，不经过 Desktop actor。`ScopedTransaction` 在作用域异常退出时自动回滚，并以 savepoint 支持嵌套批处理。接受/拒绝决策和建议状态筛选在领域逻辑内用枚举表示，UTF-16 偏移转换显式返回边界错误，核心错误用枚举承载后再映射到兼容 JSON。
 - 2026-12-01 安装 Clippy 后，对 review-core、local-runtime、transport-mcp 与 Node-API 运行 `cargo clippy --all-targets -- -D warnings`；修正排序方式、评论锚点参数结构和迁移 schema 元组类型后通过。
-- `adapters/dsh/index.js` 的默认 `apply` 加载包内 Node-API 模块；测试接缝 `activate(ctx, config, createServices)` 允许测试提供内存/临时服务工厂，不包含旧 JS 核心。已在 DSH 0.2.3-alpha.3 隔离 profile 中通过生产 tarball 和 `dsh plugin add` 实际安装并加载，注册 10 个工具并通过认证与文档操作测试；客户端槽的实际 UI 呈现及升级卸载仍待验证。
+- `adapters/dsh/index.js` 的默认 `apply` 加载包内 Node-API 模块；测试接缝 `activate(ctx, config, createServices)` 允许测试提供内存/临时服务工厂，不包含旧 JS 核心。DSH 0.2.3-alpha.3 隔离 profile 已验证包加载、工具、认证、`main`/`sidebar.panellist` 插槽及临时包升级卸载；其他插槽和真实发布版本间升级仍待验证。
 - Desktop 默认构建 Rust daemon 和 MCP；macOS arm64 `.app` 已验证不带 Node 可执行文件，且在受限 PATH 的隔离 HOME 中创建、读取文档。
 
 ## 目标目录
@@ -106,15 +106,15 @@ Desktop MCP stdio -> 本地服务 -> 同一个 Desktop 核心实例
 
 依赖方向始终从产品和传输指向共享服务/核心。Node 绑定只负责类型、资源释放和错误转换，不拥有业务状态机。DSH 宿主仍负责其 HTTP 路由准入：经 `ctx.webServer.register` 的 `auth: 'required'`；绑定不能替代宿主安全边界。
 
-Desktop 推荐继续采用**每个数据目录一个本地服务实例**：UI 和多个无窗口 MCP 客户端通过受认证的本机协议访问同一个实例。核心直接链接在服务进程中，不为调用核心再启动一个进程。维持互斥、版本匹配、健康检查、崩溃恢复、活动会话和更新排空；协议不兼容时明确失败，不另启竞争进程。具体以 Tauri 可执行文件的服务模式还是独立 Rust 二进制承载，先用原型比较启动与打包，再决定；不假设窗口进程的生命周期能满足无窗口使用。
+Desktop 以**每个数据目录一个本地服务实例**运行：UI 和多个无窗口 MCP 客户端通过受认证的本机协议访问同一个独立 Rust daemon，daemon 直接链接核心；MCP 是独立 stdio 可执行文件。Tauri 宿主负责安装、启动和协调 daemon，保留互斥、版本匹配、健康检查、崩溃恢复、活动会话和更新排空；协议不兼容时明确失败，不另启竞争进程。
 
-SQLite 的读写默认使用成熟库及标准事务机制，不自造数据库锁。数据库连接的线程归属、阻塞任务调度与有界并发由实现确定并测试；不在 UI 线程执行长时间同步数据库操作。事件和变更游标按现有语义设计，并测试进程重启、客户端断线、缓冲区溢出及完整重取。宿主发送评论采用明确的 prepare/发送/finish 流程，外部操作不能纳入 SQLite 事务；不确定结果保持 unknown，不自动重复发送。
+SQLite 的读写使用标准事务。Desktop 将阻塞调用交给核心 actor；DSH 的 Node-API 调用同步执行，应关注大型操作对宿主线程的影响。`SpaceService` 内部的文档投影/标题缓存和有界内存事件缓冲分别由私有模块负责；Desktop 事件流通过变更通知唤醒并以游标恢复，重启或缓冲区溢出时可重取。DSH 宿主发送评论采用 prepare/发送/finish 流程，外部操作不能纳入 SQLite 事务；不确定结果保持 unknown，不自动重复发送。
 
 ## 契约与安全
 
 - 核心接口为类型化操作：输入、输出、错误码及可重试性明确。编号、时间、UUID 由核心或注入接口统一生成；差分测试可注入固定时钟和随机源。
 - 范围均以 UTF-16 code unit 表达，禁止切开代理对；不要把 Rust 的字节偏移或 Unicode 标量偏移直接写入数据库或返回协议。
-- 跨端共享的 MCP 工具名、参数、错误和 Agent 指引必须有唯一规范来源及自动一致性检查；不允许 Rust 和 JS 各自维护一套手写定义而无人校验。先评估机器可读规范能否覆盖现有 schema 与文案，再决定生成方向；DSH 和 Desktop 的工具行为用相同契约样例验证。
+- 跨端共享的 MCP 工具名、参数和 Agent 指引以 JS 工具定义及 Agent 契约生成机器可读文件，`scripts/build-rust-mcp-contract.mjs --check` 验证 Rust 使用的工具清单未漂移；Rust MCP 行为与错误映射仍需通过跨宿主集成测试验证。
 - 接受/拒绝建议及发送评论的授权必须在可验证的宿主 API/命令边界执行，Agent MCP 仅暴露获准的操作；核心继续维护领域约束，不能假设调用方都是 UI。
 - Node-API 稳定 ABI 不代表所有 DSH 版本、系统架构、代码签名和打包方案都已受支持。按实际支持矩阵提供预编译产物，离线安装不得依赖动态下载；不支持的平台明确报错。需要在干净 DSH profile 与宿主自带 Node 中验证。
 - 可观测性记录错误码、协议版本、耗时和生命周期状态，不记录凭据、文档或评论内容。持久化错误、锁等待超时和版本不兼容要有明确、可诊断的错误。
@@ -147,7 +147,7 @@ npm run build:dsh
 npm run verify:dsh-package
 ```
 
-烟雾测试为应用创建隔离的数据目录和 HOME，限制子进程 PATH，检查安装包没有 Node 可执行文件，并通过打包后的应用 MCP 入口创建、读取文档和确认 Rust 服务健康状态。2026-12-01 另在隔离 HOME 中打开了 macOS arm64 GUI，确认工作台、文档打开、编辑自动保存和只读审阅可用；首次使用默认 HOME 时遇到旧服务实现冲突，未停止用户后台服务。跨平台安装、生产升级回退、完整评论界面验收仍未覆盖。
+烟雾测试为应用创建隔离的数据目录和 HOME，限制子进程 PATH，检查安装包没有 Node 可执行文件，并通过打包后的应用 MCP 入口创建、读取文档和确认 Rust 服务健康状态。2026-12-01 在隔离 HOME 中验证了 macOS arm64 GUI 的工作台、编辑、锚定评论持久化及建议接受/拒绝；首次使用默认 HOME 时遇到旧服务实现冲突，未停止用户后台服务。跨平台安装、正式发布通道升级及失败回滚仍未覆盖。
 
 `npm run build:dsh` 在本机编译 Node-API 模块并生成当前平台的完整 DSH 包；正式发布工作流先收集 macOS arm64、Linux x64 和 Windows x64 模块，再将矩阵打进同一个 npm tarball。`npm run verify:dsh-package` 在隔离目录加载包，避免 workspace 源码或根目录依赖掩盖缺失文件。`npm run test:rust-dsh-host` 可在设置 `COSPACE_DSH_CLI` 等变量后，用临时 DSH profile 安装该生产包并做真实宿主测试。
 

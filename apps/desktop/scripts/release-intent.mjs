@@ -2,7 +2,7 @@
 //
 // push:              compares the desktop version before and after the pushed
 //                    commits; a version bump routes to release staging, desktop
-//                    code changes route to preview builds, and anything else
+//                    code or shared Rust changes route to preview builds, and anything else
 //                    is left to the shared CI workflow.
 // pull_request:      always a preview so proposed changes get matrix coverage.
 // workflow_dispatch: a preview rebuild by default, or an explicit --mode release
@@ -23,6 +23,8 @@ const repoRoot = path.resolve(appDir, '../..');
 const desktopVersionPath = path.join(appDir, 'package.json');
 const stableVersion = /^\d+\.\d+\.\d+$/;
 const desktopCodePrefix = 'apps/desktop/';
+const desktopRustPrefixes = ['crates/review-core/', 'crates/local-runtime/', 'crates/transport-mcp/'];
+const cargoWorkspaceFiles = new Set(['Cargo.toml', 'Cargo.lock']);
 const supportedEvents = new Set(['push', 'pull_request', 'workflow_dispatch']);
 
 export function computeDesktopIntent({ event, route, filesChanged = [], versionBefore, versionAfter }) {
@@ -54,8 +56,8 @@ export function computeDesktopIntent({ event, route, filesChanged = [], versionB
     }
     return { mode: 'release', version: versionAfter, reason: `desktop version changed from ${versionBefore}` };
   }
-  if (filesChanged.some(file => file.startsWith(desktopCodePrefix))) {
-    return { mode: 'preview', version: versionAfter, reason: 'desktop code changed without a version bump' };
+  if (filesChanged.some(file => file.startsWith(desktopCodePrefix) || desktopRustPrefixes.some(prefix => file.startsWith(prefix)) || cargoWorkspaceFiles.has(file))) {
+    return { mode: 'preview', version: versionAfter, reason: 'desktop or shared Rust code changed without a version bump' };
   }
   return { mode: 'none', version: versionAfter, reason: 'no desktop code or version change' };
 }

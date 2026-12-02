@@ -12,7 +12,7 @@
 
 ## 历史实现与复用边界
 
-本地可见历史提交 `3dfb359` 中的 `apps/desktop` 使用 Tauri、随包 Node sidecar、本地 HTTP 服务和 WebView，提供 WorkBuddy 接入及多平台 Actions 构建；`9f7df14` 后移除了桌面产品。本地没有可检查的 dev 分支引用，实际实施前需对照 dev 的最新状态。历史方案是参考，不直接视为可发布或与当前 runtime 兼容。
+历史提交 `3dfb359` 中的 `apps/desktop` 使用 Tauri、随包 Node sidecar、本地 HTTP 服务和 WebView，提供 WorkBuddy 接入及多平台 Actions 构建；`9f7df14` 后曾移除桌面产品。该历史方案仅作参考，不代表当前 runtime。
 
 当前实现由 Rust `crates/review-core` 提供唯一审阅核心，`crates/local-runtime` 管理 Desktop 服务与会话，`crates/transport-mcp` 提供 stdio MCP。Desktop 直接链接 Rust；DSH 通过 Node-API 使用同一核心。旧 JavaScript 核心和 Local Runtime 已从 workspace 删除。桌面壳位于 `apps/desktop`，共享 crate 不依赖桌面或 DSH。
 
@@ -40,12 +40,12 @@
 
 ## Local Server 剥离边界
 
-这里下线的是独立 npm 产品和其更新机制，不是删除桌面端仍需要的本地进程、MCP 通道或持久化。下表按当前 main 代码梳理，实施前再次核对依赖和 dev 差异。
+这里下线的是独立 npm 产品和其更新机制，不是删除桌面端仍需要的本地进程、MCP 通道或持久化。下表保留迁移时的工作清单，其中旧路径是历史对象，不代表当前文件仍存在；当前实现以代码和 [25 · Rust 共享核心架构](25-rust-shared-core-architecture.md) 为准。
 
 | 当前范围 | 处理方式 |
 |---|---|
 | `apps/local-server/`：npm 包、CLI、WorkBuddy installer、构建/打包脚本、daemon 入口及浏览器客户端 | 停止作为独立 workspace 和 npm 交付；先将桌面仍需的服务入口、审阅页面与资源构建迁到桌面产品或合适的共享包，再删除产品专属 CLI、installer、npm manifest 和包装。WorkBuddy 接入由桌面实现替代并验证。 |
-| `crates/local-runtime/` | Rust daemon owns local authentication, locking, service startup, protocol, sessions, update drain, and safe stop. |
+| `crates/local-runtime/` | Rust daemon owns local HTTP authentication, protocol, sessions and drain; Desktop host code coordinates startup, locking, lifecycle and updates. |
 | `apps/local-server/src/daemon-entry.js` 和 runtime 更新相关逻辑 | 移除 npm registry、完整性校验、下载和自动切换，不再提供 npm 升级、回滚命令。Tauri 负责整包更新；桌面需单独实现排空、版本兼容和恢复，不把现有保障一并删除。 |
 | `crates/review-core`、`bindings/node`、`host-api`、`review-ui`、transports、`adapter-contract` | Rust is the single review core. DSH and Desktop keep product data/runtime boundaries and depend inward on shared capabilities. |
 | 根 `package.json`、锁文件、`scripts/dev-local.mjs`、`scripts/verify-adapter-boundaries.mjs`、`scripts/test-fast.mjs`、站点构建脚本 | 删除或替换 Local Server workspace、命令及架构断言；新增桌面构建、开发及验证入口。重新生成锁文件，确保 DSH 的构建、打包和隔离加载检查仍通过。 |

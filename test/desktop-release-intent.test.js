@@ -23,6 +23,13 @@ test('desktop code changes without a version bump route to preview', () => {
   assert.equal(intent.mode, 'preview');
 });
 
+test('shared Rust and Cargo workspace changes route to preview on main pushes', () => {
+  for (const file of ['crates/review-core/src/review.rs', 'crates/local-runtime/src/lib.rs', 'crates/transport-mcp/src/main.rs', 'Cargo.toml', 'Cargo.lock']) {
+    const intent = computeDesktopIntent({event:'push',filesChanged:[file],versionBefore:'0.1.20',versionAfter:'0.1.20'});
+    assert.equal(intent.mode, 'preview', file);
+  }
+});
+
 test('shared workspace changes without desktop involvement route to none', () => {
   const intent = computeDesktopIntent({
     event: 'push',

@@ -1,4 +1,4 @@
-//! Experimental native daemon. It is not used by Desktop release builds.
+//! Native Desktop daemon, launched and coordinated by the lifecycle manager.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use cospace_local_runtime::{
     http::{self, HttpState},

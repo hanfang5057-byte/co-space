@@ -1,4 +1,4 @@
-//! Review operations against an existing database. Incomplete: not for production.
+//! Shared review operations and transactional persistence.
 use crate::{
     error::{CoreError, Result},
     text::{byte_offset, js_trim, utf16_len},

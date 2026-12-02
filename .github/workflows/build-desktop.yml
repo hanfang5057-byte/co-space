@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/build-desktop.yml'
       - 'apps/desktop/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'packages/**'
       - 'assets/**'
       - 'scripts/**'
@@ -17,6 +20,9 @@ on:
     paths:
       - '.github/workflows/build-desktop.yml'
       - 'apps/desktop/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'packages/**'
       - 'assets/**'
       - 'scripts/**'

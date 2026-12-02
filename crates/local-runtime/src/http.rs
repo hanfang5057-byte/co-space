@@ -1,5 +1,4 @@
-//! Experimental loopback HTTP transport. Process lifecycle and complete
-//! compatibility checks remain outstanding; this is not a production daemon.
+//! Authenticated loopback HTTP transport for the Desktop daemon.
 use crate::{Client, Surface};
 use axum::{
     body::{to_bytes, Body},
