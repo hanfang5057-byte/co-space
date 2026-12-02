@@ -45,6 +45,15 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run pack:dsh
+      - name: Verify npm publisher token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::Add NPM_TOKEN to repository Actions secrets before publishing."
+            exit 1
+          fi
+          npm whoami --registry=https://registry.npmjs.org
       - name: Verify staged release version
         run: |
           expected="$(node -p "require('./release/npm-version.json').version")"
@@ -88,6 +97,8 @@ jobs:
           fi
       - name: Publish to npm
         if: env.DSH_PUBLISH_NEEDED == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish ./dist/dsh-plugin --provenance --tag "$DSH_DIST_TAG"
       - name: Verify the published version
         run: |

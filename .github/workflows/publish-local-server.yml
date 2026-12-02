@@ -32,6 +32,15 @@ jobs:
       - run: npm install --global npm@12.2.3
       - run: npm ci
       - run: npm run check
+      - name: Verify npm publisher token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::Add NPM_TOKEN to repository Actions secrets before publishing."
+            exit 1
+          fi
+          npm whoami --registry=https://registry.npmjs.org
       - name: Verify release intent
         id: version
         run: |
@@ -105,6 +114,7 @@ jobs:
         env:
           LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
           LOCAL_SERVER_TAG: ${{ steps.registry.outputs.tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish "$RUNNER_TEMP/local-server-package/co-space-$LOCAL_SERVER_VERSION.tgz" --provenance --tag "$LOCAL_SERVER_TAG"
       - name: Verify registry version
         env:
