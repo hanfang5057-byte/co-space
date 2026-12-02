@@ -126,7 +126,7 @@ jobs:
           LOCAL_SERVER_TAG: ${{ steps.registry.outputs.tag }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
-        run: npm publish "$RUNNER_TEMP/local-server-package/co-space-$LOCAL_SERVER_VERSION.tgz" --provenance --tag "$LOCAL_SERVER_TAG"
+        run: npm publish "$RUNNER_TEMP/local-server-package/co-space-$LOCAL_SERVER_VERSION.tgz" --provenance --access public --tag "$LOCAL_SERVER_TAG"
       - name: Verify registry version
         env:
           LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
