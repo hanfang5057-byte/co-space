@@ -71,7 +71,7 @@ Rules that a failed attempt will not teach gently:
 
 ### Before merging a DSH version bump
 
-1. Verify `engines.dsh` names the range actually tested; widen it only after rechecking route admission (`webServer.register` `auth` and `ctx.connection.admit`), MCP tool registration, and client slots in a clean profile.
+1. Verify `engines.dsh` names the range actually tested; widen it only after rechecking route admission (`webServer.register` `auth` and `ctx.connection.admit`), MCP tool registration, and client slots in a clean profile. `npm run check` runs these checks against the DSH installed on the machine (`test/dsh-seams.test.js`), which skips when no installation is reachable. Move the pin with `npm run bump:dsh -- <version>` (or `-- --installed`), which rewrites `engines.dsh`, the engine-test constant, and every install surface together; `npm run bump:dsh -- --check` reports drift without writing.
 2. Confirm install surfaces stay aligned: `README.md`, `README.en.md`, `adapters/dsh/README.md`, `apps/site/index.html`, and `market/index.json`.
 3. Optionally stage and inspect the package locally with `npm run pack:dsh`; `node scripts/sync-market.mjs --check` also runs in CI before publishing.
 

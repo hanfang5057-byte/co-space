@@ -1,0 +1,175 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Guard the seams this plugin binds to against a DSH upgrade.
+ *
+ * The other DSH tests run against hand-written stubs, so they stay green when a
+ * host release renames a service, a route option, a tool-registry method, or a
+ * Client slot. These checks read the DSH actually installed on this machine and
+ * fail on that kind of drift. They skip when no installation is reachable, so
+ * keep the isolated-host smoke check (`npm run test:rust-dsh-host`) on the
+ * release checklist for hosts without a local checkout.
+ */
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const manifest = JSON.parse(readFileSync(path.join(root, 'adapters/dsh/package.json'), 'utf8'));
+const range = manifest.engines?.dsh ?? '';
+const clientPackages = manifest.dsh?.client?.inject ?? [];
+const appInstall = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli';
+
+/** Slots this plugin registers; a renamed or removed slot leaves the UI inert. */
+const SLOTS = [
+  'main',
+  'sidebar.panellist',
+  'conversation.user.text.node',
+  'sidebar.right.pane.tab',
+  'sidebar.right.pane.tab.title',
+  'shell.overlay',
+];
+
+function locateInstall() {
+  const candidates = [process.env.COSPACE_DSH_INSTALL, process.env.DSH_INSTALL_DIR, appInstall];
+  for (const candidate of candidates.filter(Boolean)) {
+    const directory = path.resolve(candidate);
+    const manifestPath = path.join(directory, 'package.json');
+    if (!existsSync(manifestPath)) continue;
+    try {
+      const installed = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      if (typeof installed.name === 'string' && installed.name.startsWith('@deepseek-ai/dsh')) {
+        return { directory, name: installed.name, version: installed.version };
+      }
+    } catch {
+      // Not a package directory; try the next candidate.
+    }
+  }
+  return null;
+}
+
+/** Walk up from the CLI package to a source checkout root, when there is one. */
+function locateSourceRoot(directory) {
+  let current = directory;
+  for (let depth = 0; depth < 6; depth += 1) {
+    if (existsSync(path.join(current, 'packages/bundle/web-app/package.json'))) return current;
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
+function resolveFrom(base, name) {
+  const require = createRequire(path.join(base, 'package.json'));
+  return [`${name}/package.json`, name].some(target => {
+    try { require.resolve(target); return true; } catch { return false; }
+  });
+}
+
+function clientPackageNames(sourceRoot) {
+  const directory = path.join(sourceRoot, 'packages/client');
+  if (!existsSync(directory)) return new Set();
+  const names = new Set();
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const manifestPath = path.join(directory, entry.name, 'package.json');
+    if (!existsSync(manifestPath)) continue;
+    try { names.add(JSON.parse(readFileSync(manifestPath, 'utf8')).name); } catch { /* unreadable */ }
+  }
+  return names;
+}
+
+/** Read every Client source once, stopping as soon as `wanted` is covered. */
+function coveredByClientSources(sourceRoot, wanted) {
+  const covered = new Set();
+  const pending = [path.join(sourceRoot, 'packages/client')];
+  while (pending.length > 0 && covered.size < wanted.length) {
+    const directory = pending.pop();
+    let entries;
+    try { entries = readdirSync(directory, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name === 'lib') continue;
+        pending.push(target);
+        continue;
+      }
+      if (!/\.(?:ts|tsx|js|jsx)$/.test(entry.name)) continue;
+      let text;
+      try {
+        if (statSync(target).size > 2_000_000) continue;
+        text = readFileSync(target, 'utf8');
+      } catch { continue; }
+      for (const slot of wanted) {
+        if (!covered.has(slot) && (text.includes(`'${slot}'`) || text.includes(`"${slot}"`))) covered.add(slot);
+      }
+      if (covered.size === wanted.length) break;
+    }
+  }
+  return covered;
+}
+
+const install = locateInstall();
+const sourceRoot = install ? locateSourceRoot(install.directory) : null;
+
+function skipWithoutInstall(t) {
+  if (install) return false;
+  t.skip('no DSH installation found; set COSPACE_DSH_INSTALL or DSH_INSTALL_DIR to the directory whose package.json is @deepseek-ai/dsh');
+  return true;
+}
+
+test('the installed DSH is the host version this package was verified with', t => {
+  if (skipWithoutInstall(t)) return;
+  // The comparison below is written for an exact pin. Widen both together, or
+  // this guard silently stops covering the version it claims to check.
+  assert.match(range, /^=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, 'the seam check needs an exact engines.dsh pin');
+  assert.equal(
+    install.version,
+    range.slice(1),
+    `installed DSH ${install.version} is not the verified host (${range}); re-verify the seams before widening engines.dsh`,
+  );
+});
+
+test('every Client package the plugin injects ships with the installed DSH', t => {
+  if (skipWithoutInstall(t)) return;
+  const bases = [install.directory, sourceRoot && path.join(sourceRoot, 'packages/bundle/web-app'), sourceRoot]
+    .filter(base => base && existsSync(path.join(base, 'package.json')));
+  const shipped = sourceRoot ? clientPackageNames(sourceRoot) : new Set();
+  const missing = clientPackages.filter(name => !shipped.has(name) && !bases.some(base => resolveFrom(base, name)));
+  assert.deepEqual(missing, [], 'the installed DSH no longer provides these Client packages; update dsh.client.inject and the client entry');
+});
+
+test('the host seams the plugin binds to still exist', t => {
+  if (skipWithoutInstall(t)) return;
+  if (!sourceRoot) {
+    t.skip('the installed DSH ships no source layout; rely on the isolated-host smoke check');
+    return;
+  }
+  const read = relative => readFileSync(path.join(sourceRoot, relative), 'utf8');
+
+  // Route admission: the plugin registers `auth: 'required'` and relies on the
+  // Host passing the admitted Peer as the handler's trailing argument.
+  const webserver = read('packages/host/webserver/lib/types/index.d.ts');
+  assert.match(webserver, /WebAuthPolicy = 'anonymous' \| 'required' \| 'deny'/, 'the web-server auth policy literals changed');
+  assert.match(webserver, /handler: \(req: IncomingMessage, res: ServerResponse, peer\?: PeerScope\)/, 'the route handler signature no longer receives the admitted Peer');
+
+  // Native tool registration: one ToolDefinition, returned disposer.
+  const tools = read('packages/core/tools/lib/types/index.d.ts');
+  assert.match(tools, /register\(tool: ToolDefinition\): \(\) => void/, 'the tool-registry register signature changed');
+
+  // Tool guidance placement reads this named section order.
+  assert.match(read('packages/core/system-prompt/src/index.ts'), /MCP_SERVERS/, 'the MCP_SERVERS prompt section is gone');
+});
+
+test('every Client slot the plugin registers still exists', t => {
+  if (skipWithoutInstall(t)) return;
+  if (!sourceRoot) {
+    t.skip('the installed DSH ships no Client sources; rely on the isolated-host smoke check');
+    return;
+  }
+  const covered = coveredByClientSources(sourceRoot, SLOTS);
+  const missing = SLOTS.filter(slot => !covered.has(slot));
+  assert.deepEqual(missing, [], 'the installed DSH no longer declares these slots; update the client entry');
+});
