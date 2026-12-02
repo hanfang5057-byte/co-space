@@ -57,6 +57,7 @@ export async function stopIdleRustService({ dataHome = resolveDataHome(), env = 
   const secrets = JSON.parse(await readFile(path.join(runtimeHome, 'secrets.json'), 'utf8'));
   if (health.implementation !== 'rust' || health.runtimeId !== endpoint.runtimeId) throw new Error('CoSpace runtime state is not a verified Rust service.');
   if (health.activeMcpClients > 0 || health.activeUiSessions > 0) throw new Error(`CoSpace service is active (${health.activeMcpClients} Agent connection(s), ${health.activeUiSessions} review page(s)).`);
+  const url = `http://${endpoint.host}:${endpoint.port}`;
   const stopped = await fetch(`${url}/__cospace/control/stop`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': secrets.rpcToken },
