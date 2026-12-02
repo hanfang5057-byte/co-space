@@ -36,11 +36,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Require main release ref
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::DSH publication is only allowed from main (received $GITHUB_REF)."
+            exit 1
+          fi
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - name: Prepare npm auth config
+        run: printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/cospace-npmrc"
       - run: npm install --global npm@12.2.3
       - run: npm ci
       - run: npm run check
@@ -48,6 +56,7 @@ jobs:
       - name: Verify npm publisher token
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             echo "::error::Add NPM_TOKEN to repository Actions secrets before publishing."
@@ -99,6 +108,7 @@ jobs:
         if: env.DSH_PUBLISH_NEEDED == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
         run: npm publish ./dist/dsh-plugin --provenance --tag "$DSH_DIST_TAG"
       - name: Verify the published version
         run: |
