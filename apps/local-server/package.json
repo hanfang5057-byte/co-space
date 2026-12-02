@@ -1,5 +1,5 @@
 {
-  "name": "co-space",
+  "name": "agent-co-space",
   "version": "0.2.3-rc.1",
   "description": "Local CoSpace MCP server and document review web app",
   "type": "module",

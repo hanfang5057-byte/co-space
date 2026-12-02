@@ -14,7 +14,7 @@ const configPath = path.join(root, 'mcp.json');
 const skillDir = path.join(root, 'skills', 'cospace-review');
 const skillPath = path.join(skillDir, 'SKILL.md');
 const markerPath = path.join(skillDir, '.cospace-install.json');
-const server = { command: 'npx', args: ['-y', '--prefer-online', 'co-space@latest', 'mcp'], runtime: { type: 'node', version: '>=22.22.2' } };
+const server = { command: 'npx', args: ['-y', '--prefer-online', 'agent-co-space@latest', 'mcp'], runtime: { type: 'node', version: '>=22.22.2' } };
 const requiredNode = [22, 22, 2];
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -38,6 +38,10 @@ try {
   if (previousServer) {
     const previousArgs = previousServer.args;
     const legacyArgs = [
+      ['-y', '--prefer-online', 'co-space@latest', 'mcp'],
+      ['-y', '--prefer-online', 'co-space@rc', 'mcp'],
+      ['-y', 'co-space@latest', 'mcp'],
+      ['-y', 'co-space@rc', 'mcp'],
       ['-y', '--prefer-online', '@hanfang5057/co-space@latest', 'mcp'],
       ['-y', '@hanfang5057/co-space@latest', 'mcp'],
     ];

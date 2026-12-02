@@ -7,9 +7,9 @@ From the workspace, run `npm install` and `npm run build:local`, then use `node 
 To install the WorkBuddy MCP entry and `cospace-review` Skill from a published package, send WorkBuddy this instruction:
 
 ```text
-Run `npx -y --prefer-online co-space@latest install --agent workbuddy` to install CoSpace for WorkBuddy. Preserve unrelated MCP configuration. If an existing CoSpace entry or Skill was customized, stop and report the conflict. After installation, tell me to restart WorkBuddy and verify that both the CoSpace MCP tools and `cospace-review` Skill are available in a new session.
+Run `npx -y --prefer-online agent-co-space@latest install --agent workbuddy` to install CoSpace for WorkBuddy. Preserve unrelated MCP configuration. If an existing CoSpace entry or Skill was customized, stop and report the conflict. After installation, tell me to restart WorkBuddy and verify that both the CoSpace MCP tools and `cospace-review` Skill are available in a new session.
 
-To preview a release candidate, run `npx -y --prefer-online co-space@rc install --agent workbuddy`, then edit `~/.workbuddy/mcp.json` and change the `mcpServers.cospace.args` package selector from `co-space@latest` to `co-space@rc`. Restart WorkBuddy after changing the MCP configuration. Stable installs use `latest`.
+To preview a release candidate, run `npx -y --prefer-online agent-co-space@rc install --agent workbuddy`, then edit `~/.workbuddy/mcp.json` and change the `mcpServers.cospace.args` package selector from `agent-co-space@latest` to `agent-co-space@rc`. Restart WorkBuddy after changing the MCP configuration. Stable installs use `latest`.
 ```
 
 The installer backs up an existing MCP configuration before changing it, preserves other MCP entries, and refuses to replace an unrecognized CoSpace entry or a user-edited Skill. Installation confirms configuration and Skill files were written; it does not verify MCP connectivity. This development branch is not published yet, so the command becomes usable after a release containing it.
@@ -19,7 +19,7 @@ The installer backs up an existing MCP configuration before changing it, preserv
   "mcpServers": {
     "cospace": {
       "command": "npx",
-      "args": ["-y", "--prefer-online", "co-space@latest", "mcp"],
+      "args": ["-y", "--prefer-online", "agent-co-space@latest", "mcp"],
       "runtime": { "type": "node", "version": ">=22.22.2" }
     }
   }
