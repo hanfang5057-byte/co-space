@@ -14,7 +14,7 @@ const configPath = path.join(root, 'mcp.json');
 const skillDir = path.join(root, 'skills', 'cospace-review');
 const skillPath = path.join(skillDir, 'SKILL.md');
 const markerPath = path.join(skillDir, '.cospace-install.json');
-const server = { command: 'npx', args: ['-y', '--prefer-online', '@hanfang5057/co-space@latest', 'mcp'], runtime: { type: 'node', version: '>=22.22.2' } };
+const server = { command: 'npx', args: ['-y', '--prefer-online', 'co-space@latest', 'mcp'], runtime: { type: 'node', version: '>=22.22.2' } };
 const requiredNode = [22, 22, 2];
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -37,8 +37,11 @@ try {
   const previousServer = config.mcpServers?.cospace;
   if (previousServer) {
     const previousArgs = previousServer.args;
-    const legacyArgs = ['-y', '@hanfang5057/co-space@latest', 'mcp'];
-    const sameCommand = previousServer.command === server.command && (equal(previousArgs, server.args) || equal(previousArgs, legacyArgs));
+    const legacyArgs = [
+      ['-y', '--prefer-online', '@hanfang5057/co-space@latest', 'mcp'],
+      ['-y', '@hanfang5057/co-space@latest', 'mcp'],
+    ];
+    const sameCommand = previousServer.command === server.command && (equal(previousArgs, server.args) || legacyArgs.some(args => equal(previousArgs, args)));
     const sameRuntime = previousServer.runtime === undefined || equal(previousServer.runtime, server.runtime);
     if (!sameCommand || !sameRuntime) throw new Error('Existing cospace MCP configuration differs; nothing was changed. Review it before replacing it.');
   }

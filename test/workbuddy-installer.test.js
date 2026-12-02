@@ -38,7 +38,7 @@ test('WorkBuddy installer uses its managed Node on Linux', { skip: process.platf
   const result = spawnSync('bash', [], { input: script, encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${mockBin}:/usr/bin:/bin` } });
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(readFileSync(path.join(wb, 'mcp.json')));
-  assert.deepEqual(config.mcpServers.cospace.args, ['-y', '--prefer-online', '@hanfang5057/co-space@latest', 'mcp']);
+  assert.deepEqual(config.mcpServers.cospace.args, ['-y', '--prefer-online', 'co-space@latest', 'mcp']);
   assert.deepEqual(config.mcpServers.cospace.runtime, { type: 'node', version: '>=22.22.2' });
 });
 
@@ -58,7 +58,7 @@ test('WorkBuddy installer installs idempotently and preserves unrelated configur
   assert.equal(run().status, 0);
   const result = JSON.parse(readFileSync(config));
   assert.deepEqual(result.mcpServers.other, { command: 'other' });
-  assert.deepEqual(result.mcpServers.cospace.args, ['-y', '--prefer-online', '@hanfang5057/co-space@latest', 'mcp']);
+  assert.deepEqual(result.mcpServers.cospace.args, ['-y', '--prefer-online', 'co-space@latest', 'mcp']);
   assert.equal(result.mcpServers.cospace.runtime.version, '>=22.22.2');
   assert.equal(readFileSync(path.join(wb, 'skills/cospace-review/SKILL.md'), 'utf8'), skill);
   assert.equal(run().status, 0);
@@ -100,7 +100,7 @@ test('WorkBuddy installer upgrades the previous CoSpace command with managed Nod
   assert.equal(result.status, 0, result.stderr);
   const updated = JSON.parse(readFileSync(config));
   assert.equal(updated.mcpServers.cospace.runtime.version, '>=22.22.2');
-  assert.deepEqual(updated.mcpServers.cospace.args, ['-y', '--prefer-online', '@hanfang5057/co-space@latest', 'mcp']);
+  assert.deepEqual(updated.mcpServers.cospace.args, ['-y', '--prefer-online', 'co-space@latest', 'mcp']);
   assert.deepEqual(updated.mcpServers.other, { command: 'keep' });
 });
 

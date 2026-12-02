@@ -41,21 +41,21 @@ jobs:
         run: |
           expected="$(node -p "require('./release/local-server-version.json').version")"
           if [ "${expected#*-}" != "$expected" ]; then tag=rc; else tag=latest; fi
-          selector="$(grep -o '@hanfang5057/co-space@\(rc\|latest\)' apps/site/index.html | head -n 1 || true)"
-          if [ "$selector" != "@hanfang5057/co-space@$tag" ]; then
+          selector="$(grep -o 'co-space@\(rc\|latest\)' apps/site/index.html | head -n 1 || true)"
+          if [ "$selector" != "co-space@$tag" ]; then
             echo "::error::Website install selector ${selector:-missing} does not match release channel $tag for $expected."
             exit 1
           fi
           for attempt in $(seq 1 30); do
-            visible="$(npm view "@hanfang5057/co-space@$tag" version 2>/dev/null || true)"
+            visible="$(npm view "co-space@$tag" version 2>/dev/null || true)"
             if [ "$visible" = "$expected" ]; then
-              echo "The WorkBuddy website command resolves to @hanfang5057/co-space@$tag ($visible)."
+              echo "The WorkBuddy website command resolves to co-space@$tag ($visible)."
               exit 0
             fi
-            echo "Waiting for @hanfang5057/co-space@$tag to publish $expected (attempt $attempt of 30)."
+            echo "Waiting for co-space@$tag to publish $expected (attempt $attempt of 30)."
             sleep 10
           done
-          echo "::error::The WorkBuddy website command is not ready: expected @hanfang5057/co-space@$tag=$expected, found ${visible:-nothing}."
+          echo "::error::The WorkBuddy website command is not ready: expected co-space@$tag=$expected, found ${visible:-nothing}."
           exit 1
       - run: npm run build:site
       - run: npm run build:market
