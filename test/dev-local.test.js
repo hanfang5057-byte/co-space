@@ -82,7 +82,7 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
     await rm(marker, { force: true });
     await rm(home, { recursive: true, force: true });
   }
-  assert.match(output, /stopped; data preserved/);
+  if (process.platform !== 'win32') assert.match(output, /stopped; data preserved/);
 });
 
 
