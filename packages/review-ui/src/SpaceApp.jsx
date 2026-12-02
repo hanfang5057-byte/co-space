@@ -1,6 +1,6 @@
 import { Fragment, createElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
-import { Trash2, Check, X, MessageSquare, Search, Plus, ArrowLeft, MoreHorizontal, CircleAlert, CircleCheck, Download, LoaderCircle, Lock, Pause, Pencil, Send, WifiOff } from 'lucide-react';
+import { Trash2, Check, X, MessageSquare, Search, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send } from 'lucide-react';
 import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.js';
 import { errorText, translate, zh } from './locale.js';
 import { MarkdownEditor } from './markdown-editor.jsx';
@@ -1034,14 +1034,6 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   const homeTitleHeadingId=useId(), homeUpdatedHeadingId=useId();
   const [deleteTarget,setDeleteTarget]=useState(null);
   const [promptTask,setPromptTask]=useState(null);
-  const [updateInfo,setUpdateInfo]=useState(null);
-  useEffect(()=>{
-    if(!adapter.updates?.getStatus) return;
-    let stopped=false;
-    const sync=async()=>{try{const status=await adapter.updates.getStatus();if(!stopped)setUpdateInfo(status)}catch{if(!stopped)setUpdateInfo(previous=>({...previous,update:{state:'offline'}}))}};
-    void sync();const timer=setInterval(sync,10000);
-    return()=>{stopped=true;clearInterval(timer)};
-  },[adapter]);
   const deleteTitleId=useId();
   const user=useCurrentUser(adapter.identity?.getCurrentUser);
   const review=useSpaceReview(api,docId,sessionId,t,adapter,autoEditDocId);
@@ -1061,6 +1053,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     return()=>window.removeEventListener('popstate',onPopState);
   },[adapter.navigation]);
   const documentsSnapshot=useRef(null);
+  const summariesSnapshot=useRef(null);
   const reloadDocs=useCallback(async()=>{const list=await call('listDocuments');const signature=JSON.stringify(list);if(signature!==documentsSnapshot.current){documentsSnapshot.current=signature;setDocuments(list)}return list;},[call]);
   useEffect(()=>{
     if(docId) return;
@@ -1075,9 +1068,11 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     const pendingChanges=new Map();
     let needsSnapshotSync=false;
     const fallbackSync=async()=>{
-      const list=await reloadDocs();
+      const summaries=await call('getDocumentSummaries');
+      const signature=JSON.stringify(summaries);
+      if(signature!==summariesSnapshot.current){summariesSnapshot.current=signature;await reloadDocs();}
       const active=syncTarget.current;
-      if(active?.docId){const row=list.find(item=>item.id===active.docId);if(!row){adapter.navigation?.setDocumentId?.(null);setDocId(null);}else if(row.revision>(active.revision??-1))active.reload(active.docId).catch(()=>{});}
+      if(active?.docId){const row=summaries.find(item=>item.id===active.docId);if(!row){adapter.navigation?.setDocumentId?.(null);setDocId(null);}else if(row.revision>(active.revision??-1))active.reload(active.docId).catch(()=>{});}
     };
     const scheduleFallback=()=>{clearTimeout(fallbackTimer);fallbackTimer=setTimeout(()=>{if(document.visibilityState!=='hidden')fallbackSync().catch(()=>{});delay=Math.min(delay*2,120000);scheduleFallback();},delay);};
     if(typeof subscribe!=='function') {
@@ -1105,7 +1100,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     const onVisibility=()=>{if(document.visibilityState==='visible')fallbackSync().catch(()=>{});};
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{stopped=true;stop?.();clearTimeout(refreshTimer);clearTimeout(fallbackTimer);document.removeEventListener('visibilitychange',onVisibility)};
-  },[adapter.capabilities,adapter.changes,adapter.navigation,reloadDocs]);
+  },[adapter.capabilities,adapter.changes,adapter.navigation,call,reloadDocs]);
   const newDocument=async()=>{
     setBusy(true);setError('');
     try {
@@ -1137,18 +1132,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     return sortHomeDocuments(documents.filter(item=>(!needle || (item.title || item.id || '').toLocaleLowerCase().includes(needle)) && (filter!=='pending' || item.pending>0)),sort);
   },[documents,query,filter,sort]);
   const home=!docId;
-  const updateState=updateInfo?.update?.state || (updateInfo?.updaterEnabled===false?'disabled':'checking');
-  const failureReason=['check','download','stage','switch'].includes(updateInfo?.update?.reason)?`.${updateInfo.update.reason}`:'';
-  const updateLabel=adapter.updates ? t(`update.${updateState}${updateState==='failed'?failureReason:''}`,{version:updateInfo?.update?.targetVersion||'',agents:updateInfo?.activeMcpClients||0,pages:updateInfo?.activeUiSessions||0}) : '';
-  const currentVersion=updateInfo?.version || displayVersion;
-  const UpdateStateIcon={
-    checking:LoaderCircle,current:CircleCheck,downloading:LoaderCircle,waiting:Download,
-    switching:LoaderCircle,updated:CircleCheck,failed:CircleAlert,offline:WifiOff,disabled:Pause,
-  }[updateState] || LoaderCircle;
-  const compactVersion=currentVersion.match(/^(\d+\.\d+\.\d+-dev)(?:[.+-].*)?$/)?.[1] || currentVersion;
-  const versionIndicator=adapter.updates
-    ? <span className={`space-version-badge is-${updateState}`} role="img" title={`${t('update.versionTitle')}: v${currentVersion} · ${updateLabel}`} aria-label={`${t('update.versionTitle')}: v${currentVersion}. ${updateLabel}`} aria-live={['waiting','updated','failed','offline'].includes(updateState)?'polite':'off'}><UpdateStateIcon size={12} strokeWidth={2.2} aria-hidden="true"/><span className="space-version-number">v{compactVersion}</span></span>
-    : <span className="space-build-version" title={t('build.versionTitle')}>{localBuildVersion}</span>;
+  const versionIndicator=<span className="space-build-version" title={t('build.versionTitle')}>{displayVersion}</span>;
   return <div {...themeRootProps('page', { className: 'space-app', tokens: (theme ?? adapter?.theme)?.tokens })}>
     {home ? <main className="space-home" aria-labelledby="space-home-title">
       <header className="space-home-header"><BrandLockup versionIndicator={versionIndicator}/><div className="space-header-tools">{adapter.prompts&&<button type="button" className="space-collab-trigger" onClick={()=>setPromptTask({kind:'create'})}>让 Agent 起草</button>}<button type="button" className="space-home-new" disabled={busy} onClick={newDocument}><Plus size={16} aria-hidden="true"/>{t('nav.newDocument')}</button></div></header>

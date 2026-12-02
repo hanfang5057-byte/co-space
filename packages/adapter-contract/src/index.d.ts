@@ -18,7 +18,6 @@ export type HostCapability =
   | 'application.lifecycle.observe'
   | 'application.window.open'
   | 'application.shortcuts.register'
-  | 'updates.subscribe'
   | 'documents.changes.subscribe'
   | 'runtime.localService.manage'
   | 'runtime.localStorage.choose';

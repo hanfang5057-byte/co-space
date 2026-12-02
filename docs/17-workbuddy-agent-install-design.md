@@ -1,6 +1,6 @@
 # WorkBuddy Agent 安装方案
 
-状态：已退役。独立 Local Server、`apps/site/legacy-local/` 安装器与 `install.sh` 分发入口均已移除；WorkBuddy 等 stdio MCP 客户端改为通过桌面应用接入，以 [20](20-desktop-product-plan.md) 和 `apps/desktop/README.md` 为准。本文保留为历史设计记录；旧的 WorkBuddy Connector 探索记录见 [10](10-workbuddy-connector-development-plan.md)，不作为当前实现状态。
+状态：历史设计，当前实现正在 Local Server 中恢复。Local Server 提供包内 `install --agent workbuddy` 命令安装 MCP 配置和 `cospace-review` Skill；当前开发分支尚未发布，不能作为公开可用入口。本文的历史脚本分发流程不代表当前实现；以 [Local Server README](../apps/local-server/README.md) 和 [27](27-local-server-restoration-followup-plan.md) 为准。旧的 WorkBuddy Connector 探索记录见 [10](10-workbuddy-connector-development-plan.md)。
 
 ## 目标与交互
 

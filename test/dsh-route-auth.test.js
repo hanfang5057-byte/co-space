@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { activate } from '../adapters/dsh/index.js';
-import { createServices } from './support/rust-services.js';
+import { createServices } from './support/node-services.js';
 
 /**
  * Minimal Host context: admission belongs to `webServer.register`, so the

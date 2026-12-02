@@ -1,6 +1,6 @@
 {
   "id": "dsh",
-  "version": "0.1.21",
+  "version": "0.2.3-rc.1",
   "contractVersion": 1,
   "capabilities": [
     "conversation.current.read",

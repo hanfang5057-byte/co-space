@@ -1,3 +1,5 @@
+> **历史记录：** 本分支正在恢复 Node.js 核心和 Local Server，Desktop 和 Rust 产品实现已移除。本文中的现状与发布步骤不适用于本分支；发布前须重新制定并验证。
+
 # 14 · Adapter Integration Contract
 
 This document defines the supported boundary between CoSpace's host adapters, shared review UI, transports, and domain core. The DSH plugin in `adapters/dsh/` and the Desktop product in `apps/desktop/` declare their capabilities. Desktop supplies its review UI and MCP service through the shared local runtime. Desktop's WorkBuddy setup configures an Agent client; it does not make Desktop a WorkBuddy adapter. Product shells and their build scripts belong under `apps/<product>/`; host-specific integrations and plugin metadata belong under `adapters/<host>/`.

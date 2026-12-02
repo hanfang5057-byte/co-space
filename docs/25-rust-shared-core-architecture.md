@@ -1,3 +1,5 @@
+> **历史记录：** 本分支正在恢复 Node.js 核心和 Local Server，Desktop 和 Rust 产品实现已移除。本文中的现状与发布步骤不适用于本分支；发布前须重新制定并验证。
+
 # Rust 共享核心工程架构设计
 
 状态：Rust 已成为唯一核心，旧 JavaScript 核心、JavaScript Local Runtime 和差分套件已删除。DSH 通过 Node-API 加载 Rust 核心，Desktop daemon 与 MCP 直接链接 Rust。DSH `0.2.3-alpha.3` 隔离 profile 已通过宿主 API 与认证测试；本轮另验证了 DSH `main`/`sidebar.panellist` 插槽、临时包升级和卸载；macOS arm64 隔离包和无系统 Node `.app` smoke 已通过，GUI 评论持久化与建议接受/拒绝也已通过。返回文档首页时统计没有及时更新的问题已修复并在新包复验。临时签名 updater 通过 loopback HTTP 测试通道完成 macOS arm64 0.2.1→0.2.2 安装、重启和更新前文档读取验证；危险 HTTP 选项和一次性密钥只用于测试包。正式签名/HTTPS 发布通道及安装失败回滚仍待验收。其他 DSH 客户端插槽、真实发布版本间升级、跨平台 CI 和非 macOS 安装仍待验收。本文记录实现边界和未完成门禁，不代表已发布。Desktop 与 DSH 保持独立数据目录。

@@ -1,0 +1,43 @@
+# CoSpace Local Server
+
+This development branch restores a Node.js stdio MCP server and local browser review service. It has not been released. WorkBuddy 5.0.0 and later can prepare the required Node runtime when the MCP entry includes `runtime: { "type": "node", "version": ">=22.22.2" }`; users do not need a separate system Node/npm installation for that path. Running the Local Server CLI directly from a terminal still requires a compatible Node.js installation.
+
+From the workspace, run `npm install` and `npm run build:local`, then use `node apps/local-server/bin/cospace-local.js mcp` as the Agent command. This direct terminal path requires Node.js 22.22.2 or later. For manual WorkBuddy setup, configure:
+
+To install the WorkBuddy MCP entry and `cospace-review` Skill from a published package, send WorkBuddy this instruction:
+
+```text
+Run `npx -y --prefer-online @hanfang5057/co-space@latest install --agent workbuddy` to install CoSpace for WorkBuddy. Preserve unrelated MCP configuration. If an existing CoSpace entry or Skill was customized, stop and report the conflict. After installation, tell me to restart WorkBuddy and verify that both the CoSpace MCP tools and `cospace-review` Skill are available in a new session.
+
+To preview a release candidate, run `npx -y --prefer-online @hanfang5057/co-space@rc install --agent workbuddy`. The installer configures MCP to follow the same `rc` channel. Stable package installs follow `latest`.
+```
+
+The installer backs up an existing MCP configuration before changing it, preserves other MCP entries, and refuses to replace an unrecognized CoSpace entry or a user-edited Skill. Installation confirms configuration and Skill files were written; it does not verify MCP connectivity. This development branch is not published yet, so the command becomes usable after a release containing it.
+
+```json
+{
+  "mcpServers": {
+    "cospace": {
+      "command": "npx",
+      "args": ["-y", "--prefer-online", "@hanfang5057/co-space@latest", "mcp"],
+      "runtime": { "type": "node", "version": ">=22.22.2" }
+    }
+  }
+}
+```
+
+WorkBuddy 5.0+ prepares the Node runtime for this stdio MCP, so users do not need to install system Node.js or npm. `--prefer-online` must precede the package name; it checks registry metadata when npx starts and does not update an already running process. This branch is not published, so the configuration becomes usable after a release containing this implementation.
+
+An MCP process exits after 30 minutes without a tool request. The daemon exits after five minutes without MCP sessions, review pages, or in-flight requests. Set `COSPACE_MCP_IDLE_TIMEOUT_MS=0` or `COSPACE_DAEMON_IDLE_TIMEOUT_MS=0` to disable the respective timeout. These timers do not treat MCP pings or page heartbeats as tool activity, and a live review page keeps the daemon open to protect drafts. WorkBuddy 5.11.3 was found locally, but automatic MCP relaunch after idle exit has not yet been verified; the next tool call only uses a new package if WorkBuddy starts a fresh MCP process.
+
+`service start`, `service open`, `service status`, `service stop`, and `service restart` manage the background server. Stopping preserves data.
+
+Data defaults to `~/.cospace/webapp`; `COSPACE_WEB_HOME` selects a different profile. DSH uses an independent data home. Do not open the same profile concurrently with another runtime. Back up existing data before testing a migration.
+
+## Development
+
+Run `npm run dev:local` from the repository root. It builds the server, opens the local review page, watches source changes and restarts after a successful rebuild. Refresh the browser after a rebuild; save any unsaved edits first. A connected MCP Agent delays restart until it disconnects. The process reports the review URL and daemon log; Ctrl-C stops watching and attempts to stop the daemon.
+
+Development documents default to `cospace-local-dev` in the system temporary directory, separate from the production Local Server and DSH profiles. Set `COSPACE_DEV_HOME` to select a different development directory; it must not be a Local Server or DSH data directory (including a custom DSH `home`). Documents remain after the watcher stops. `COSPACE_DEV_NO_OPEN=1` disables opening a browser.
+
+To connect an Agent to the running development server, configure its MCP command as `node` with the absolute path to `scripts/dev-local.mjs` and argument `mcp`. When using `COSPACE_DEV_HOME`, set the same environment variable in the Agent's MCP configuration. The watcher must already be running. After stopping the watcher and disconnecting Agents, run `node scripts/dev-local.mjs clean` to remove saved development runtime builds without deleting documents; use the same `COSPACE_DEV_HOME` when customized.

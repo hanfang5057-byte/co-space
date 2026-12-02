@@ -23,44 +23,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-native:
-    name: Build Rust binding (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            target: darwin-arm64
-            library: libcospace_node_binding.dylib
-          - os: ubuntu-22.04
-            target: linux-x64
-            library: libcospace_node_binding.so
-          - os: windows-latest
-            target: win32-x64
-            library: cospace_node_binding.dll
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-      - run: cargo build --release -p cospace-node-binding
-      - name: Stage the Node-API library
-        shell: bash
-        run: |
-          mkdir -p "adapters/dsh/native/${{ matrix.target }}"
-          cp "target/release/${{ matrix.library }}" "adapters/dsh/native/${{ matrix.target }}/cospace.node"
-      - name: Load the target Node-API module
-        shell: bash
-        run: node -e "const native = require('./adapters/dsh/native/${{ matrix.target }}/cospace.node'); if (typeof native.open !== 'function' || typeof native.invoke !== 'function') process.exit(1)"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: dsh-native-${{ matrix.target }}
-          path: adapters/dsh/native/${{ matrix.target }}/cospace.node
-          if-no-files-found: error
-          retention-days: 14
-
   publish:
     name: Publish and converge DSH release
-    needs: build-native
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -77,17 +41,10 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          pattern: dsh-native-*
-          path: adapters/dsh/native
-          merge-multiple: true
-      - run: npm install --global npm@11.5.1
+      - run: npm install --global npm@12.2.3
       - run: npm ci
       - run: npm run check
       - run: npm run pack:dsh
-        env:
-          COSPACE_REQUIRE_DSH_NATIVE_MATRIX: '1'
       - name: Verify staged release version
         run: |
           expected="$(node -p "require('./release/npm-version.json').version")"
@@ -109,17 +66,21 @@ jobs:
           fi
           echo "DSH_DIST_TAG=$dist_tag" >> "$GITHUB_ENV"
           if npm view "dsh-plugin-space@$version" version >/dev/null 2>&1; then
+            expected_integrity="sha512-$(openssl dgst -sha512 -binary "dist/npm-packages/dsh-plugin-space-$version.tgz" | openssl base64 -A)"
+            published_integrity="$(npm view "dsh-plugin-space@$version" dist.integrity)"
+            if [ "$published_integrity" != "$expected_integrity" ]; then
+              echo "::error::dsh-plugin-space@$version already exists with different contents; refusing to treat this release as converged."
+              exit 1
+            fi
             echo "DSH_PUBLISH_NEEDED=false" >> "$GITHUB_ENV"
-            echo "dsh-plugin-space@$version is already published; this run only verifies follow-through."
+            echo "dsh-plugin-space@$version is already published with the expected tarball integrity."
           else
-            if [ "$dist_tag" = "latest" ]; then
-              latest="$(npm view dsh-plugin-space dist-tags.latest 2>/dev/null || true)"
-              if [ -n "$latest" ]; then
-                greatest="$(printf '%s\n' "$latest" "$version" | sort -V | tail -n1)"
-                if [ "$greatest" != "$version" ]; then
-                  echo "::error::Refusing to publish $version below the current latest dist-tag $latest; bump the release version instead."
-                  exit 1
-                fi
+            current="$(npm view dsh-plugin-space "dist-tags.$dist_tag" 2>/dev/null || true)"
+            if [ -n "$current" ]; then
+              greatest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n1)"
+              if [ "$greatest" != "$version" ]; then
+                echo "::error::Refusing to move the $dist_tag dist-tag backwards from $current to $version."
+                exit 1
               fi
             fi
             echo "DSH_PUBLISH_NEEDED=true" >> "$GITHUB_ENV"
@@ -129,7 +90,6 @@ jobs:
         if: env.DSH_PUBLISH_NEEDED == 'true'
         run: npm publish ./dist/dsh-plugin --provenance --tag "$DSH_DIST_TAG"
       - name: Verify the published version
-        if: env.DSH_PUBLISH_NEEDED == 'true'
         run: |
           published=""
           for attempt in $(seq 1 10); do
@@ -158,6 +118,18 @@ jobs:
               echo "::error::The latest dist-tag points at ${tagged:-nothing} instead of $DSH_VERSION."
               exit 1
             fi
+          else
+            tagged=""
+            for attempt in $(seq 1 6); do
+              tagged="$(npm view dsh-plugin-space dist-tags.rc 2>/dev/null || true)"
+              if [ "$tagged" = "$DSH_VERSION" ]; then break; fi
+              echo "The rc dist-tag has not settled yet (attempt $attempt of 6)."
+              sleep 10
+            done
+            if [ "$tagged" != "$DSH_VERSION" ]; then
+              echo "::error::The rc dist-tag points at ${tagged:-nothing} instead of $DSH_VERSION."
+              exit 1
+            fi
           fi
       - id: release-app
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
@@ -173,6 +145,7 @@ jobs:
           echo "GH_TOKEN=$GH_TOKEN" >> "$GITHUB_ENV"
           git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
       - name: Sync and automatically merge the market index pull request
+        if: env.DSH_DIST_TAG == 'latest'
         timeout-minutes: 45
         run: |
           git checkout -- adapters/dsh/package.json adapters/dsh/adapter.json package-lock.json

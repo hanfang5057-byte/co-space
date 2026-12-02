@@ -2,6 +2,8 @@
 
 状态：阶段一、二的共享 MCP 能力和 Agent 契约已实现；DSH 的真实 Agent 工具调用已验收，WorkBuddy 真实会话及部分交互仍待验收；阶段三为规划。本文的目标和验收标准继续适用；实现细节与尚未完成的项目见下文。前一阶段可独立交付；后一阶段不以新协议或新客户端支持作为既有功能的前提。
 
+> **历史实现记录：** 本文包含 Desktop/Rust 路径的旧设计。本分支当前只支持 DSH 与 Node.js Local Server；当前架构和验证范围以 [09](09-host-adapters-architecture.md)、[26](26-node-local-server-restoration.md) 和 [27](27-local-server-restoration-followup-plan.md) 为准。
+
 ## 背景与目标
 
 方案提出时，两端共享的旧 MCP 表面只有五个工具。当前 DSH 通过 `packages/transport-mcp/` 注册工具，Desktop 通过 `crates/transport-mcp/` 提供独立的 Rust stdio MCP；两者共享 `packages/agent-contract/` 的 Agent 规则及工具契约，Rust 工具清单由 `scripts/build-rust-mcp-contract.mjs` 从 JS 工具定义生成并校验。当前表面提供 10 个工具，涵盖文档创建、读取、目录、范围读取、搜索、评论列表、建议及其批量提交和查询。Desktop 的 stdio MCP 通过本地运行时 RPC 访问服务；DSH 使用独立运行时和数据目录。以下分阶段目标保留为实施记录。

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { createServices, SpaceService } from './support/rust-services.js';
+import { createServices, SpaceService } from './support/node-services.js';
 import { createMcpServer } from '../packages/transport-mcp/server.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 

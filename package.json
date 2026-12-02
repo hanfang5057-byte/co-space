@@ -12,37 +12,32 @@
     "packages/transport-mcp",
     "packages/transport-http",
     "adapters/dsh",
-    "apps/desktop"
+    "packages/review-core",
+    "packages/local-runtime",
+    "apps/local-server"
   ],
   "engines": {
     "node": ">=22.22.2"
   },
   "scripts": {
-    "pretest": "npm run build:client && npm run build:test-native",
+    "pretest": "npm run build:client && npm run build:local",
     "test": "node --test test/*.test.js",
-    "pretest:fast": "npm run build:client && npm run build:test-native",
+    "pretest:fast": "npm run build:client && npm run build:local",
     "test:fast": "node scripts/test-fast.mjs",
-    "precheck": "node scripts/build-agent-skill.mjs --check && npm run build:client && npm run build:test-native && npm run verify:architecture",
+    "precheck": "node scripts/build-agent-skill.mjs --check && npm run build:client && npm run verify:architecture && npm run build:local",
     "check": "node --test test/*.test.js",
     "build:client": "node scripts/build-client.mjs",
-    "build:test-native": "node scripts/build-test-native.mjs",
     "build:market": "node scripts/build-market.mjs",
     "build:dsh": "npm run build:client && node scripts/build-dsh.mjs && node scripts/build-market.mjs",
     "dev:dsh": "node scripts/dev-dsh.mjs",
-    "dev:desktop": "npm run dev --workspace @cospace/desktop",
-    "doctor:desktop": "npm run doctor --workspace @cospace/desktop",
-    "package:desktop:local": "npm run package:local --workspace apps/desktop",
-    "version:desktop": "node apps/desktop/scripts/set-version.mjs",
     "build:site": "node scripts/build-site.mjs",
     "verify:architecture": "node scripts/verify-adapter-boundaries.mjs",
     "pack:dsh": "node scripts/pack-dsh.mjs",
     "bump:dsh": "node scripts/bump-dsh-version.mjs",
     "verify:dsh-package": "npm run build:dsh && npm run verify:architecture && node scripts/verify-dsh-package.mjs && npm pack ./dist/dsh-plugin --dry-run",
     "check:theme": "node scripts/check-theme.mjs",
-    "test:rust-conformance": "node scripts/build-rust-mcp-contract.mjs --check && cargo test -p cospace-review-core -p cospace-local-runtime -p cospace-transport-mcp -p cospace-node-binding && cargo build -p cospace-review-core --bins && cargo build -p cospace-node-binding && cargo build -p cospace-local-runtime --bins && cargo build -p cospace-transport-mcp && npm run build:dsh && node --test test/conformance/*.test.js",
-    "test:rust-desktop-manager": "cargo build -p cospace-local-runtime --bin daemon && cargo build -p cospace-transport-mcp && node scripts/test-rust-desktop-manager.mjs",
-    "test:rust-dsh-runtime": "cargo build -p cospace-node-binding && node scripts/test-rust-dsh-runtime.mjs",
-    "test:rust-dsh-host": "npm run build:dsh && node scripts/smoke-rust-dsh-host.mjs"
+    "build:local": "npm run build --workspace apps/local-server",
+    "dev:local": "node scripts/dev-local.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
@@ -50,5 +45,9 @@
   },
   "allowScripts": {
     "esbuild@0.28.2": true
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "katex": "0.19.1"
   }
 }

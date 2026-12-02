@@ -1,3 +1,5 @@
+> **历史记录：** 本分支正在恢复 Node.js 核心和 Local Server，Desktop 和 Rust 产品实现已移除。本文中的现状与发布步骤不适用于本分支；发布前须重新制定并验证。
+
 # Desktop Rust 原生化方案
 
 状态：阶段一宿主层改造已实现，仍缺生产签名与发布通道验证。阶段二路线已选定为 Rust 唯一共享核心、DSH 使用 Node-API、Desktop 直接链接 Rust；43 项核心差分、macOS arm64 DSH alpha.3 真实宿主和 Desktop 无 Node 运行路径均已验证。阶段三生产路径的本地实现与 macOS arm64 验收已完成：DSH 常规打包携带平台原生模块，Desktop 默认构建 Rust daemon 与 MCP，不再打包 Node；本机 `.app` 与 DSH 隔离包 smoke 通过。2026-12-01 在 DSH 0.2.3-alpha.3 临时 profile 实测 `sidebar.panellist` 与 `main` 插槽、CLI 包升级/卸载；Desktop GUI 已实测锚定评论持久化、建议接受/拒绝，以及隔离签名 updater 从 0.2.1 升到 0.2.2 后的服务重启和更新前文档保留。还未发布；其他 DSH 客户端插槽、真实发布版本间升级、正式签名/HTTPS 通道、更新失败回滚和发布矩阵 CI 仍是发版门禁。Desktop UI 仍是 React/WebView，侧边栏不是原生控件；侧边栏原生化是独立 UI 工作。当前产品和发布事实以代码、[09 · 宿主与适配器架构](09-host-adapters-architecture.md)、[20 · Desktop 产品方案](20-desktop-product-plan.md) 和 [16 · 发布流程](16-release-process.md) 为准。

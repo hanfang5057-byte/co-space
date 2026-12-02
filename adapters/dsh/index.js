@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { createHostApi } from '../../packages/host-api/src/index.js';
-import rustServices from '../../bindings/node/js/services.cjs';
+import { SpaceService } from '../../packages/review-core/src/space-service.js';
+import { CollaborationStore } from '../../packages/review-core/src/collaboration-store.js';
 import { createHttpHandler, COSPACE_API_PATH } from '../../packages/transport-http/http-handler.js';
 import { createChangeStreamHandler } from '../../packages/transport-http/change-stream.js';
 import { createToolSpecs, TOOL_GUIDANCE } from '../../packages/transport-mcp/handlers.js';
@@ -28,19 +28,7 @@ export const Config = z.object({
 });
 
 export function apply(ctx, config) {
-  const require = createRequire(import.meta.url);
-  const target = `${process.platform}-${process.arch}`;
-  let native;
-  try {
-    native = require(`./native/${target}/cospace.node`);
-  } catch (cause) {
-    if (cause.code !== 'MODULE_NOT_FOUND') throw cause;
-    throw Object.assign(new Error(`This DSH package does not include the Rust core for ${target}.`), {
-      code: 'UNSUPPORTED_PLATFORM',
-      cause,
-    });
-  }
-  return activate(ctx, config, home => rustServices.createServices(native, home));
+  return activate(ctx, config, home => ({ space: new SpaceService(home), collaboration: new CollaborationStore(home) }));
 }
 
 // The service factory keeps host registration testable without duplicating

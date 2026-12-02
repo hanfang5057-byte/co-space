@@ -1,6 +1,6 @@
 # 24 · 文档变化推送与拉取方案
 
-> 状态：首版已实现，DSH clean-profile 与目标代理部署仍待实机验收。本文保留协议和宿主适配要求，并在末尾记录首版实现边界。用户已明确授权本方案升级 review-core；schema v4 增加持久化修订号。
+> 状态：Node Local Server 与 DSH 共用的首版已实现。DSH clean-profile 与目标代理部署仍待实机验收。本文保留协议和宿主适配要求，并在末尾记录实现边界；schema v4 使用持久化修订号。
 
 ## 目标
 
@@ -10,8 +10,8 @@
 2. 推送载荷不含正文、评论正文或建议内容。客户端收到提示后按需拉取最新状态。
 3. 事件丢失、重复、乱序、客户端休眠或进程重启都可以通过游标同步恢复。
 4. 未保存编辑草稿不能被静默覆盖；现有版本冲突、重叠检查和用户接受/拒绝语义不变。
-5. `packages/review-ui/` 共享协议和同步体验；Desktop 与 DSH 各自提供符合宿主认证和生命周期的连接适配器。
-6. 推送连接不授予任何额外数据权限。Desktop 继续使用本地服务认证；DSH 路由继续由宿主准入并使用 `auth: 'required'`。
+5. `packages/review-ui/` 共享协议和同步体验；Local Server 与 DSH 各自提供符合宿主认证和生命周期的连接适配器。
+6. 推送连接不授予任何额外数据权限。Local Server 使用本地服务认证；DSH 路由继续由宿主准入并使用 `auth: 'required'`。
 
 ## 当前基线
 
@@ -141,13 +141,13 @@ UI 完整读取已包含正文、待处理/冲突建议及评论；因此高频�
 
 ### Shared UI
 
-在 adapter contract 增加可选的中立变化订阅能力（建议命名 `documents.changes.subscribe`，不要复用已表示 Desktop 应用自动更新的 `updates.subscribe`），包含订阅、断开、游标重连以及摘要拉取。桥对象形状与 `docs/14-adapter-integration.md` 一致：订阅返回一个取消函数，并通过回调报告 ready、reset 和连接状态，共享 UI 不接触宿主的 URL、SDK 对象或传输细节。共享 UI 只依赖能力，不读取 DSH SDK、Tauri API 或具体 URL。事件流的解析、重连与跨页共享由共享实现提供，适配器只提供端点与凭据，避免两个宿主各写一份解析器。未提供推送能力的宿主自动进入摘要轮询模式；能力消失时保留已有文档与审阅状态，只是退回轮询。新增可选能力属于兼容变更，改名或改变语义则需要提升契约版本。
+`packages/adapter-contract/` 提供独立的 `documents.changes.subscribe` 能力，包含订阅、断开、游标重连以及摘要拉取。自动更新接口已从共享 contract 和 UI 移除。桥对象形状与 `docs/14-adapter-integration.md` 一致：订阅返回一个取消函数，并通过回调报告 ready、reset 和连接状态，共享 UI 不接触宿主的 URL、SDK 对象或传输细节。共享 UI 只依赖能力，不读取 DSH SDK 或具体 URL。事件流的解析、重连与跨页共享由共享实现提供，适配器只提供端点与凭据，避免两个宿主各写一份解析器。未提供推送能力的宿主自动进入摘要轮询模式；能力消失时保留已有文档与审阅状态，只是退回轮询。新增可选能力属于兼容变更，改名或改变语义则需要提升契约版本。
 
-### Desktop
+### Local Server
 
-在 `crates/local-runtime/` 增加受本地 UI token 保护的变化订阅路由，并复用该运行时现有的 UI 会话生命周期。事件端点必须遵守本地 Host 校验和服务 drain/update 规则，并额外满足：
+`packages/local-runtime/` 提供受本地 UI token 保护的变化订阅路由，并复用 daemon 的 UI 会话生命周期。事件端点遵守本地 Host 校验和有序关停规则，并额外满足：
 
-- 订阅流不计入 `inFlight` 请求计数。否则一个后台标签页挂着的订阅会让 `/__cospace/control/stop` 与 drain 的 `finish` 持续返回忙，更新永远无法开始；drain 开始时主动结束所有订阅流。
+- 订阅流不计入 `inFlight` 请求计数。否则后台页面的订阅会阻止 `/__cospace/control/stop` 有序关闭服务；关停开始时主动结束所有订阅流。
 - 关闭流程会等待在途连接，`closeIdleConnections()` 不会关闭活跃长连接。订阅流必须在 `close` 之前显式销毁，否则进程退不出去。
 - 订阅连接不能代替页面心跳：UI 会话 TTL 仍由页面心跳维护，会话过期后也要结束对应的流。
 - 不得把正文或用户评论写进连接日志。
@@ -168,7 +168,7 @@ DSH 复用相同的事件载荷、修订号、游标、同步协调器和恢复�
 
 源码依据：官方 [DSH 0.2.3-alpha.2 Web Server 类型与实现](https://github.com/DeepSeek-ai/deepseek-harness/blob/dsh-v0.2.3-alpha.2/packages/host/webserver/src/index.ts)、[Web Server 包说明](https://github.com/DeepSeek-ai/deepseek-harness/blob/dsh-v0.2.3-alpha.2/packages/host/webserver/README.md) 和 [PeerScope 类型](https://github.com/DeepSeek-ai/deepseek-harness/blob/dsh-v0.2.3-alpha.2/packages/typert/protocol/src/types.ts)。这些源文件证实 DSH 提供可承载 SSE 的入口与路由级认证，但不能证明所有实际反向代理、webview 或多页面组合都不会缓冲/超时；发布前仍须按仓库的 DSH clean-profile 清单实测。
 
-接入方式上，DSH 侧通过 `ctx.webServer.register` 注册一条带 `auth: 'required'` 的事件路由，准入由宿主完成；Desktop 侧在本地运行时注册受 UI token 保护的事件路由。SSE 本身不需要任何宿主开关。下列要求因此是 DSH 侧的**实现要求**，不满足就退回摘要轮询，而不是带病上线：
+接入方式上，DSH 侧通过 `ctx.webServer.register` 注册一条带 `auth: 'required'` 的事件路由，准入由宿主完成；Local Server 侧注册受 UI token 保护的事件路由。SSE 本身不需要任何宿主开关。下列要求因此是 DSH 侧的**实现要求**，不满足就退回摘要轮询，而不是带病上线：
 
 1. **自行结束流。** 路由 disposer 只移除路由，不会结束已建立的长连接。插件卸载、重载或升级时必须在自己的 effect 里结束所有订阅流，且先结束流、后关闭 `SpaceService`；否则旧闭包会长期挂住 socket，并在服务关闭后继续被事件唤醒去读库。
 2. **自行检测断开。** `peer.signal` 是共享 owner peer 的生命周期，不是连接级信号；handler 必须监听 `req`/`res` 的 `close`。
@@ -184,7 +184,7 @@ DSH 复用相同的事件载荷、修订号、游标、同步协调器和恢复�
 
 实现时已盘点写入口，采用共享服务包装覆盖 UI 和 MCP。当前有两个容易漏掉的事实：
 
-- 两个宿主都存在**绕过 host API 的写入路径**。DSH 适配器把同一个 `SpaceService` 实例同时交给 `createHostApi` 和 `createToolSpecs`，Agent 工具直接调用 `space.*`；Desktop 的 MCP dispatch 同样直连该实例。因此“把通知器放在 host API 组合层”不足以覆盖 Agent 写入。
+- 两个宿主都存在**绕过 host API 的写入路径**。DSH 适配器把同一个 `SpaceService` 实例同时交给 `createHostApi` 和 `createToolSpecs`，Agent 工具直接调用 `space.*`；Local Server 的 MCP dispatch 同样直连该实例。因此“把通知器放在 host API 组合层”不足以覆盖 Agent 写入。
 - 覆盖所有入口的最小改动是**让 UI API 和 MCP 使用同一个 `SpaceService` 实例**；触发器覆盖状态落库，服务层在每个操作提交后发布一次。启动期的中断标记处理不发布实时事件，但修订号会递增，重连摘要可发现它。
 
 职责分工：**修订号由 SQLite 触发器递增**（与写入同事务，覆盖共享数据库中的可见写入），**事件由 `SpaceService` 发布**（共享 UI 与 MCP 入口共用服务实例）。服务在写操作返回后比较前后修订号，仅事务已提交且修订号变化时发布一条合并事件；幂等重放不会发布。
@@ -222,7 +222,7 @@ DSH 复用相同的事件载荷、修订号、游标、同步协调器和恢复�
 2. **修订号落库**：已完成 schema v4 升级及可见字段触发器；v3 数据迁移保留 `.pre-v4.bak`，旧版 v1/v2 备份路径继续保留。
 3. **摘要同步**：已提供文档摘要 API；共享 UI 收到 ready/reset 时校准，收到变化时合并刷新摘要及当前打开文档，并保护未保存草稿。
 4. **SSE 通知器与共享客户端**：已实现内存游标缓冲、`ready`/`reset`、事件重放、退避重连；支持 Web Locks 与 BroadcastChannel 时同源页面共享一条连接。
-5. **Desktop 接入**：已注册受 UI token 保护的事件路由。流不计入 `inFlight`，drain 和 close 时会结束流；关闭连接与真实更新流程仍需在宿主环境验收。
+5. **Local Server 接入**：已注册受 UI token 保护的事件路由。流不计入 `inFlight`，stop 和 close 时会结束流；真实浏览器页面关停仍需目标环境验收。
 6. **DSH 接入**：已用 `auth: 'required'` 注册同一 SSE 路由，插件 effect 清理时结束流并撤销路由；干净 profile、代理超时和热重载实机验证仍未完成。
 7. **逐步调低后备频率**：已以 15 秒起、最高 120 秒退避摘要拉取作为断线兜底；生产频率仍需按请求量、延迟、reset/重连指标实测。
 
@@ -247,10 +247,10 @@ DSH 复用相同的事件载荷、修订号、游标、同步协调器和恢复�
 ### 负载与宿主安全
 
 - 推送正常时停止高频完整文档/列表轮询；完整读取只由初次打开、受影响事件和显式用户操作触发。
-- 事件载荷无正文和评论内容；DSH 路由经宿主 `auth: 'required'` 准入，Desktop 使用本地 UI token。
-- 两个宿主使用同一条事件路由与同一份客户端代码，载荷、游标语义和 reset 行为逐字段一致；DSH 的路由仍经宿主 `auth: 'required'` 准入。
+- 事件载荷无正文和评论内容；DSH 路由经宿主 `auth: 'required'` 准入，Local Server 使用本地 UI token。
+- 两个宿主使用同一份客户端代码和相同的载荷、游标语义及 reset 行为；DSH 的路由仍经宿主 `auth: 'required'` 准入。
 - DSH 插件重载、卸载或升级后不残留订阅流，也不在 `SpaceService` 关闭后继续唤醒；已建立的流在 disposer 中显式结束。
-- Desktop 的订阅流不阻塞 drain/stop、更新与进程退出；页面会话过期后对应的流随之结束。
+- Local Server 的订阅流不阻塞 stop 和 daemon 退出；页面会话过期后对应的流随之结束。
 - 每个浏览器 origin 只保留一条事件流；多页面打开时宿主普通请求不出现排队或卡顿，退化路径被登记为已知限制而不是静默发生。
 - 多客户端、慢客户端、重复重连和事件缓冲溢出均有界且可恢复。
 
@@ -261,6 +261,6 @@ DSH 复用相同的事件载荷、修订号、游标、同步协调器和恢复�
 - [19 · Web Theme Contract](19-web-theme-contract.md)：共享 UI 的宿主主题边界。
 - [23 · SQLite Schema Upgrade Plan](23-sqlite-schema-upgrade-plan.md)：`counter` 形态或摘要字段需要的 schema 变更流程。
 - `packages/review-ui/src/SpaceApp.jsx`：当前工作台轮询基线。
-- `crates/local-runtime/src/http.rs`：Desktop 本地服务、UI 会话、drain/stop 与 HTTP 路由。
+- `packages/local-runtime/src/service.js`：Local Server 本地服务、UI 会话、stop 与 HTTP 路由。
 - `adapters/dsh/index.js`：DSH API 路由注册、认证准入与 `SpaceService` 生命周期。
 - DSH 源码（以下为 DSH 仓库内相对路径，按 `engines.dsh` 声明的版本核对）：`packages/host/webserver/src/index.ts` 的路由、准入与压缩行为；`packages/client/connection/src/rpc-host.ts` 的准入决策；`packages/host/authentication-token/src/index.ts` 的浏览器凭据到 Peer 的映射。

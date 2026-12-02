@@ -8,13 +8,9 @@ on:
     paths:
       - '.github/workflows/ci.yml'
       - 'adapters/**'
-      - 'apps/desktop/**'
+      - 'apps/local-server/**'
       - 'apps/site/**'
       - 'assets/**'
-      - 'crates/**'
-      - 'bindings/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
       - 'packages/**'
       - 'scripts/**'
       - 'test/**'
@@ -36,31 +32,30 @@ concurrency:
 jobs:
   verify:
     name: Verify workspace
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node-version: 22.22.2
+          - os: ubuntu-latest
+            node-version: 24
+          - os: macos-latest
+            node-version: 22.22.2
+          - os: windows-latest
+            node-version: 22.22.2
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
           cache: npm
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - run: npm ci
+      - run: npm audit --audit-level=low
       - run: npm run check
       - run: npm run verify:dsh-package
+      - run: npm run build:local
+      - run: npm run verify-package --workspace apps/local-server
       - run: node scripts/sync-market.mjs --check
       - run: npm run build:site
-
-  desktop-smoke:
-    name: Desktop Rust runtime smoke
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
-        with:
-          node-version: 24
-          cache: npm
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-      - run: npm ci
-      - run: npm run prepare:tauri --workspace @cospace/desktop
-      - run: npm run smoke --workspace @cospace/desktop

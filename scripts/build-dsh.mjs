@@ -1,42 +1,17 @@
 import { build } from 'esbuild';
-import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
 
 const root = path.resolve(import.meta.dirname, '..');
 const adapter = path.join(root, 'adapters/dsh');
 const output = path.join(root, 'dist/dsh-plugin');
-const nativeSource = path.join(adapter, 'native');
-
 await rm(output, { recursive: true, force: true });
 await Promise.all([
   mkdir(path.join(output, 'locale'), { recursive: true }),
   mkdir(path.join(output, 'assets'), { recursive: true }),
 ]);
 
-// Release artifacts may pre-stage a full platform matrix under adapters/dsh/native.
-// Local builds compile and package the current host target so the plugin always
-// loads the same Rust kernel as Desktop.
-try {
-  await access(nativeSource);
-  await cp(nativeSource, path.join(output, 'native'), { recursive: true });
-} catch (error) {
-  if (error.code !== 'ENOENT') throw error;
-  const built = spawnSync('cargo', ['build', '--release', '-p', 'cospace-node-binding'], {
-    cwd: root,
-    env: process.env,
-    stdio: 'inherit',
-  });
-  if (built.error) throw built.error;
-  if (built.status !== 0) throw new Error(`Rust Node-API binding build failed: ${built.status}`);
-  const library = process.platform === 'win32'
-    ? 'cospace_node_binding.dll'
-    : process.platform === 'darwin' ? 'libcospace_node_binding.dylib' : 'libcospace_node_binding.so';
-  const destination = path.join(output, 'native', `${process.platform}-${process.arch}`, 'cospace.node');
-  await mkdir(path.dirname(destination), { recursive: true });
-  await cp(path.join(root, 'target/release', library), destination);
-}
 await build({
   entryPoints: [
     path.join(adapter, 'index.js'),

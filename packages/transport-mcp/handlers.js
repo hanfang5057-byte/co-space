@@ -14,7 +14,7 @@ import { COMMON_INSTRUCTIONS, TOOL_NAMES } from '../agent-contract/src/index.js'
 import { requireVersion, page, outline, readRange, findMatches } from './document-tools.js';
 
 const READ_ONLY = Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
-const EXPECTED_ERRORS = new Set(['INVALID_INPUT', 'INVALID_RANGE', 'INVALID_CURSOR', 'LIMIT_EXCEEDED', 'VERSION_CONFLICT', 'ANCHOR_STALE', 'DOCUMENT_EXISTS', 'DOCUMENT_NOT_FOUND', 'COMMENT_NOT_FOUND', 'COMMENT_BUSY', 'COMMENT_ALREADY_PROCESSED', 'SUGGESTION_NOT_FOUND', 'OPERATION_ID_CONFLICT', 'OVERLAPPING_SUGGESTION', 'SERVICE_DRAINING', 'UPDATE_IN_PROGRESS']);
+const EXPECTED_ERRORS = new Set(['INVALID_INPUT', 'INVALID_RANGE', 'INVALID_CURSOR', 'LIMIT_EXCEEDED', 'VERSION_CONFLICT', 'ANCHOR_STALE', 'DOCUMENT_EXISTS', 'DOCUMENT_NOT_FOUND', 'COMMENT_NOT_FOUND', 'COMMENT_BUSY', 'COMMENT_ALREADY_PROCESSED', 'SUGGESTION_NOT_FOUND', 'OPERATION_ID_CONFLICT', 'OVERLAPPING_SUGGESTION', 'SERVICE_DRAINING']);
 
 /** Map an unexpected failure to the public error envelope; unexpected details stay out. */
 export function publicError(error) {
@@ -66,8 +66,8 @@ export const TOOL_GUIDANCE = [
 
 /**
  * Build every agent tool as a plain specification.
- * @param {object} service - Rust-backed SpaceService facade.
- * @param {object|null} collaboration - Rust-backed collaboration facade.
+ * @param {object} service - Node.js SpaceService.
+ * @param {object|null} collaboration - Node.js collaboration store.
  * @param {object} [options] - surface-specific enrichment.
  * @param {string} [options.reviewUrl] - absolute review UI URL; tools attach a per-document link.
  * @param {(docId: string) => string} [options.documentLinkFor] - host resource link builder.

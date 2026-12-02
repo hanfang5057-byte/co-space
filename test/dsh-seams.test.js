@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
  *
  * The other DSH tests run against hand-written stubs, so they stay green when a
  * host release renames a service, a route option, a tool-registry method, or a
- * Client slot. These checks read the DSH actually installed on this machine and
- * fail on that kind of drift. They skip when no installation is reachable, so
- * keep the isolated-host smoke check (`npm run test:rust-dsh-host`) on the
+ * Client slot. These checks read a DSH source checkout or installed package
+ * selected for this run and fail on that kind of drift. They skip when neither
+ * is available, so keep the isolated-host smoke check on the
  * release checklist for hosts without a local checkout.
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -68,15 +68,27 @@ function resolveFrom(base, name) {
   });
 }
 
-function clientPackageNames(sourceRoot) {
-  const directory = path.join(sourceRoot, 'packages/client');
+function workspacePackageNames(sourceRoot) {
+  const directory = path.join(sourceRoot, 'packages');
   if (!existsSync(directory)) return new Set();
   const names = new Set();
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const manifestPath = path.join(directory, entry.name, 'package.json');
-    if (!existsSync(manifestPath)) continue;
-    try { names.add(JSON.parse(readFileSync(manifestPath, 'utf8')).name); } catch { /* unreadable */ }
+  const pending = [directory];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    let entries;
+    try { entries = readdirSync(current, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || ['node_modules', 'lib', 'dist', 'test', 'tests'].includes(entry.name)) continue;
+      const child = path.join(current, entry.name);
+      const manifestPath = path.join(child, 'package.json');
+      if (existsSync(manifestPath)) {
+        try {
+          const name = JSON.parse(readFileSync(manifestPath, 'utf8')).name;
+          if (typeof name === 'string') names.add(name);
+        } catch { /* unreadable */ }
+      }
+      pending.push(child);
+    }
   }
   return names;
 }
@@ -116,11 +128,11 @@ const sourceRoot = install ? locateSourceRoot(install.directory) : null;
 
 function skipWithoutInstall(t) {
   if (install) return false;
-  t.skip('no DSH installation found; set COSPACE_DSH_INSTALL or DSH_INSTALL_DIR to the directory whose package.json is @deepseek-ai/dsh');
+  t.skip('no DSH source or installation found; set COSPACE_DSH_INSTALL or DSH_INSTALL_DIR to its package directory');
   return true;
 }
 
-test('the installed DSH is the host version this package was verified with', t => {
+test('the selected DSH source or installation is the host version this package targets', t => {
   if (skipWithoutInstall(t)) return;
   // The comparison below is written for an exact pin. Widen both together, or
   // this guard silently stops covering the version it claims to check.
@@ -132,11 +144,11 @@ test('the installed DSH is the host version this package was verified with', t =
   );
 });
 
-test('every Client package the plugin injects ships with the installed DSH', t => {
+test('every package the plugin injects ships with the installed DSH', t => {
   if (skipWithoutInstall(t)) return;
   const bases = [install.directory, sourceRoot && path.join(sourceRoot, 'packages/bundle/web-app'), sourceRoot]
     .filter(base => base && existsSync(path.join(base, 'package.json')));
-  const shipped = sourceRoot ? clientPackageNames(sourceRoot) : new Set();
+  const shipped = sourceRoot ? workspacePackageNames(sourceRoot) : new Set();
   const missing = clientPackages.filter(name => !shipped.has(name) && !bases.some(base => resolveFrom(base, name)));
   assert.deepEqual(missing, [], 'the installed DSH no longer provides these Client packages; update dsh.client.inject and the client entry');
 });
@@ -147,16 +159,20 @@ test('the host seams the plugin binds to still exist', t => {
     t.skip('the installed DSH ships no source layout; rely on the isolated-host smoke check');
     return;
   }
-  const read = relative => readFileSync(path.join(sourceRoot, relative), 'utf8');
+  const read = (...candidates) => {
+    const relative = candidates.find(candidate => existsSync(path.join(sourceRoot, candidate)));
+    assert.ok(relative, `none of the DSH source files exist: ${candidates.join(', ')}`);
+    return readFileSync(path.join(sourceRoot, relative), 'utf8');
+  };
 
   // Route admission: the plugin registers `auth: 'required'` and relies on the
   // Host passing the admitted Peer as the handler's trailing argument.
-  const webserver = read('packages/host/webserver/lib/types/index.d.ts');
+  const webserver = read('packages/host/webserver/src/index.ts', 'packages/host/webserver/lib/types/index.d.ts');
   assert.match(webserver, /WebAuthPolicy = 'anonymous' \| 'required' \| 'deny'/, 'the web-server auth policy literals changed');
   assert.match(webserver, /handler: \(req: IncomingMessage, res: ServerResponse, peer\?: PeerScope\)/, 'the route handler signature no longer receives the admitted Peer');
 
   // Native tool registration: one ToolDefinition, returned disposer.
-  const tools = read('packages/core/tools/lib/types/index.d.ts');
+  const tools = read('packages/core/tools/src/index.ts', 'packages/core/tools/lib/types/index.d.ts');
   assert.match(tools, /register\(tool: ToolDefinition\): \(\) => void/, 'the tool-registry register signature changed');
 
   // Tool guidance placement reads this named section order.

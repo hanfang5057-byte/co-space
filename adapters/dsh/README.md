@@ -18,6 +18,10 @@ Verified with DSH `0.2.3-alpha.3` and Node.js `24.22.3+` in the 24.x line or `26
 - MCP results for a specific document include a DSH resource link (`dsh-resource://space/<id>`) that opens the document in the CoSpace sidebar.
 - Select text in a document to leave a comment; **Ask the agent to handle comments** sends only the document reference and a short instruction.
 
+## Development
+
+Run `npm run dev:dsh` at the workspace root to watch and rebuild `dist/dsh-plugin`. Link the DSH development profile to that staged package, not the workspace root; reload the plugin in DSH when needed. See the [integration guide](https://github.com/hanfang5057-byte/co-space/blob/main/docs/04-dsh-integration.md) for the linking boundary. DSH keeps its own data home, separate from Local Server.
+
 ## Data
 
 Documents, suggestions, comments, and comment-handling results are stored locally in `$DSH_HOME/space/review.sqlite`. Set the plugin's `home` configuration to choose another directory. Upgrades from 0.1.x adopt a legacy `DSH_SPACE_HOME` override into that configuration automatically. Agent-proposed edits do not change accepted content until the user accepts them. Comment text is not sent in the prompt; the agent reads it through the document tools after an explicit user action.

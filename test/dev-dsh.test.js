@@ -5,7 +5,7 @@ import { shouldRebuild } from '../scripts/dev-dsh.mjs';
 test('dev watcher rebuilds for plugin sources and copied resources', () => {
   assert.equal(shouldRebuild('packages/review-ui/src/SpaceApp.jsx'), true);
   assert.equal(shouldRebuild('packages/review-ui/src/space.css'), true);
-  assert.equal(shouldRebuild('crates/review-core/src/review.rs'), true);
+  assert.equal(shouldRebuild('packages/review-core/src/review-core.js'), true);
   assert.equal(shouldRebuild('./adapters/dsh/client/index.jsx'), true);
   assert.equal(shouldRebuild('adapters/dsh/package.json'), true);
   assert.equal(shouldRebuild('assets/cospace-icon.svg'), true);

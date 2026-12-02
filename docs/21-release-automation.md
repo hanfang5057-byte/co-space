@@ -1,3 +1,5 @@
+> **历史记录：** 本分支正在恢复 Node.js 核心和 Local Server，Desktop 和 Rust 产品实现已移除。本文中的现状与发布步骤不适用于本分支；发布前须重新制定并验证。
+
 # Release Automation Design
 
 This document specifies the automated release pipeline that implements [16-release-process.md](16-release-process.md). The release invariants — never publish from the private workspace root, never move or reuse a tag, and publish desktop releases only after automated verification — remain intact.

@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-space",
-  "version": "0.2.0",
+  "version": "0.2.3-rc.1",
   "private": true,
   "type": "module",
   "license": "MIT",

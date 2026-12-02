@@ -175,7 +175,7 @@ function bump(target, { dryRun }) {
   if (installed && installed.version !== target) {
     console.warn(`warn: the DSH installed here is ${installed.version}; the pin now says ${target}. Verify against ${target} before releasing.`);
   }
-  console.log('\nnext: npm run check && npm run test:rust-dsh-host');
+  console.log('\nnext: npm run check && npm run verify:dsh-package');
   console.log(`      then bump the plugin version and record the verification in ${CHANGELOG}.`);
 }
 

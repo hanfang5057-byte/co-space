@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { SpaceService } from './support/rust-services.js';
+import { SpaceService } from '../packages/review-core/src/space-service.js';
 import { createChangeStreamHandler } from '../packages/transport-http/change-stream.js';
 
 test('SpaceService publishes committed visible changes once and ignores idempotent replays', () => {
@@ -49,6 +49,20 @@ test('SpaceService publishes committed visible changes once and ignores idempote
     assert.equal(replay.events[0].cursor, 3);
     assert.equal(space.getChangesAfter(999).reset, true);
   } finally { unsubscribe(); space.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('document summaries project metadata without exposing or deriving titles from document bodies', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-document-summary-'));
+  const space = new SpaceService(home);
+  try {
+    space.createDocument({ id: 'doc', content: '# Secret title\n\nlarge body', operationId: 'create' });
+    const summary = space.getDocumentSummaries()[0];
+    assert.deepEqual(Object.keys(summary).sort(), ['createdAt', 'id', 'pending', 'revision', 'updatedAt', 'version'].sort());
+    assert.equal(summary.id, 'doc');
+    assert.equal(summary.version, 0);
+    assert.equal(summary.revision, 0);
+    assert.equal(summary.pending, 0);
+  } finally { space.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
 test('SSE handler authenticates local streams, replays cursors, emits changes, and closes owned streams', () => {
@@ -106,3 +120,18 @@ function createResponse() {
   res.end = () => { res.ended = true; };
   return res;
 }
+
+
+test('batch suggestions cannot override the document or base version', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-batch-isolation-'));
+  const space = new SpaceService(home);
+  try {
+    for (const id of ['a', 'b']) space.createDocument({ id, content: '# hello', operationId: `create-${id}` });
+    const item = { from: 2, to: 7, expected: 'hello', replacement: 'world', operationId: 'proposal' };
+    for (const extra of [{ docId: 'b' }, { baseVersion: 1 }, { unexpected: true }]) {
+      assert.throws(() => space.proposeBatch({ docId: 'a', baseVersion: 0, suggestions: [{ ...item, ...extra }] }), error => error.code === 'INVALID_INPUT');
+    }
+    assert.equal(space.listSuggestions('b').suggestions.length, 0);
+    assert.equal(space.getChangesAfter(2).events.length, 0);
+  } finally { space.close(); rmSync(home, { recursive: true, force: true }); }
+});

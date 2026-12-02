@@ -4,9 +4,9 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import {createTestHostApi as createHostApi} from './support/rust-host-api.js';
+import {createTestHostApi as createHostApi} from './support/node-host-api.js';
 import {createHttpHandler} from '../packages/transport-http/http-handler.js';
-import {createServices as createRustServices, documentFromMarkdown, SpaceService} from './support/rust-services.js';
+import {createServices as createNodeServices, documentFromMarkdown, SpaceService} from './support/node-services.js';
 
 test('host comment bridge requires explicit action and treats unconfirmed receipt as unknown',async()=>{
  const home=mkdtempSync(path.join(tmpdir(),'space-host-'));let sent=[];
@@ -51,7 +51,7 @@ test('the shared handler guards same-origin by default and can leave admission t
     return {status,body:output?JSON.parse(output):null};
   };
   try {
-    // Carriers without host admission (the Desktop local daemon) keep the guard.
+    // Carriers without host admission (the Local Server daemon) keep the guard.
     const guarded=createHttpHandler(host);
     assert.equal((await invoke(guarded,{origin:'https://attacker.example',host:'127.0.0.1:43127'})).status,403);
     assert.equal((await invoke(guarded,{origin:'http://127.0.0.1:43127',host:'127.0.0.1:43127'})).status,200);
@@ -164,7 +164,7 @@ test('plugin registers native agent tools and the web route against the same hom
   };
 
   try {
-    activate(ctx, { home }, home => createRustServices(home));
+    activate(ctx, { home }, home => createNodeServices(home));
     assert.deepEqual(registeredTools.map(definition => definition.name).sort(), [
       'space_comment_list', 'space_document_create', 'space_document_find',
       'space_document_outline', 'space_document_read', 'space_document_read_range',
