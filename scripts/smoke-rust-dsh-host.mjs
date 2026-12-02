@@ -48,7 +48,9 @@ try {
     if (exemption.error || exemption.status !== 0) throw new Error(`Cannot grant temporary compatibility exemption: ${exemption.error?.message || exemption.stderr}`);
   }
   let log = '';
-  child = spawn(dsh, ['--profile', 'rust-probe', '--no-open', '--host', '127.0.0.1', '--port', '0'], { env, cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+  child = spawn(dsh, ['--profile', 'rust-probe', '--no-open', '--host', '127.0.0.1', '--port', '0'], {
+    env, cwd: root, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+  });
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log = (log + chunk.toString()).slice(-20000); });
   const deadline = Date.now() + 30000;
   while (!existsSync(marker) && child.exitCode === null && child.signalCode === null && Date.now() < deadline) await delay(100);
@@ -85,10 +87,16 @@ try {
   assert.equal(crossOrigin.status, 403);
   console.log(`Isolated DSH ${hostVersion.stdout.trim()} host registered ${result.names} tools, reviewed a document through the shared core, and enforced HTTP admission.`);
 } finally {
-  if (child && child.exitCode === null && child.signalCode === null) {
-    child.kill('SIGTERM');
-    await Promise.race([new Promise(resolve => child.once('exit', resolve)), delay(3000)]);
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  if (child?.pid) {
+    if (process.platform === 'win32') {
+      if (child.exitCode === null && child.signalCode === null) {
+        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      }
+    } else {
+      try { process.kill(-child.pid, 'SIGTERM'); } catch {}
+      await Promise.race([new Promise(resolve => child.once('exit', resolve)), delay(3000)]);
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+    }
   }
   rmSync(temporary, { recursive: true, force: true });
 }
