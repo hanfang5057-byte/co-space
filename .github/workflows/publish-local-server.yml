@@ -148,27 +148,3 @@ jobs:
           done
           echo "::error::$LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION is not visible on npm"
           exit 1
-      - name: Keep prereleases off latest and deprecate the legacy package
-        env:
-          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
-          LOCAL_SERVER_PACKAGE: ${{ steps.version.outputs.package }}
-          LEGACY_LOCAL_SERVER_PACKAGE: '@hanfang5057/co-space'
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
-        run: |
-          if [[ "$LOCAL_SERVER_VERSION" == *-* ]]; then
-            latest="$(npm view "$LOCAL_SERVER_PACKAGE" dist-tags.latest 2>/dev/null || true)"
-            if [[ "$latest" == *-* ]]; then
-              npm dist-tag rm "$LOCAL_SERVER_PACKAGE" latest
-            fi
-          fi
-
-          if npm view "$LEGACY_LOCAL_SERVER_PACKAGE" version >/dev/null 2>&1; then
-            deprecated="$(npm view "$LEGACY_LOCAL_SERVER_PACKAGE" deprecated 2>/dev/null || true)"
-            message="Renamed to agent-co-space; install agent-co-space instead."
-            if [ "$deprecated" != "$message" ]; then
-              npm deprecate "$LEGACY_LOCAL_SERVER_PACKAGE" "$message"
-            fi
-          else
-            echo "Legacy package $LEGACY_LOCAL_SERVER_PACKAGE is not visible; skipping deprecation."
-          fi
