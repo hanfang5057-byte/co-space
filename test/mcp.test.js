@@ -26,7 +26,12 @@ async function connectMcp(home, client) {
   const server = createMcpServer(services.space, services.collaboration, { documentLinkFor: id => `dsh-resource://space/${encodeURIComponent(id)}` });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  return async () => { await client.close().catch(() => {}); await server.close().catch(() => {}); services.space.close(); };
+  return async () => {
+    await client.close().catch(() => {});
+    await server.close().catch(() => {});
+    services.collaboration.close();
+    services.space.close();
+  };
 }
 
 test('MCP tools await asynchronous Local Server services', async () => {

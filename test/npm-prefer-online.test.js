@@ -9,6 +9,12 @@ import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
+const npmCommand = process.env.npm_execpath
+  ? [process.execPath, process.env.npm_execpath]
+  : [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
+const npmOptions = options => ({ ...options, ...(process.platform === 'win32' && !process.env.npm_execpath ? { shell: true } : {}) });
+const runNpmSync = (args, options) => execFileSync(npmCommand[0], [...npmCommand.slice(1), ...args], npmOptions(options));
+const runNpm = (args, options) => exec(npmCommand[0], [...npmCommand.slice(1), ...args], npmOptions(options));
 
 test('npx --prefer-online refreshes cached latest metadata and runs the newly published version', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-prefer-online-'));
@@ -24,7 +30,7 @@ test('npx --prefer-online refreshes cached latest metadata and runs the newly pu
     const entry = path.join(directory, 'index.cjs');
     await writeFile(entry, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(version)} + "\\n");\n`);
     await chmod(entry, 0o755);
-    const packed = execFileSync('npm', ['pack', directory, '--silent', '--pack-destination', root], { encoding: 'utf8' }).trim();
+    const packed = runNpmSync(['pack', directory, '--silent', '--pack-destination', root], { encoding: 'utf8' }).trim();
     const tarball = await readFile(path.join(root, packed));
     packages.set(version, { tarball, shasum: createHash('sha1').update(tarball).digest('hex') });
   }
@@ -68,7 +74,7 @@ test('npx --prefer-online refreshes cached latest metadata and runs the newly pu
     const registry = `http://127.0.0.1:${server.address().port}`;
     const invoke = async () => {
       try {
-        const { stdout } = await exec('npm', [
+        const { stdout } = await runNpm([
       'exec', '--yes', '--prefer-online', '--no-audit', '--fetch-retries=0', '--fetch-timeout=8000', '--cache', cache,
       '--registry', registry, '--package', `${name}@latest`, '--', name,
         ], { cwd: root, encoding: 'utf8', timeout: 15_000, env: { ...process.env, NO_PROXY: '*', no_proxy: '*' } });

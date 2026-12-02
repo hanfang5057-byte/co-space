@@ -7,6 +7,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -69,7 +70,6 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
     assert.equal(JSON.parse(read.content[0].text).content, '# Development');
     await reopened.close();
   } finally {
-    await rm(marker, { force: true });
     if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise(resolve => child.once('exit', resolve));
       child.kill(startupFailed ? 'SIGKILL' : 'SIGTERM');
@@ -78,6 +78,8 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
       clearTimeout(timeout);
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
+    await stopLocalDaemon({ dataHome: home, runtimeHome: path.join(home, '.runtime'), allowActiveUiSessions: true }).catch(() => {});
+    await rm(marker, { force: true });
     await rm(home, { recursive: true, force: true });
   }
   assert.match(output, /stopped; data preserved/);

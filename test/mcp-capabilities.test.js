@@ -105,7 +105,8 @@ for (const target of ['direct', 'local', 'dsh']) {
 }
 
 test('packaged Local Server skill matches its contract source', async () => {
-  assert.equal(await readFile(new URL('../apps/local-server/skills/cospace-review/SKILL.md', import.meta.url), 'utf8'), cospaceReviewSkill());
+  const actual = (await readFile(new URL('../apps/local-server/skills/cospace-review/SKILL.md', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  assert.equal(actual, cospaceReviewSkill());
 });
 
 test('comment link failure rolls back the suggestion and a retry commits both', async () => {

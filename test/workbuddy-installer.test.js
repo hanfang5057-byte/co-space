@@ -12,7 +12,7 @@ const js = readFileSync(path.join(root, 'apps/local-server/installer/install.cjs
 const skill = readFileSync(path.join(root, 'apps/local-server/skills/cospace-review/SKILL.md'), 'utf8');
 const script = shell.replace('/* COSPACE_INSTALLER_SOURCE */', js.replace('/* COSPACE_SKILL_CONTENT */', JSON.stringify(skill)));
 
-test('WorkBuddy installer does not fall back to system Node and reports missing managed Node clearly', t => {
+test('WorkBuddy installer does not fall back to system Node and reports missing managed Node clearly', { skip: process.platform === 'win32' }, t => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-install-node-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(path.join(home, '.workbuddy'));
@@ -25,7 +25,7 @@ test('WorkBuddy installer does not fall back to system Node and reports missing 
   assert.match(result.stderr, /no WorkBuddy-managed Node\.js >=22\.22\.2 was found/);
 });
 
-test('WorkBuddy installer uses its managed Node on Linux', t => {
+test('WorkBuddy installer uses its managed Node on Linux', { skip: process.platform === 'win32' }, t => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-install-linux-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const wb = path.join(home, '.workbuddy');
@@ -42,7 +42,7 @@ test('WorkBuddy installer uses its managed Node on Linux', t => {
   assert.deepEqual(config.mcpServers.cospace.runtime, { type: 'node', version: '>=22.22.2' });
 });
 
-test('WorkBuddy installer installs idempotently and preserves unrelated configuration', t => {
+test('WorkBuddy installer installs idempotently and preserves unrelated configuration', { skip: process.platform === 'win32' }, t => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-install-test-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const wb = path.join(home, '.workbuddy');

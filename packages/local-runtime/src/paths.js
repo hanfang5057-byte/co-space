@@ -17,32 +17,37 @@ export function resolveLegacyDataHome(env = process.env) {
   return path.resolve(env.COSPACE_WEB_HOME || path.join(homedir(), '.cospace', 'webapp'));
 }
 
-function canonicalPathIncludingMissingSegments(target) {
-  const resolved = path.resolve(target);
+function pathApiFor(platform) {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
+function canonicalPathIncludingMissingSegments(target, pathApi) {
+  const resolved = pathApi.resolve(target);
   const missingSegments = [];
   let current = resolved;
   while (true) {
-    try { return path.resolve(realpathSync.native(current), ...missingSegments); }
+    try { return pathApi.resolve(realpathSync.native(current), ...missingSegments); }
     catch (error) {
       if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return resolved;
-      const parent = path.dirname(current);
+      const parent = pathApi.dirname(current);
       if (parent === current) return resolved;
-      missingSegments.unshift(path.basename(current));
+      missingSegments.unshift(pathApi.basename(current));
       current = parent;
     }
   }
 }
 
-function appDataRoot(env, platform) {
-  if (platform === 'win32') return env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local');
-  if (platform === 'darwin') return path.join(env.HOME || homedir(), 'Library', 'Application Support');
-  return env.XDG_DATA_HOME || path.join(homedir(), '.local', 'share');
+function appDataRoot(env, platform, pathApi) {
+  if (platform === 'win32') return env.LOCALAPPDATA || pathApi.join(homedir(), 'AppData', 'Local');
+  if (platform === 'darwin') return pathApi.join(env.HOME || homedir(), 'Library', 'Application Support');
+  return env.XDG_DATA_HOME || pathApi.join(homedir(), '.local', 'share');
 }
 
 export function resolveRuntimeHome({ dataHome = resolveDataHome(), env = process.env, platform = process.platform } = {}) {
-  const canonicalHome = canonicalPathIncludingMissingSegments(dataHome);
+  const pathApi = pathApiFor(platform);
+  const canonicalHome = canonicalPathIncludingMissingSegments(dataHome, pathApi);
   const profile = createHash('sha256').update(canonicalHome).digest('hex').slice(0, 16);
-  return path.join(appDataRoot(env, platform), 'CoSpace', 'local-server', 'profiles', profile);
+  return pathApi.join(appDataRoot(env, platform, pathApi), 'CoSpace', 'local-server', 'profiles', profile);
 }
 
 export const endpointFile = runtimeHome => path.join(runtimeHome, 'endpoint.json');
