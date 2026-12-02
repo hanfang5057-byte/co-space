@@ -24,17 +24,26 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+      - name: Require main release ref
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Local Server publication is only allowed from main (received $GITHUB_REF)."
+            exit 1
+          fi
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - name: Prepare npm auth config
+        run: printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/cospace-npmrc"
       - run: npm install --global npm@12.2.3
       - run: npm ci
       - run: npm run check
       - name: Verify npm publisher token
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             echo "::error::Add NPM_TOKEN to repository Actions secrets before publishing."
@@ -66,9 +75,10 @@ jobs:
           tarball="$RUNNER_TEMP/local-server-package/co-space-$LOCAL_SERVER_VERSION.tgz"
           test -f "$tarball"
           npm install --prefix "$RUNNER_TEMP/local-server-install" "$tarball"
-          mkdir -p "$RUNNER_TEMP/workbuddy-home/.workbuddy/skills"
-          printf '{"mcpServers":{"other":{"command":"other-agent"}}}\n' > "$RUNNER_TEMP/workbuddy-home/.workbuddy/mcp.json"
-          HOME="$RUNNER_TEMP/workbuddy-home" node "$RUNNER_TEMP/local-server-install/node_modules/co-space/bin/cospace-local.js" install --agent workbuddy
+          export HOME="$RUNNER_TEMP/workbuddy-home"
+          mkdir -p "$HOME/.workbuddy/skills"
+          printf '{"mcpServers":{"other":{"command":"other-agent"}}}\n' > "$HOME/.workbuddy/mcp.json"
+          node "$RUNNER_TEMP/local-server-install/node_modules/co-space/bin/cospace-local.js" install --agent workbuddy
           node --input-type=module -e '
             import assert from "node:assert/strict";
             import fs from "node:fs";
@@ -115,6 +125,7 @@ jobs:
           LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
           LOCAL_SERVER_TAG: ${{ steps.registry.outputs.tag }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
         run: npm publish "$RUNNER_TEMP/local-server-package/co-space-$LOCAL_SERVER_VERSION.tgz" --provenance --tag "$LOCAL_SERVER_TAG"
       - name: Verify registry version
         env:
