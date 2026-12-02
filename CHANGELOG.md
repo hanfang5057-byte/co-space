@@ -13,7 +13,7 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 Coordinated release candidate prepared for the DSH plugin and Local Server npm packages. It is not published yet. The release workflows will use the `rc` dist-tag and leave existing `latest` tags unchanged.
 
-- Publish the Local Server under the unscoped `co-space` name; retain and deprecate the previous `@hanfang5057/co-space` package after the new RC is visible.
+- Publish the Local Server under the unscoped `agent-co-space` name; retain and deprecate the previous `@hanfang5057/co-space` package after the new RC is visible.
 - Provide a guided WorkBuddy installer for MCP configuration and the `cospace-review` Skill.
 - Keep DSH and Local Server on the shared review core while retaining independent host lifecycles and data homes.
 - Remove retired Desktop and Rust release automation.
