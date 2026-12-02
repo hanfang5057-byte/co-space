@@ -73,6 +73,7 @@
 |---|---|---|
 | `--cospace-font-ui` | 系统栈 | 界面字体 |
 | `--cospace-font-reading` | 系统栈 | 文档阅读字体；宿主可映射内容字体 |
+| `--cospace-font-display` | `Georgia, "Songti SC", serif` | 展示型数字与标题（如工作台计数）；宿主可映射展示字体 |
 | `--cospace-font-size` | `14px` | 界面基准字号；纸张自带更大的阅读字号 |
 | `--cospace-radius-control` | `8px` | 按钮、输入框 |
 | `--cospace-radius-card` | `12px` | 卡片、批注、纸张 |
@@ -81,6 +82,7 @@
 规则：
 
 - 颜色派生（评论 15% 淡色、阴影 8% 等）在组件里用 `color-mix(in srgb, var(--cospace-*) N%, transparent)` 现算，不再引入第二层变量；宿主改一个基色，所有派生色一起跟随。
+- 字体和颜色一样只走 token：组件不得直接写字体族，唯一例外是版本号、代码等需要的等宽栈（`ui-monospace, …, monospace`），由 `scripts/check-theme.mjs` 校验。
 - 改名或删除 token 属于破坏性变更，见第 8 节；只加不删是常规变更。
 
 ## 5. 宿主接入
@@ -135,7 +137,7 @@
 `node scripts/check-theme.mjs`（也被 `test/theme-contract.test.js` 调用，`npm run check` 覆盖）执行：
 
 1. `base.css` 的默认块必须是 `:where(.cospace-theme)`，每个公开 token 恰好声明一次且与 `tokens.json` 默认值一致；不得出现清单外的 `--cospace-*`。
-2. `space.css` 不得出现字面色值（`tokens.json` 的 `artwork.colors` 是唯一例外，用于 Agent 身份头像）；不得读取非公开 token；不得声明 `--space-*`；顶层选择器必须被 CoSpace 类作用域化。
+2. `space.css` 不得出现字面色值（`tokens.json` 的 `artwork.colors` 是唯一例外，用于 Agent 身份头像）；不得直接写非等宽字体族（等宽栈是唯一例外）；不得读取非公开 token；不得声明 `--space-*`；顶层选择器必须被 CoSpace 类作用域化。
 3. `!important` 只允许出现在已知债务位置（嵌入编辑器、控件重置、减少动效、批注浮层），白名单只能缩小。
 4. 宿主主题文件：只允许 `--cospace-*` 声明；选择器必须含 `.cospace-theme`；不得写 `!important`。
 5. `SpaceApp` / `SpaceSidebarDocument` / `SpaceDocumentReference` 必须通过 `themeRootProps()` 生成根属性，保证标记与 surface 不会漏加。

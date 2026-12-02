@@ -8,7 +8,9 @@
  * - `theme/tokens.json` is the only name list. `theme/base.css` may declare
  *   exactly those names, once, with the manifest default.
  * - Component CSS may use literals only for the allowlisted artwork colors and
- *   may read only public tokens (plus third-party variables CoSpace writes).
+ *   the monospace stack code needs; fonts otherwise come from a
+ *   `--cospace-font-*` token. It may read only public tokens (plus third-party
+ *   variables CoSpace writes).
  * - A host theme file may contain token declarations only, on selectors scoped
  *   to `.cospace-theme`, so a host can restyle but cannot restyle anything that
  *   is not CoSpace.
@@ -41,6 +43,28 @@ const HOST_PACK_CANDIDATES = [
 
 const NAMED_COLORS = /\b(?:white|black|red|blue|green|gray|grey|orange|purple|yellow|pink|brown|silver|maroon|navy|teal|olive|lime|aqua|fuchsia)\b/;
 const LITERAL_COLOR = /#[0-9a-fA-F]{3,8}\b|(?:rgba?|hsla?)\(/;
+
+/**
+ * Font families a component may name directly. Code, version numbers, and
+ * keyboard hints legitimately want a monospace stack, and the contract has no
+ * monospace token; every other family must come from a `--cospace-font-*` token
+ * so a host can restyle it.
+ */
+const MONOSPACE_FAMILIES = new Set([
+  'ui-monospace',
+  'sfmono-regular',
+  'menlo',
+  'monaco',
+  'consolas',
+  'courier new',
+  'courier',
+  'liberation mono',
+  'dejavu sans mono',
+  'monospace',
+]);
+const FONT_KEYWORD = /^(?:inherit|initial|unset|revert|revert-layer)$/i;
+/** A `font` shorthand is family text after its size (and optional line height). */
+const FONT_SHORTHAND_SIZE = /(?:^|\s)(?:\d*\.?\d+(?:px|rem|em|pt|pc|%|vw|vh|vmin|vmax|ch|ex)|xx-small|x-small|small|medium|large|x-large|xx-large|smaller|larger)(?:\s*\/\s*[^\s]+)?\s+(.+)$/i;
 
 /** Split declarations while ignoring separators inside parentheses. */
 function splitDeclarations(body) {
@@ -115,6 +139,60 @@ const normalize = value => value.replace(/\s+/g, ' ').trim();
 
 function tokenName(property, prefix) {
   return property.startsWith(prefix) ? property.slice(prefix.length) : null;
+}
+
+/** Split a font-family list on top-level commas; quotes are stripped per entry. */
+function splitFamilyList(value) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const character of value) {
+    if (character === '(') depth += 1;
+    if (character === ')') depth = Math.max(0, depth - 1);
+    if (character === ',' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += character;
+  }
+  parts.push(current);
+  return parts
+    .map(part => part.trim().replace(/^["']|["']$/g, '').trim())
+    .filter(Boolean);
+}
+
+/**
+ * The family list a declaration names, or null when it carries none
+ * (`font: inherit`, or a shorthand with no family).
+ */
+function fontFamilies(property, value) {
+  const text = normalize(value);
+  if (property === 'font-family') return FONT_KEYWORD.test(text) ? null : splitFamilyList(text);
+  if (property !== 'font') return null;
+  if (FONT_KEYWORD.test(text)) return null;
+  const match = text.match(FONT_SHORTHAND_SIZE);
+  return match ? splitFamilyList(match[1]) : null;
+}
+
+/**
+ * Check one stylesheet for font families named directly instead of read from a
+ * `--cospace-font-*` token. A monospace stack is the only allowed literal.
+ * @returns {string[]} problems.
+ */
+function checkFonts(file, rules) {
+  const problems = [];
+  for (const rule of rules) {
+    for (const { property, value } of rule.declarations) {
+      if (property !== 'font' && property !== 'font-family') continue;
+      const families = fontFamilies(property, value);
+      if (families === null || families.length === 0) continue;
+      const literals = families.filter(family => !/^var\(/i.test(family));
+      if (literals.every(family => MONOSPACE_FAMILIES.has(family.toLowerCase()))) continue;
+      problems.push(`${file}: ${rule.selector} { ${property}: ${value} } names a font family directly; read a --cospace-font-* token instead (only a monospace stack may be literal)`);
+    }
+  }
+  return problems;
 }
 
 /**
@@ -243,6 +321,7 @@ export async function checkTheme({ root = ROOT } = {}) {
     }
     const rules = parseRules(css);
     problems.push(...checkLiterals(relative, rules, { artwork }));
+    problems.push(...checkFonts(relative, rules));
     problems.push(...checkVarReads(relative, rules, { tokens: publicTokens, thirdParty }));
     problems.push(...checkSelectors(relative, rules));
     if (relative !== sharedCss) continue;
