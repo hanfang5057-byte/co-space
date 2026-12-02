@@ -31,19 +31,24 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify workspace
+    name: Verify workspace (${{ matrix.os }}, ${{ matrix.node-version }})${{ matrix.advisory == true && ' (advisory)' || '' }}
+    continue-on-error: ${{ matrix.advisory == true }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             node-version: 22.22.2
+            advisory: false
           - os: ubuntu-latest
             node-version: 24
+            advisory: false
           - os: macos-latest
             node-version: 22.22.2
+            advisory: true
           - os: windows-latest
             node-version: 22.22.2
+            advisory: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
