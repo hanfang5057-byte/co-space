@@ -10,11 +10,11 @@ import { createServices } from './support/rust-services.js';
  * Minimal Host context: admission belongs to `webServer.register`, so the
  * harness only records the registration and never supplies `connection`.
  */
-function createHarness() {
+function createHarness({ get = () => undefined } = {}) {
   const routes = [];
   const disposers = [];
   const ctx = {
-    get: () => undefined,
+    get,
     inject: (_deps, callback) => callback(ctx),
     effect: callback => {
       const dispose = callback();
@@ -121,6 +121,39 @@ test('the handler never re-decides admission the Host already made', async () =>
     await route.handler(request({ method: 'listDocuments' }, { origin: 'https://space.example', host: '127.0.0.1:3080' }), res);
     assert.equal(res.status, 200);
     assert.deepEqual(JSON.parse(res.body), { result: [] });
+  } finally {
+    dispose();
+    if (previous === undefined) delete process.env.DSH_SPACE_HOME;
+    else process.env.DSH_SPACE_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the admitted Peer decides whose account profile the API may read', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'space-route-auth-peer-'));
+  const previous = process.env.DSH_SPACE_HOME;
+  process.env.DSH_SPACE_HOME = home;
+  const account = {
+    async getState() { return { status: 'credential-stored' }; },
+    async getProfile() { return { status: 'ready', value: { name: 'Owner', avatarUrl: 'https://example.com/avatar.png' } }; },
+  };
+  const { route, dispose } = createHarness({ get: name => (name === 'deepseekAccount' ? account : undefined) });
+  try {
+    // The Host fixes a Peer's identity; the plugin may show the local owner's
+    // profile only to that owner.
+    const owner = response();
+    await route.handler(request({ method: 'getUser', args: { locale: 'en' } }), owner, { principal: { kind: 'owner' } });
+    assert.equal(owner.status, 200);
+    assert.deepEqual(JSON.parse(owner.body).result, {
+      signedIn: true,
+      name: 'Owner',
+      avatarUrl: 'https://example.com/avatar.png',
+    });
+
+    const foreign = response();
+    await route.handler(request({ method: 'getUser', args: { locale: 'en' } }), foreign, { principal: { kind: 'delegate' } });
+    assert.equal(foreign.status, 200);
+    assert.equal(JSON.parse(foreign.body).result, null);
   } finally {
     dispose();
     if (previous === undefined) delete process.env.DSH_SPACE_HOME;

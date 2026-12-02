@@ -92,7 +92,10 @@ export function activate(ctx, config, createServices) {
     // re-decide what the host already admitted, so an https or proxied DSH
     // deployment cannot be 403-ed by a same-origin comparison in the handler.
     const dispatch = createHttpHandler(api, { sameOriginGuard: false });
-    const handler = (req, res) => dispatch(req, res);
+    // Forward the admitted Peer: the API needs it to attribute the caller
+    // (for example to keep the owner's account profile owner-only) and must
+    // never re-decide the admission the Host already made.
+    const handler = (req, res, peer) => dispatch(req, res, peer);
     const events = createChangeStreamHandler(space, { runtimeId: randomUUID() });
     // The handler answers exactly this path; an exact route leaves every other
     // path to the host instead of claiming the whole `/cospace-api/*` prefix.

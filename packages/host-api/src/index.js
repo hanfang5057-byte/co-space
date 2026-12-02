@@ -9,7 +9,9 @@ function documentWithTitle(title) {
 export function createHostApi({ prompt, getUser, resolveTarget, space, collaboration, markInterrupted = true }) {
   if (!space || !collaboration) throw new TypeError('Host API requires shared space and collaboration services');
   if (markInterrupted) space.markInterruptedUnknown();
-  const dispatch = async (method, args = {}) => {
+  // `peer` is the identity the carrier already admitted; it is opaque here and
+  // only forwarded to readers that must respect it.
+  const dispatch = async (method, args = {}, peer) => {
     switch (method) {
       case 'listSpaces': return space.listSpaces();
       case 'listDocuments': return space.listDocuments();
@@ -39,7 +41,7 @@ export function createHostApi({ prompt, getUser, resolveTarget, space, collabora
         if (typeof getUser !== 'function') return null;
         // The requesting surface names its language so the Platform can localize
         // the profile payload; a host without locale support ignores the argument.
-        try { return await getUser(args.locale); } catch { return null; }
+        try { return await getUser(args.locale, peer); } catch { return null; }
       }
       case 'sendComments': {
         // Only an explicit UI action enters this method. Request IDs survive retries;
