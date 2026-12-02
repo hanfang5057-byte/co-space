@@ -604,6 +604,26 @@ impl ReviewStore {
             })?;
         let mut ids = std::collections::HashSet::new();
         for suggestion in suggestions {
+            let fields = suggestion
+                .as_object()
+                .ok_or_else(|| CoreError::domain("INVALID_INPUT", "Invalid batch suggestion"))?;
+            if fields.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "operationId"
+                        | "from"
+                        | "to"
+                        | "expected"
+                        | "replacement"
+                        | "author"
+                        | "explanation"
+                )
+            }) {
+                return Err(CoreError::domain(
+                    "INVALID_INPUT",
+                    "Invalid batch suggestion field",
+                ));
+            }
             if !ids.insert(
                 suggestion
                     .get("operationId")
@@ -730,20 +750,7 @@ impl ReviewStore {
             [format!("doc:{id}")],
         )?;
         tx.execute("DELETE FROM collaboration_operations WHERE json_extract(result, '$.scope')='document' AND json_extract(result, '$.docId')=?",[id])?;
-        let operations: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT id,result FROM review_operations")?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
-        for (op, raw) in operations {
-            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
-                if value.get("id").and_then(Value::as_str) == Some(id)
-                    && value.get("content").is_some_and(Value::is_string)
-                {
-                    tx.execute("DELETE FROM review_operations WHERE id=?", [op])?;
-                }
-            }
-        }
+        tx.execute("DELETE FROM review_operations WHERE CASE WHEN json_valid(result) THEN CASE WHEN json_type(result, '$.content')='text' THEN json_extract(result, '$.id') END END = ?", [id])?;
         tx.execute("DELETE FROM review_documents WHERE id=?", [id])?;
         tx.commit()?;
         Ok(json!({"id":id,"deleted":true}))

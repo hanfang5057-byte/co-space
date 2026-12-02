@@ -119,6 +119,9 @@ pub fn initialize(path: &Path, home: Option<&Path>) -> Result<Connection> {
                 validate(&tx)?;
             }
         }
+        // Derived index: safe to add to existing v4 databases without changing
+        // the data layout or rewriting operation history.
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS review_operations_document_idx ON review_operations(CASE WHEN json_valid(result) THEN CASE WHEN json_type(result, '$.content')='text' THEN json_extract(result, '$.id') END END)")?;
         tx.commit()?;
     }
     db.execute_batch("PRAGMA journal_mode=WAL")?;

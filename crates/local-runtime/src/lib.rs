@@ -44,6 +44,7 @@ enum Message {
 #[derive(Clone)]
 pub struct Client {
     sender: SyncSender<Message>,
+    changes: tokio::sync::watch::Sender<u64>,
 }
 pub struct Runtime {
     client: Client,
@@ -53,6 +54,8 @@ pub struct Runtime {
 impl Runtime {
     pub fn start(home: PathBuf) -> std::result::Result<Self, Failure> {
         let (sender, receiver) = mpsc::sync_channel::<Message>(128);
+        let (changes, _) = tokio::sync::watch::channel(0);
+        let actor_changes = changes.clone();
         let (ready, started) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("cospace-core".into())
@@ -83,6 +86,7 @@ impl Runtime {
                     match message {
                         Message::Stop => break,
                         Message::Call(call) => {
+                            let before = service.event_cursor();
                             let result = route(
                                 &service,
                                 call.surface,
@@ -91,6 +95,10 @@ impl Runtime {
                                 &call.now,
                                 &call.uuid,
                             );
+                            let after = service.event_cursor();
+                            if after != before {
+                                actor_changes.send_replace(after);
+                            }
                             let _ = call.reply.send(result);
                         }
                     }
@@ -104,7 +112,7 @@ impl Runtime {
             })?;
         match started.recv_timeout(Duration::from_secs(15)) {
             Ok(Ok(())) => Ok(Self {
-                client: Client { sender },
+                client: Client { sender, changes },
                 thread: Some(thread),
             }),
             Ok(Err(error)) => {
@@ -128,6 +136,9 @@ impl Runtime {
     }
 }
 impl Client {
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
     pub fn call(
         &self,
         surface: Surface,
@@ -269,6 +280,23 @@ mod tests {
         ))
     }
     const NOW: &str = "2025-01-02T03:04:05.000Z";
+    #[test]
+    fn change_notifications_follow_commits_and_ignore_reads_and_replays() {
+        let home = home();
+        let runtime = Runtime::start(home.clone()).unwrap();
+        let client = runtime.client();
+        let mut changes = client.subscribe_changes();
+        client.call(Surface::Ui, "listDocuments", json!({}), NOW, "uuid").unwrap();
+        assert!(!changes.has_changed().unwrap());
+        let args = json!({"title":"title","operationId":"create"});
+        client.call(Surface::Ui, "createDocument", args.clone(), NOW, "uuid").unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(*changes.borrow_and_update(), 1);
+        client.call(Surface::Ui, "createDocument", args, NOW, "uuid").unwrap();
+        assert!(!changes.has_changed().unwrap());
+        runtime.shutdown();
+        let _ = fs::remove_dir_all(home);
+    }
     #[test]
     fn ui_and_multiple_agent_clients_share_a_core_and_decisions_are_ui_only() {
         let home = home();

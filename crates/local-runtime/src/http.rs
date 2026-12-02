@@ -381,7 +381,26 @@ async fn handle(State(state): State<HttpState>, request: Request<Body>) -> Respo
                 )
             })
             .await;
-            match result {Ok(Ok(value))=>ok(value),Ok(Err(error))=>{let mut body=json!({"code":error.code,"message":error.message});if let Some(details)=error.details{body["details"]=details;}(StatusCode::BAD_REQUEST,[(header::CACHE_CONTROL,"no-store")],Json(json!({"error":body}))).into_response()},Err(_)=>failure(StatusCode::INTERNAL_SERVER_ERROR,"INTERNAL","Service request failed")}
+            match result {
+                Ok(Ok(value)) => ok(value),
+                Ok(Err(error)) => {
+                    let mut body = json!({"code":error.code,"message":error.message});
+                    if let Some(details) = error.details {
+                        body["details"] = details;
+                    }
+                    (
+                        StatusCode::BAD_REQUEST,
+                        [(header::CACHE_CONTROL, "no-store")],
+                        Json(json!({"error":body})),
+                    )
+                        .into_response()
+                }
+                Err(_) => failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL",
+                    "Service request failed",
+                ),
+            }
         }
         _ => failure(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found"),
     }
@@ -449,6 +468,8 @@ fn event_stream(state: &HttpState, request: &Request<Body>) -> Response {
         cursor = 0;
     }
     let inner = state.inner.clone();
+    let mut changes = inner.client.subscribe_changes();
+    let mut stop = inner.stop.subscribe();
     let stream = async_stream::stream! {
         let mut first=true;
         loop {
@@ -475,7 +496,17 @@ fn event_stream(state: &HttpState, request: &Request<Body>) -> Response {
                     yield Ok(Event::default().event("document.changed").id(id.to_string()).json_data(data).expect("serializable"));
                 }
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            loop {
+                tokio::select! {
+                    result = changes.changed() => { if result.is_err() { return; } break; },
+                    _ = stop.changed() => return,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                        let Ok(mut sessions) = inner.sessions.lock() else { return; };
+                        prune(&mut sessions);
+                        if sessions.draining || sessions.stopping || !sessions.ui.contains_key(&session) { return; }
+                    },
+                }
+            }
         }
     };
     (
