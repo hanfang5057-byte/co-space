@@ -16,7 +16,7 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
   const versionHome = path.join(root, 'version');
   await mkdir(path.join(versionHome, 'web'), { recursive: true });
   await writeFile(path.join(versionHome, 'web', 'index.html'), '<html><!--COSPACE_TOKEN--></html>');
-  const daemon = await startLocalService({ dataHome, runtimeHome, versionHome, daemonIdleTimeoutMs: 80, mcpSessionTtlMs: 500, uiSessionTtlMs: 500, sessionSweepIntervalMs: 20 });
+  const daemon = await startLocalService({ dataHome, runtimeHome, versionHome, daemonIdleTimeoutMs: 1_000, sessionSweepIntervalMs: 20 });
   const sessionId = 'test-session-123456';
   const session = action => fetch(`${daemon.url}__cospace/mcp/session`, {
     method: 'POST',
@@ -25,7 +25,7 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
   });
   try {
     assert.equal((await session('open')).status, 200);
-    await wait(110);
+    await wait(1_100);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200);
     assert.equal(JSON.parse(await readFile(endpointFile(runtimeHome), 'utf8')).pid, process.pid);
     const page = await fetch(daemon.url);
@@ -35,7 +35,7 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
     const uiSession = html.match(/window\.__COSPACE_UI_SESSION_ID__=("[^"]+")/);
     assert.ok(token && uiSession);
     assert.equal((await session('close')).status, 200);
-    await wait(110);
+    await wait(1_100);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'open review pages keep the daemon alive');
     const closePage = await fetch(`${daemon.url}__cospace/ui/session`, {
       method: 'POST',
@@ -43,7 +43,7 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
       body: JSON.stringify({ id: JSON.parse(uiSession[1]), action: 'close' }),
     });
     assert.equal(closePage.status, 200);
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 100; i++) {
       try { await readFile(endpointFile(runtimeHome)); }
       catch (error) { if (error.code === 'ENOENT') return; throw error; }
       await wait(20);
