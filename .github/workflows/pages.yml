@@ -46,16 +46,18 @@ jobs:
             echo "::error::Website install selector ${selector:-missing} does not match release channel $tag for $expected."
             exit 1
           fi
-          for attempt in $(seq 1 30); do
+          for attempt in $(seq 1 120); do
             visible="$(npm view "agent-co-space@$tag" version 2>/dev/null || true)"
             if [ "$visible" = "$expected" ]; then
               echo "The WorkBuddy website command resolves to agent-co-space@$tag ($visible)."
               exit 0
             fi
-            echo "Waiting for agent-co-space@$tag to publish $expected (attempt $attempt of 30)."
+            if [ "$((attempt % 10))" -eq 0 ]; then
+              echo "Waiting for staged npm approval: agent-co-space@$tag should resolve to $expected (attempt $attempt of 120)."
+            fi
             sleep 10
           done
-          echo "::error::The WorkBuddy website command is not ready: expected agent-co-space@$tag=$expected, found ${visible:-nothing}."
+          echo "::error::The WorkBuddy website command is not ready after 20 minutes: expected agent-co-space@$tag=$expected, found ${visible:-nothing}. Approve the staged package in npm, then rerun Pages."
           exit 1
       - run: npm run build:site
       - run: npm run build:market

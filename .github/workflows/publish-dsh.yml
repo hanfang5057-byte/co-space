@@ -111,16 +111,16 @@ jobs:
       - name: Verify the published version
         run: |
           published=""
-          for attempt in $(seq 1 10); do
+          for attempt in $(seq 1 40); do
             published="$(npm view "dsh-plugin-space@$DSH_VERSION" version 2>/dev/null || true)"
             if [ "$published" = "$DSH_VERSION" ]; then
               break
             fi
-            echo "Registry is not showing $DSH_VERSION yet (attempt $attempt of 10)."
+            echo "Waiting for staged npm approval of dsh-plugin-space@$DSH_VERSION (attempt $attempt of 40)."
             sleep 30
           done
           if [ "$published" != "$DSH_VERSION" ]; then
-            echo "::error::dsh-plugin-space@$DSH_VERSION is not visible on the npm registry after 10 attempts."
+            echo "::error::dsh-plugin-space@$DSH_VERSION was not visible after 20 minutes. Approve the staged version in npm, then rerun this workflow."
             exit 1
           fi
           if [ "$DSH_DIST_TAG" = "latest" ]; then
@@ -147,6 +147,11 @@ jobs:
             done
             if [ "$tagged" != "$DSH_VERSION" ]; then
               echo "::error::The rc dist-tag points at ${tagged:-nothing} instead of $DSH_VERSION."
+              exit 1
+            fi
+            latest="$(npm view dsh-plugin-space dist-tags.latest 2>/dev/null || true)"
+            if [ "$latest" = "$DSH_VERSION" ]; then
+              echo "::error::RC dsh-plugin-space@$DSH_VERSION is also tagged latest. Remove the latest tag with an npm maintainer session."
               exit 1
             fi
           fi
