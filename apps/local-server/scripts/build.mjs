@@ -45,6 +45,7 @@ await build({
   format: 'cjs',
   target: 'node22',
   sourcemap: false,
+  define: { __COSPACE_REVIEW_SKILL__: JSON.stringify(skill) },
 });
 await build({
   entryPoints: [path.join(appDir, 'src/cli.js')],

@@ -50,7 +50,7 @@ function documentFromMarkdown(text) {
  * describes only the tools and their review rules.
  */
 export const TOOL_GUIDANCE = [
-  `CoSpace exposes tools, not MCP resources. Available tools: ${TOOL_NAMES.join(', ')}. Call these tools directly; do not search for documents through other tools.`,
+  `CoSpace document operations are tools, not MCP document resources. Available tools: ${TOOL_NAMES.join(', ')}. Call these tools directly; do not search for documents through other tools.`,
   COMMON_INSTRUCTIONS,
   'For long documents use outline, range reads and literal search when available. The outline supplies style preferences. For multiple independent changes use space_suggest_batch when available. A batch is atomic: all suggestions commit together or none do. If it fails, retry with the same item operation IDs and arguments after correcting the cause.',
   'For any operation on an existing document, require the user to identify it with a space:<docId> reference. Never enumerate, search, or choose documents. The document tools accept either that reference or its decoded document ID. If the user asks to work on an existing document but provides no reference, ask them to provide one. Creating a new document is different: call space_document_create only when the user explicitly asks you to create one; no existing-document reference is needed.',
