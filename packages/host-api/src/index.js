@@ -15,6 +15,11 @@ export function createHostApi({ prompt, getUser, resolveTarget, space, collabora
     switch (method) {
       case 'listSpaces': return space.listSpaces();
       case 'listDocuments': return space.listDocuments();
+      case 'getTreeSnapshot': return space.getTreeSnapshot();
+      case 'createFolder': return space.createFolder(args);
+      case 'moveNode': return space.moveNode(args);
+      case 'deleteFolder': return space.deleteFolder(args);
+      case 'renameFolder': return space.renameFolder(args);
       case 'getDocumentSummaries': return space.getDocumentSummaries();
       case 'createDocument': {
         // The caller's operation id also names the document, so a retried
@@ -22,7 +27,7 @@ export function createHostApi({ prompt, getUser, resolveTarget, space, collabora
         const operationId = typeof args.operationId === 'string' && args.operationId ? args.operationId : randomUUID();
         const title = typeof args.title === 'string' ? args.title.trim() : '';
         if (!title) throw Object.assign(new Error('Title required'), { code: 'INVALID_INPUT' });
-        return space.createDocument({ id: `doc-${operationId}`.slice(0, 200), content: documentWithTitle(title), operationId });
+        return space.createDocument({ id: `doc-${operationId}`.slice(0, 200), content: documentWithTitle(title), operationId, parentId:args.parentId??null, baseTreeRevision:args.baseTreeRevision });
       }
       case 'readDocument': return space.readDocument(args.docId);
       case 'readCollaboration': return collaboration.readInstructions(args.docId);

@@ -121,7 +121,7 @@ test('the Rust v4 schema layout preserves documents, suggestions, comments, and 
   } finally { legacy?.close(); store?.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
-test('v3 databases migrate through the unified migration module to v4 with zeroed revisions and verified backup', () => {
+test('v3 databases migrate through the unified migration module to v5 with zeroed revisions and verified backup', () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-schema-v3-v4-'));
   const file = path.join(home, 'review.sqlite');
   let store;
@@ -146,7 +146,8 @@ test('v3 databases migrate through the unified migration module to v4 with zeroe
 
     store = new ReviewStore(file);
     assert.equal(store.db.prepare("SELECT value FROM space_meta WHERE key='schema'").get().value, 'markdown-text-v4');
-    assert.equal(store.db.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get().version, 4);
+    assert.equal(store.db.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get().version, 5);
+    assert.equal(store.db.prepare('SELECT count(*) n FROM space_nodes WHERE document_id=?').get('doc').n,1);
     assert.equal(store.readDocument('doc').revision, 0);
     assert.equal(store.readDocument('doc').suggestions[0].replacement, 'review');
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);

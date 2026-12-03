@@ -32,14 +32,15 @@ export function createChangeStreamHandler(space, { token, runtimeId = 'host' } =
     res.on('drain', flush);
     res.on('close', close);
     req.on?.('close', () => { if (!req.complete) close(); });
-    const unsubscribe = space.subscribeChanges(event => send('document.changed', { documentId: event.documentId, revision: event.revision, kinds: event.kinds, ...(event.deleted ? { deleted: true } : {}), runtimeId }, event.cursor));
+    const emitChange = event => event.type === 'tree.changed' ? send('tree.changed',{treeRevision:event.treeRevision,runtimeId},event.cursor) : send('document.changed', { documentId: event.documentId, revision: event.revision, kinds: event.kinds, ...(event.deleted ? { deleted: true } : {}), runtimeId }, event.cursor);
+    const unsubscribe = space.subscribeChanges(emitChange);
     const snapshot = space.getChangesAfter(after);
     // `ready` reports the cursor this stream continues from: the requested
     // cursor while it is still resumable, otherwise the current one that the
     // following `reset` hands the client as its new baseline.
     send('ready', { runtimeId, cursor: snapshot.reset ? snapshot.cursor : after });
     if (snapshot.reset) send('reset', { runtimeId, cursor: snapshot.cursor });
-    else for (const event of snapshot.events) send('document.changed', { documentId: event.documentId, revision: event.revision, kinds: event.kinds, ...(event.deleted ? { deleted: true } : {}), runtimeId }, event.cursor);
+    else for (const event of snapshot.events) emitChange(event);
     const heartbeat = setInterval(() => { if (!stream.closed && !res.write(': keep-alive\n\n')) stream.pending.push(''); }, 25000);
     heartbeat.unref?.();
   };

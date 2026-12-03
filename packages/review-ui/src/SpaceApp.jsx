@@ -1,6 +1,6 @@
 import { Fragment, createElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
-import { Trash2, Check, X, MessageSquare, Search, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send } from 'lucide-react';
+import { Trash2, Check, X, MessageSquare, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send, Folder, FileText, ChevronRight, ChevronDown, Home, Clock3, StickyNote, Sparkles, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.js';
 import { errorText, translate, zh } from './locale.js';
 import { MarkdownEditor } from './markdown-editor.jsx';
@@ -48,6 +48,13 @@ const documentCardTime = item => {
   const time=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(timestamp));
   return time;
 };
+export function renameMarkdownTitle(content, title) {
+  const value=String(title??'').trim().slice(0,100);
+  if(!value) throw Object.assign(new Error('标题不能为空'),{code:'INVALID_INPUT'});
+  const heading=/^(#{1,6})[ \t]+(.+)$/m.exec(content);
+  if(heading) return content.slice(0,heading.index)+`${heading[1]} ${value}`+content.slice(heading.index+heading[0].length);
+  return `# ${value}\n\n${content}`;
+}
 
 /** Fallback translator keeps the panel renderable outside a locale seat, as in the DOM smoke test. */
 const defaultT = (key, vars) => translate(zh, key, vars);
@@ -1057,13 +1064,19 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT }) {
 export function SpaceApp({ adapter, t = defaultT, theme }) {
   const sessionId=adapter.conversation?.current?.id || null;
   const api=adapter.core.request;
-  const [documents,setDocuments]=useState([]), [docId,setDocId]=useState(()=>adapter.navigation?.getDocumentId?.() || null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
+  const [documents,setDocuments]=useState([]), [tree,setTree]=useState({treeRevision:0,nodes:[]}), [folderId,setFolderId]=useState(null), [expanded,setExpanded]=useState({}), [docId,setDocId]=useState(()=>adapter.navigation?.getDocumentId?.() || null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
   const [autoEditDocId,setAutoEditDocId]=useState(null);
-  const [query,setQuery]=useState(''), [filter,setFilter]=useState('all'), [sort,setSort]=useState('recent'), [sortAnnouncement,setSortAnnouncement]=useState('');
+  const [filter,setFilter]=useState('all'), [sort,setSort]=useState('recent'), [sortAnnouncement,setSortAnnouncement]=useState('');
   const homeTitleHeadingId=useId(), homeUpdatedHeadingId=useId();
   const [deleteTarget,setDeleteTarget]=useState(null);
+  const [treeDialog,setTreeDialog]=useState(null);
   const [promptTask,setPromptTask]=useState(null);
+  const [narrowWorkbench,setNarrowWorkbench]=useState(false), [sidebarOpen,setSidebarOpen]=useState(true);
+  const [draggedNodeId,setDraggedNodeId]=useState(null), [dropTarget,setDropTarget]=useState(null);
+  const workbenchShellRef=useRef(null);
+  const narrowWorkbenchRef=useRef(false);
   const deleteTitleId=useId();
+  const treeDialogTitleId=useId(), treeDialogNameId=useId();
   const user=useCurrentUser(adapter.identity?.getCurrentUser);
   const review=useSpaceReview(api,docId,sessionId,t,adapter,autoEditDocId);
   const syncTarget=useRef(null);syncTarget.current={docId,revision:review.doc?.revision,reload:review.reload};
@@ -1071,10 +1084,25 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   const preferences=useDocumentPreferences({docId,adapter,t});
   const translateNow=useRef(t); translateNow.current=t;
   const call=useCallback((method,args={})=>api(method,args),[api]);
+  useEffect(()=>{
+    const element=workbenchShellRef.current;
+    if(!element||typeof ResizeObserver==='undefined')return;
+    const observer=new ResizeObserver(entries=>{
+      const narrow=entries[0]?.contentRect.width<920;
+      if(narrowWorkbenchRef.current!==narrow){
+        narrowWorkbenchRef.current=narrow;
+        setNarrowWorkbench(narrow);
+        setSidebarOpen(!narrow);
+      }
+    });
+    observer.observe(element);
+    return()=>observer.disconnect();
+  },[]);
   const selectDocument=useCallback((next,{replace=false}={})=>{
     adapter.navigation?.setDocumentId?.(next,{replace});
     setDocId(next || null);
-  },[adapter.navigation]);
+    if(narrowWorkbench)setSidebarOpen(false);
+  },[adapter.navigation,narrowWorkbench]);
   useEffect(()=>{
     if(!adapter.navigation?.getDocumentId)return;
     const onPopState=()=>setDocId(adapter.navigation.getDocumentId() || null);
@@ -1083,13 +1111,13 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   },[adapter.navigation]);
   const documentsSnapshot=useRef(null);
   const summariesSnapshot=useRef(null);
-  const reloadDocs=useCallback(async()=>{const list=await call('listDocuments');const signature=JSON.stringify(list);if(signature!==documentsSnapshot.current){documentsSnapshot.current=signature;setDocuments(list)}return list;},[call]);
+  const reloadDocs=useCallback(async()=>{const snapshot=await call('getTreeSnapshot');const list=snapshot.documents||[];const signature=JSON.stringify(list);if(signature!==documentsSnapshot.current){documentsSnapshot.current=signature;setDocuments(list)}setTree({treeRevision:snapshot.treeRevision||0,nodes:snapshot.nodes||[]});return list;},[call]);
   useEffect(()=>{
-    if(docId) return;
     let cancelled=false;
     reloadDocs().catch(e=>{if(!cancelled)setError(errorText(e,translateNow.current))});
     return()=>{cancelled=true};
-  },[docId,reloadDocs]);
+  },[reloadDocs]);
+  useEffect(()=>{if(!docId)return;const node=tree.nodes.find(item=>item.documentId===docId);if(!node)return;const ancestors=[];let parent=node.parentId;while(parent){ancestors.push(parent);parent=tree.nodes.find(item=>item.id===parent)?.parentId??null;}setExpanded(current=>({...current,...Object.fromEntries(ancestors.map(id=>[id,true]))}));},[docId,tree]);
   const changeConnection=useRef('idle');
   useEffect(()=>{
     const subscribe=supportsCapability(adapter.capabilities,'documents.changes.subscribe')?adapter.changes?.subscribe:undefined;
@@ -1113,6 +1141,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
       if(stopped||document.visibilityState==='hidden')return;
       if(event.type==='ready'||event.type==='reset') needsSnapshotSync=true;
       else if(event.type==='changed') pendingChanges.set(event.documentId,event);
+      else if(event.type==='tree.changed') needsSnapshotSync=true;
       else return;
       clearTimeout(refreshTimer);
       refreshTimer=setTimeout(()=>{
@@ -1130,14 +1159,37 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{stopped=true;stop?.();clearTimeout(refreshTimer);clearTimeout(fallbackTimer);document.removeEventListener('visibilitychange',onVisibility)};
   },[adapter.capabilities,adapter.changes,adapter.navigation,call,reloadDocs]);
-  const newDocument=async()=>{
+  const createDocumentAt=async(parentId)=>{
     setBusy(true);setError('');
     try {
-      const created=await call('createDocument',{title:t('document.untitled'),operationId:requestId()});
+      const created=await call('createDocument',{title:t('document.untitled'),parentId,baseTreeRevision:tree.treeRevision,operationId:requestId()});
+      if(parentId)setExpanded(current=>({...current,[parentId]:true}));
       await reloadDocs();setAutoEditDocId(created.id);selectDocument(created.id);
     } catch (e) { setError(errorText(e,t)); }
     finally { setBusy(false); }
   };
+  const newDocument=()=>createDocumentAt(folderId||null);
+  const createFolder=()=>setTreeDialog({kind:'createFolder',name:'',parentId:null});
+  const renameFolder=node=>setTreeDialog({kind:'renameFolder',node,name:node.name});
+  const renameDocument=doc=>setTreeDialog({kind:'renameDocument',doc,name:doc.title||''});
+  const saveTreeDialog=async()=>{
+    if(!treeDialog)return;
+    const name=treeDialog.name?.trim();
+    if(['createFolder','renameFolder','renameDocument'].includes(treeDialog.kind)&&!name)return;
+    setBusy(true);
+    try {
+      if(treeDialog.kind==='createFolder') await call('createFolder',{id:`folder:${requestId()}`,parentId:treeDialog.parentId,name,baseTreeRevision:tree.treeRevision});
+      else if(treeDialog.kind==='renameFolder') await call('renameFolder',{nodeId:treeDialog.node.id,name,baseTreeRevision:tree.treeRevision});
+      else if(treeDialog.kind==='renameDocument') {
+        const current=await call('readDocument',{docId:treeDialog.doc.id});
+        if(!current.editable)throw Object.assign(new Error('此文档已有评论或建议，请先通过审阅流程修改标题'),{code:'EDIT_REQUIRES_UNANNOTATED_DOCUMENT'});
+        await call('updateDocument',{docId:treeDialog.doc.id,baseVersion:current.version,content:renameMarkdownTitle(current.content,name),operationId:requestId()});
+      }
+      setTreeDialog(null);await reloadDocs();
+    } catch(e) { setError(errorText(e,t)); }
+    finally { setBusy(false); }
+  };
+  const deleteFolder=async node=>{if(!window.confirm(`删除空文件夹“${node.name}”？`))return;setBusy(true);try{await call('deleteFolder',{nodeId:node.id,baseTreeRevision:tree.treeRevision});if(folderId===node.id)setFolderId(node.parentId||null);await reloadDocs();}catch(e){setError(errorText(e,t));}finally{setBusy(false)}};
   const deleteDocument=async()=>{
     if(!deleteTarget) return;
     setBusy(true);setError('');
@@ -1150,37 +1202,128 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     finally { setBusy(false); }
   };
   const backToHome=async()=>{
-    if(review.editing){const saved=await review.switchToReview();if(!saved)return;}
+    if(review.editing){const saved=await review.switchToReview();if(!saved)return false;}
     selectDocument(null);
+    return true;
   };
+  const goToKnowledgeRoot=async()=>{if(!(await backToHome()))return;setFolderId(null);setWorkbenchSection('home');setFilter('all');};
+  const goToSection=async(section,nextFilter='all',nextSort=sort)=>{if(docId&&!(await backToHome()))return;setWorkbenchSection(section);setFolderId(null);setFilter(nextFilter);setSort(nextSort);if(narrowWorkbench)setSidebarOpen(false);};
   const visibleComments=review.comments.filter(comment=>!['sent','processed'].includes(comment.status));
   const selectedDocument=documents.find(item=>item.id===docId);
   const pendingTotal=documents.reduce((total,item)=>total+(item.pending||0),0);
   const shownDocuments=useMemo(()=>{
-    const needle=query.trim().toLocaleLowerCase();
-    return sortHomeDocuments(documents.filter(item=>(!needle || (item.title || item.id || '').toLocaleLowerCase().includes(needle)) && (filter!=='pending' || item.pending>0)),sort);
-  },[documents,query,filter,sort]);
+    const descendants=new Set();const visit=id=>{for(const node of tree.nodes.filter(item=>(item.parentId||null)===id)){if(node.kind==='document')descendants.add(node.documentId);else visit(node.id);}};visit(folderId);
+    return sortHomeDocuments(documents.filter(item=>descendants.has(item.id)&&(filter!=='pending'||item.pending>0)),sort);
+  },[documents,tree,folderId,filter,sort]);
   const home=!docId;
+  const [workbenchSection,setWorkbenchSection]=useState('home');
+  const docById=new Map(documents.map(item=>[item.id,item]));
+  const childrenOf=parentId=>tree.nodes.filter(node=>(node.parentId||null)===parentId);
+  const pathFor=nodeId=>{const names=[];let node=tree.nodes.find(item=>item.id===nodeId);while(node){names.unshift(node.kind==='folder'?node.name:(docById.get(node.documentId)?.title||node.documentId));node=tree.nodes.find(item=>item.id===node.parentId);}return names.join(' / ');};
+  const pathForDocument=docId=>{const node=tree.nodes.find(item=>item.documentId===docId);return node?pathFor(node.id):docById.get(docId)?.title||docId;};
+  const isInsideDraggedFolder=(targetId,sourceId)=>{let node=tree.nodes.find(item=>item.id===targetId);while(node){if(node.id===sourceId)return true;node=tree.nodes.find(item=>item.id===node.parentId);}return false;};
+  const commitNodeMove=async(nodeId,parentId,beforeNodeId=null)=>{
+    if(!nodeId)return;
+    setBusy(true);setError('');
+    try{await call('moveNode',{nodeId,parentId,beforeNodeId,baseTreeRevision:tree.treeRevision});await reloadDocs();}
+    catch(e){setError(errorText(e,t));}
+    finally{setBusy(false);setDraggedNodeId(null);setDropTarget(null);}
+  };
+  const handleTreeDragStart=(event,node)=>{
+    if(busy){event.preventDefault();return;}
+    event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',node.id);
+    setDraggedNodeId(node.id);
+  };
+  const getDropPosition=(event,node)=>{
+    const bounds=event.currentTarget.getBoundingClientRect(),ratio=(event.clientY-bounds.top)/Math.max(bounds.height,1);
+    return node.kind==='folder'&&ratio>.28&&ratio<.72?'inside':ratio<.5?'before':'after';
+  };
+  const handleTreeDragOver=(event,node)=>{
+    if(!draggedNodeId||draggedNodeId===node.id||isInsideDraggedFolder(node.id,draggedNodeId))return;
+    event.preventDefault();event.stopPropagation();event.dataTransfer.dropEffect='move';
+    const position=getDropPosition(event,node);
+    setDropTarget(current=>current?.nodeId===node.id&&current.position===position?current:{nodeId:node.id,position});
+  };
+  const handleTreeDrop=(event,node)=>{
+    event.preventDefault();event.stopPropagation();
+    const sourceId=event.dataTransfer.getData('text/plain')||draggedNodeId;
+    if(!sourceId||sourceId===node.id||isInsideDraggedFolder(node.id,sourceId))return;
+    const position=getDropPosition(event,node),parentId=position==='inside'?node.id:node.parentId||null;
+    const siblings=tree.nodes.filter(item=>(item.parentId||null)===parentId&&item.id!==sourceId);
+    let beforeNodeId=null;
+    if(position==='before')beforeNodeId=node.id;
+    if(position==='after'){const targetIndex=siblings.findIndex(item=>item.id===node.id);beforeNodeId=siblings[targetIndex+1]?.id||null;}
+    void commitNodeMove(sourceId,parentId,beforeNodeId);
+  };
+  const handleRootDragOver=event=>{
+    if(!draggedNodeId)return;
+    event.preventDefault();event.dataTransfer.dropEffect='move';
+    setDropTarget(current=>current?.root?current:{root:true});
+  };
+  const handleRootDrop=event=>{
+    if(!draggedNodeId)return;
+    event.preventDefault();event.stopPropagation();void commitNodeMove(event.dataTransfer.getData('text/plain')||draggedNodeId,null,null);
+  };
+  const openFolder=async node=>{if(docId&&!(await backToHome()))return;setFolderId(node.id);setWorkbenchSection('home');if(narrowWorkbench)setSidebarOpen(false);};
+  const renderTree=(parentId,depth=0)=><ul className="space-tree-list">{childrenOf(parentId).map(node=>{
+    const doc=docById.get(node.documentId),label=node.kind==='folder'?node.name:(doc?.title||node.documentId),selected=node.kind==='document'?doc?.id===docId:!docId&&node.id===folderId;
+    const over=dropTarget?.nodeId===node.id;
+    return <li key={node.id}>
+      <div className={`space-tree-row${selected?' is-selected':''}${draggedNodeId===node.id?' is-dragging':''}${over?` is-drop-${dropTarget.position}`:''}`} style={{paddingInlineStart:8+depth*18}} onDragOver={event=>handleTreeDragOver(event,node)} onDrop={event=>handleTreeDrop(event,node)}>
+        {node.kind==='folder'?<>
+          <button type="button" className="space-tree-toggle" aria-label={expanded[node.id]?'收起文件夹':'展开文件夹'} aria-expanded={Boolean(expanded[node.id])} onClick={()=>setExpanded(value=>({...value,[node.id]:!value[node.id]}))}>{expanded[node.id]?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>
+          <button type="button" draggable={!busy} className="space-tree-label" aria-label={`拖动以移动或排序：${label}`} aria-current={node.id===folderId?'page':undefined} onDragStart={event=>handleTreeDragStart(event,node)} onDragEnd={()=>{setDraggedNodeId(null);setDropTarget(null)}} onClick={()=>openFolder(node)}><Folder size={14} aria-hidden="true"/><span>{label}</span></button>
+          <button type="button" className="space-tree-action" onClick={()=>void createDocumentAt(node.id)} aria-label={`在“${node.name}”中新建文档`} title="新建文档"><Plus size={14}/></button>
+          <button type="button" className="space-tree-action" onClick={()=>renameFolder(node)} aria-label="重命名文件夹" title="重命名文件夹"><Pencil size={13}/></button>
+          <button type="button" className="space-tree-action" onClick={()=>deleteFolder(node)} aria-label="删除空文件夹" title="删除文件夹"><Trash2 size={14}/></button>
+        </>:<>
+          {depth===0&&<span className="space-tree-toggle-spacer" aria-hidden="true"/>}
+          <button type="button" draggable={!busy} className="space-tree-label" title={pathFor(node.id)} aria-label={`拖动以移动或排序：${label}`} aria-current={selected?'page':undefined} onDragStart={event=>handleTreeDragStart(event,node)} onDragEnd={()=>{setDraggedNodeId(null);setDropTarget(null)}} onClick={()=>{selectDocument(doc?.id);if(narrowWorkbench)setSidebarOpen(false)}}><FileText size={14} aria-hidden="true"/><span>{label}</span>{doc?.pending>0&&<small>{doc.pending}</small>}</button>
+          <button type="button" className="space-tree-action" onClick={()=>renameDocument(doc)} aria-label="重命名文档" title="重命名文档"><Pencil size={13}/></button>
+          <button type="button" className="space-tree-action" onClick={()=>setDeleteTarget(doc)} aria-label="删除文档" title="删除文档"><Trash2 size={14}/></button>
+        </>}
+      </div>
+      {node.kind==='folder'&&expanded[node.id]&&renderTree(node.id,depth+1)}
+    </li>;
+  })}</ul>;
   const versionIndicator=<span className="space-build-version" title={t('build.versionTitle')}>{displayVersion}</span>;
   return <div {...themeRootProps('page', { className: 'space-app', tokens: (theme ?? adapter?.theme)?.tokens })}>
+    <div ref={workbenchShellRef} className={`space-workbench-shell${narrowWorkbench?' is-narrow':''}${narrowWorkbench&&sidebarOpen?' is-sidebar-open':''}`}>
+      {narrowWorkbench&&sidebarOpen&&<button type="button" className="space-workbench-scrim" aria-label="关闭工作台侧栏" onClick={()=>setSidebarOpen(false)}/>}
+      <aside className="space-workbench-sidebar" aria-label="工作台导航">
+        <div className="space-workbench-brand"><BrandLockup versionIndicator={versionIndicator}/><button type="button" className="space-workbench-collapse" aria-label={sidebarOpen?'收起侧栏':'展开侧栏'} title={sidebarOpen?'收起侧栏':'展开侧栏'} onClick={()=>setSidebarOpen(open=>!open)}>{sidebarOpen?<PanelLeftClose size={17}/>:<PanelLeftOpen size={17}/>}</button></div>
+        <nav className="space-workbench-primary" aria-label="主要导航">
+          <button type="button" title="开始" className={workbenchSection==='home'?'is-active':''} onClick={()=>void goToSection('home')}><Home size={16}/><span>开始</span></button>
+          <button type="button" title="待审阅" className={workbenchSection==='notes'?'is-active':''} onClick={()=>void goToSection('notes','pending')}><StickyNote size={16}/><span>待审阅</span><i>{pendingTotal}</i></button>
+          <button type="button" title="最近更新" className={workbenchSection==='recent'?'is-active':''} onClick={()=>void goToSection('recent','all','recent')}><Clock3 size={16}/><span>最近更新</span></button>
+        </nav>
+        <div className={`space-workbench-tree-head${dropTarget?.root?' is-drop-root':''}`} onDragOver={handleRootDragOver} onDrop={handleRootDrop} onDragLeave={()=>setDropTarget(current=>current?.root?null:current)}><button type="button" className="space-workbench-tree-title" onClick={()=>void goToSection('home')}><ChevronDown size={14}/><span>知识库</span></button><button type="button" className="space-workbench-add" aria-label="新建文件夹" title="新建文件夹" onClick={createFolder}><Plus size={15}/></button></div>
+        <div className="space-workbench-tree-scroll">{renderTree(null)}</div>
+      </aside>
+      <div className="space-workbench-main">
     {home ? <main className="space-home" aria-labelledby="space-home-title">
-      <header className="space-home-header"><BrandLockup versionIndicator={versionIndicator}/><div className="space-header-tools">{adapter.prompts&&<button type="button" className="space-collab-trigger" onClick={()=>setPromptTask({kind:'create'})}>让 Agent 起草</button>}<button type="button" className="space-home-new" disabled={busy} onClick={newDocument}><Plus size={16} aria-hidden="true"/>{t('nav.newDocument')}</button></div></header>
-      <section className="space-home-intro"><div><p className="space-home-eyebrow">{t('home.eyebrow')}</p><h1 id="space-home-title">{t('home.title')}</h1><p className="space-home-description">{t('home.description')}</p></div><div className="space-home-stats" aria-label={t('nav.aria')}><span><strong>{documents.length}</strong>{t('home.documentCount',{count:documents.length})}</span><i aria-hidden="true"/><span><strong>{pendingTotal}</strong>{t('home.pendingCount',{count:pendingTotal})}</span></div></section>
-      <section className="space-home-content" aria-label={t('nav.documents')}><div className="space-home-section-title"><h2>{t('nav.documents')}</h2>{documents.length>0&&<span>{documents.length}</span>}</div>
-        {documents.length>0 && <div className="space-document-tools"><label className="space-document-search"><Search size={16} aria-hidden="true"/><span className="space-visually-hidden">{t('home.search')}</span><input type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder={t('home.search')}/></label><span className="space-visually-hidden">{t('home.filter')}</span><HomeSelect label={t('home.filter')} value={filter} onChange={setFilter} options={[{value:'all',label:t('home.filterAll')},{value:'pending',label:t('home.filterPending')}]}/><span className="space-visually-hidden">{t('home.sort')}</span><HomeSelect label={t('home.sort')} value={sort} onChange={value=>{setSort(value);setSortAnnouncement(t(value==='recent'?'home.sortedRecent':'home.sortedTitle',{count:shownDocuments.length}))}} options={[{value:'recent',label:t('home.sortRecent')},{value:'title',label:t('home.sortTitle')}]}/></div>}
-        <p className="space-visually-hidden" role="status">{sortAnnouncement}</p>
+      <header className="space-home-header"><div><p className="space-home-eyebrow">{t('home.eyebrow')}</p><h1 id="space-home-title">开始</h1></div></header>
+      <div className="space-home-panel">
+      <section className="space-home-quick-actions" aria-label="快速创建">
+        <button type="button" className="space-home-action-card is-primary" onClick={newDocument}><span className="space-action-icon"><FileText size={20}/><Plus size={11}/></span><span><strong>新建文档</strong><small>创建一篇新的审阅文档</small></span><ChevronDown size={15} className="space-action-chevron"/></button>
+        <button type="button" className="space-home-action-card" onClick={createFolder}><span className="space-action-icon is-folder"><Folder size={20}/><Plus size={11}/></span><span><strong>新建文件夹</strong><small>整理工作台中的文档</small></span></button>
+        {adapter.prompts&&<button type="button" className="space-home-action-card" onClick={()=>setPromptTask({kind:'create'})}><span className="space-action-icon is-agent"><Sparkles size={20}/></span><span><strong>让 Agent 起草</strong><small>从当前对话开始整理思路</small></span></button>}
+      </section>
+      <section className="space-home-content" aria-label={t('nav.documents')}><div className="space-home-section-title"><h2>{workbenchSection==='notes'?'待审阅':folderId?tree.nodes.find(node=>node.id===folderId)?.name||'目录':'文档'}</h2><span>{shownDocuments.length}</span><div className="space-home-list-controls"><HomeSelect label={t('home.filter')} value={filter} onChange={setFilter} options={[{value:'all',label:'全部文档'},{value:'pending',label:'待审阅'}]}/><HomeSelect label={t('home.sort')} value={sort} onChange={setSort} options={[{value:'recent',label:'最近更新'},{value:'title',label:'按标题'}]}/></div></div>
         {shownDocuments.length ? <div className="space-home-list-shell">
-          <div className="space-home-list-header"><span id={homeTitleHeadingId}>{t('home.titleHeading')}</span><span id={homeUpdatedHeadingId}>{t('home.updatedHeading')}</span></div>
+          <div className="space-home-list-header space-visually-hidden"><span id={homeTitleHeadingId}>{t('home.titleHeading')}</span><span id={homeUpdatedHeadingId}>{t('home.updatedHeading')}</span></div>
           <ul className="space-home-list" role="list">{shownDocuments.map(item=>{const updatedAt=documentCardTime(item);return <li className="space-home-list-item" key={item.id}>
-          <button type="button" className="space-home-card-open" aria-label={t('home.openDocument',{title:item.title||item.id})} onClick={()=>selectDocument(item.id)}>
+          <button type="button" className="space-home-card-open" aria-label={t('home.openDocument',{title:pathForDocument(item.id)})} title={pathForDocument(item.id)} onClick={()=>selectDocument(item.id)}>
             <strong className="space-home-row-title" title={item.title||item.id}>{item.title||item.id}</strong>
             {updatedAt&&<time className="space-home-row-meta" dateTime={new Date(item.updatedAt).toISOString()} aria-describedby={homeUpdatedHeadingId}>{updatedAt}</time>}
           </button><button type="button" className="space-home-delete" disabled={busy} aria-label={t('nav.deleteDocumentLabel',{title:item.title||item.id})} title={t('nav.deleteDocument')} onClick={()=>setDeleteTarget(item)}><TrashIcon size={15}/></button>
         </li>
         })}</ul>
-        </div> : documents.length ? <p className="space-document-no-results" role="status">{t('home.noResults')}</p> : <div className="space-home-empty"><span className="space-empty-mark" aria-hidden="true"><span/><span/><span/></span><h2>{t('home.emptyTitle')}</h2><p>{t('home.emptyDescription')}</p><button type="button" className="space-home-new" disabled={busy} onClick={newDocument}><Plus size={16} aria-hidden="true"/>{t('nav.newDocument')}</button></div>}
+        </div> : documents.length>0&&filter==='pending' ? <p className="space-document-no-results" role="status">{t('home.noResults')}</p> : <div className="space-home-empty"><span className="space-empty-mark" aria-hidden="true"><span/><span/><span/></span><h2>{folderId?'此文件夹还没有文档':t('home.emptyTitle')}</h2><p>{folderId?'在此文件夹中新建文档，开始整理。':t('home.emptyDescription')}</p><button type="button" className="space-home-new" disabled={busy} onClick={newDocument}><Plus size={16} aria-hidden="true"/>{t('nav.newDocument')}</button></div>}
       </section>
+      </div>
     </main> : <>
+      <nav className="space-document-breadcrumbs" aria-label="文档位置"><button type="button" onClick={()=>void goToKnowledgeRoot()}>知识库</button>{pathForDocument(docId).split(' / ').map((part,index)=><span key={`${part}-${index}`}><ChevronRight size={13}/>{part}</span>)}</nav>
       <SpaceSurfaceHeader
         surface="page"
         leading={<IconButton className="space-back" label={t('home.back')} disabled={busy||review.busy} onClick={backToHome}><ArrowLeft size={17} aria-hidden="true"/></IconButton>}
@@ -1191,9 +1334,15 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
       />
       {!review.doc ? <main className="space-preview-loading" aria-live="polite">{review.message||t('empty.loading')}</main> : <main className="space-main">{review.editing&&review.editDirty&&review.remoteVersion!==null&&<div className="space-remote-change" role="status"><span>{t('edit.remoteChanged')}</span><div><button type="button" onClick={review.keepEditDraft}>{t('edit.keepDraft')}</button><button type="button" onClick={()=>review.discardEditDraftAndReload()}>{t('edit.loadLatest')}</button></div></div>}<SpaceReviewSurface review={review} user={user} t={t}/></main>}
     </>}
+      </div>
+    </div>
     {!home&&<div className="space-message" role="status" aria-live="polite">{review.editSaveError ? '' : review.doc ? review.message : ''}</div>}
     <SpaceAlertDialog open={Boolean(error||review.error)} title={t('dialog.errorTitle')} description={error||review.error} closeLabel={t('dialog.close')} confirmLabel={t('dialog.dismiss')} onClose={()=>{setError('');review.dismissError()}}/>
     <SpaceAgentPromptDialog task={promptTask} adapter={adapter} t={t} onClose={()=>setPromptTask(null)}/>
+    <SpaceDialog open={Boolean(treeDialog)} onClose={()=>setTreeDialog(null)} labelledBy={treeDialogTitleId} title={treeDialog?.kind==='createFolder'?'新建文件夹':treeDialog?.kind==='renameFolder'?'重命名文件夹':'重命名文档'} closeLabel={t('dialog.close')} closeOnBackdrop className="space-tree-dialog" actions={<><button type="button" disabled={busy} onClick={()=>setTreeDialog(null)}>取消</button><button type="button" className="is-primary" disabled={busy||!treeDialog?.name?.trim()} onClick={()=>void saveTreeDialog()}>{busy?'处理中…':'保存'}</button></>}>
+      <label className="space-tree-dialog-field" htmlFor={treeDialogNameId}><span>{treeDialog?.kind==='renameDocument'?'文档名称':'文件夹名称'}</span><input id={treeDialogNameId} autoFocus maxLength={120} value={treeDialog?.name||''} onChange={event=>setTreeDialog(current=>({...current,name:event.target.value}))} onKeyDown={event=>{if(event.key==='Enter'&&treeDialog?.name?.trim()){event.preventDefault();void saveTreeDialog()}}}/></label>
+      {treeDialog?.kind==='createFolder'&&<p className="space-tree-dialog-help">创建位置：{treeDialog.parentId?pathFor(treeDialog.parentId):'知识库根目录'}</p>}
+    </SpaceDialog>
     <SpaceDialog open={Boolean(deleteTarget)} onClose={()=>setDeleteTarget(null)} labelledBy={deleteTitleId} title={t('document.deleteTitle')} closeLabel={t('dialog.close')} className="space-delete-dialog" actions={<><button type="button" autoFocus disabled={busy} onClick={()=>setDeleteTarget(null)}>{t('document.deleteCancel')}</button><button type="button" className="is-danger" disabled={busy} onClick={deleteDocument}>{t('document.deleteConfirm')}</button></>}>
       <p>{t('document.deleteDescription',{title:deleteTarget?.title || deleteTarget?.id || ''})}</p>
     </SpaceDialog>
