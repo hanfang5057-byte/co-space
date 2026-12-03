@@ -19,6 +19,8 @@ Floating tags are banned because they are unsafe on the package manager DSH inst
 
 `scripts/verify-tarball.mjs` validates the published container — gzip framing, 512-byte block alignment, per-header checksums, and the mandatory end-of-archive terminator — for the tarball `npm run pack:dsh` stages and for any tarball already present in `dist/npm-packages`. A matching `dist.integrity` only proves the registry stored the bytes we sent; it does not prove those bytes are a readable archive, which is how the truncated placeholder shipped undetected.
 
+Pinning alone would let a release pull request advertise a version npm has not approved yet, because the site deploys on merge while staged approval still needs a maintainer. The website command is therefore gated a second time at deploy: `scripts/verify-site-install-command.mjs` rejects a site command that disagrees with `release/npm-version.json`, and with `--wait-for-registry` it waits until npm actually serves that version. `pages.yml` runs it before building, mirroring the Local Server channel check in the same workflow, and `publish-dsh.yml` re-triggers Pages after the release converges. A Pages failure during the staged-approval window is expected: approve the package, then rerun the job.
+
 If a user reports `ERR_PNPM_TARBALL_EXTRACT` immediately after a release, the recovery is to install the exact version (`dsh plugin add dsh-plugin-space@<version>`), not to retry the tag.
 
 ## CI release gate
@@ -46,7 +48,7 @@ Both npm publish workflows read `NPM_TOKEN` from repository Actions secrets and 
 
 ## Site and external listings
 
-Keep Local Server website installation guidance behind the release gate: merge/deploy its install command only after the intended npm dist-tag resolves to the released package. The Pages workflow waits up to 20 minutes for staged approval and publication. Share an RC DSH plugin by pinning its exact version with `npm run sync:install-commands`; never advertise a floating dist-tag, for the reason in [Install-command policy](#install-command-policy).
+Keep Local Server website installation guidance behind the release gate: merge/deploy its install command only after the intended npm dist-tag resolves to the released package. The Pages workflow waits up to 20 minutes for staged approval and publication. Share an RC DSH plugin by pinning its exact version with `npm run sync:install-commands`; never advertise a floating dist-tag, for the reason in [Install-command policy](#install-command-policy). A DSH release pull request may update the pinned command and `release/npm-version.json` together: Pages waits for the version to become installable instead of publishing a command that fails.
 
 After a stable DSH release converges, update the external [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) listing through its review process. Keep the subdirectory URL, release tarball, description, and verified engine range aligned. The release workflow does not automate this external repository.
 
