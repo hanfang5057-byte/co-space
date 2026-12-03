@@ -156,7 +156,7 @@ jobs:
         run: |
           if [[ "$LOCAL_SERVER_VERSION" != *-* ]]; then exit 0; fi
           latest="$(npm view "$LOCAL_SERVER_PACKAGE" dist-tags.latest 2>/dev/null || true)"
-          if [ "$latest" = "$LOCAL_SERVER_VERSION" ]; then
-            echo "::error::RC $LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION is also tagged latest. Remove the latest tag with an npm maintainer session, then rerun this workflow."
+          if [[ "$latest" == *-* ]]; then
+            echo "::error::The latest dist-tag points at prerelease $LOCAL_SERVER_PACKAGE@$latest. Move latest to a stable version with an npm maintainer session, then rerun this workflow."
             exit 1
           fi
