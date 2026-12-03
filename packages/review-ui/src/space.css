@@ -565,7 +565,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 
 /* Word-like page: fixed A4 geometry; the canvas scrolls around it. */
 .space-app .space-paper-wrap { padding: 40px; }
-.space-app .space-editor-toolbar-host { position:sticky; inset-block-start:0; z-index:11; margin:0 -40px 32px; background:var(--cospace-surface-canvas); }
+.space-app .space-editor-toolbar-host { position:sticky; inset-block-start:-40px; z-index:11; margin:-40px -40px 32px; background:var(--cospace-surface-canvas); }
 .space-app .space-editor-toolbar-host > .milkdown { min-inline-size:0; }
 .space-app .space-editor-toolbar-host .milkdown-top-bar { position:static; min-block-size:68px; padding-inline:24px; border-block-end:1px solid var(--cospace-border); background:var(--cospace-surface-canvas); }
 .space-app .space-doc-stage,
@@ -607,7 +607,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 }
 @container space-app (max-width: 760px) {
   .space-app .space-paper-wrap { padding: 16px; }
-  .space-app .space-editor-toolbar-host { margin:0 -16px 24px; }
+  .space-app .space-editor-toolbar-host { inset-block-start:-16px; margin:-16px -16px 24px; }
   .space-app .space-editor-toolbar-host .milkdown-top-bar { min-block-size:56px; padding-inline:10px; }
   .space-app .space-doc-stage,
   .space-app .space-doc-stage.has-annotations { margin-inline: 0; }
