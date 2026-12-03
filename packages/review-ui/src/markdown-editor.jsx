@@ -70,7 +70,7 @@ function suggestionPlugin(surface, markdown, suggestions, onReady) {
   });
 }
 
-export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsReady, onEditorReady, t, readOnly = false, suggestions = [], autoFocus = false }) {
+export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsReady, onEditorReady, toolbarHostRef = null, t, readOnly = false, suggestions = [], autoFocus = false }) {
   const rootRef = useRef(null);
   const callbacksRef = useRef({ onChange, onDecorationsReady, onEditorReady, t });
   callbacksRef.current = { onChange, onDecorationsReady, onEditorReady, t };
@@ -98,6 +98,8 @@ export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsRea
         if (ready && next !== previous) callbacksRef.current.onChange();
       }));
       await builder.create();
+      const toolbarElement=rootRef.current?.querySelector('.milkdown-top-bar');
+      if(toolbarElement&&toolbarHostRef?.current&&!toolbarHostRef.current.contains(toolbarElement))toolbarHostRef.current.append(toolbarElement);
       created = true;
       if (cancelled) {
         await builder.destroy();

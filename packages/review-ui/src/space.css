@@ -565,6 +565,11 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 
 /* Word-like page: fixed A4 geometry; the canvas scrolls around it. */
 .space-app .space-paper-wrap { padding: 40px; }
+.space-app .space-paper-wrap.is-editing { padding-block-start:0; }
+.space-app .space-paper-wrap.is-editing .space-paper { padding-block-start:28px; }
+.space-app .space-editor-toolbar-host { position:sticky; inset-block-start:0; z-index:11; margin:0 -40px 32px; background:var(--cospace-surface-canvas); }
+.space-app .space-editor-toolbar-host > .milkdown { min-inline-size:0; }
+.space-app .space-editor-toolbar-host .milkdown-top-bar { position:static; min-block-size:68px; padding-inline:24px; border-block-end:1px solid var(--cospace-border); background:var(--cospace-surface-canvas); }
 .space-app .space-doc-stage,
 .space-app .space-doc-stage.has-annotations {
   display: grid;
@@ -604,6 +609,8 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 }
 @container space-app (max-width: 760px) {
   .space-app .space-paper-wrap { padding: 16px; }
+  .space-app .space-editor-toolbar-host { margin:0 -16px 24px; }
+  .space-app .space-editor-toolbar-host .milkdown-top-bar { min-block-size:56px; padding-inline:10px; }
   .space-app .space-doc-stage,
   .space-app .space-doc-stage.has-annotations { margin-inline: 0; }
 }
@@ -981,12 +988,6 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-home-card-open { grid-template-columns:minmax(0,1fr) minmax(140px,24%); min-block-size:63px; gap:14px; }
 .space-home-row-title { padding-inline-start:12px; font-size:13px; font-weight:550; }
 .space-home-row-meta { font-size:11px; }
-.space-document-breadcrumbs { display:flex; align-items:center; flex-wrap:wrap; gap:7px; min-block-size:38px; padding:5px 22px; border-block-end:1px solid var(--cospace-border); background:var(--cospace-surface-canvas); color:var(--cospace-text-secondary); font-size:11px; }
-.space-document-breadcrumbs button { padding:4px 6px; border:0; border-radius:5px; background:transparent; color:var(--cospace-text-secondary); font:inherit; }
-.space-document-breadcrumbs button:hover { background:var(--cospace-surface-rail); color:var(--cospace-text-primary); }
-.space-document-breadcrumbs span { display:flex; align-items:center; gap:6px; }
-.space-document-breadcrumbs span:last-child { color:var(--cospace-text-primary); font-weight:600; }
-.space-document-breadcrumbs svg { color:var(--cospace-border-strong); }
 @container space-app (max-width:760px) {
   .space-workbench-shell { grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr); }
   .space-workbench-sidebar { max-block-size:40dvh; padding:10px 12px; border-inline-end:0; border-block-end:1px solid var(--cospace-border); }

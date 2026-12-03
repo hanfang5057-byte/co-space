@@ -740,14 +740,14 @@ export function mergeCommentHighlights(highlights) {
  * @param {object} props - review controller, signed-in author, and translator.
  * @returns {React.ReactElement} the scrollable document body and its annotation rail.
  */
-export function SpaceReviewSurface({ review, user = null, t = defaultT }) {
+export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEditorToolbar = false }) {
   const [composerOpen,setComposerOpen]=useState(false);
   const [confirmDelete,setConfirmDelete]=useState(null);
   const [resizeTick,setResizeTick]=useState(0);
   const [hoverPreview,setHoverPreview]=useState(null);
   const hoverTimer=useRef(null);
   const [layout,setLayout]=useState({positions:{},lines:[],highlights:[],height:0,minHeight:0});
-  const commentFieldId=useId(), commentTitleId=useId(), commentHintId=useId(), editSaveErrorTitleId=useId(), textareaRef=useRef(null), scrollRef=useRef(null), stageRef=useRef(null), railRef=useRef(null), fabRef=useRef(null);
+  const commentFieldId=useId(), commentTitleId=useId(), commentHintId=useId(), editSaveErrorTitleId=useId(), textareaRef=useRef(null), scrollRef=useRef(null), stageRef=useRef(null), railRef=useRef(null), fabRef=useRef(null), toolbarHostRef=useRef(null);
   // Both measure the selected range: `fabPosition` also remembers which range it
   // was measured for, and `selectionHints` is re-derived while the dialog is open.
   const [fabPosition,setFabPosition]=useState(null);
@@ -1021,8 +1021,9 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT }) {
   // selection falls back to the capture-time anchor until the next measurement.
   const positionedFab=fabPosition&&selection&&fabPosition.from===selection.from&&fabPosition.to===selection.to?{left:fabPosition.left,top:fabPosition.top}:null;
   return <section className={`space-paper-wrap${editing?' is-editing':''}`} aria-label={t('paper.aria')} ref={scrollRef}>
+    {editing&&dockEditorToolbar&&<div className="space-editor-toolbar-host"><div className="milkdown" ref={toolbarHostRef}/></div>}
     <div className={`space-doc-stage${hasAnnotations?' has-annotations':''}`} ref={stageRef} style={{zoom}}>
-      <div ref={surface} onClickCapture={handleMarkdownLinkClick} onPointerMove={editing?undefined:trackHover} onPointerLeave={closeHover} className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/,'').trim()?'':' is-empty'}`} tabIndex={-1}><MarkdownEditor key={editing?'edit':`review-${doc.version}`} markdown={editing?(editInitialContent??doc.content):doc.content} editorRef={editorRef} onChange={markEditDirty} onDecorationsReady={()=>setResizeTick(tick=>tick+1)} onEditorReady={restoreModeScroll} t={t} readOnly={!editing} autoFocus={review.autoFocus} suggestions={suggestions}/></div>
+      <div ref={surface} onClickCapture={handleMarkdownLinkClick} onPointerMove={editing?undefined:trackHover} onPointerLeave={closeHover} className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/,'').trim()?'':' is-empty'}`} tabIndex={-1}><MarkdownEditor key={editing?'edit':`review-${doc.version}`} markdown={editing?(editInitialContent??doc.content):doc.content} toolbarHostRef={editing&&dockEditorToolbar?toolbarHostRef:null} editorRef={editorRef} onChange={markEditDirty} onDecorationsReady={()=>setResizeTick(tick=>tick+1)} onEditorReady={restoreModeScroll} t={t} readOnly={!editing} autoFocus={review.autoFocus} suggestions={suggestions}/></div>
       <div className="space-anchor-layer" aria-hidden="true">{layout.highlights?.map(highlight=><span key={highlight.key} className={`space-anchor-rect is-${highlight.kind}${highlight.deleted?' is-deleted':''}${highlight.active?' is-active':''}${highlight.caret?' is-caret':''}${highlight.outline?' is-outline':''}`} style={{left:highlight.left,top:highlight.top,width:highlight.width,height:highlight.height}}/>)}</div>
       {hasAnnotations && <aside className="space-comment-rail" ref={railRef} aria-label={t('annotations.title')} style={{minHeight:layout.minHeight||undefined}}>
         <div className="space-comment-spacer" style={{height:layout.height||0}} />
@@ -1206,7 +1207,6 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     selectDocument(null);
     return true;
   };
-  const goToKnowledgeRoot=async()=>{if(!(await backToHome()))return;setFolderId(null);setWorkbenchSection('home');setFilter('all');};
   const goToSection=async(section,nextFilter='all',nextSort=sort)=>{if(docId&&!(await backToHome()))return;setWorkbenchSection(section);setFolderId(null);setFilter(nextFilter);setSort(nextSort);if(narrowWorkbench)setSidebarOpen(false);};
   const visibleComments=review.comments.filter(comment=>!['sent','processed'].includes(comment.status));
   const selectedDocument=documents.find(item=>item.id===docId);
@@ -1323,7 +1323,6 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
       </section>
       </div>
     </main> : <>
-      <nav className="space-document-breadcrumbs" aria-label="文档位置"><button type="button" onClick={()=>void goToKnowledgeRoot()}>知识库</button>{pathForDocument(docId).split(' / ').map((part,index)=><span key={`${part}-${index}`}><ChevronRight size={13}/>{part}</span>)}</nav>
       <SpaceSurfaceHeader
         surface="page"
         leading={<IconButton className="space-back" label={t('home.back')} disabled={busy||review.busy} onClick={backToHome}><ArrowLeft size={17} aria-hidden="true"/></IconButton>}
@@ -1332,7 +1331,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
         review={review} sessionId={sessionId} adapter={adapter} t={t}
         showSend={!review.editing&&visibleComments.length>0}
       />
-      {!review.doc ? <main className="space-preview-loading" aria-live="polite">{review.message||t('empty.loading')}</main> : <main className="space-main">{review.editing&&review.editDirty&&review.remoteVersion!==null&&<div className="space-remote-change" role="status"><span>{t('edit.remoteChanged')}</span><div><button type="button" onClick={review.keepEditDraft}>{t('edit.keepDraft')}</button><button type="button" onClick={()=>review.discardEditDraftAndReload()}>{t('edit.loadLatest')}</button></div></div>}<SpaceReviewSurface review={review} user={user} t={t}/></main>}
+      {!review.doc ? <main className="space-preview-loading" aria-live="polite">{review.message||t('empty.loading')}</main> : <main className="space-main">{review.editing&&review.editDirty&&review.remoteVersion!==null&&<div className="space-remote-change" role="status"><span>{t('edit.remoteChanged')}</span><div><button type="button" onClick={review.keepEditDraft}>{t('edit.keepDraft')}</button><button type="button" onClick={()=>review.discardEditDraftAndReload()}>{t('edit.loadLatest')}</button></div></div>}<SpaceReviewSurface review={review} user={user} t={t} dockEditorToolbar/></main>}
     </>}
       </div>
     </div>
