@@ -587,11 +587,40 @@ export function SpaceAgentPromptDialog({ task, adapter, t = defaultT, onClose })
   const titleId=useId();
   useEffect(()=>{setCopied(false)},[task]);
   const promptText=task ? (task.docId ? autonomousReviewPrompt(`space:${encodeURIComponent(task.docId)}`) : '请根据我的要求，通过 CoSpace MCP 创建一份新文档并提交完整初稿。') : '';
-  const copy=async()=>{try{await navigator.clipboard.writeText(promptText);setCopied(true)}catch{setCopied(false)}};
+  const copy=async()=>{
+    try {
+      await copyTextWithFallback(promptText, adapter?.clipboard?.writeText);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
   return <SpaceDialog open={Boolean(task)} onClose={onClose} labelledBy={titleId} title="发送给 Agent 的提示词" closeLabel={t('dialog.close')} actions={<><button type="button" onClick={onClose}>{t('dialog.close')}</button><button type="button" className="is-primary" onClick={copy}>{copied?'已复制':'复制提示词'}</button></>}>
     {adapter.prompts?.mcpReady===false&&<p>请先在 Agent 接入设置中配置 CoSpace MCP。</p>}
     <textarea readOnly rows="8" value={promptText}/>
   </SpaceDialog>;
+}
+
+/** Copy text through the async Clipboard API, falling back to the browser's
+ * selection-based copy command when permission is denied by the host page. */
+async function copyTextWithFallback(text, writeText) {
+  try {
+    if(typeof writeText==='function') await writeText(text);
+    else if(typeof navigator!=='undefined' && typeof navigator.clipboard?.writeText==='function') await navigator.clipboard.writeText(text);
+    else throw new Error('Clipboard API unavailable');
+    return;
+  } catch { /* Fall through to the user-gesture-compatible legacy path. */ }
+  const field=document.createElement('textarea');
+  field.value=text;
+  field.setAttribute('readonly','');
+  field.style.position='fixed';
+  field.style.opacity='0';
+  document.body.appendChild(field);
+  field.select();
+  field.setSelectionRange(0,field.value.length);
+  const copied=document.execCommand('copy');
+  field.remove();
+  if(!copied) throw new Error('Clipboard write failed');
 }
 
 /**
