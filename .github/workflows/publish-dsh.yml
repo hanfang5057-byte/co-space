@@ -14,7 +14,6 @@ on:
 permissions:
   contents: read
   id-token: write
-  pull-requests: read
 
 concurrency:
   group: publish-dsh
@@ -25,14 +24,12 @@ jobs:
     name: Publish and converge DSH release
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       id-token: write
       actions: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Require main release ref
         shell: bash
@@ -44,24 +41,14 @@ jobs:
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
+          registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - name: Prepare npm auth config
-        run: printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/cospace-npmrc"
       - run: npm install --global npm@12.2.3
       - run: npm ci
       - run: npm run check
       - run: npm run pack:dsh
-      - name: Verify npm publisher token
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::Add NPM_TOKEN to repository Actions secrets before publishing."
-            exit 1
-          fi
-          npm whoami --registry=https://registry.npmjs.org
       - name: Verify staged release version
+        id: version
         run: |
           expected="$(node -p "require('./release/npm-version.json').version")"
           staged="$(node -p "require('./dist/dsh-plugin/package.json').version")"
@@ -71,97 +58,30 @@ jobs:
             exit 1
           fi
           echo "DSH_VERSION=$expected" >> "$GITHUB_ENV"
+          echo "version=$expected" >> "$GITHUB_OUTPUT"
           echo "Publishing dsh-plugin-space@$expected"
       - name: Check npm registry state
-        run: |
-          version="$DSH_VERSION"
-          if [ "${version#*-}" != "$version" ]; then
-            dist_tag="rc"
-          else
-            dist_tag="latest"
-          fi
-          echo "DSH_DIST_TAG=$dist_tag" >> "$GITHUB_ENV"
-          if npm view "dsh-plugin-space@$version" version >/dev/null 2>&1; then
-            expected_integrity="sha512-$(openssl dgst -sha512 -binary "dist/npm-packages/dsh-plugin-space-$version.tgz" | openssl base64 -A)"
-            published_integrity="$(npm view "dsh-plugin-space@$version" dist.integrity)"
-            if [ "$published_integrity" != "$expected_integrity" ]; then
-              echo "::error::dsh-plugin-space@$version already exists with different contents; refusing to treat this release as converged."
-              exit 1
-            fi
-            echo "DSH_PUBLISH_NEEDED=false" >> "$GITHUB_ENV"
-            echo "dsh-plugin-space@$version is already published with the expected tarball integrity."
-          else
-            current="$(npm view dsh-plugin-space "dist-tags.$dist_tag" 2>/dev/null || true)"
-            # SemVer precedence. Version-sort ordering ranks a release below
-            # its own prerelease, so promoting 0.2.3-rc.1 to 0.2.3 read as backwards.
-            if [ -n "$current" ] && ! node scripts/compare-semver.mjs "$version" "$current"; then
-              echo "::error::Refusing to move the $dist_tag dist-tag backwards from $current to $version."
-              exit 1
-            fi
-            echo "DSH_PUBLISH_NEEDED=true" >> "$GITHUB_ENV"
-            echo "dsh-plugin-space@$version is not on the registry yet."
-          fi
-      - name: Publish to npm
-        if: env.DSH_PUBLISH_NEEDED == 'true'
+        id: registry
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
-        run: npm publish ./dist/dsh-plugin --provenance --tag "$DSH_DIST_TAG"
+          NPM_PACKAGE: dsh-plugin-space
+          NPM_VERSION: ${{ steps.version.outputs.version }}
+          NPM_TARBALL: dist/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
+        run: node scripts/npm-release.mjs prepare
+      - name: Export DSH release channel
+        env:
+          DSH_DIST_TAG: ${{ steps.registry.outputs.tag }}
+        run: echo "DSH_DIST_TAG=$DSH_DIST_TAG" >> "$GITHUB_ENV"
+      - name: Publish with Trusted Publisher
+        if: steps.registry.outputs.publish == 'true'
+        run: npm publish ./dist/dsh-plugin --tag "$DSH_DIST_TAG"
       - name: Verify the published version
-        run: |
-          published=""
-          for attempt in $(seq 1 40); do
-            published="$(npm view "dsh-plugin-space@$DSH_VERSION" version 2>/dev/null || true)"
-            if [ "$published" = "$DSH_VERSION" ]; then
-              break
-            fi
-            echo "Waiting for staged npm approval of dsh-plugin-space@$DSH_VERSION (attempt $attempt of 40)."
-            sleep 30
-          done
-          if [ "$published" != "$DSH_VERSION" ]; then
-            echo "::error::dsh-plugin-space@$DSH_VERSION was not visible after 20 minutes. Approve the staged version in npm, then rerun this workflow."
-            exit 1
-          fi
-          if [ "$DSH_DIST_TAG" = "latest" ]; then
-            tagged=""
-            for attempt in $(seq 1 6); do
-              tagged="$(npm view dsh-plugin-space dist-tags.latest 2>/dev/null || true)"
-              if [ "$tagged" = "$DSH_VERSION" ]; then
-                break
-              fi
-              echo "The latest dist-tag has not settled yet (attempt $attempt of 6)."
-              sleep 10
-            done
-            if [ "$tagged" != "$DSH_VERSION" ]; then
-              echo "::error::The latest dist-tag points at ${tagged:-nothing} instead of $DSH_VERSION."
-              exit 1
-            fi
-          else
-            tagged=""
-            for attempt in $(seq 1 6); do
-              tagged="$(npm view dsh-plugin-space dist-tags.rc 2>/dev/null || true)"
-              if [ "$tagged" = "$DSH_VERSION" ]; then break; fi
-              echo "The rc dist-tag has not settled yet (attempt $attempt of 6)."
-              sleep 10
-            done
-            if [ "$tagged" != "$DSH_VERSION" ]; then
-              echo "::error::The rc dist-tag points at ${tagged:-nothing} instead of $DSH_VERSION."
-              exit 1
-            fi
-            latest="$(npm view dsh-plugin-space dist-tags.latest 2>/dev/null || true)"
-            if [[ "$latest" == *-* ]]; then
-              echo "::error::The latest dist-tag points at prerelease dsh-plugin-space@$latest. Move latest to a stable version with an npm maintainer session."
-              exit 1
-            fi
-          fi
-      - name: Configure repository token for release metadata
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo "GH_TOKEN=$GH_TOKEN" >> "$GITHUB_ENV"
-          git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
-      - id: release-app
-        if: env.DSH_DIST_TAG == 'latest'
+          NPM_PACKAGE: dsh-plugin-space
+          NPM_VERSION: ${{ steps.version.outputs.version }}
+          NPM_TAG: ${{ steps.registry.outputs.tag }}
+        run: node scripts/npm-release.mjs verify
+      - id: market-app
+        if: steps.registry.outputs.tag == 'latest'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           app-id: ${{ vars.COSPACE_RELEASE_APP_ID }}
@@ -169,14 +89,14 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: co-space
       - name: Configure GitHub App credentials
-        if: env.DSH_DIST_TAG == 'latest'
+        if: steps.registry.outputs.tag == 'latest'
         env:
-          GH_TOKEN: ${{ steps.release-app.outputs.token }}
+          GH_TOKEN: ${{ steps.market-app.outputs.token }}
         run: |
           echo "GH_TOKEN=$GH_TOKEN" >> "$GITHUB_ENV"
           git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
       - name: Sync and automatically merge the market index pull request
-        if: env.DSH_DIST_TAG == 'latest'
+        if: steps.registry.outputs.tag == 'latest'
         timeout-minutes: 45
         run: |
           git checkout -- adapters/dsh/package.json adapters/dsh/adapter.json package-lock.json
@@ -192,56 +112,6 @@ jobs:
           RELEASE_METADATA_BODY="Automated market metadata for dsh-plugin-space@$DSH_VERSION. This PR is merged automatically after required checks pass." \
           RELEASE_METADATA_FILES='["market/index.json","market/icons"]' \
             node scripts/ensure-metadata-pr.mjs
-      - name: Return to the release commit
-        run: git checkout --detach "$GITHUB_SHA"
-      - name: Ensure the annotated version tag
-        run: |
-          tag="v$DSH_VERSION"
-          if git ls-remote --tags origin "refs/tags/$tag" | grep -q .; then
-            echo "Tag $tag already exists; keeping the original (release tags are never moved)."
-          else
-            git -c user.name=github-actions[bot] \
-              -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-              tag -a "$tag" -m "dsh-plugin-space $DSH_VERSION"
-            git push origin "$tag"
-          fi
-      - name: Ensure the GitHub release and tarball assets
-        run: |
-          tag="v$DSH_VERSION"
-          tarball="dist/npm-packages/dsh-plugin-space-$DSH_VERSION.tgz"
-          if [ ! -f "$tarball" ]; then
-            echo "::error::Missing staged tarball $tarball; run npm run pack:dsh before publishing."
-            exit 1
-          fi
-          tarball_name="$(basename "$tarball")"
-          (cd "$(dirname "$tarball")" && sha256sum "$tarball_name" > "$tarball_name.sha256")
-          notes="$(node --input-type=module -e '
-            import fs from "node:fs";
-            const version = process.env.DSH_VERSION;
-            const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
-            const section = changelog.split(/^## /m).find(part => part.startsWith(`${version}\n`));
-            if (section) process.stdout.write(section.slice(version.length).trim());
-          ' 2>/dev/null || true)"
-          if [ -z "$notes" ]; then
-            notes="dsh-plugin-space $DSH_VERSION release. See CHANGELOG.md for details."
-          fi
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists; ensuring its assets only."
-          else
-            release_args=("$tag" --verify-tag --repo "$GITHUB_REPOSITORY" --title "dsh-plugin-space $DSH_VERSION" --notes "$notes")
-            if [ "${DSH_VERSION#*-}" != "$DSH_VERSION" ]; then
-              release_args+=(--prerelease)
-            fi
-            gh release create "${release_args[@]}"
-          fi
-          for asset in "$tarball" "$tarball.sha256"; do
-            name="$(basename "$asset")"
-            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx "$name"; then
-              echo "Asset $name is already attached to $tag."
-            else
-              gh release upload "$tag" "$asset" --repo "$GITHUB_REPOSITORY"
-            fi
-          done
       - name: Refresh the published site and plugin index
         env:
           GH_TOKEN: ${{ github.token }}
