@@ -114,12 +114,11 @@ jobs:
             exit 0
           fi
           current="$(npm view "$LOCAL_SERVER_PACKAGE" "dist-tags.$tag" 2>/dev/null || true)"
-          if [ -n "$current" ]; then
-            greatest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n1)"
-            if [ "$greatest" != "$version" ]; then
-              echo "::error::Refusing to move the $tag dist-tag backwards from $current to $version."
-              exit 1
-            fi
+          # SemVer precedence. Version-sort ordering ranks a release below
+          # its own prerelease, so promoting 0.2.3-rc.1 to 0.2.3 read as backwards.
+          if [ -n "$current" ] && ! node scripts/compare-semver.mjs "$version" "$current"; then
+            echo "::error::Refusing to move the $tag dist-tag backwards from $current to $version."
+            exit 1
           fi
           echo "publish=true" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

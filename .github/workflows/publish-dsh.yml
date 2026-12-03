@@ -92,12 +92,11 @@ jobs:
             echo "dsh-plugin-space@$version is already published with the expected tarball integrity."
           else
             current="$(npm view dsh-plugin-space "dist-tags.$dist_tag" 2>/dev/null || true)"
-            if [ -n "$current" ]; then
-              greatest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n1)"
-              if [ "$greatest" != "$version" ]; then
-                echo "::error::Refusing to move the $dist_tag dist-tag backwards from $current to $version."
-                exit 1
-              fi
+            # SemVer precedence. Version-sort ordering ranks a release below
+            # its own prerelease, so promoting 0.2.3-rc.1 to 0.2.3 read as backwards.
+            if [ -n "$current" ] && ! node scripts/compare-semver.mjs "$version" "$current"; then
+              echo "::error::Refusing to move the $dist_tag dist-tag backwards from $current to $version."
+              exit 1
             fi
             echo "DSH_PUBLISH_NEEDED=true" >> "$GITHUB_ENV"
             echo "dsh-plugin-space@$version is not on the registry yet."
