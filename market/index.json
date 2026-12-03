@@ -79,7 +79,7 @@
           "markdown"
         ],
         "sortKeys": {
-          "npm_weekly_downloads": 2116,
+          "npm_weekly_downloads": 998,
           "github_stars": 0
         }
       },
@@ -192,6 +192,26 @@
           },
           "engines": {
             "dsh": ">=0.2.3-alpha.2"
+          }
+        },
+        {
+          "version": "0.2.3-rc.1",
+          "publishTimestamp": 1796204429,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": "=0.2.3-alpha.3"
+          }
+        },
+        {
+          "version": "0.2.3",
+          "publishTimestamp": 1796275644,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": "=0.2.3-alpha.3"
           }
         }
       ]
