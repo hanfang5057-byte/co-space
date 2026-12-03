@@ -2,6 +2,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inspectTarball } from './verify-tarball.mjs';
 
 const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const release = JSON.parse(await readFile(path.join(repoDir, 'release/npm-version.json'), 'utf8'));
@@ -32,4 +33,12 @@ run(process.execPath, ['scripts/verify-dsh-package.mjs']);
 await mkdir(packDir, { recursive: true });
 await rm(path.join(packDir, `dsh-plugin-space-${release.version}.tgz`), { force: true });
 run('npm', ['pack', './dist/dsh-plugin', '--pack-destination', packDir]);
+
+// Validate the bytes we are about to publish, not just the package directory:
+// a truncated tar stream still produces a matching `dist.integrity` on the
+// registry and only fails later, inside a user's package manager.
+const tarball = path.join(packDir, `dsh-plugin-space-${release.version}.tgz`);
+const { entries } = inspectTarball(await readFile(tarball), path.basename(tarball));
+if (entries.length === 0) throw new Error(`${path.basename(tarball)}: archive contains no entries`);
+console.log(`Verified ${entries.length} tarball entries and the end-of-archive terminator.`);
 console.log(`Packed dsh-plugin-space ${release.version} into ${packDir}`);

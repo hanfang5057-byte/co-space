@@ -9,9 +9,9 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 - Forward the Host-admitted Peer to the review API and keep the signed-in account profile readable by the `owner` principal only.
 - Include DSH's bundled Node.js `26.3.0` in the verified engine range (`^24.22.3 || ^26.3.0`).
 
-## 0.2.3-rc.1 (prepared)
+## 0.2.3-rc.1
 
-Coordinated release candidate prepared for the DSH plugin and Local Server npm packages. It is not published yet. The release workflows will use the `rc` dist-tag and leave existing `latest` tags unchanged.
+Coordinated release candidate for the DSH plugin and Local Server npm packages, published under the `rc` dist-tag. The DSH plugin keeps `latest` on `0.2.0`.
 
 - Publish the Local Server under the unscoped `agent-co-space` name; retain and deprecate the previous `@hanfang5057/co-space` package after the new RC is visible.
 - Provide a guided WorkBuddy installer for MCP configuration and the `cospace-review` Skill.
