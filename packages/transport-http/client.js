@@ -63,7 +63,7 @@ async function consumeEvents(signal) {
             const event = { type: 'reset', ...payload }; publishChange(event); if (canShareConnection()) changeChannel.postMessage({ source: 'cospace', event });
           } else if (id && Number.isSafeInteger(Number(id))) {
             const cursor = Number(id);
-            if (cursor > lastCursor) { lastCursor = cursor; const event = { type: 'changed', ...payload, cursor }; publishChange(event); if (canShareConnection()) changeChannel.postMessage({ source: 'cospace', event }); }
+            if (cursor > lastCursor) { lastCursor = cursor; const event = { type: type === 'tree.changed' ? 'tree.changed' : 'changed', ...payload, cursor }; publishChange(event); if (canShareConnection()) changeChannel.postMessage({ source: 'cospace', event }); }
           }
         }
       }

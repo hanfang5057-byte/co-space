@@ -44,6 +44,11 @@ async function loadSecrets(runtimeHome) {
 async function dispatchMcp(space, collaboration, method, args = {}) {
   switch (method) {
     case 'createDocument': return space.createDocument(args);
+    case 'getTreeSnapshot': return space.getTreeSnapshot();
+    case 'createFolder': return space.createFolder(args);
+    case 'moveNode': return space.moveNode(args);
+    case 'deleteFolder': return space.deleteFolder(args);
+    case 'renameFolder': return space.renameFolder(args);
     case 'readDocument': return space.readDocument(args.id);
     case 'propose': return space.propose(args);
     case 'proposeWithComment': return space.proposeWithComment(args);

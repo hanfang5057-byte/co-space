@@ -41,6 +41,12 @@ export class SpaceService {
   getDocumentSummaries() {
     return this.repository.getDocumentSummaries().map(row => ({ id: row.id, version: row.version, revision: row.ui_revision, pending: row.pending, createdAt: row.created_at || null, updatedAt: row.updated_at || null }));
   }
+  getTreeSnapshot() { const tree=this.repository.treeSnapshot(); return {...tree,documents:this.listDocuments()}; }
+  createFolder(input) { const result=this.repository.createFolder(input); this.#publishTree(result.treeRevision); return result; }
+  moveNode(input) { const result=this.repository.moveNode(input); this.#publishTree(result.treeRevision); return result; }
+  deleteFolder(input) { const result=this.repository.deleteFolder(input); this.#publishTree(result.treeRevision); return result; }
+  renameFolder(input) { const result=this.repository.renameFolder(input); this.#publishTree(result.treeRevision); return result; }
+  #publishTree(treeRevision) { const event={cursor:++this.changeCursor,type:'tree.changed',treeRevision}; this.changeBuffer.push(event);if(this.changeBuffer.length>512)this.changeBuffer.shift();for(const listener of this.changeListeners){try{listener(event)}catch{}} }
   getDocumentRevision(id) { return this.repository.getDocumentRevision(id); }
   subscribeChanges(listener) { this.changeListeners.add(listener); return () => this.changeListeners.delete(listener); }
   #publish(documentId, revision, kinds, deleted = false) {
@@ -65,11 +71,12 @@ export class SpaceService {
     }
     return result;
   }
-  createDocument({ id, content, operationId }) {
+  createDocument({ id, content, operationId, parentId=null, baseTreeRevision }) {
     const before = typeof id === 'string' ? this.getDocumentRevision(id) : null;
-    const created = this.repository.createDocument({ id, content, operationId });
+    const created = this.repository.createDocumentInTree({ id, content, operationId, parentId, baseTreeRevision });
     const revision = this.getDocumentRevision(id);
     if (before === null && revision !== null) this.#publish(id, revision, ['document.created']);
+    if (before === null && revision !== null) this.#publishTree(this.repository.treeSnapshot().treeRevision);
     return { ...created, title: titleFor(created.content, id) };
   }
   readDocument(id) {
