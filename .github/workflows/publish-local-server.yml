@@ -139,12 +139,24 @@ jobs:
           LOCAL_SERVER_TAG: ${{ steps.registry.outputs.tag }}
           PUBLISH_NEEDED: ${{ steps.registry.outputs.publish }}
         run: |
-          for attempt in $(seq 1 10); do
+          for attempt in $(seq 1 80); do
             if [ "$(npm view "$LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION" version 2>/dev/null || true)" = "$LOCAL_SERVER_VERSION" ]; then
               tagged="$(npm view "$LOCAL_SERVER_PACKAGE" "dist-tags.$LOCAL_SERVER_TAG" 2>/dev/null || true)"
               if [ "$tagged" = "$LOCAL_SERVER_VERSION" ]; then exit 0; fi
             fi
+            echo "Waiting for $LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION and its $LOCAL_SERVER_TAG tag after npm staged approval (attempt $attempt of 80)."
             sleep 15
           done
-          echo "::error::$LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION is not visible on npm"
+          echo "::error::$LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION was not visible with the expected tag after 20 minutes. Approve the staged version in npm, then rerun this workflow."
           exit 1
+      - name: Keep prereleases off latest
+        env:
+          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
+          LOCAL_SERVER_PACKAGE: ${{ steps.version.outputs.package }}
+        run: |
+          if [[ "$LOCAL_SERVER_VERSION" != *-* ]]; then exit 0; fi
+          latest="$(npm view "$LOCAL_SERVER_PACKAGE" dist-tags.latest 2>/dev/null || true)"
+          if [ "$latest" = "$LOCAL_SERVER_VERSION" ]; then
+            echo "::error::RC $LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION is also tagged latest. Remove the latest tag with an npm maintainer session, then rerun this workflow."
+            exit 1
+          fi
