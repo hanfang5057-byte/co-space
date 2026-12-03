@@ -1,12 +1,13 @@
 /** Host-independent MCP facade over the shared CoSpace tool specifications. */
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/server';
 import { createToolSpecs, publicError, TOOL_GUIDANCE } from './handlers.js';
 
 const text = result => ({ content: [{ type: 'text', text: JSON.stringify(result) }], ...(result && typeof result === 'object' && !Array.isArray(result) ? { structuredContent: result } : {}) });
 
-export function createMcpServer(service, collaboration = null, { reviewUrl, documentLinkFor, serverVersion = '0.1.0', versionNotice, onRequestStart, onRequestEnd } = {}) {
+export function createMcpServer(service, collaboration = null, { reviewUrl, documentLinkFor, serverVersion = '0.1.0', versionNotice, onRequestStart, onRequestEnd, skillCatalog } = {}) {
   const instructions = [
-    `This CoSpace MCP server exposes tools, not MCP resources. ${TOOL_GUIDANCE}`,
+    `CoSpace document operations are exposed as tools, not document resources. ${TOOL_GUIDANCE}`,
+    skillCatalog ? 'This server also provides the cospace-review Skill through the MCP Skills extension.' : '',
     reviewUrl ? `The local review UI is available at ${reviewUrl}. When a tool returns a reviewUrl, include it as a Markdown link. The user reviews and decides every suggestion there.` : '',
     documentLinkFor ? 'When a tool returns documentLink, include it as a Markdown link. It opens that document in the host document sidebar.' : '',
     versionNotice || '',
@@ -26,5 +27,6 @@ export function createMcpServer(service, collaboration = null, { reviewUrl, docu
       }
     });
   }
+  skillCatalog?.attach(server);
   return server;
 }

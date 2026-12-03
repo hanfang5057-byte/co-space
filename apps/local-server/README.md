@@ -2,6 +2,8 @@
 
 This development branch restores a Node.js stdio MCP server and local browser review service. It has not been released. WorkBuddy 5.0.0 and later can prepare the required Node runtime when the MCP entry includes `runtime: { "type": "node", "version": ">=22.22.2" }`; users do not need a separate system Node/npm installation for that path. Running the Local Server CLI directly from a terminal still requires a compatible Node.js installation.
 
+The stdio MCP server embeds the `cospace-review` Skill and serves it through the MCP Skills extension (SEP-2640). MCP clients that implement this extension can discover and read the Skill from the server. CoSpace document operations remain MCP tools; the extension does not expose user documents as resources. The WorkBuddy installer also installs a local copy of the Skill for its connector workflow.
+
 From the workspace, run `npm install` and `npm run build:local`, then use `node apps/local-server/bin/cospace-local.js mcp` as the Agent command. This direct terminal path requires Node.js 22.22.2 or later. For manual WorkBuddy setup, configure:
 
 To install the WorkBuddy MCP entry and `cospace-review` Skill from a published package, send WorkBuddy this instruction:

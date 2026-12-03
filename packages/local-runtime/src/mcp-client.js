@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { createMcpServer } from '../../transport-mcp/server.js';
+
+const embeddedSkill = typeof __COSPACE_REVIEW_SKILL__ === 'undefined' ? '' : __COSPACE_REVIEW_SKILL__;
 
 function remoteCall({ url, rpcToken }, method, args) {
   return fetch(`${url.replace(/\/$/, '')}/__cospace/mcp/rpc`, {
@@ -51,9 +54,11 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
   const sessionId = randomUUID();
   await sessionRequest(endpoint, 'open', sessionId);
   const { space, collaboration } = createRemoteServices(endpoint);
+  const skillCatalog = embeddedSkill ? await SkillCatalog.load(memorySkillFiles({ 'cospace-review/SKILL.md': embeddedSkill })) : null;
   let idleTimer;
   let activeRequests = 0;
   let closing;
+  let release;
   const armIdleTimer = () => {
     clearTimeout(idleTimer);
     if (idleTimeoutMs > 0 && activeRequests === 0) {
@@ -61,18 +66,23 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
       idleTimer.unref?.();
     }
   };
-  const server = createMcpServer(space, collaboration, {
-    reviewUrl: endpoint.url,
-    serverVersion: packageVersion,
-    onRequestStart: () => { activeRequests++; clearTimeout(idleTimer); },
-    onRequestEnd: () => { activeRequests = Math.max(0, activeRequests - 1); if (activeRequests === 0) armIdleTimer(); },
-  });
-  await server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  const handle = serveStdio(() => {
+    const server = createMcpServer(space, collaboration, {
+      reviewUrl: endpoint.url,
+      serverVersion: packageVersion,
+      skillCatalog,
+      onRequestStart: () => { activeRequests++; clearTimeout(idleTimer); },
+      onRequestEnd: () => { activeRequests = Math.max(0, activeRequests - 1); if (activeRequests === 0) armIdleTimer(); },
+    });
+    server.server.onclose = () => release?.();
+    return server;
+  }, { transport });
   armIdleTimer();
   const heartbeat = setInterval(() => { void sessionRequest(endpoint, 'heartbeat', sessionId).catch(error => { if (error.code === 'INVALID_SESSION') return sessionRequest(endpoint, 'open', sessionId); }).catch(() => {}); }, 20_000);
   heartbeat.unref?.();
   let released = false;
-  const release = () => {
+  release = () => {
     if (released) return;
     released = true;
     clearInterval(heartbeat);
@@ -80,10 +90,9 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
     process.stdin.off('end', close);
     void sessionRequest(endpoint, 'close', sessionId).catch(() => {});
   };
-  server.onclose = release;
-  const close = () => closing ??= server.close().catch(() => {}).finally(release);
+  const close = () => closing ??= handle.close().catch(() => {}).finally(release);
   process.stdin.once('end', close);
   process.once('SIGINT', close);
   process.once('SIGTERM', close);
-  return server;
+  return { close };
 }
