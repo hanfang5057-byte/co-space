@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { createMcpServer } from '../../transport-mcp/server.js';
+import { syncWorkBuddySkill } from './workbuddy-skill-sync.js';
 
 const embeddedSkill = typeof __COSPACE_REVIEW_SKILL__ === 'undefined' ? '' : __COSPACE_REVIEW_SKILL__;
 
@@ -51,6 +52,7 @@ export function createRemoteServices(endpoint) {
 
 export async function startStdioMcp(endpoint, { packageVersion = endpoint?.version || '0.0.0', idleTimeoutMs = Number(process.env.COSPACE_MCP_IDLE_TIMEOUT_MS || 30 * 60_000) } = {}) {
   if (!endpoint?.url || !endpoint?.rpcToken) throw new TypeError('A ready Local Server endpoint is required');
+  if (embeddedSkill) await syncWorkBuddySkill(embeddedSkill).catch(() => {});
   const sessionId = randomUUID();
   await sessionRequest(endpoint, 'open', sessionId);
   const { space, collaboration } = createRemoteServices(endpoint);
