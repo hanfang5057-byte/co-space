@@ -15,9 +15,9 @@ const [app, sidebar, locale] = await Promise.all([
 test('both review surfaces render the one shared header', () => {
   // The page and the Sidebar tab review the same document. A hand-rolled header
   // on either side is what let the two toolbars drift apart before.
-  assert.match(app, /<SpaceSurfaceHeader\s+surface="page"/);
-  assert.match(sidebar, /<SpaceSurfaceHeader surface="sidebar"/);
-  assert.match(sidebar, /import \{[^}]*SpaceSurfaceHeader[^}]*\} from '\.\/SpaceApp\.jsx'/);
+  assert.match(app, /<SpaceDocumentView review=/);
+  assert.match(sidebar, /<SpaceDocumentView surface="sidebar"/);
+  assert.match(app, /<SpaceSurfaceHeader surface=\{surface\}/);
 
   // The shells live in the shared component only.
   assert.match(app, /className=\{sidebar \? 'space-sidebar-toolbar' : 'space-top space-preview-top'\}/);
@@ -42,17 +42,16 @@ test('the shared header keeps the controls a document review needs', () => {
 
   // The Sidebar still passes a tools menu, so export and the Agent handoff are
   // reachable without leaving the conversation.
-  assert.match(sidebar, /<ReviewToolsMenu/);
-  assert.match(sidebar, /onOpenPage=/);
-  assert.match(sidebar, /<SpaceAgentPromptDialog/);
+  assert.match(app, /<ReviewToolsMenu/);
+  assert.match(app, /onOpenPage=/);
+  assert.match(app, /<SpaceAgentPromptDialog/);
 
   // Document preferences are document actions too, so they are reachable from
   // the compact menu; the review/edit switch is shared by both surfaces
   // through the one ModeSwitch component.
-  assert.match(sidebar, /onPreferences=/);
-  assert.match(sidebar, /<SpaceDocumentPreferencesDialog/);
+  assert.match(app, /onPreferences=/);
   assert.match(app, /<SpaceDocumentPreferencesDialog/);
-  assert.match(sidebar, /<ModeSwitch/);
+  assert.match(app, /<ModeSwitch/);
 });
 
 test('the shared header seats the mode switch first and the overflow menu last', () => {
@@ -78,10 +77,9 @@ test('the review/edit control is one switch that names the current mode', () => 
 test('document preferences run through one shared controller', () => {
   // Both surfaces open, edit and save the same preference text; a second save
   // path is what would let a Sidebar edit and a page edit disagree on version.
-  assert.match(app, /const preferences=useDocumentPreferences\(\{docId,adapter,t\}\)/);
+  assert.match(app, /const preferences = useDocumentPreferences\(\{ docId, adapter, t \}\)/);
   assert.match(app, /preferences\.openPreferences\('document'\)/);
-  assert.match(sidebar, /useDocumentPreferences\(\{ docId, adapter, t \}\)/);
-  assert.match(sidebar, /preferences\.openPreferences\('document'\)/);
+  assert.doesNotMatch(sidebar, /useDocumentPreferences/);
 
   // The single write path lives with the controller in SpaceApp.jsx.
   assert.equal((app.match(/saveInstructions/g) || []).length, 1);
