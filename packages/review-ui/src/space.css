@@ -1086,3 +1086,17 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
   .space-app .space-workbench-scrim { position:absolute; z-index:7; inset:0; display:block; inline-size:100%; block-size:100%; min-block-size:0; margin:0; padding:0; border:0; border-radius:0; background:color-mix(in srgb,var(--cospace-shadow) 28%,transparent); color:transparent; }
 }
 @media (prefers-reduced-motion:reduce) { .space-workbench-sidebar .space-tree-row,.space-app .space-workbench-collapse { transition:none; } }
+
+/* A document opens with the same compact navigation at every width. */
+.space-workbench-shell.is-collapsed { position:relative; grid-template-columns:56px minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+.space-workbench-shell.is-collapsed .space-workbench-sidebar { z-index:1; align-items:center; min-block-size:0; max-block-size:none; block-size:100%; padding:10px 6px; border-inline-end:1px solid var(--cospace-border); border-block-end:0; }
+.space-workbench-shell.is-collapsed .space-workbench-brand { inline-size:100%; justify-content:center; min-block-size:40px; padding:0; }
+.space-workbench-shell.is-collapsed .space-workbench-brand .space-brand-lockup { display:none; }
+.space-app .space-workbench-shell.is-collapsed .space-workbench-collapse { display:grid; place-items:center; inline-size:38px; block-size:38px; min-block-size:38px; padding:0; border:0; border-radius:8px; background:transparent; color:var(--cospace-text-secondary); }
+.space-app .space-workbench-shell.is-collapsed .space-workbench-collapse:hover { background:color-mix(in srgb,var(--cospace-text-secondary) 9%,transparent); color:var(--cospace-text-primary); }
+.space-workbench-shell.is-collapsed .space-workbench-search-row, .space-workbench-shell.is-collapsed .space-workbench-tree-head, .space-workbench-shell.is-collapsed .space-workbench-tree-scroll, .space-workbench-shell.is-collapsed .space-workbench-new { display:none; }
+.space-workbench-shell.is-collapsed .space-workbench-primary { inline-size:100%; gap:5px; margin-block-start:12px; padding:0; border:0; }
+.space-workbench-shell.is-collapsed .space-workbench-primary button { justify-content:center; inline-size:42px; min-block-size:42px; margin-inline:auto; padding:0; }
+.space-workbench-shell.is-collapsed .space-workbench-primary button span, .space-workbench-shell.is-collapsed .space-workbench-primary button i { display:none; }
+.space-workbench-shell.is-collapsed .space-workbench-primary button svg { inline-size:18px; block-size:18px; }
+.space-app .space-workbench-shell.has-document .space-workbench-collapse { display:grid; place-items:center; inline-size:38px; block-size:38px; min-block-size:38px; padding:0; border:0; border-radius:8px; background:transparent; color:var(--cospace-text-secondary); }
