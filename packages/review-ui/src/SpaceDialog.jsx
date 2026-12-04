@@ -1,21 +1,25 @@
 /** Shared modal surfaces: the base dialog and the reusable alert/confirm shell. */
-import { useEffect, useId, useRef } from 'react';
+import { useId, useLayoutEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 
 /** Shared accessible modal surface for all workbench dialogs. */
-export function SpaceDialog({ open, onClose, labelledBy, title, closeLabel, className = '', closeOnBackdrop = false, actions, children }) {
+export function SpaceDialog({ open, onClose, labelledBy, title, closeLabel, className = '', closeOnBackdrop = false, actions, initialFocusRef = null, children }) {
   const dialogRef=useRef(null);
   const onCloseRef=useRef(onClose);
   onCloseRef.current=onClose;
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     if(!open||typeof document==='undefined')return;
     const dialog=dialogRef.current;
     const previousFocus=document.activeElement;
     const previousOverflow=document.body.style.overflow;
     document.body.style.overflow='hidden';
     const focusable=()=>[...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])')];
-    const initial=dialog.querySelector('[autofocus]')||focusable()[0]||dialog;
+    const items=focusable();
+    const initial=initialFocusRef?.current || items.find(item=>item.autofocus) || items[0] || dialog;
     initial.focus();
+    const focusFrame=typeof requestAnimationFrame==='function'
+      ? requestAnimationFrame(()=>{if(dialogRef.current===dialog) (initialFocusRef?.current || initial).focus();})
+      : null;
     const onKeyDown=event=>{
       if(event.key==='Escape'){event.preventDefault();onCloseRef.current?.();return}
       if(event.key!=='Tab')return;
@@ -26,8 +30,8 @@ export function SpaceDialog({ open, onClose, labelledBy, title, closeLabel, clas
       else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
     };
     document.addEventListener('keydown',onKeyDown);
-    return()=>{document.removeEventListener('keydown',onKeyDown);document.body.style.overflow=previousOverflow;if(previousFocus instanceof HTMLElement&&previousFocus.isConnected)previousFocus.focus()};
-  },[open]);
+    return()=>{if(focusFrame!==null)cancelAnimationFrame(focusFrame);document.removeEventListener('keydown',onKeyDown);document.body.style.overflow=previousOverflow;if(previousFocus instanceof HTMLElement&&previousFocus.isConnected)previousFocus.focus()};
+  },[open,initialFocusRef]);
   if(!open||typeof document==='undefined')return null;
   return <div className="space-dialog-backdrop" onMouseDown={event=>{if(closeOnBackdrop&&event.target===event.currentTarget)onClose()}}><section ref={dialogRef} className={`space-dialog ${className}`} role="dialog" aria-modal="true" aria-labelledby={labelledBy} tabIndex={-1} onMouseDown={event=>event.stopPropagation()}><header className="space-dialog-header"><h2 id={labelledBy}>{title}</h2><button type="button" className="space-dialog-close" aria-label={closeLabel} onClick={()=>onCloseRef.current?.()}><X size={17} aria-hidden="true"/></button></header><div className="space-dialog-content">{children}</div>{actions&&<footer className="space-dialog-actions">{actions}</footer>}</section></div>;
 }
