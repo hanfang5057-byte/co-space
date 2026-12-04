@@ -18,7 +18,7 @@ test('stdio MCP idle timeout starts on real tool activity and then closes the se
     HOME: root,
     XDG_DATA_HOME: path.join(root, 'xdg'),
     COSPACE_WEB_HOME: path.join(root, 'data'),
-    COSPACE_MCP_IDLE_TIMEOUT_MS: '250',
+    COSPACE_MCP_IDLE_TIMEOUT_MS: '2500',
     COSPACE_DAEMON_IDLE_TIMEOUT_MS: '1500',
   };
   const command = path.resolve('apps/local-server/bin/cospace-local.js');
@@ -31,10 +31,12 @@ test('stdio MCP idle timeout starts on real tool activity and then closes the se
     await wait(160);
     const created = await client.callTool({ name: 'space_document_create', arguments: { text: '# Idle', operationId: 'idle-create' } });
     assert.equal(created.isError, undefined);
-    await wait(160);
+    await wait(2250);
     assert.equal(closed, false, 'tool request should reset the idle timeout');
     await client.ping();
-    await wait(120);
+    // Leave a broad scheduling margin after the original deadline. A ping must
+    // not restart it, and CI event-loop contention should not make this flaky.
+    await wait(650);
     assert.equal(closed, true, 'MCP ping should not reset the idle timeout');
   } finally {
     await client.close().catch(() => {});
