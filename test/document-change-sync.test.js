@@ -14,7 +14,7 @@ test('SpaceService publishes committed visible changes once and ignores idempote
   const unsubscribe = space.subscribeChanges(event => events.push(event));
   try {
     space.createDocument({ id: 'doc', content: 'abc', operationId: 'create' });
-    assert.deepEqual(events.map(({ cursor, documentId, revision, kinds }) => ({ cursor, documentId, revision, kinds })), [
+    assert.deepEqual(events.filter(event=>event.type!=='tree.changed').map(({ cursor, documentId, revision, kinds }) => ({ cursor, documentId, revision, kinds })), [
       { cursor: 1, documentId: 'doc', revision: 0, kinds: ['document.created'] },
     ]);
 
@@ -24,13 +24,13 @@ test('SpaceService publishes committed visible changes once and ignores idempote
     assert.equal(revisionAfterProposal, 1);
     space.propose(proposal);
     assert.equal(space.readDocument('doc').revision, revisionAfterProposal);
-    assert.equal(events.length, 2);
-    assert.deepEqual(events[1].kinds, ['suggestions']);
+    assert.equal(events.filter(event=>event.type!=='tree.changed').length, 2);
+    assert.deepEqual(events.filter(event=>event.type!=='tree.changed')[1].kinds, ['suggestions']);
 
     const suggestionId = space.readDocument('doc').suggestions[0].id;
     space.decide({ docId: 'doc', suggestionId, decision: 'reject', operationId: 'reject' });
     assert.equal(space.readDocument('doc').revision, 2);
-    assert.deepEqual(events[2].kinds, ['suggestions']);
+    assert.deepEqual(events.filter(event=>event.type!=='tree.changed')[2].kinds, ['suggestions']);
 
     const comment = space.createComment({ docId: 'doc', quote: 'a', body: 'clarify', anchor: { from: 0, to: 1, version: 0 } });
     assert.equal(space.readDocument('doc').revision, 3);
@@ -86,7 +86,7 @@ test('SSE handler authenticates local streams, replays cursors, emits changes, a
     assert.doesNotMatch(initial, /"content"/);
 
     space.propose({ docId: 'doc', baseVersion: 0, from: 0, to: 1, expected: 'a', replacement: 'A', operationId: 'proposal' });
-    assert.match(response.chunks.join(''), /id: 2\nevent: document.changed/);
+    assert.match(response.chunks.join(''), /id: 3\nevent: document.changed/);
     assert.match(response.chunks.join(''), /"kinds":\["suggestions"\]/);
 
     // A cursor past the retained window is not a resume point: ready reports the
@@ -94,8 +94,8 @@ test('SSE handler authenticates local streams, replays cursors, emits changes, a
     const stale = createResponse();
     handler(createRequest('/cospace-events?after=999&runtimeId=runtime-1', { 'x-cospace-token': 'local-token' }), stale);
     const staleText = stale.chunks.join('');
-    assert.match(staleText, /event: ready\ndata: \{"runtimeId":"runtime-1","cursor":2\}/);
-    assert.match(staleText, /event: reset\ndata: \{"runtimeId":"runtime-1","cursor":2\}/);
+    assert.match(staleText, /event: ready\ndata: \{"runtimeId":"runtime-1","cursor":3\}/);
+    assert.match(staleText, /event: reset\ndata: \{"runtimeId":"runtime-1","cursor":3\}/);
     assert.doesNotMatch(staleText, /999/);
     handler.closeAll();
     assert.equal(response.ended, true);
@@ -132,6 +132,6 @@ test('batch suggestions cannot override the document or base version', () => {
       assert.throws(() => space.proposeBatch({ docId: 'a', baseVersion: 0, suggestions: [{ ...item, ...extra }] }), error => error.code === 'INVALID_INPUT');
     }
     assert.equal(space.listSuggestions('b').suggestions.length, 0);
-    assert.equal(space.getChangesAfter(2).events.length, 0);
+    assert.equal(space.getChangesAfter(4).events.length, 0);
   } finally { space.close(); rmSync(home, { recursive: true, force: true }); }
 });

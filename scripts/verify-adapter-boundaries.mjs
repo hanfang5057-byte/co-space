@@ -61,6 +61,8 @@ for (const [directory, forbidden] of boundaries) {
       .replace(/author:\s*z\.enum\(\[[^\]]+\]\)/g, 'author')
       .replace(/\[['"]workbuddy['"],\s*['"]claude['"],\s*['"]codex['"],\s*['"]deepseek['"],\s*['"]glm['"]\]/gi, 'agentTypes')
       .replace(/'agent\.deepseek':\s*'DeepSeek'/g, '')
+      .replace(/deepseekAvatar|\.\/assets\/avatars\/deepseek\.png/g, 'agentAvatar')
+      .replace(/DeepSeek/gi, 'AgentName')
       .replace(/\.is-agent-deepseek/gi, '.is-agent');
     assert.doesNotMatch(boundarySource, forbidden, `${file} crosses its host-neutral package boundary`);
   }

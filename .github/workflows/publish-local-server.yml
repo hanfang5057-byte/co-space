@@ -34,22 +34,11 @@ jobs:
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
+          registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - name: Prepare npm auth config
-        run: printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/cospace-npmrc"
       - run: npm install --global npm@12.2.3
       - run: npm ci
       - run: npm run check
-      - name: Verify npm publisher token
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::Add NPM_TOKEN to repository Actions secrets before publishing."
-            exit 1
-          fi
-          npm whoami --registry=https://registry.npmjs.org
       - name: Verify release intent
         id: version
         run: |
@@ -96,66 +85,20 @@ jobs:
       - name: Check npm registry state
         id: registry
         env:
-          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
-          LOCAL_SERVER_PACKAGE: ${{ steps.version.outputs.package }}
-        run: |
-          version="$LOCAL_SERVER_VERSION"
-          tag=latest
-          if [ "${version#*-}" != "$version" ]; then tag=rc; fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if npm view "$LOCAL_SERVER_PACKAGE@$version" version >/dev/null 2>&1; then
-            expected_integrity="sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/local-server-package/$LOCAL_SERVER_PACKAGE-$version.tgz" | openssl base64 -A)"
-            published_integrity="$(npm view "$LOCAL_SERVER_PACKAGE@$version" dist.integrity)"
-            if [ "$published_integrity" != "$expected_integrity" ]; then
-              echo "::error::$LOCAL_SERVER_PACKAGE@$version already exists with different contents; refusing to treat this release as converged."
-              exit 1
-            fi
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          current="$(npm view "$LOCAL_SERVER_PACKAGE" "dist-tags.$tag" 2>/dev/null || true)"
-          # SemVer precedence. Version-sort ordering ranks a release below
-          # its own prerelease, so promoting 0.2.3-rc.1 to 0.2.3 read as backwards.
-          if [ -n "$current" ] && ! node scripts/compare-semver.mjs "$version" "$current"; then
-            echo "::error::Refusing to move the $tag dist-tag backwards from $current to $version."
-            exit 1
-          fi
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Publish with provenance
+          NPM_PACKAGE: ${{ steps.version.outputs.package }}
+          NPM_VERSION: ${{ steps.version.outputs.version }}
+          NPM_TARBALL: ${{ runner.temp }}/local-server-package/${{ steps.version.outputs.package }}-${{ steps.version.outputs.version }}.tgz
+        run: node scripts/npm-release.mjs prepare
+      - name: Publish with Trusted Publisher
         if: steps.registry.outputs.publish == 'true'
         env:
           LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
           LOCAL_SERVER_PACKAGE: ${{ steps.version.outputs.package }}
           LOCAL_SERVER_TAG: ${{ steps.registry.outputs.tag }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/cospace-npmrc
-        run: npm publish "$RUNNER_TEMP/local-server-package/$LOCAL_SERVER_PACKAGE-$LOCAL_SERVER_VERSION.tgz" --provenance --access public --tag "$LOCAL_SERVER_TAG"
+        run: npm publish "$RUNNER_TEMP/local-server-package/$LOCAL_SERVER_PACKAGE-$LOCAL_SERVER_VERSION.tgz" --access public --tag "$LOCAL_SERVER_TAG"
       - name: Verify registry version
         env:
-          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
-          LOCAL_SERVER_PACKAGE: ${{ steps.version.outputs.package }}
-          LOCAL_SERVER_TAG: ${{ steps.registry.outputs.tag }}
-          PUBLISH_NEEDED: ${{ steps.registry.outputs.publish }}
-        run: |
-          for attempt in $(seq 1 80); do
-            if [ "$(npm view "$LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION" version 2>/dev/null || true)" = "$LOCAL_SERVER_VERSION" ]; then
-              tagged="$(npm view "$LOCAL_SERVER_PACKAGE" "dist-tags.$LOCAL_SERVER_TAG" 2>/dev/null || true)"
-              if [ "$tagged" = "$LOCAL_SERVER_VERSION" ]; then exit 0; fi
-            fi
-            echo "Waiting for $LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION and its $LOCAL_SERVER_TAG tag after npm staged approval (attempt $attempt of 80)."
-            sleep 15
-          done
-          echo "::error::$LOCAL_SERVER_PACKAGE@$LOCAL_SERVER_VERSION was not visible with the expected tag after 20 minutes. Approve the staged version in npm, then rerun this workflow."
-          exit 1
-      - name: Keep prereleases off latest
-        env:
-          LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
-          LOCAL_SERVER_PACKAGE: ${{ steps.version.outputs.package }}
-        run: |
-          if [[ "$LOCAL_SERVER_VERSION" != *-* ]]; then exit 0; fi
-          latest="$(npm view "$LOCAL_SERVER_PACKAGE" dist-tags.latest 2>/dev/null || true)"
-          if [[ "$latest" == *-* ]]; then
-            echo "::error::The latest dist-tag points at prerelease $LOCAL_SERVER_PACKAGE@$latest. Move latest to a stable version with an npm maintainer session, then rerun this workflow."
-            exit 1
-          fi
+          NPM_PACKAGE: ${{ steps.version.outputs.package }}
+          NPM_VERSION: ${{ steps.version.outputs.version }}
+          NPM_TAG: ${{ steps.registry.outputs.tag }}
+        run: node scripts/npm-release.mjs verify

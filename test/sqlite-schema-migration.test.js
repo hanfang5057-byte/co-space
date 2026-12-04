@@ -117,11 +117,34 @@ test('the Rust v4 schema layout preserves documents, suggestions, comments, and 
     assert.equal(store.db.prepare("SELECT content FROM collaboration_instructions WHERE scope='global'").get().content, 'Keep the original tone');
     assert.equal(store.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
-    assert.equal(existsSync(`${file}.pre-v4.bak`), false, 'a compatible v4 database does not need destructive migration or backup');
+    assert.equal(existsSync(`${file}.pre-v5.bak`), true, 'v4 to v5 migration keeps a verified rollback copy');
+    const backup = new DatabaseSync(`${file}.pre-v5.bak`, { readOnly: true });
+    try {
+      assert.equal(backup.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get().version, 4);
+      assert.equal(backup.prepare('SELECT content FROM review_documents WHERE id=?').get('rust-doc').content, 'Draft text');
+    } finally { backup.close(); }
   } finally { legacy?.close(); store?.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
-test('v3 databases migrate through the unified migration module to v4 with zeroed revisions and verified backup', () => {
+test('v4 migration rejects unknown columns without changing the original database', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-v4-unknown-column-'));
+  const file = path.join(home, 'review.sqlite');
+  let store;
+  try {
+    store = new ReviewStore(file);
+    store.createDocument({ id: 'doc', content: 'kept', operationId: 'create' });
+    store.db.exec("ALTER TABLE review_documents ADD COLUMN private_extension TEXT; UPDATE review_documents SET private_extension='preserve'; UPDATE cospace_data_layout SET version=4");
+    store.close(); store = null;
+    assert.throws(() => new ReviewStore(file), { code: 'DATA_LAYOUT_MISMATCH' });
+    const original = new DatabaseSync(file, { readOnly: true });
+    try {
+      assert.equal(original.prepare('SELECT private_extension FROM review_documents WHERE id=?').get('doc').private_extension, 'preserve');
+      assert.equal(original.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get().version, 4);
+    } finally { original.close(); }
+  } finally { store?.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('v3 databases migrate through the unified migration module to v5 with zeroed revisions and verified backup', () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-schema-v3-v4-'));
   const file = path.join(home, 'review.sqlite');
   let store;
@@ -146,7 +169,8 @@ test('v3 databases migrate through the unified migration module to v4 with zeroe
 
     store = new ReviewStore(file);
     assert.equal(store.db.prepare("SELECT value FROM space_meta WHERE key='schema'").get().value, 'markdown-text-v4');
-    assert.equal(store.db.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get().version, 4);
+    assert.equal(store.db.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get().version, 5);
+    assert.equal(store.db.prepare('SELECT count(*) n FROM space_nodes WHERE document_id=?').get('doc').n,1);
     assert.equal(store.readDocument('doc').revision, 0);
     assert.equal(store.readDocument('doc').suggestions[0].replacement, 'review');
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);

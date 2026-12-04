@@ -50,7 +50,7 @@ function documentFromMarkdown(text) {
  * describes only the tools and their review rules.
  */
 export const TOOL_GUIDANCE = [
-  `CoSpace exposes tools, not MCP resources. Available tools: ${TOOL_NAMES.join(', ')}. Call these tools directly; do not search for documents through other tools.`,
+  `CoSpace document operations are tools, not MCP document resources. Available tools: ${TOOL_NAMES.join(', ')}. Call these tools directly; do not search for documents through other tools.`,
   COMMON_INSTRUCTIONS,
   'For long documents use outline, range reads and literal search when available. The outline supplies style preferences. For multiple independent changes use space_suggest_batch when available. A batch is atomic: all suggestions commit together or none do. If it fails, retry with the same item operation IDs and arguments after correcting the cause.',
   'For any operation on an existing document, require the user to identify it with a space:<docId> reference. Never enumerate, search, or choose documents. The document tools accept either that reference or its decoded document ID. If the user asks to work on an existing document but provides no reference, ask them to provide one. Creating a new document is different: call space_document_create only when the user explicitly asks you to create one; no existing-document reference is needed.',
@@ -154,7 +154,17 @@ export function createToolSpecs(service, collaboration = null, { reviewUrl, docu
     async execute(args) {
       const document = await readTarget(args.docId, args.version);
       const { docId, ...rest } = args;
-      return { docId: resolveSpaceRef(docId), version: document.version, ...page(findMatches(document.content, rest.query, rest.caseSensitive ?? true), rest, [docId, document.version, rest.query, rest.caseSensitive]) };
+      const fingerprint = [docId, document.version, rest.query, rest.caseSensitive];
+      let searchCursor = 0;
+      if (rest.cursor) {
+        let state;
+        try { state = JSON.parse(Buffer.from(rest.cursor, 'base64url').toString('utf8')); } catch { throw Object.assign(new Error('Invalid cursor'), { code: 'INVALID_CURSOR' }); }
+        if (state.fingerprint !== createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex') || !Number.isSafeInteger(state.offset) || state.offset < 0 || state.offset > document.content.length) throw Object.assign(new Error('Invalid cursor'), { code: 'INVALID_CURSOR' });
+        searchCursor = state.offset;
+      }
+      const result = findMatches(document.content, rest.query, rest.caseSensitive ?? true, { limit: rest.limit ?? 50, cursor: searchCursor });
+      const nextCursor = result.nextCursor === null ? undefined : Buffer.from(JSON.stringify({ fingerprint: createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex'), offset: result.nextCursor })).toString('base64url');
+      return { docId: resolveSpaceRef(docId), version: document.version, items: result.items, ...(nextCursor ? { nextCursor } : {}) };
     },
   });
   specs.set('space_comment_list', {

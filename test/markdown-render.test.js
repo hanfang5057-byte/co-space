@@ -18,7 +18,7 @@ function withoutReviewAnnotations(html) {
 test('Markdown renders tables, code and annotated source ranges', () => {
   const source = '# 标题\n\n| 名称 | 状态 |\n| --- | :---: |\n| 引擎 | 完成 |\n\n```js\nconst answer = 42;\n```\n\n> 引用中的文字\n';
   const html = renderMarkdown(source);
-  assert.match(html, /<div class="space-table-wrap"><table>/);
+  assert.match(html, /<div class="milkdown-table-block space-table-wrap"><table>/);
   assert.match(html, /<th><span class="space-src" data-src-from="\d+" data-src-to="\d+">名称<\/span><\/th>/);
   assert.match(html, /<pre class="space-code-block"><code class="language-js space-src"><span class="space-src" data-src-from="\d+" data-src-to="\d+">const answer = 42;/);
   assert.match(html, /<blockquote>\s*<p><span class="space-src"[^>]*>引用中的文字<\/span><\/p>\s*<\/blockquote>/);
@@ -58,6 +58,74 @@ test('suggestions whose ranges include Markdown structure attach to block tokens
   }]);
   assert.match(tableHtml, /<td><del[^>]*>\| x \| y \|\n<\/del><ins[^>]*>p<\/ins><\/td>/);
   assert.match(tableHtml, /<td><ins[^>]*>q<\/ins><\/td>/);
+});
+
+test('a table-row insertion at the next heading boundary stays inside the table', () => {
+  const source = '| 维度 | 传统 AI 对话 | WorkBuddy |\n| --- | --- | --- |\n| 交互方式 | 只能对话、给建议 | 实际执行任务 |\n\n## 四、工作界面速览\n';
+  const from = source.indexOf('## 四、工作界面速览');
+  const html = renderMarkdown(source, [{
+    id: 'insert-process-row', status: 'pending', from, to: from,
+    expected: '', replacement: '| 过程干预 | 只能重新提问、从头再来 | 可在关键节点确认方向、调整做法 |\n',
+  }]);
+
+  const row = html.indexOf('<tr class="space-suggestion-insert-row">');
+  const tableClose = html.indexOf('</table></div>', row);
+  const heading = html.indexOf('<h2><span class="space-src"');
+  assert.ok(row >= 0, html);
+  assert.ok(tableClose > row, html);
+  assert.ok(heading > tableClose, html);
+  assert.doesNotMatch(html, /<h2[^>]*>[\s\S]*?过程干预/);
+  assert.match(html, /<tr class="space-suggestion-insert-row"><td><ins[^>]*>过程干预<\/ins><\/td>/);
+});
+
+test('table-row placement uses projected offsets after an earlier replacement shifts the source', () => {
+  const source = 'Intro.\n\n| 名称 | 状态 |\n| --- | --- |\n| 引擎 | 完成 |\n\n## Next\n';
+  const tableInsertionAt = source.indexOf('## Next');
+  const html = renderMarkdown(source, [
+    {
+      id: 'expand-intro', status: 'pending', from: 0, to: 'Intro.'.length,
+      expected: 'Intro.', replacement: 'A much longer introduction.',
+    },
+    {
+      id: 'append-table-row', status: 'pending', from: tableInsertionAt, to: tableInsertionAt,
+      expected: '', replacement: '| More | Ready |\n',
+    },
+  ]);
+
+  const row = html.indexOf('<tr class="space-suggestion-insert-row">');
+  const tableClose = html.indexOf('</table></div>', row);
+  const heading = html.indexOf('<h2><span class="space-src"');
+  assert.ok(row >= 0, html);
+  assert.ok(tableClose > row, html);
+  assert.ok(heading > tableClose, html);
+  assert.match(html, new RegExp(`data-src-from="${tableInsertionAt}" data-src-to="${tableInsertionAt}"`));
+  assert.match(html, /<ins class="space-suggestion-insert"[^>]*>A much longer introduction\.<\/ins>/);
+});
+
+test('a standalone ordered-list marker keeps its suggested text in the same item', () => {
+  const source = '4. 查看结果：产物、变更和预览在结果区逐项核对；可继续追问或并行开新任务。\n';
+  const html = renderMarkdown(source, [{
+    id: 'fifth-step', status: 'pending', from: source.length, to: source.length,
+    expected: '', replacement: '5.\n继续迭代：结果不符合预期时，直接指出要改的地方，让它在同一任务里继续修改，不必从头重做。\n',
+  }]);
+
+  assert.match(html, /<ol start="4">\s*<li>[\s\S]*<\/li>\s*<li><ins class="space-suggestion-insert"[^>]*>继续迭代：结果不符合预期时，直接指出要改的地方，让它在同一任务里继续修改，不必从头重做。<\/ins><\/li>\s*<\/ol>/);
+  assert.doesNotMatch(html, /<li><\/li><\/ol><p><ins[^>]*>继续迭代/);
+  assert.equal(withoutReviewAnnotations(html), withoutReviewAnnotations(renderMarkdown(source + '5.\n继续迭代：结果不符合预期时，直接指出要改的地方，让它在同一任务里继续修改，不必从头重做。\n')));
+});
+
+test('a bullet insertion directly after an ordered-list item continues its numbering', () => {
+  const source = '4. 完成上一步。\n5.\n';
+  const html = renderMarkdown(source, [{
+    id: 'continue-ordered-list', status: 'pending', from: source.length, to: source.length,
+    expected: '', replacement: '- 继续迭代：结果不符合预期时，直接指出要改的地方。\n',
+  }]);
+
+  assert.match(html, /<ol start="4">[\s\S]*<li><ins class="space-suggestion-insert"[^>]*>继续迭代：结果不符合预期时，直接指出要改的地方。<\/ins><\/li>\s*<\/ol>/);
+  assert.doesNotMatch(html, /<ul>/);
+  const acceptedHtml = renderMarkdown(source + '- 继续迭代：结果不符合预期时，直接指出要改的地方。\n');
+  assert.match(acceptedHtml, /<ol start="4">[\s\S]*<li><span class="space-src"[^>]*>继续迭代：结果不符合预期时，直接指出要改的地方。<\/span><\/li>\s*<\/ol>/);
+  assert.doesNotMatch(acceptedHtml, /<ul>/);
 });
 
 test('pure block deletions remain visible as struck-through Markdown blocks', () => {

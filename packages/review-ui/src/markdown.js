@@ -310,7 +310,9 @@ const blockCloseTypes = ['blockquote_close', 'bullet_list_close', 'ordered_list_
 
 for (const type of blockOpenTypes) {
   markdown.renderer.rules[type] = (tokens, index, options) =>
-    markdown.renderer.renderToken(tokens, index, options) + (tokens[index].meta?.spaceAfterHtml || '');
+    (tokens[index].meta?.spaceBeforeHtml || '')
+      + markdown.renderer.renderToken(tokens, index, options)
+      + (tokens[index].meta?.spaceAfterHtml || '');
 }
 
 for (const type of blockCloseTypes) {
@@ -325,6 +327,62 @@ function renderTextRun(run, suggestions, sourceOffset = 0) {
     showDeletedWhitespace: true,
     sourceOffset,
   });
+}
+
+/**
+ * Markdown treats a bare ordered marker as an empty list followed by a new
+ * block. In review documents this commonly happens when an agent emits `5.`
+ * and the suggested text on the next line. Join that immediate block into the
+ * empty item at the token level, so the source and accepted document render the
+ * same structure without rewriting any Markdown or source offsets.
+ */
+function joinEmptyOrderedListWithFollowingBlock(tokens) {
+  let index = 0;
+  while (index < tokens.length) {
+    if (tokens[index].type !== 'ordered_list_open') { index += 1; continue; }
+    const closeIndex = pairTokenBlocks(tokens).get(index);
+    if (closeIndex === undefined || tokens[closeIndex - 1]?.type !== 'list_item_close') { index += 1; continue; }
+    const emptyItemClose = closeIndex - 1;
+    const emptyItemOpen = tokens.findLastIndex((token, position) => position < emptyItemClose && token.type === 'list_item_open');
+    if (emptyItemOpen < index) { index = closeIndex + 1; continue; }
+    // markdown-it represents an empty list item with an empty paragraph. Only
+    // join it when that is the item's entire content; preserve any real blocks.
+    const emptyItemContent = tokens.slice(emptyItemOpen + 1, emptyItemClose);
+    const isEmptyItem = emptyItemContent.length === 0 || (emptyItemContent.length === 3
+      && emptyItemContent[0].type === 'paragraph_open'
+      && emptyItemContent[1].type === 'inline' && !emptyItemContent[1].content
+      && emptyItemContent[2].type === 'paragraph_close');
+    if (!isEmptyItem) { index = closeIndex + 1; continue; }
+    const following = tokens[closeIndex + 1];
+    const list = tokens[index];
+    // Blank lines create a gap in source line maps without adding tokens, so
+    // adjacent parsed blocks can still have non-equal map boundaries.
+    if (!list.map || !following?.map || following.map[0] < list.map[1]) { index = closeIndex + 1; continue; }
+    if (following.type === 'paragraph_open') {
+      const paragraphClose = tokens.findIndex((token, position) => position > closeIndex + 1 && token.type === 'paragraph_close');
+      const followingInline = tokens.slice(closeIndex + 1, paragraphClose).find(token => token.type === 'inline');
+      if (paragraphClose < 0 || !followingInline) { index = closeIndex + 1; continue; }
+      const paragraphOpen = { ...following, map: null, hidden: true };
+      const paragraphCloseToken = { ...tokens[paragraphClose], map: null, hidden: true };
+      tokens.splice(emptyItemClose, 0, paragraphOpen, followingInline, paragraphCloseToken);
+      tokens.splice(closeIndex + 4, paragraphClose - closeIndex);
+      index = emptyItemClose + 3;
+    } else if (following.type === 'bullet_list_open' || following.type === 'ordered_list_open') {
+      const followingCloseType = following.type === 'bullet_list_open' ? 'bullet_list_close' : 'ordered_list_close';
+      const nextListClose = pairTokenBlocks(tokens).get(closeIndex + 1);
+      if (nextListClose === undefined || tokens[nextListClose]?.type !== followingCloseType) { index = closeIndex + 1; continue; }
+      const nextBlock = tokens.slice(closeIndex + 1, nextListClose + 1);
+      const nextInline = nextBlock.find(token => token.type === 'inline');
+      const paragraphOpen = nextBlock.find(token => token.type === 'paragraph_open');
+      const paragraphCloseToken = nextBlock.find(token => token.type === 'paragraph_close');
+      if (!nextInline || !paragraphOpen || !paragraphCloseToken) { index = closeIndex + 1; continue; }
+      tokens.splice(emptyItemClose, 0,
+        { ...paragraphOpen, map: null, hidden: true }, nextInline,
+        { ...paragraphCloseToken, map: null, hidden: true });
+      tokens.splice(closeIndex + 4, nextListClose - closeIndex);
+      index = emptyItemClose + 3;
+    } else index = closeIndex + 1;
+  }
 }
 
 /** Apply pending replacements to a preview copy and retain a source map. */
@@ -349,9 +407,77 @@ function createReviewProjection(source, suggestions) {
       projectedCursor += text.length;
     }
     const previewFrom = projectedCursor;
-    projectedSource += item.replacement;
-    projectedCursor += item.replacement.length;
-    projectedEdits.push({ ...item, previewFrom, previewTo: projectedCursor });
+    const replacement = item.replacement || '';
+    // If the source already ends with an empty ordered-list marker, the model
+    // may include that marker again in its insertion. Keep the existing marker
+    // as the list structure and project only the new item text; duplicating it
+    // creates an empty numbered item followed by a second item on the next line.
+    const emptyOrderedMarker = !item.expected?.trim()
+      ? source.slice(0, item.from).match(/(?:^|\n)[ \t]*(\d+[.)])[ \t]*(?:\r?\n[ \t]*)*$/)
+      : null;
+    const repeatedOrderedMarker = emptyOrderedMarker
+      ? replacement.match(/^(\d+[.)])[ \t]*\r?\n/)
+      : null;
+    const replacementAfterMarker = repeatedOrderedMarker && emptyOrderedMarker
+      && repeatedOrderedMarker[1] === emptyOrderedMarker[1]
+      ? replacement.slice(repeatedOrderedMarker[0].length)
+      : replacement;
+    const joinsEmptyOrderedMarker = Boolean(emptyOrderedMarker
+      && (!repeatedOrderedMarker || repeatedOrderedMarker[1] === emptyOrderedMarker[1])
+      && replacementStructure(replacementAfterMarker)?.kind !== 'list');
+    // A model may format the proposed text as a new paragraph with leading
+    // blank lines. Once attached to the existing empty list item, those line
+    // breaks are separators rather than content and would otherwise leave an
+    // empty `5.` line above the suggestion.
+    const previewReplacement = joinsEmptyOrderedMarker
+      ? replacementAfterMarker.replace(/^(?:[ \t]*\r?\n)+/, '')
+      : replacementAfterMarker;
+    const beginsWithOrderedMarker = item.expected === '' && /^(\d+[.)])[ \t]*\r?\n/.test(previewReplacement);
+    const inlineOrderedReplacement = beginsWithOrderedMarker
+      ? previewReplacement.replace(/^(\d+[.)])[ \t]*\r?\n/, '$1 ')
+      : previewReplacement;
+    if (emptyOrderedMarker && item.from === item.to) {
+      // Keep the source's empty ordered-list item as the structural anchor.
+      // Splicing suggested Markdown after `5.` makes markdown-it emit a second
+      // list item (or a paragraph outside the list); render the proposal inside
+      // the existing item after parsing instead.
+      const displayText = replacementAfterMarker
+        .replace(/^\s*(?:\d+[.)]|[-+*])(?:[ \t]+|\r?\n)/, '')
+        .trim();
+      projectedEdits.push({ ...item, previewFrom, previewTo: previewFrom, projectedKind: 'ordered-list-item', displayText });
+      sourceCursor = item.to;
+      continue;
+    }
+    if (joinsEmptyOrderedMarker) {
+      // A bare `5.\n` is parsed as an empty list item followed by a paragraph.
+      // Put the projected insertion after the marker on the same Markdown line
+      // so ProseMirror renders it as the content of item 5.
+      const projectedMarker = projectedSource.match(/([ \t]*)(\d+[.)])[ \t]*(?:\r?\n[ \t]*)*$/);
+      if (projectedMarker) {
+        projectedSource = projectedSource.slice(0, -projectedMarker[0].length)
+          + `${projectedMarker[1]}${projectedMarker[2]} `;
+        projectedCursor += `${projectedMarker[1]}${projectedMarker[2]} `.length - projectedMarker[0].length;
+      }
+    }
+    const structure = replacementStructure(previewReplacement);
+    if (item.from === item.to && structure?.kind === 'table') {
+      // Keep the source projection valid Markdown. The row is added as a real
+      // table row token after parsing, instead of splicing raw pipe syntax into
+      // the neighboring paragraph or heading.
+      projectedEdits.push({ ...item, previewFrom, previewTo: previewFrom, projectedKind: 'table-row', tableRows: structure.rows });
+      sourceCursor = item.to;
+      continue;
+    }
+    projectedSource += inlineOrderedReplacement;
+    projectedCursor += inlineOrderedReplacement.length;
+    const previewTo = projectedCursor;
+    const joinsNextBlock = joinsEmptyOrderedMarker && item.to < source.length
+      && !previewReplacement.endsWith('\n') && !source.slice(item.to).startsWith('\n');
+    if (joinsNextBlock) {
+      projectedSource += '\n';
+      projectedCursor += 1;
+    }
+    projectedEdits.push({ ...item, previewFrom, previewTo, previewReplacement: inlineOrderedReplacement });
     sourceCursor = item.to;
   }
   if (sourceCursor < source.length) {
@@ -381,7 +507,14 @@ function renderProjectedTextRun(runs, fallbackText, env) {
 
 function placeProjectionFallbacks(tokens, projection) {
   const ranges = tokenSourceRanges(tokens);
+  const closeByOpen = pairTokenBlocks(tokens);
   for (const edit of projection.edits) {
+    if (edit.projectedKind === 'table-row') {
+      if (attachInsertedTableRows(tokens, projection.source, edit, edit.tableRows, closeByOpen)) continue;
+    }
+    if (edit.projectedKind === 'ordered-list-item') {
+      if (attachOrderedListItemSuggestion(tokens, projection.source, edit)) continue;
+    }
     if (!edit.replacement || ranges.some(range => edit.previewFrom < range.to && edit.previewTo > range.from)) continue;
     const deleted = edit.expected
       ? `<del class="space-src space-suggestion-delete" data-src-from="${edit.from}" data-src-to="${edit.to}" data-suggestion-id="${suggestionId(edit)}">${sourceTextForDisplay(edit.expected)}</del>`
@@ -408,6 +541,55 @@ function placeProjectionFallbacks(tokens, projection) {
       : tokens[targetIndex - 1]?.type?.endsWith('_open') ? tokens[targetIndex - 1] : null;
     if (block) block.meta = { ...(block.meta || {}), spaceAfterHtml: `${block.meta?.spaceAfterHtml || ''}${markup}` };
   }
+}
+
+function attachOrderedListItemSuggestion(tokens, source, edit) {
+  const marker = source.slice(0, edit.from).match(/(?:^|\n)[ \t]*(\d+[.)])[ \t]*(?:\r?\n[ \t]*)*$/);
+  if (!marker) return false;
+  const markerLineStart = marker.index + (marker[0].startsWith('\n') ? 1 : 0);
+  const line = source.slice(0, markerLineStart).split(/\r?\n/).length - 1;
+  const itemOpen = tokens.findIndex(token => token.type === 'list_item_open'
+    && token.map?.[0] === line
+    && tokens.slice(0, tokens.indexOf(token)).some(parent => parent.type === 'ordered_list_open'));
+  if (itemOpen < 0) return false;
+  const html = `<ins class="space-suggestion-insert" data-suggestion-id="${suggestionId(edit)}">${inlineMarkdown(edit.displayText || '')}</ins>`;
+  tokens[itemOpen].meta = { ...(tokens[itemOpen].meta || {}), spaceAfterHtml: html };
+  return true;
+}
+
+function attachInsertedTableRows(tokens, source, item, rows, closeByOpen = pairTokenBlocks(tokens)) {
+  // Parsed table ranges are measured in the projected source when pending
+  // replacements have already changed its length. Keep the original `from`
+  // for DOM/source anchors, but match table blocks using the projection offset.
+  const position = Number.isInteger(item.previewFrom) ? item.previewFrom : item.from;
+  let tableOpenIndex = -1;
+  let bestDistance = Infinity;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.type !== 'table_open') continue;
+    const range = token.meta?.spaceBlockRange;
+    if (!range) continue;
+    let distance;
+    if (position >= range.from && position <= range.to) distance = 0;
+    else if (position < range.from && !source.slice(position, range.from).trim()) distance = range.from - position;
+    else if (position > range.to && !source.slice(range.to, position).trim()) distance = position - range.to;
+    else continue;
+    if (distance < bestDistance) { tableOpenIndex = index; bestDistance = distance; }
+  }
+  if (tableOpenIndex < 0) return false;
+  const tableCloseIndex = closeByOpen.get(tableOpenIndex);
+  if (tableCloseIndex === undefined) return false;
+  const markup = tableInsertionMarkup(rows, item);
+  const nextDataRow = tokens.findIndex((token, index) => index > tableOpenIndex && index < tableCloseIndex
+    && token.type === 'tr_open' && token.meta?.spaceBlockRange?.from >= position);
+  if (nextDataRow >= 0) {
+    const token = tokens[nextDataRow];
+    token.meta = { ...(token.meta || {}), spaceBeforeHtml: `${token.meta?.spaceBeforeHtml || ''}${markup}` };
+  } else {
+    const token = tokens[tableCloseIndex];
+    token.meta = { ...(token.meta || {}), spaceAfterHtml: `${token.meta?.spaceAfterHtml || ''}${markup}` };
+  }
+  return true;
 }
 
 function renderDeletedMarkdownBlock(edit) {
@@ -579,7 +761,7 @@ function hasSuggestionInRange(from,to,suggestions) {
 }
 
 markdown.renderer.rules.table_open = (tokens, index) =>
-  `<div class="space-table-wrap"><table>\n${tokens[index].meta?.spaceAfterHtml || ''}`;
+  `<div class="milkdown-table-block space-table-wrap"><table>\n${tokens[index].meta?.spaceAfterHtml || ''}`;
 markdown.renderer.rules.table_close = (tokens, index) =>
   (tokens[index].meta?.spaceAfterHtml || '') + '</table></div>\n';
 
@@ -593,6 +775,7 @@ export function renderMarkdown(source, suggestions = []) {
   const active = suggestions.filter(item => item.status === 'pending' || item.status === 'conflicted');
   if (active.some(item => item.status === 'conflicted')) {
     const tokens = markdown.parse(source, {});
+    joinEmptyOrderedListWithFollowingBlock(tokens);
     annotateTokens(tokens, source);
     placeUnmappedSuggestions(tokens, source, active);
     return markdown.renderer.render(tokens, markdown.options, { suggestions: active });
@@ -600,11 +783,13 @@ export function renderMarkdown(source, suggestions = []) {
   const projection = createReviewProjection(source, active);
   if (projection.edits.length !== active.length) {
     const tokens = markdown.parse(source, {});
+    joinEmptyOrderedListWithFollowingBlock(tokens);
     annotateTokens(tokens, source);
     placeUnmappedSuggestions(tokens, source, active);
     return markdown.renderer.render(tokens, markdown.options, { suggestions: active });
   }
   const tokens = markdown.parse(projection.source, {});
+  joinEmptyOrderedListWithFollowingBlock(tokens);
   annotateTokens(tokens, projection.source);
   placeProjectionFallbacks(tokens, projection);
   const env = { projection, deletedEdits: new Set(), insertedEdits: new Set() };
@@ -754,8 +939,30 @@ function placeUnmappedSuggestions(tokens, source, suggestions) {
   const ranges = tokenSourceRanges(tokens);
   const closeByOpen = pairTokenBlocks(tokens);
   for (const item of suggestions) {
-    if (suggestionIsRendered(item, ranges)) continue;
     const structure = replacementStructure(item.replacement || '');
+    const trailingEmptyOrderedMarker = !item.expected?.trim()
+      ? source.slice(0, item.from).match(/(?:^|\n)[ \t]*(\d+[.)])[ \t]*(?:\r?\n[ \t]*)*$/)
+      : null;
+    if (trailingEmptyOrderedMarker && structure?.kind !== 'table' && structure?.kind !== 'list') {
+      const markup = fallbackMarkup(item, source, false);
+      for (let index = 0; index < tokens.length; index += 1) {
+        if (tokens[index].type !== 'ordered_list_open') continue;
+        const closeIndex = closeByOpen.get(index);
+        if (closeIndex === undefined) continue;
+        const markerLineStart = trailingEmptyOrderedMarker.index
+          + (trailingEmptyOrderedMarker[0].startsWith('\n') ? 1 : 0);
+        const markerLine = source.slice(0, markerLineStart).split(/\r?\n/).length - 1;
+        const itemOpen = tokens.findLastIndex((token, position) => position < closeIndex
+          && token.type === 'list_item_open' && token.map?.[0] === markerLine);
+        if (itemOpen < index) continue;
+        tokens[itemOpen].meta = { ...(tokens[itemOpen].meta || {}), spaceAfterHtml: markup };
+        break;
+      }
+      if (tokens.some(token => token.type === 'inline' && token.meta?.spaceReviewInserted)) continue;
+    }
+    if (item.from === item.to && structure?.kind === 'table'
+      && attachInsertedTableRows(tokens, source, item, structure.rows, closeByOpen)) continue;
+    if (suggestionIsRendered(item, ranges)) continue;
     const blockType = structure?.kind === 'table' ? 'tr_open' : structure?.kind === 'list' ? 'list_item_open' : null;
     const blockOpen = blockType ? tokens.findIndex(token => token.type === blockType && tokenContains(token, item)) : -1;
     const blockClose = blockOpen >= 0 ? closeByOpen.get(blockOpen) : undefined;
