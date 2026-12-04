@@ -3,6 +3,7 @@ import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/d
 import { Trash2, Check, X, MessageSquare, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send, Folder, FileText, ChevronRight, ChevronDown, Home, Clock3, StickyNote, Sparkles, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.js';
 import { errorText, translate, zh } from './locale.js';
+import { useDocumentChangeSync } from './use-document-change-sync.js';
 import { MarkdownEditor } from './markdown-editor.jsx';
 import { capturePreviewSelection, rangeRects, readSourceSpans, scrollSourceRange, sourceOffsetAtDomPoint, sourceRangeToDom } from './markdown-dom.js';
 import { rememberDocumentTitle } from './document-titles.js';
@@ -1080,7 +1081,6 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   const treeDialogTitleId=useId(), treeDialogNameId=useId();
   const user=useCurrentUser(adapter.identity?.getCurrentUser);
   const review=useSpaceReview(api,docId,sessionId,t,adapter,autoEditDocId);
-  const syncTarget=useRef(null);syncTarget.current={docId,revision:review.doc?.revision,reload:review.reload};
   const {exporting,exportDocument}=useDocumentExport({docId,adapter});
   const preferences=useDocumentPreferences({docId,adapter,t});
   const translateNow=useRef(t); translateNow.current=t;
@@ -1111,7 +1111,6 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     return()=>window.removeEventListener('popstate',onPopState);
   },[adapter.navigation]);
   const documentsSnapshot=useRef(null);
-  const summariesSnapshot=useRef(null);
   const reloadDocs=useCallback(async()=>{const snapshot=await call('getTreeSnapshot');const list=snapshot.documents||[];const signature=JSON.stringify(list);if(signature!==documentsSnapshot.current){documentsSnapshot.current=signature;setDocuments(list)}setTree({treeRevision:snapshot.treeRevision||0,nodes:snapshot.nodes||[]});return list;},[call]);
   useEffect(()=>{
     let cancelled=false;
@@ -1119,47 +1118,16 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     return()=>{cancelled=true};
   },[reloadDocs]);
   useEffect(()=>{if(!docId)return;const node=tree.nodes.find(item=>item.documentId===docId);if(!node)return;const ancestors=[];let parent=node.parentId;while(parent){ancestors.push(parent);parent=tree.nodes.find(item=>item.id===parent)?.parentId??null;}setExpanded(current=>({...current,...Object.fromEntries(ancestors.map(id=>[id,true]))}));},[docId,tree]);
-  const changeConnection=useRef('idle');
-  useEffect(()=>{
-    const subscribe=supportsCapability(adapter.capabilities,'documents.changes.subscribe')?adapter.changes?.subscribe:undefined;
-    let stopped=false, refreshTimer=null, fallbackTimer=null, delay=15000;
-    const pendingChanges=new Map();
-    let needsSnapshotSync=false;
-    const fallbackSync=async()=>{
-      const summaries=await call('getDocumentSummaries');
-      const signature=JSON.stringify(summaries);
-      if(signature!==summariesSnapshot.current){summariesSnapshot.current=signature;await reloadDocs();}
-      const active=syncTarget.current;
-      if(active?.docId){const row=summaries.find(item=>item.id===active.docId);if(!row){adapter.navigation?.setDocumentId?.(null);setDocId(null);}else if(row.revision>(active.revision??-1))active.reload(active.docId).catch(()=>{});}
-    };
-    const scheduleFallback=()=>{clearTimeout(fallbackTimer);fallbackTimer=setTimeout(()=>{if(document.visibilityState!=='hidden')fallbackSync().catch(()=>{});delay=Math.min(delay*2,120000);scheduleFallback();},delay);};
-    if(typeof subscribe!=='function') {
-      const onVisibility=()=>{if(document.visibilityState==='visible')fallbackSync().catch(()=>{});};
-      document.addEventListener('visibilitychange',onVisibility);scheduleFallback();
-      return()=>{clearTimeout(fallbackTimer);document.removeEventListener('visibilitychange',onVisibility)};
-    }
-    const refresh=event=>{
-      if(stopped||document.visibilityState==='hidden')return;
-      if(event.type==='ready'||event.type==='reset') needsSnapshotSync=true;
-      else if(event.type==='changed') pendingChanges.set(event.documentId,event);
-      else if(event.type==='tree.changed') needsSnapshotSync=true;
-      else return;
-      clearTimeout(refreshTimer);
-      refreshTimer=setTimeout(()=>{
-        if(needsSnapshotSync){needsSnapshotSync=false;pendingChanges.clear();fallbackSync().catch(()=>{});return;}
-        const changes=[...pendingChanges.values()];pendingChanges.clear();
-        reloadDocs().then(list=>{
-          const active=syncTarget.current;
-          if(active?.docId&&!list.some(item=>item.id===active.docId)){adapter.navigation?.setDocumentId?.(null);setDocId(null);return;}
-          if(active?.docId&&changes.some(change=>change.documentId===active.docId)&&list.find(item=>item.id===active.docId)?.revision>(active.revision??-1))active.reload(active.docId).catch(()=>{});
-        }).catch(()=>{});
-      },120);
-    };
-    const stop=subscribe(refresh,state=>{if(stopped)return;changeConnection.current=state;if(state==='connected'){clearTimeout(fallbackTimer);delay=15000;}else if(state==='disconnected')scheduleFallback();});
-    const onVisibility=()=>{if(document.visibilityState==='visible')fallbackSync().catch(()=>{});};
-    document.addEventListener('visibilitychange',onVisibility);
-    return()=>{stopped=true;stop?.();clearTimeout(refreshTimer);clearTimeout(fallbackTimer);document.removeEventListener('visibilitychange',onVisibility)};
-  },[adapter.capabilities,adapter.changes,adapter.navigation,call,reloadDocs]);
+  // Document changes reach this surface through the shared controller, the same
+  // one every right-Sidebar tab mounts; the list refresh is authoritative here,
+  // so a document deleted under an open page closes the page view.
+  useDocumentChangeSync(adapter, {
+    docId,
+    revision: review.doc?.revision ?? null,
+    reload: review.reload,
+    onListRefresh: reloadDocs,
+    onDeleted: () => { adapter.navigation?.setDocumentId?.(null); setDocId(null); },
+  });
   const createDocumentAt=async(parentId)=>{
     setBusy(true);setError('');
     try {
