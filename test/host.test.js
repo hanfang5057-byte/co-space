@@ -206,38 +206,6 @@ test('plugin registers native agent tools and the web route against the same hom
   }
 });
 
-test('the one-shot migration adopts a legacy DSH_SPACE_HOME override into Config', async () => {
-  const { adoptLegacyHome, defaultHome, resolveSpaceHome } = await import('../adapters/dsh/server/migration.js');
-  assert.equal(resolveSpaceHome(), path.resolve(defaultHome()));
-  const legacy = mkdtempSync(path.join(tmpdir(), 'space-legacy-'));
-  const previous = process.env.DSH_SPACE_HOME;
-  process.env.DSH_SPACE_HOME = legacy;
-  const edits = [];
-  const editor = { edit: async (_entry, change) => { edits.push(change({})); } };
-  const ctx = { get: name => (name === 'configEditor' ? editor : undefined), fiber: { entry: { id: 'dsh-space' } } };
-  try {
-    // Resolution keeps the legacy store until Config owns the value.
-    assert.equal(resolveSpaceHome(), path.resolve(legacy));
-    assert.equal(resolveSpaceHome({ home: '  ' }), path.resolve(legacy));
-    assert.equal(await adoptLegacyHome(ctx), true);
-    assert.deepEqual(edits, [{ home: path.resolve(legacy) }]);
-    // A configured, default, or absent override never writes.
-    assert.equal(await adoptLegacyHome(ctx, { home: legacy }), false);
-    assert.equal(edits.length, 1);
-    process.env.DSH_SPACE_HOME = path.resolve(defaultHome());
-    assert.equal(await adoptLegacyHome(ctx), false);
-    delete process.env.DSH_SPACE_HOME;
-    assert.equal(await adoptLegacyHome(ctx), false);
-    assert.equal(edits.length, 1);
-    // A profile without the editor keeps the environment fallback instead of failing.
-    assert.equal(await adoptLegacyHome({ get: () => undefined }), false);
-    assert.equal(resolveSpaceHome({ home: '/configured' }), path.resolve('/configured'));
-  } finally {
-    if (previous === undefined) delete process.env.DSH_SPACE_HOME;
-    else process.env.DSH_SPACE_HOME = previous;
-    rmSync(legacy, { recursive: true, force: true });
-  }
-});
 
 test('the UI can read the signed-in account without exposing credentials', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-user-'));

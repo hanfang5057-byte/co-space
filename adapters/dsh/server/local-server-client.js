@@ -1,0 +1,82 @@
+import path from 'node:path';
+import { access } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { safeErrorCode } from '../../../packages/diagnostics/src/index.js';
+import { ensureLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
+import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
+
+const runtimeSource = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
+const workspaceDebugBuild = typeof __COSPACE_DSH_WORKSPACE_DEBUG__ !== 'undefined' && __COSPACE_DSH_WORKSPACE_DEBUG__ === true;
+export function resolveDshDataHome({ env = process.env, workspaceDebug = workspaceDebugBuild } = {}) {
+  return workspaceDebug ? resolveDevelopmentDataHome(env) : resolveDataHome(env);
+}
+export function resolveDshRuntimeVersion(workspaceDebug = workspaceDebugBuild) {
+  // A debug DSH build joins the daemon selected by the shared debug profile;
+  // the Local Server watcher gives each rebuild a unique version string.
+  return workspaceDebug ? '0.0.0' : '0.2.5';
+}
+async function callWith(endpoint, method, args = {}, retry = true) {
+  const target = await endpoint();
+  let response;
+  try { response = await fetch(`${target.url.replace(/\/$/, '')}/__cospace/mcp/rpc`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': target.rpcToken, 'x-cospace-request-id': randomUUID() },
+    body: JSON.stringify({ method, args }),
+    signal: AbortSignal.timeout(15000),
+  }); } catch (error) {
+    if (retry) { return callWith(endpoint, method, args, false); }
+    throw Object.assign(new Error('CoSpace local service is unavailable'), { code: 'LOCAL_SERVER_UNAVAILABLE', cause: error });
+  }
+  const body = await response.json();
+  if (!response.ok || body.error) throw Object.assign(new Error(body.error?.message || 'CoSpace local service is unavailable'), body.error || { code: 'LOCAL_SERVER_REQUEST_FAILED' });
+  return body.result;
+}
+
+const listMethods = ['createDocument','getTreeSnapshot','createFolder','moveNode','deleteFolder','renameFolder','readDocument','propose','proposeWithComment','proposeBatch','listSuggestions','listComments','readInstructions','saveInstructions','listSpaces','listDocuments','getDocumentSummaries','readCollaboration','deleteDocument','decide','decideBatch','updateContent','createComment','deleteComment','completeCommentProcessing','linkCommentSuggestion','findSend','prepareSend','finishSend','getDocumentRevision','getChangesAfter'];
+
+export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome = runtimeSource, version = resolveDshRuntimeVersion(), ensure = ensureLocalDaemon } = {}) {
+  let endpointTask;
+  const endpoint = () => {
+    if (!endpointTask) {
+      const task=(async()=>{
+        if (ensure === ensureLocalDaemon) {
+          try { await Promise.all(['daemon.cjs','package.json','web/index.html','web/app.js','web/app.css'].map(file=>access(path.join(sourceVersionHome,file)))); }
+          catch { throw Object.assign(new Error('CoSpace runtime files are missing from the DSH plugin package.'),{code:'LOCAL_SERVER_RUNTIME_MISSING'}); }
+        }
+        const target=await ensure({ dataHome, runtimeHome, sourceVersionHome, version });
+        return {...target,url:target.url||`http://${target.host}:${target.port}/`};
+      })();
+      endpointTask=task.catch(error=>{endpointTask=null;throw Object.assign(new Error('CoSpace local service could not be started.'),{code:safeErrorCode(error)});});
+    }
+    return endpointTask;
+  };
+  const call = (method,args) => callWith(endpoint,method,args).catch(error=>{if(error.code==='LOCAL_SERVER_UNAVAILABLE')endpointTask=null;throw error;});
+  const space = {}, collaboration = {};
+  for (const method of listMethods) space[method] = (...args) => {
+    const first = args[0];
+    const payload = ['readDocument','listSuggestions','listComments','getDocumentRevision'].includes(method) ? { id: first, ...(args[1] === undefined ? {} : { status: args[1] }) }
+      : ['readInstructions','readCollaboration','deleteDocument'].includes(method) ? { docId: first }
+        : method === 'findSend' ? { id: first }
+          : method === 'decideBatch' ? { decisions: first }
+            : first || {};
+    if (method === 'getChangesAfter') payload.cursor = first;
+    return call(method, payload);
+  };
+  collaboration.readInstructions = docId => call('readInstructions', { docId });
+  collaboration.saveInstructions = args => call('saveInstructions', args);
+  const forwardEvents = async (req,res) => {
+    const target=await endpoint(); const sessionId=randomUUID();
+    const base=target.url.replace(/\/$/,'');
+    const session=await fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'open'}),signal:AbortSignal.timeout(3000)});
+    if(!session.ok) throw Object.assign(new Error('CoSpace event session is unavailable'),{code:'LOCAL_SERVER_UNAVAILABLE'});
+    const incoming=new URL(req.url||'/cospace-events','http://localhost');
+    const upstreamUrl=new URL(`${base}/cospace-events`); for(const [key,val] of incoming.searchParams)if(key!=='sessionId')upstreamUrl.searchParams.set(key,val);
+    upstreamUrl.searchParams.set('sessionId',sessionId);
+    const controller=new AbortController(); const close=()=>controller.abort(); res.once('close',close);
+    const heartbeat=setInterval(()=>{void fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'heartbeat'})}).catch(()=>{});},20_000);
+    try { const upstream=await fetch(upstreamUrl,{headers:{'x-cospace-token':target.uiToken},signal:controller.signal}); if(!upstream.ok||!upstream.body) throw Object.assign(new Error('CoSpace event stream is unavailable'),{code:'LOCAL_SERVER_UNAVAILABLE'}); res.writeHead(upstream.status,Object.fromEntries(upstream.headers)); for await(const chunk of upstream.body) if(!res.write(chunk)) await new Promise(resolve=>res.once('drain',resolve)); }
+    finally {clearInterval(heartbeat);res.off('close',close);controller.abort();void fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'close'})}).catch(()=>{});}
+  };
+  return { space, collaboration, forwardEvents, close() {} };
+}

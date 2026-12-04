@@ -29,7 +29,10 @@ export function shouldRebuild(relativePath) {
 /** Run one build step, rejecting with the step name when it fails. */
 function runStep(relativePath) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(root, relativePath)], { cwd: root, stdio: 'inherit' });
+    const env = ['scripts/build-client.mjs', 'scripts/build-dsh.mjs'].includes(relativePath)
+      ? { ...process.env, COSPACE_DSH_WORKSPACE_DEBUG: '1', COSPACE_DEBUG_BUILD: '1' }
+      : process.env;
+    const child = spawn(process.execPath, [path.join(root, relativePath)], { cwd: root, env, stdio: 'inherit' });
     child.once('error', reject);
     child.once('close', (code, signal) => {
       if (code === 0) return resolve();

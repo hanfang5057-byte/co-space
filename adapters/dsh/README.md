@@ -22,11 +22,11 @@ In the first day after a release, an install that uses the floating `latest` tag
 
 ## Development
 
-Run `npm run dev:dsh` at the workspace root to watch and rebuild `dist/dsh-plugin`. Link the DSH development profile to that staged package, not the workspace root; reload the plugin in DSH when needed. See the [integration guide](https://github.com/hanfang5057-byte/co-space/blob/main/docs/04-dsh-integration.md) for the linking boundary. DSH keeps its own data home, separate from Local Server.
+Run `npm run dev:dsh` at the workspace root to watch and rebuild `dist/dsh-plugin`, including the shared Local Server runtime. Debug builds show a `-dev` suffix beside the version. Link the DSH development profile to that staged package, not the workspace root; reload the plugin in DSH when needed. A workspace-linked debug package and `npm run dev:local` use the same isolated `cospace-local-dev` data and daemon profile by default. Set `COSPACE_DEV_HOME` in both processes to share a custom debug profile. Installed DSH and Local Server packages continue to use the normal profile. See the [integration guide](https://github.com/hanfang5057-byte/co-space/blob/main/docs/04-dsh-integration.md) for the linking boundary.
 
 ## Data
 
-Documents, suggestions, comments, and comment-handling results are stored locally in `$DSH_HOME/space/review.sqlite`. Set the plugin's `home` configuration to choose another directory. Upgrades from 0.1.x adopt a legacy `DSH_SPACE_HOME` override into that configuration automatically. Agent-proposed edits do not change accepted content until the user accepts them. Comment text is not sent in the prompt; the agent reads it through the document tools after an explicit user action.
+Documents, suggestions, comments, and comment-handling results are stored by the shared Local Server daemon in `~/.cospace/webapp/review.sqlite` (or the directory selected by `COSPACE_WEB_HOME`). Before first use after upgrade, stop DSH and Local Server, then run `node scripts/migrate-data.mjs --from dsh --source <legacy-home>`; the default source is `$DSH_HOME/space`. The migration preserves the source and creates verified backups. If any IDs conflict, it rolls back without changing target rows; resolve the conflict before retrying. Agent-proposed edits do not change accepted content until the user accepts them. Comment text is not sent in the prompt; the agent reads it through the document tools after an explicit user action.
 
 ## Links
 

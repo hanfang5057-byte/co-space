@@ -1,0 +1,69 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { createDshRemoteServices, resolveDshDataHome, resolveDshRuntimeVersion } from '../adapters/dsh/server/local-server-client.js';
+import { startLocalService } from '../packages/local-runtime/src/service.js';
+import { localServiceStatus } from '../packages/local-runtime/src/manager.js';
+import { resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+
+test('workspace-linked DSH and Local Server debug scripts resolve the same data and runtime profiles', () => {
+  const root=mkdtempSync(path.join(tmpdir(),'cospace-debug-profile-'));
+  try {
+    const dataHome=resolveDshDataHome({workspaceDebug:true,env:{}});
+    assert.equal(dataHome,resolveDevelopmentDataHome({}));
+    assert.equal(resolveDshDataHome({workspaceDebug:true,env:{COSPACE_DEV_HOME:path.join(root,'custom')}}),path.join(root,'custom'));
+    assert.equal(resolveDshDataHome({workspaceDebug:true,env:{COSPACE_WEB_HOME:path.join(root,'production-override')}}),resolveDevelopmentDataHome({}));
+    assert.notEqual(resolveDshDataHome({workspaceDebug:false,env:{}}),resolveDevelopmentDataHome({}));
+    assert.equal(resolveDshRuntimeVersion(true),'0.0.0');
+    assert.equal(resolveDshRuntimeVersion(false),'0.2.5');
+    assert.equal(resolveRuntimeHome({dataHome}),resolveRuntimeHome({dataHome:resolveDevelopmentDataHome({})}));
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('DSH remote services share daemon writes and receive daemon SSE changes', async () => {
+  const root=mkdtempSync(path.join(tmpdir(),'cospace-dsh-shared-'));
+  let daemon;
+  try {
+    daemon=await startLocalService({dataHome:path.join(root,'data'),runtimeHome:path.join(root,'run'),versionHome:root,daemonIdleTimeoutMs:0});
+    const services=createDshRemoteServices({dataHome:path.join(root,'data'),runtimeHome:path.join(root,'run'),sourceVersionHome:root,ensure:async()=>daemon});
+    const response=new EventEmitter();let payload='',resolveChanged;response.writeHead=()=>{};response.write=chunk=>{payload+=Buffer.from(chunk).toString();resolveChanged?.();return true;};response.end=()=>{};
+    const changed=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('SSE change did not arrive')),3000);resolveChanged=()=>{if(payload.includes('event: document.changed')&&payload.includes('shared-doc')){clearTimeout(timeout);resolve();}};});
+    const forwarding=services.forwardEvents({url:'/cospace-events?after=0',method:'GET'},response);
+    const created=await services.space.createDocument({id:'shared-doc',content:'# Shared',operationId:'shared-op'});
+    assert.equal(created.id,'shared-doc');
+    assert.equal((await services.space.readDocument('shared-doc')).content,'# Shared');
+    await changed;
+    response.emit('close');await forwarding.catch(()=>{});
+    services.close();
+  } finally { await daemon?.close(); rmSync(root,{recursive:true,force:true}); }
+});
+
+test('DSH and Local Server reuse one daemon when their debug profiles match', async () => {
+  const root=mkdtempSync(path.join(tmpdir(),'cospace-dual-host-'));
+  const dataHome=path.join(root,'data');
+  const runtimeHome=resolveRuntimeHome({dataHome,env:{HOME:root},platform:process.platform});
+  let daemon;
+  try {
+    daemon=await startLocalService({dataHome,runtimeHome,versionHome:root,daemonIdleTimeoutMs:60_000});
+    const services=createDshRemoteServices({dataHome,runtimeHome,sourceVersionHome:root,ensure:async()=>daemon});
+    const created=await services.space.createDocument({id:'one-daemon-doc',content:'# Shared profile',operationId:'shared-profile-create'});
+    const docs=await services.space.listDocuments();
+    const status=await localServiceStatus({dataHome,runtimeHome});
+    assert.equal(created.id,'one-daemon-doc');
+    assert.equal(docs.some(doc=>doc.id==='one-daemon-doc'),true);
+    assert.equal(status.pid,daemon.pid);
+    assert.equal(status.runtimeId,daemon.runtimeId);
+    assert.equal(status.activeUiSessions,0);
+  } finally { await daemon?.close(); rmSync(root,{recursive:true,force:true}); }
+});
+
+test('a rejected daemon startup is not cached and a later DSH request retries startup', async () => {
+  let attempts=0;
+  const services=createDshRemoteServices({dataHome:'/tmp/dsh-retry-data',runtimeHome:'/tmp/dsh-retry-runtime',sourceVersionHome:'/tmp/dsh-retry-assets',ensure:async()=>{attempts++;if(attempts===1)throw new Error('start failed');return {host:'127.0.0.1',port:1,rpcToken:'invalid',uiToken:'invalid'};}});
+  await assert.rejects(services.space.listDocuments());
+  await assert.rejects(services.space.listDocuments());
+  assert.equal(attempts,2);
+});

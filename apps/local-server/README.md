@@ -34,13 +34,13 @@ An MCP process exits after 30 minutes without a tool request. The daemon exits a
 
 `service start`, `service open`, `service status`, `service stop`, and `service restart` manage the background server. Stopping preserves data.
 
-Data defaults to `~/.cospace/webapp`; `COSPACE_WEB_HOME` selects a different profile. DSH uses an independent data home. Do not open the same profile concurrently with another runtime. Back up existing data before testing a migration.
+Data defaults to `~/.cospace/webapp`; `COSPACE_WEB_HOME` selects the shared profile used by Local Server and DSH. The daemon is the sole database writer; DSH connects through authenticated loopback RPC. Before first use with legacy DSH data, stop both products and run `node scripts/migrate-data.mjs --from dsh`; source data is preserved and ID conflicts abort the import.
 
 ## Development
 
 Run `npm run dev:local` from the repository root. It builds the server, opens the local review page, watches source changes and restarts after a successful rebuild. Refresh the browser after a rebuild; save any unsaved edits first. A connected MCP Agent delays restart until it disconnects. The process reports the review URL and daemon log; Ctrl-C stops watching and attempts to stop the daemon.
 
-Development documents default to `cospace-local-dev` in the system temporary directory, separate from the production Local Server and DSH profiles. Set `COSPACE_DEV_HOME` to select a different development directory; it must not be a Local Server or DSH data directory (including a custom DSH `home`). Documents remain after the watcher stops. `COSPACE_DEV_NO_OPEN=1` disables opening a browser.
+Development documents default to `cospace-local-dev` in the system temporary directory. The version label shows a `-dev` suffix. A DSH plugin linked from this workspace's `dist/dsh-plugin` uses the same development data and runtime profiles by default; set `COSPACE_DEV_HOME` to the same custom path in both processes when needed. Production Local Server and DSH profiles remain separate from this debug profile. A debug path may not resolve to a production profile (including a custom DSH `home`). Documents remain after the watcher stops. `COSPACE_DEV_NO_OPEN=1` disables opening a browser.
 
 To connect an Agent to the running development server, configure its MCP command as `node` with the absolute path to `scripts/dev-local.mjs` and argument `mcp`. When using `COSPACE_DEV_HOME`, set the same environment variable in the Agent's MCP configuration. The watcher must already be running. After stopping the watcher and disconnecting Agents, run `node scripts/dev-local.mjs clean` to remove saved development runtime builds without deleting documents; use the same `COSPACE_DEV_HOME` when customized.
 

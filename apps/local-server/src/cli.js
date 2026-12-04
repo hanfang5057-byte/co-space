@@ -5,7 +5,7 @@ import { readDataLayout, DATA_LAYOUT_VERSION } from '../../../packages/review-co
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ensureLocalDaemon, installRuntimeVersion, localServiceStatus, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, localServiceStatus, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
 import { exportDiagnostics } from '../../../packages/local-runtime/src/diagnostics.js';
 import { resolveDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
@@ -15,8 +15,7 @@ const managerLog = createDiagnostics({ host: 'local', component: 'manager', runt
 async function ensureService() {
   const dataHome = resolveDataHome();
   const runtimeHome = resolveRuntimeHome({ dataHome });
-  const versionHome = await installRuntimeVersion({ sourceVersionHome: distRoot, runtimeHome, version: metadata.version });
-  return ensureLocalDaemon({ dataHome, runtimeHome, versionHome, version: metadata.version, diagnostics: managerLog });
+  return ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: distRoot, version: metadata.version, diagnostics: managerLog });
 }
 function openBrowser(url) {
   const [command, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : ['xdg-open', [url]];

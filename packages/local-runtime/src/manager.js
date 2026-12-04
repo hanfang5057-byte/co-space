@@ -36,13 +36,14 @@ async function readSecrets(runtimeHome) {
 
 export async function installRuntimeVersion({ sourceVersionHome, runtimeHome, version }) {
   if (!sourceVersionHome || !runtimeHome || !version) throw new TypeError('sourceVersionHome, runtimeHome, and version are required');
-  const versionHome = path.join(runtimeHome, 'versions', version);
   const assetFiles = ['daemon.cjs', 'web/index.html', 'web/app.js', 'web/app.css'];
   const digests = async home => Object.fromEntries(await Promise.all(assetFiles.map(async name => {
     const content = await readFile(path.join(home, name));
     return [name, createHash('sha256').update(content).digest('hex')];
   })));
   const expectedHashes = await digests(sourceVersionHome);
+  const runtimeBuildId = createHash('sha256').update(JSON.stringify(expectedHashes)).digest('hex').slice(0, 12);
+  const versionHome = path.join(runtimeHome, 'versions', `${version}-p${LOCAL_PROTOCOL_VERSION}-${runtimeBuildId}`);
   const sourceMetadata = await readFile(path.join(sourceVersionHome, 'package.json'), 'utf8').then(JSON.parse).catch(() => ({}));
   const dataLayoutVersion = Number.isInteger(sourceMetadata.dataLayoutVersion) ? sourceMetadata.dataLayoutVersion : null;
   try {
@@ -52,7 +53,7 @@ export async function installRuntimeVersion({ sourceVersionHome, runtimeHome, ve
       if (JSON.stringify(installedHashes) === JSON.stringify(expectedHashes)) return versionHome;
     }
     throw Object.assign(new Error(`Installed CoSpace runtime ${version} is incomplete or incompatible`), { code: 'RUNTIME_ASSETS_INVALID' });
-  } catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; }
+  } catch (error) { if (!['ENOENT', 'ENOTDIR', 'RUNTIME_ASSETS_INVALID'].includes(error.code)) throw error; }
   await mkdir(path.join(runtimeHome, 'versions'), { recursive: true, mode: 0o700 });
   const staging = `${versionHome}.staging-${process.pid}-${randomBytes(6).toString('hex')}`;
   await rm(staging, { recursive: true, force: true });
@@ -65,6 +66,10 @@ export async function installRuntimeVersion({ sourceVersionHome, runtimeHome, ve
     throw Object.assign(new Error('CoSpace runtime copy failed its integrity check'), { code: 'RUNTIME_INTEGRITY_FAILED' });
   }
   await writeFile(path.join(staging, 'runtime.json'), `${JSON.stringify({ version, protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion, hashes: installedHashes })}\n`, { mode: 0o600 });
+  // Versioned runtime directories are content-addressed so changing assets or
+  // the RPC protocol never mutates files under a daemon that may still have
+  // them open. Remove only an invalid directory for this exact build key.
+  await rm(versionHome, { recursive: true, force: true });
   try { await rename(staging, versionHome); }
   catch (error) {
     await rm(staging, { recursive: true, force: true });
@@ -96,7 +101,6 @@ function assertCompatible(endpoint) {
 }
 
 export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, diagnostics = () => {} } = {}) {
-  if (!versionHome) versionHome = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version });
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   await ensureSecrets(runtimeHome);
   const emit = (...args) => { try { diagnostics(...args); } catch {} };
@@ -107,6 +111,13 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     return { ...current, dataHome, runtimeHome, rpcToken: secrets.rpcToken, uiToken: secrets.uiToken };
   };
   const checkEndpoint = async current => {
+    if (current && current.implementation === 'node' && current.protocolVersion !== LOCAL_PROTOCOL_VERSION) {
+      if (current.activeMcpClients > 0 || current.activeUiSessions > 0) {
+        throw Object.assign(new Error(`CoSpace protocol ${current.protocolVersion} is still in use by ${current.activeMcpClients} Agent connection(s) and ${current.activeUiSessions} review page(s). Close them before upgrading the local service.`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
+      }
+      await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
+      return null;
+    }
     assertCompatible(current);
     if (current && version !== '0.0.0' && current.version !== version) {
       if (current.activeMcpClients > 0 || current.activeUiSessions > 0) {
@@ -122,6 +133,11 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
   if (endpoint) {
     return useEndpoint(endpoint);
   }
+
+  // Check for and safely drain an existing daemon before replacing assets in
+  // its version directory. This matters when a protocol bump reuses the same
+  // package version: active processes still execute the old in-memory code.
+  if (!versionHome) versionHome = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version });
 
   emit('service.start');
   const lockPath = path.join(runtimeHome, 'start.lock');
@@ -211,10 +227,10 @@ export async function localServiceStatus({ dataHome = resolveDataHome(), runtime
   return endpoint ? { running: true, compatible: endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION, ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` } : { running: false, dataHome, runtimeHome };
 }
 
-export async function stopLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), timeoutMs = 8000, allowActiveUiSessions = false } = {}) {
+export async function stopLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), timeoutMs = 8000, allowActiveUiSessions = false, allowIncompatible = false } = {}) {
   const endpoint = await reachableEndpoint(runtimeHome);
   if (!endpoint) return { stopped: true, wasRunning: false };
-  assertCompatible(endpoint);
+  if (!(allowIncompatible && endpoint.implementation === 'node')) assertCompatible(endpoint);
   const secrets = await readSecrets(runtimeHome);
   const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/control/stop`, {
     method: 'POST',

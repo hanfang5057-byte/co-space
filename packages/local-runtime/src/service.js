@@ -57,6 +57,24 @@ async function dispatchMcp(space, collaboration, method, args = {}) {
     case 'listSuggestions': return space.listSuggestions(args.id, args.status || 'all');
     case 'listComments': return space.listComments(args.id);
     case 'readInstructions': return collaboration.readInstructions(args.docId);
+    case 'saveInstructions': return collaboration.saveInstructions(args);
+    case 'listSpaces': return space.listSpaces();
+    case 'listDocuments': return space.listDocuments();
+    case 'getDocumentSummaries': return space.getDocumentSummaries();
+    case 'readCollaboration': return collaboration.readInstructions(args.docId);
+    case 'deleteDocument': return space.deleteDocument(args.docId);
+    case 'decide': return space.decide(args);
+    case 'decideBatch': return space.decideBatch(args.decisions);
+    case 'updateContent': return space.updateContent(args);
+    case 'createComment': return space.createComment(args);
+    case 'deleteComment': return space.deleteComment(args);
+    case 'completeCommentProcessing': return space.completeCommentProcessing(args);
+    case 'linkCommentSuggestion': return space.linkCommentSuggestion(args);
+    case 'findSend': return space.findSend(args.id);
+    case 'prepareSend': return space.prepareSend(args);
+    case 'finishSend': return space.finishSend(args);
+    case 'getDocumentRevision': return space.getDocumentRevision(args.id);
+    case 'getChangesAfter': return space.getChangesAfter(args.cursor);
     default: throw Object.assign(new Error('未知 MCP 操作'), { code: 'METHOD_NOT_FOUND' });
   }
 }

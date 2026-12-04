@@ -1,16 +1,23 @@
 import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 
 // Version 3 removes the former npm upgrade control endpoints.
-export const LOCAL_PROTOCOL_VERSION = 3;
+// Version 4 adds the shared tree/document RPC operations used by the DSH
+// adapter. Version-only checks are insufficient because both builds can have
+// the same package version while a daemon from an earlier build is running.
+export const LOCAL_PROTOCOL_VERSION = 4;
 // Increment when a runtime changes the on-disk layout incompatibly.
 export const LOCAL_DATA_LAYOUT_VERSION = DATA_LAYOUT_VERSION;
 
 export function resolveDataHome(env = process.env) {
   return path.resolve(env.COSPACE_WEB_HOME || path.join(homedir(), '.cospace', 'webapp'));
+}
+
+export function resolveDevelopmentDataHome(env = process.env) {
+  return path.resolve(env.COSPACE_DEV_HOME || path.join(tmpdir(), 'cospace-local-dev'));
 }
 
 export function resolveLegacyDataHome(env = process.env) {

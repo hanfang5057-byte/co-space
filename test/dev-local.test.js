@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
+import { resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -24,6 +25,7 @@ async function waitFor(predicate, message, child, output, failure) {
 
 test('development service rebuilds, waits for MCP clients, and stops cleanly', { timeout: 45000 }, async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-test-'));
+  const runtimeHome = resolveRuntimeHome({ dataHome: home });
   const marker = path.join(root, 'assets', `.dev-test-${process.pid}.js`);
   const child = spawn(process.execPath, ['scripts/dev-local.mjs'], { cwd: root, env: { ...process.env, COSPACE_DEV_HOME: home, COSPACE_DEV_NO_OPEN: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
@@ -32,13 +34,13 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
   child.stderr.on('data', chunk => { output += chunk; });
   try {
     await waitFor(() => /\[dev:local\] http:\/\/127\.0\.0\.1:\d+\//.test(output), 'initial startup', child, () => output, async () => {
-      const log = await readFile(path.join(home, '.runtime', 'daemon.log'), 'utf8').catch(() => '');
+      const log = await readFile(path.join(runtimeHome, 'daemon.log'), 'utf8').catch(() => '');
       const reason = log.match(/(?:Error: )?listen (?:EPERM|EACCES)[^\n]*/)?.[0];
       startupFailed = Boolean(reason);
       return reason;
     });
-    const endpoint = JSON.parse(await readFile(path.join(home, '.runtime', 'endpoint.json'), 'utf8'));
-    const secrets = JSON.parse(await readFile(path.join(home, '.runtime', 'secrets.json'), 'utf8'));
+    const endpoint = JSON.parse(await readFile(path.join(runtimeHome, 'endpoint.json'), 'utf8'));
+    const secrets = JSON.parse(await readFile(path.join(runtimeHome, 'secrets.json'), 'utf8'));
     const url = `http://127.0.0.1:${endpoint.port}`;
     const health = await (await fetch(`${url}/__cospace/health`)).json();
     assert.equal(health.implementation, 'node');
@@ -59,9 +61,9 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
     assert.equal((await (await fetch(`${url}/__cospace/health`)).json()).version, endpoint.version);
     assert.equal((await send('close')).status, 200);
     await waitFor(async () => {
-      try { return JSON.parse(await readFile(path.join(home, '.runtime', 'endpoint.json'), 'utf8')).version !== endpoint.version; } catch { return false; }
+      try { return JSON.parse(await readFile(path.join(runtimeHome, 'endpoint.json'), 'utf8')).version !== endpoint.version; } catch { return false; }
     }, 'rebuild after disconnect', child, () => output);
-    const updated = JSON.parse(await readFile(path.join(home, '.runtime', 'endpoint.json'), 'utf8'));
+    const updated = JSON.parse(await readFile(path.join(runtimeHome, 'endpoint.json'), 'utf8'));
     assert.equal(updated.port, endpoint.port);
     assert.equal((await fetch(`${url}/`)).status, 200);
     const reopened = new Client({ name: 'dev-test', version: '1.0.0' });
@@ -78,7 +80,7 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
       clearTimeout(timeout);
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
-    await stopLocalDaemon({ dataHome: home, runtimeHome: path.join(home, '.runtime'), allowActiveUiSessions: true }).catch(() => {});
+    await stopLocalDaemon({ dataHome: home, runtimeHome, allowActiveUiSessions: true }).catch(() => {});
     await rm(marker, { force: true });
     await rm(home, { recursive: true, force: true });
   }
@@ -86,21 +88,26 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
 });
 
 
-test('development cleanup preserves documents and rejects a production data home', async () => {
+test('development cleanup preserves documents, permits a shared debug profile, and rejects production data', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-clean-'));
+  const runtimeHome = resolveRuntimeHome({ dataHome: home });
   const sentinel = path.join(home, 'document-sentinel');
   try {
     await writeFile(sentinel, 'preserve');
-    await mkdir(path.join(home, '.runtime', 'versions', 'old'), { recursive: true });
-    await writeFile(path.join(home, '.runtime', 'versions', 'old', 'runtime.json'), '{}');
+    await mkdir(path.join(runtimeHome, 'versions', 'old'), { recursive: true });
+    await writeFile(path.join(runtimeHome, 'versions', 'old', 'runtime.json'), '{}');
     const invoke = env => spawnSync(process.execPath, ['scripts/dev-local.mjs', 'clean'], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
-    const rejected = invoke({ COSPACE_DEV_HOME: home, COSPACE_WEB_HOME: home });
+    const shared = invoke({ COSPACE_DEV_HOME: home, COSPACE_WEB_HOME: home });
+    assert.equal(shared.status, 0, shared.stderr);
+    assert.equal(await readFile(sentinel, 'utf8'), 'preserve');
+    const production = path.join(os.homedir(), '.cospace', 'webapp');
+    const rejected = invoke({ COSPACE_DEV_HOME: production, COSPACE_WEB_HOME: production });
     assert.notEqual(rejected.status, 0);
-    assert.match(rejected.stderr, /must differ from the Local Server and DSH data directories/);
+    assert.match(rejected.stderr, /must differ from production Local Server and DSH data directories/);
     assert.equal(await readFile(sentinel, 'utf8'), 'preserve');
     const cleaned = invoke({ COSPACE_DEV_HOME: home, COSPACE_WEB_HOME: path.join(home, 'other-profile') });
     assert.equal(cleaned.status, 0, cleaned.stderr);
     assert.equal(await readFile(sentinel, 'utf8'), 'preserve');
-    await assert.rejects(readFile(path.join(home, '.runtime', 'versions', 'old', 'runtime.json')), error => error.code === 'ENOENT');
+    await assert.rejects(readFile(path.join(runtimeHome, 'versions', 'old', 'runtime.json')), error => error.code === 'ENOENT');
   } finally { await rm(home, { recursive: true, force: true }); }
 });
