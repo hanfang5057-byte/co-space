@@ -387,7 +387,6 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-annotation-avatar { display: inline-grid; place-items: center; flex: none; inline-size: 34px; block-size: 34px; border-radius: 50%; overflow: hidden; }
 .space-app .space-annotation-avatar.is-image { background: var(--cospace-surface-rail); }
 .space-app .space-annotation-avatar img { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
-.space-app .space-annotation-avatar svg { display: block; inline-size: 100%; block-size: 100%; }
 .space-app .space-annotation-byline { display: flex; flex-direction: column; min-inline-size: 0; line-height: 1.3; }
 .space-app .space-annotation-byline strong { overflow: hidden; color: var(--cospace-text-primary); font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .space-app .space-annotation-byline time { color: var(--cospace-text-secondary); font-size: 11px; }

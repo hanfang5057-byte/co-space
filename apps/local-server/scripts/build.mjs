@@ -24,7 +24,7 @@ await build({
   jsx: 'automatic',
   define: { __COSPACE_BUILD_VERSION__: JSON.stringify(manifest.version) },
   minify: true,
-  loader: { '.css': 'css', '.svg': 'dataurl' },
+  loader: { '.css': 'css', '.svg': 'dataurl', '.png': 'dataurl' },
 });
 await build({
   entryPoints: [path.join(appDir, 'src/daemon-entry.js')],
