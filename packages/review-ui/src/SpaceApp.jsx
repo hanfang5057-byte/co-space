@@ -1,7 +1,7 @@
 import { browserDiagnosticsSnapshot } from '../../diagnostics/src/browser.js';
 import { Fragment, createElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
-import { Trash2, Check, X, MessageSquare, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send, Folder, FileText, ChevronRight, ChevronDown, Home, Clock3, StickyNote, Sparkles, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Trash2, Check, X, MessageSquare, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send, Folder, FileText, ChevronRight, ChevronDown, Home, Clock3, StickyNote, Sparkles, Activity, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.js';
 import { errorText, translate, zh } from './locale.js';
 import { useDocumentChangeSync } from './use-document-change-sync.js';
@@ -1339,7 +1339,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
         <nav className="space-workbench-primary" aria-label="主要导航">
           <button type="button" title="开始" className={workbenchSection==='home'?'is-active':''} onClick={()=>void goToSection('home')}><Home size={16}/><span>开始</span></button>
           <button type="button" title="待审阅" className={workbenchSection==='notes'?'is-active':''} onClick={()=>void goToSection('notes','pending')}><StickyNote size={16}/><span>待审阅</span><i>{pendingTotal}</i></button>
-          <button type="button" title={t('diagnostics.title')} onClick={openDiagnostics}><span>{t('diagnostics.title')}</span></button>
+          <button type="button" title={t('diagnostics.title')} aria-label={t('diagnostics.title')} onClick={openDiagnostics}><Activity size={16} aria-hidden="true"/><span>{t('diagnostics.title')}</span></button>
           <button type="button" title="最近更新" className={workbenchSection==='recent'?'is-active':''} onClick={()=>void goToSection('recent','all','recent')}><Clock3 size={16}/><span>最近更新</span></button>
         </nav>
         <div className={`space-workbench-tree-head${dropTarget?.root?' is-drop-root':''}`} onDragOver={handleRootDragOver} onDrop={handleRootDrop} onDragLeave={()=>setDropTarget(current=>current?.root?null:current)}><button type="button" className="space-workbench-tree-title" onClick={()=>void goToSection('home')}><ChevronDown size={14}/><span>知识库</span></button><button type="button" className="space-workbench-add" aria-label="新建文件夹" title="新建文件夹" onClick={createFolder}><Plus size={15}/></button></div>
