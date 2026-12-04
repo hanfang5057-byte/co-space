@@ -290,7 +290,23 @@ function migrateReviewSchema(db, databasePath) {
     }
     if (lockedVersion === 'markdown-text-v1' || lockedVersion === 'markdown-text-v2') makePreMigrationBackup(db, databasePath, 'pre-v3');
     else if (lockedVersion === 'markdown-text-v3') makePreMigrationBackup(db, databasePath, 'pre-v4');
+    else if (lockedVersion === REVIEW_SCHEMA && Number(lockedLayout) === 4) makePreMigrationBackup(db, databasePath, 'pre-v5');
     const sourceVersion = version ?? 'new';
+    const expectedColumns = {
+      review_documents: ['id','version','content','created_at','updated_at','ui_revision'],
+      review_suggestions: ['id','doc_id','status','base_version','from_pos','to_pos','expected','replacement','before_context','after_context','created_order','author','created_at','explanation'],
+      review_operations: ['id','fingerprint','result'], review_changes: ['doc_id','version','from_pos','to_pos','inserted_length','suggestion_order'],
+      space_comments: ['id','doc_id','quote','body','from_pos','to_pos','doc_version','status','request_id','context_before','context_after','created_at'],
+      space_comment_sends: ['id','fingerprint','session_id','doc_id','payload','status','error'],
+      space_comment_completions: ['id','fingerprint','doc_id','result','created_at'],
+      space_comment_results: ['comment_id','doc_id','suggestion_ids','operation_id','updated_at','status','reason'],
+      collaboration_instructions: ['scope','content','version','updated_at'], collaboration_operations: ['id','fingerprint','result'],
+      space_nodes: ['id','kind','parent_id','sort_order','folder_name','document_id','created_at','updated_at'], space_tree_meta: ['key','value'],
+    };
+    for (const [table, expected] of Object.entries(expectedColumns)) if (hasTable(db, table)) {
+      const actual = db.prepare(`PRAGMA table_info(\"${table}\")`).all().map(column => column.name);
+      if (actual.some(column => !expected.includes(column))) fail('DATA_LAYOUT_MISMATCH', `Unknown columns in ${table}; original data was preserved`, { table });
+    }
     const snapshot = snapshotTables(db);
     if (version === 'markdown-text-v1' || version === 'markdown-text-v2') {
       verifySource(db, version, snapshot);
