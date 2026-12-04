@@ -76,10 +76,16 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-comment-lines path { fill:none; stroke-width:1.35; stroke-linecap:round; stroke-linejoin:round; stroke-dasharray:1; stroke-dashoffset:0; stroke-opacity:.5; animation:space-connector-in .3s ease-out both; transition:stroke-opacity .18s ease,stroke-width .18s ease; }
 .space-connector-line.is-comment { stroke:var(--cospace-comment); }
 .space-connector-line.is-suggestion { stroke:var(--cospace-suggestion); }
+.space-connector-line.is-deletion { stroke:var(--cospace-danger); }
+.space-connector-line.is-insertion { stroke:var(--cospace-success); }
+.space-connector-line.is-replacement { stroke:var(--cospace-suggestion); }
 .space-comment-lines g.is-active .space-connector-line { stroke-opacity:.96; stroke-width:2; }
 .space-connector-dot { stroke:var(--cospace-surface-raised); stroke-width:1.4; paint-order:stroke; opacity:.62; transition:opacity .18s ease; }
 .space-connector-dot.is-comment { fill:var(--cospace-comment); }
 .space-connector-dot.is-suggestion { fill:var(--cospace-suggestion); }
+.space-connector-dot.is-deletion { fill:var(--cospace-danger); }
+.space-connector-dot.is-insertion { fill:var(--cospace-success); }
+.space-connector-dot.is-replacement { fill:var(--cospace-suggestion); }
 .space-comment-lines g.is-active .space-connector-dot { opacity:1; }
 @media (prefers-reduced-motion: reduce) { .space-comment-lines path { animation:none; } }
 
@@ -91,7 +97,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-comment-fab:hover { filter:brightness(1.06); }
 .space-app .space-comment-fab:focus-visible { outline-color:var(--cospace-text-primary); }
 .space-comment-dialog { pointer-events:auto; z-index:30; }
-.space-comment-selected { margin:0 0 10px; padding:6px 8px; border-radius:6px; background:color-mix(in srgb, var(--cospace-comment) 15%, transparent); color:var(--cospace-text-secondary); font-size:.78rem; line-height:1.45; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.space-comment-selected { margin:0 0 10px; padding:6px 8px; border-radius:6px; background:color-mix(in srgb, var(--cospace-comment) 15%, transparent); color:var(--cospace-text-secondary); font-size:.78rem; line-height:1.45; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; max-block-size:calc(2 * 1.45em + 12px); overflow:hidden; overflow-wrap:anywhere; }
 .space-comment-dialog label { display:block; margin-block-end:4px; font-size:.8rem; }
 .space-comment-dialog textarea { display:block; inline-size:100%; margin-block:0 8px; border:1px solid var(--cospace-border); border-radius:6px; padding:8px; color:inherit; background:var(--cospace-surface-raised); resize:vertical; }
 .space-comment-error { margin:0 0 8px; color:var(--cospace-danger); font-size:.8rem; }
@@ -360,11 +366,20 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-anchor-rect.is-comment { background: color-mix(in srgb, var(--cospace-comment) 19%, transparent); box-shadow: inset 0 -2px 0 var(--cospace-comment); }
 .space-anchor-rect.is-suggestion { background: color-mix(in srgb, var(--cospace-suggestion) 16%, transparent); box-shadow: inset 0 -2px 0 var(--cospace-suggestion); }
 .space-anchor-rect.is-suggestion.is-deleted { background:color-mix(in srgb,var(--cospace-danger) 13%,transparent); box-shadow:inset 0 -2px 0 var(--cospace-danger); }
+.space-anchor-rect.is-deletion { background:color-mix(in srgb,var(--cospace-danger) 13%,transparent); box-shadow:inset 0 -2px 0 var(--cospace-danger); }
+.space-anchor-rect.is-insertion { background:color-mix(in srgb,var(--cospace-success) 13%,transparent); box-shadow:inset 0 -2px 0 var(--cospace-success); }
+.space-anchor-rect.is-replacement { background:color-mix(in srgb,var(--cospace-suggestion) 16%,transparent); box-shadow:inset 0 -2px 0 var(--cospace-suggestion); }
 .space-anchor-rect.is-active.is-comment { background: color-mix(in srgb, var(--cospace-comment) 30%, transparent); box-shadow: inset 0 -2px 0 var(--cospace-comment), 0 0 0 1px color-mix(in srgb, var(--cospace-comment) 15%, transparent); }
 .space-anchor-rect.is-active.is-comment.is-outline { background: transparent; box-shadow: 0 0 0 1px color-mix(in srgb, var(--cospace-comment) 15%, transparent); }
 .space-anchor-rect.is-active.is-suggestion { background: color-mix(in srgb, var(--cospace-suggestion) 26%, transparent); box-shadow: inset 0 -2px 0 var(--cospace-suggestion), 0 0 0 1px color-mix(in srgb, var(--cospace-suggestion) 13%, transparent); }
+.space-anchor-rect.is-active.is-deletion { background:color-mix(in srgb,var(--cospace-danger) 24%,transparent); box-shadow:inset 0 -2px 0 var(--cospace-danger),0 0 0 1px color-mix(in srgb,var(--cospace-danger) 13%,transparent); }
+.space-anchor-rect.is-active.is-insertion { background:color-mix(in srgb,var(--cospace-success) 24%,transparent); box-shadow:inset 0 -2px 0 var(--cospace-success),0 0 0 1px color-mix(in srgb,var(--cospace-success) 13%,transparent); }
+.space-anchor-rect.is-active.is-replacement { background:color-mix(in srgb,var(--cospace-suggestion) 26%,transparent); box-shadow:inset 0 -2px 0 var(--cospace-suggestion),0 0 0 1px color-mix(in srgb,var(--cospace-suggestion) 13%,transparent); }
 .space-anchor-rect.is-caret { border-radius: 1px; background: var(--cospace-comment); box-shadow: none; opacity: .8; }
 .space-anchor-rect.is-caret.is-suggestion { background: var(--cospace-suggestion); }
+.space-anchor-rect.is-caret.is-deletion { background:var(--cospace-danger); }
+.space-anchor-rect.is-caret.is-insertion { background:var(--cospace-success); }
+.space-anchor-rect.is-caret.is-replacement { background:var(--cospace-suggestion); }
 .space-anchor-rect.is-caret.is-active { opacity: 1; box-shadow: 0 0 0 2px color-mix(in srgb, var(--cospace-comment) 15%, transparent); }
 .space-anchor-rect.is-caret.is-suggestion.is-active { box-shadow: 0 0 0 2px color-mix(in srgb, var(--cospace-suggestion) 13%, transparent); }
 
@@ -586,8 +601,6 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-paper.is-empty { min-block-size: 1123px; }
 .space-app .space-comment-rail { inline-size: 280px; }
 .space-app .space-comment-lines { overflow: visible; }
-.space-app .space-connector-line { stroke: color-mix(in srgb, var(--cospace-comment) 48%, var(--cospace-suggestion)); }
-.space-app .space-comment-lines g.is-active .space-connector-line { stroke: var(--cospace-comment); }
 .space-app .space-connector-dot.is-origin { opacity: .18; }
 .space-zoom-tools { flex:none; display: flex; align-items: center; gap: 2px; width: max-content; height:32px; box-sizing:border-box; margin: 0; padding: 2px; border: 1px solid var(--cospace-border); border-radius: 999px; background: color-mix(in srgb, var(--cospace-surface-paper) 94%, transparent); }
 .space-app .space-zoom-tools button { display: grid; place-items: center; inline-size: 26px; min-block-size: 26px; padding: 0; border: 0; border-radius: 50%; background: transparent; font-size: 16px; }
@@ -614,21 +627,42 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
   .space-app .space-comment-rail .space-comment-spacer,
   .space-app .space-comment-rail .space-comment-stale { display:none; }
   .space-app .space-comment-rail .space-comment-balloons { pointer-events:none; }
-  .space-app .space-comment-rail .space-annotation-balloon { visibility:hidden !important; pointer-events:none; }
+  /* The hidden card is the measuring stick for the preview: give it the same
+     geometry the preview will paint with, otherwise offsetWidth/offsetHeight
+     report a zero-width, very tall box and the preview is clamped to the top
+     of the viewport. */
+  .space-app .space-comment-rail .space-annotation-balloon {
+    visibility:hidden !important;
+    pointer-events:none;
+    inline-size:min(300px, calc(100vw - 24px));
+    max-block-size:min(55vh, 420px);
+    overflow:auto;
+  }
   .space-app .space-comment-lines { display: none; }
   .space-app .space-annotation-balloon.is-hover-preview {
     position: fixed !important;
     inset: auto !important;
-    left: var(--hover-x, 50vw) !important;
-    top: var(--hover-y, 50vh) !important;
+    left: var(--hover-x, 12px) !important;
+    top: var(--hover-y, 12px) !important;
+    /* Counter the document stage zoom so the preview keeps its natural size
+       and the viewport-based hover coordinates apply 1:1. */
+    zoom: var(--preview-zoom, 1);
     inline-size: min(300px, calc(100vw - 24px));
     max-block-size: min(55vh, 420px);
     overflow: auto;
-    transform: translate(-50%, -100%);
+    transform: none;
     z-index: 100;
     pointer-events: auto;
     visibility: visible !important;
+    animation: space-hover-preview-in .14s ease-out both;
   }
+}
+@keyframes space-hover-preview-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .space-app .space-annotation-balloon.is-hover-preview { animation: none; }
 }
 
 /* Preview toolbar: keep frequent controls visible and tuck secondary tools away.
@@ -689,13 +723,22 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-comment-lines .space-connector-line { fill: none; stroke-width: 1.25; stroke-opacity: .3; stroke-linecap: round; animation: none; }
 .space-app .space-comment-lines .space-connector-line.is-comment { stroke: var(--cospace-comment); }
 .space-app .space-comment-lines .space-connector-line.is-suggestion { stroke: var(--cospace-suggestion); }
+.space-app .space-comment-lines .space-connector-line.is-deletion { stroke: var(--cospace-danger); }
+.space-app .space-comment-lines .space-connector-line.is-insertion { stroke: var(--cospace-success); }
+.space-app .space-comment-lines .space-connector-line.is-replacement { stroke: var(--cospace-suggestion); }
 .space-app .space-comment-lines g.is-active .space-connector-line { stroke-opacity: .9; stroke-width: 1.6; filter: none; }
 .space-app .space-connector-dot.is-origin { stroke: var(--cospace-surface-paper); stroke-width: 1.5; opacity: .85; }
 .space-app .space-connector-dot.is-origin.is-comment { fill: var(--cospace-comment); }
 .space-app .space-connector-dot.is-origin.is-suggestion { fill: var(--cospace-suggestion); }
+.space-app .space-connector-dot.is-origin.is-deletion { fill: var(--cospace-danger); }
+.space-app .space-connector-dot.is-origin.is-insertion { fill: var(--cospace-success); }
+.space-app .space-connector-dot.is-origin.is-replacement { fill: var(--cospace-suggestion); }
 .space-app .space-connector-dot.is-target { fill: var(--cospace-surface-raised); stroke-width: 1.5; opacity: .8; }
 .space-app .space-connector-dot.is-target.is-comment { stroke: var(--cospace-comment); }
 .space-app .space-connector-dot.is-target.is-suggestion { stroke: var(--cospace-suggestion); }
+.space-app .space-connector-dot.is-target.is-deletion { stroke: var(--cospace-danger); }
+.space-app .space-connector-dot.is-target.is-insertion { stroke: var(--cospace-success); }
+.space-app .space-connector-dot.is-target.is-replacement { stroke: var(--cospace-suggestion); }
 .space-app .space-comment-lines g.is-active .space-connector-dot { opacity: 1; }
 .space-app .space-annotation-balloon { border-inline-start: 1px solid var(--cospace-border); box-shadow: 0 2px 6px color-mix(in srgb, var(--cospace-shadow) 4%, transparent), 0 8px 20px color-mix(in srgb, var(--cospace-shadow) 5%, transparent); }
 .space-app .space-annotation-balloon:not(.is-hover-preview):hover { transform: none; }
@@ -899,9 +942,12 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-milkdown-root .milkdown .ProseMirror del.space-suggestion-delete * { color:inherit; }
 .space-app .space-milkdown-root .milkdown .ProseMirror ins.space-suggestion-insert { color:var(--cospace-success); background:color-mix(in srgb,var(--cospace-success) 10%,transparent); text-decoration:none; border-radius:2px; box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--cospace-success) 58%,transparent); }
 .space-app .space-milkdown-root .milkdown .ProseMirror .space-suggestion-insert { color:var(--cospace-success); background:color-mix(in srgb,var(--cospace-success) 10%,transparent); text-decoration:none; border-radius:2px; box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--cospace-success) 58%,transparent); white-space:pre-wrap; }
-.space-app .space-milkdown-root .milkdown .ProseMirror li.space-suggestion-insert-block { color:var(--cospace-success); background:color-mix(in srgb,var(--cospace-success) 7%,transparent); border-radius:3px; }
-.space-app .space-milkdown-root .milkdown .ProseMirror .space-suggestion-source-diff { display:inline; margin-inline:.2em; padding:1px 3px; border-radius:4px; background:color-mix(in srgb,var(--cospace-suggestion) 7%,transparent); }
-.space-app .space-milkdown-root .milkdown .ProseMirror tr.space-suggestion-insert-row { background:color-mix(in srgb,var(--cospace-success) 8%,transparent); }
+.space-app .space-milkdown-root .milkdown .ProseMirror .space-suggestion-insert * { color:inherit; }
+.space-app .space-milkdown-root .milkdown .ProseMirror .space-suggestion-insert-block { display:contents; }
+.space-app .space-milkdown-root .milkdown .ProseMirror li.space-suggestion-insert-item { color:var(--cospace-success); }
+.space-app .space-milkdown-root .milkdown .ProseMirror li.space-suggestion-insert-item .label { color:var(--cospace-success); }
+.space-app .space-milkdown-root .milkdown .ProseMirror .space-suggestion-source-diff { display:inline; margin-inline:.2em; padding:1px 3px; border-radius:4px; background:transparent; }
+.space-app .space-milkdown-root .milkdown .ProseMirror tr.space-suggestion-insert-row { color:var(--cospace-success); background:color-mix(in srgb,var(--cospace-success) 8%,transparent); }
 .space-app .space-milkdown-root .milkdown .ProseMirror :focus-visible { outline:2px solid color-mix(in srgb,var(--cospace-accent) 40%,transparent); outline-offset:2px; }
 .space-app .space-milkdown-root.is-readonly .milkdown-block-handle,
 .space-app .space-milkdown-root.is-readonly .milkdown-slash-menu,
