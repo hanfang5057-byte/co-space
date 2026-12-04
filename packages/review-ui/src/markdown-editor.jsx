@@ -82,7 +82,7 @@ function serializeNode(node, schema) {
 
 function inlineSuggestionWidget(parser, schema, text, item) {
   const parsed = parser(text);
-  const paragraph = parsed.childCount === 1 && parsed.firstChild.type.name === 'paragraph' ? parsed.firstChild : null;
+  const paragraph = parsed?.childCount === 1 && parsed.firstChild.type.name === 'paragraph' ? parsed.firstChild : null;
   const widget = document.createElement('span');
   widget.className = `space-suggestion-insert${item.status === 'conflicted' ? ' is-conflicted' : ''}`;
   widget.dataset.suggestionId = String(item.id);
@@ -98,7 +98,8 @@ function blockSuggestionWidget(parser, schema, text, item) {
   widget.className = `space-suggestion-insert space-suggestion-insert-block${item.status === 'conflicted' ? ' is-conflicted' : ''}`;
   widget.dataset.suggestionId = String(item.id);
   widget.setAttribute('aria-label', `建议新增：${text}`);
-  widget.append(serializeNode(parsed, schema));
+  if (parsed) widget.append(serializeNode(parsed, schema));
+  else widget.textContent = text;
   return widget;
 }
 
@@ -107,8 +108,22 @@ function suggestionPlugin(surface, markdown, suggestions, parser, onReady) {
   // decorations need while $prose is being constructed; Decoration widgets are
   // refreshed later, after that context has left its plugin scope.
   const parsedDocuments = new Map();
+  let parserFailed = false;
   const parse = source => {
-    if (!parsedDocuments.has(source)) parsedDocuments.set(source, parser(source));
+    if (!parsedDocuments.has(source)) {
+      if (parserFailed) {
+        parsedDocuments.set(source, null);
+      } else {
+        try {
+          parsedDocuments.set(source, parser(source));
+        } catch {
+          // Milkdown's parser keeps mutable stack state. A malformed replacement
+          // must not abort plugin creation or poison every later suggestion.
+          parserFailed = true;
+          parsedDocuments.set(source, null);
+        }
+      }
+    }
     return parsedDocuments.get(source);
   };
   const tableRows = new Map();
@@ -117,8 +132,13 @@ function suggestionPlugin(surface, markdown, suggestions, parser, onReady) {
     parse(item.replacement);
     const orderedBody = orderedMarkerBody(markdown, item, item.replacement);
     if (orderedBody !== null) parse(orderedBody);
-    const row = parseInsertedTableRow(parse, orderedBody ?? item.replacement);
-    if (row) tableRows.set(item.id, row);
+    try {
+      const row = parseInsertedTableRow(parse, orderedBody ?? item.replacement);
+      if (row) tableRows.set(item.id, row);
+    } catch {
+      // The replacement widget below still renders its text if structural
+      // parsing fails; keep one malformed row from suppressing all decorations.
+    }
   }
   let decorations = DecorationSet.empty;
   let destroyed = false;
@@ -172,7 +192,7 @@ function suggestionPlugin(surface, markdown, suggestions, parser, onReady) {
           }
         } else {
           const parsed = parse(replacement);
-          const isInline = parsed.childCount === 1 && parsed.firstChild.type.name === 'paragraph';
+          const isInline = !parsed || (parsed.childCount === 1 && parsed.firstChild.type.name === 'paragraph');
           const insertion = isInline
             ? inlineSuggestionWidget(parse, view.state.schema, replacement, item)
             : blockSuggestionWidget(parse, view.state.schema, replacement, item);
