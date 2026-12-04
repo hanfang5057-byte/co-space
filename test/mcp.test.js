@@ -84,8 +84,10 @@ test('the Space MCP server scopes tools to named documents and processes comment
     }
     assert.equal(names.includes('space_list'), false);
     assert.equal(names.includes('space_documents'), false);
+    assert.equal(Object.hasOwn(tools.tools.find(tool => tool.name === 'space_document_create').inputSchema.properties, 'id'), false);
 
     const created = await call(client, 'space_document_create', {
+      id: 'semantic-document-name',
       text: '# Agent document\n\nHello world',
       operationId: 'agent-create-1',
     });
@@ -94,7 +96,7 @@ test('the Space MCP server scopes tools to named documents and processes comment
     assert.equal(created.documentLink, `dsh-resource://space/${encodeURIComponent(created.id)}`);
     assert.equal(created.title, 'Agent document');
 
-    // Omitting the document id is deterministic: a retry replays the same one.
+    // A supplied ID is ignored; retrying the operation replays the same document.
     const replayed = await call(client, 'space_document_create', {
       text: '# Agent document\n\nHello world',
       operationId: 'agent-create-1',

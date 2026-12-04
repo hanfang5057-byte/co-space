@@ -106,10 +106,10 @@ export function createToolSpecs(service, collaboration = null, { reviewUrl, docu
   const specs = new Map();
 
   specs.set('space_document_create', {
-    description: 'CoSpace: create a new document only when the user explicitly asks for one; an existing-document reference is not required. Provide its complete initial content as CommonMark Markdown, including a heading if you want a title. Omit id to derive a stable id from operationId. This cannot overwrite an existing document. Returns the id and its space:<id> reference.',
-    inputSchema: { id: id.optional().describe('Optional document ID; omit to derive one from operationId.'), text: z.string().describe('Complete initial Markdown content; include a heading if the document should have a title.'), operationId: opId },
+    description: 'CoSpace: create a new document only when the user explicitly asks for one; an existing-document reference is not required. Provide its complete initial content as CommonMark Markdown, including a heading if you want a title. The system generates a stable document ID from operationId. This cannot overwrite an existing document. Returns the id and its space:<id> reference.',
+    inputSchema: { text: z.string().describe('Complete initial Markdown content; include a heading if the document should have a title.'), operationId: opId },
     async execute(args) {
-      const docId = args.id || generatedId(args.operationId);
+      const docId = generatedId(args.operationId);
       const result = await service.createDocument({ id: docId, content: documentFromMarkdown(args.text), operationId: args.operationId });
       return { ...result, reference: referenceFor(result.id) };
     },
