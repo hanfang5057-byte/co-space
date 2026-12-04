@@ -58,6 +58,8 @@ export function createDocumentChangeSync({
   let fallbackTimer = null;
   let delay = delayMs;
   let summariesSignature = null;
+  let treeRevision = null;
+  let summariesChanged = false;
   let needsSummaries = false;
   let needsTree = false;
   const pending = new Map();
@@ -131,7 +133,7 @@ export function createDocumentChangeSync({
     const signature = JSON.stringify(summaries);
     if (signature !== summariesSignature) {
       summariesSignature = signature;
-      await refreshList();
+      summariesChanged = true;
     }
     const active = target();
     if (!active || !active.docId) return;
@@ -143,19 +145,34 @@ export function createDocumentChangeSync({
     reloadIfNewer(active.docId, row.revision);
   };
 
+  const syncTree = async () => {
+    try {
+      const snapshot = await request('getTreeSnapshot');
+      if (!snapshot || !Number.isSafeInteger(snapshot.treeRevision)) return null;
+      if (treeRevision !== snapshot.treeRevision || summariesChanged) {
+        treeRevision = snapshot.treeRevision;
+        summariesChanged = false;
+        await refreshList(snapshot);
+      }
+      return snapshot;
+    } catch { return null; }
+  };
+
   const flush = async () => {
     if (!started) return;
     if (needsSummaries) {
       needsSummaries = false;
       pending.clear();
       await syncFromSummaries();
+      await syncTree();
       return;
     }
     if (needsTree) {
       needsTree = false;
       const changes = [...pending.values()];
       pending.clear();
-      const list = await refreshList();
+      const snapshot = await syncTree();
+      const list = Array.isArray(snapshot?.documents) ? snapshot.documents : await refreshList();
       if (!applyList(list)) {
         for (const change of changes) {
           if (change.deleted) noteDeleted(change.documentId);
@@ -202,7 +219,7 @@ export function createDocumentChangeSync({
     fallbackTimer = timers.setTimeout(() => {
       fallbackTimer = null;
       if (!started) return;
-      if (!isHidden()) syncFromSummaries().catch(() => {});
+      if (!isHidden()) { syncFromSummaries().catch(() => {}); syncTree().catch(() => {}); }
       delay = Math.min(delay * 2, maxDelayMs);
       if (started) scheduleFallback();
     }, delay);
@@ -211,6 +228,7 @@ export function createDocumentChangeSync({
   const onVisibilityChange = () => {
     if (!started || isHidden()) return;
     syncFromSummaries().catch(() => {});
+    syncTree().catch(() => {});
   };
 
   const start = () => {

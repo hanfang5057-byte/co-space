@@ -125,6 +125,31 @@ test('a hidden surface ignores feed events until it is visible again', async () 
   sync.stop();
 });
 
+test('tree recovery uses one authoritative snapshot refresh after reconnect', async () => {
+  let feed;
+  let refreshes = 0;
+  let snapshot = { treeRevision: 9, nodes: [{ id: 'folder-new' }], documents: [{ id: 'doc-1', revision: 4 }] };
+  const sync = createDocumentChangeSync({
+    request: async method => {
+      if (method === 'getDocumentSummaries') return [{ id: 'doc-1', revision: 4 }];
+      if (method === 'getTreeSnapshot') return snapshot;
+      throw new Error(`unexpected ${method}`);
+    },
+    subscribe: listener => { feed = listener; return () => {}; },
+    onListRefresh: async tree => { refreshes += 1; return tree?.documents; },
+    getTarget: () => ({ docId: 'doc-1', revision: 4, reload() { throw new Error('unchanged document should not reload'); } }),
+    debounceMs: 0,
+    isHidden: () => false,
+  });
+  sync.start();
+  await feed({ type: 'reset', cursor: 12 });
+  assert.equal(refreshes, 1);
+  snapshot = { ...snapshot, treeRevision: 10 };
+  await feed({ type: 'tree.changed', treeRevision: 10 });
+  assert.equal(refreshes, 2);
+  sync.stop();
+});
+
 test('both document surfaces mount the shared change sync', async () => {
   const page = await readFile(new URL('../packages/review-ui/src/SpaceApp.jsx', import.meta.url), 'utf8');
   const sidebar = await readFile(new URL('../packages/review-ui/src/SpaceSidebar.jsx', import.meta.url), 'utf8');
