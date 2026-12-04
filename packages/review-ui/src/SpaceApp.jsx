@@ -15,6 +15,13 @@ import { supportsCapability } from '../../adapter-contract/src/index.js';
 import { themeRootProps } from './theme/index.js';
 import { autonomousReviewPrompt, commentProcessingPrompt } from '../../adapter-contract/src/prompts.js';
 import { SpaceAlertDialog, SpaceDialog } from './SpaceDialog.jsx';
+import workbuddyAvatar from './assets/avatars/workbuddy.png';
+import claudeAvatar from './assets/avatars/claude.png';
+import codexAvatar from './assets/avatars/codex.png';
+import deepseekAvatar from './assets/avatars/deepseek.png';
+import glmAvatar from './assets/avatars/glm.png';
+import agentAvatar from './assets/avatars/agent.png';
+import userDefaultAvatar from './assets/avatars/user-default.png';
 import './space.css';
 
 const h = createElement;
@@ -409,42 +416,16 @@ function commentRange(comment) {
     : null);
 }
 
-const userAvatarVariants=['user-dog','user-sun','user-owl','user-whale','user-flower','user-robot'];
+const agentAvatars={workbuddy:workbuddyAvatar,claude:claudeAvatar,codex:codexAvatar,deepseek:deepseekAvatar,glm:glmAvatar,agent:agentAvatar};
 
-function avatarForName(name) {
-  let hash=0;
-  for(const character of name) hash=(Math.imul(hash,31)+character.codePointAt(0))>>>0;
-  return userAvatarVariants[hash%userAvatarVariants.length];
-}
-
-function AvatarIllustration({ variant }) {
-  const art={
-    workbuddy:<><path d="M12 20 11 9l10 6m15 5 1-11-10 6" fill="#fff"/><path d="M12 24c0-7 5-12 12-12s12 5 12 12-5 12-12 12-12-5-12-12Z" fill="#fff"/><ellipse cx="19" cy="24" rx="1.7" ry="2.2" fill="#168b5b"/><ellipse cx="29" cy="24" rx="1.7" ry="2.2" fill="#168b5b"/><path d="M22 29q2 2 4 0" fill="none" stroke="#168b5b" strokeWidth="1.5" strokeLinecap="round"/></>,
-    claude:<><path d="M24 8 26.2 19.2 35 12l-6.3 9.6L40 24l-11.3 2.2L36 35l-9.7-6.3L24 40l-2.2-11.3L13 36l6.3-9.7L8 24l11.3-2.2L12 13l9.7 6.3Z" fill="#d97757"/></>,
-    codex:<><path d="M15 18c0-4 3-7 7-7h5c4 0 7 3 7 7 3 1 5 4 5 7 0 4-3 7-7 7H17c-5 0-8-3-8-7 0-3 2-6 6-7Z" fill="#f8f7ff"/><path d="m19 22 5 4-5 4m8 0h5" fill="none" stroke="#7554d8" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/></>,
-    deepseek:<><path d="M10 27c1-7 8-13 16-12 5 1 8 4 10 8 2 4 0 9-5 11-4 2-11 2-16 0-4-1-6-3-5-7Z" fill="#4b78f6"/><path d="M13 22c3-6 8-9 13-8 3 1 5 3 7 6-4-2-7-1-10 1-3 2-6 3-10 1Z" fill="#7898ff"/><path d="M15 29c5 1 9 0 12-3 3-2 5-2 8-1-1 5-5 8-11 9-4 0-7-2-9-5Zm7-13q-2-5 2-8m1 7q3-3 6-2" fill="none" stroke="#345bd0" strokeWidth="1.8" strokeLinecap="round"/><circle cx="29" cy="22" r="1.3" fill="#fff"/></>,
-    glm:<><path d="M17 15c5-5 13-5 18 0s5 13 0 18-13 5-18 0-5-13 0-18Z" fill="none" stroke="#3178e8" strokeWidth="5"/><path d="M13 20c3-6 10-9 16-6s9 10 6 16-10 9-16 6-9-10-6-16Z" fill="none" stroke="#74a8ff" strokeWidth="4"/></>,
-    agent:<><path d="M24 10v5m-9 2h18a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3V20a3 3 0 0 1 3-3Z" fill="#fff" stroke="#657287" strokeWidth="1.5"/><circle cx="19" cy="25" r="2" fill="#657287"/><circle cx="29" cy="25" r="2" fill="#657287"/><path d="M20 31h8" stroke="#657287" strokeWidth="1.5" strokeLinecap="round"/><circle cx="24" cy="8" r="2" fill="#8794a8"/></>,
-    'user-dog':<><path d="M14 20 9 11l9 4m14 5 5-9-9 4" fill="#f3bd77" stroke="#714f42" strokeWidth="1.5" strokeLinejoin="round"/><path d="M11 24c0-8 5-13 13-13s13 5 13 13-5 13-13 13-13-5-13-13Z" fill="#fff0d6" stroke="#714f42" strokeWidth="1.5"/><circle cx="20" cy="24" r="1.5" fill="#493a39"/><circle cx="28" cy="24" r="1.5" fill="#493a39"/><path d="M21 29q3 3 6 0" fill="none" stroke="#714f42" strokeWidth="1.5" strokeLinecap="round"/></>,
-    'user-sun':<><path d="m13 17-3-6 7 3 7-7 5 7 7-2-3 8" fill="#d9794b"/><path d="M12 25c0-7 5-12 12-12s12 5 12 12-5 12-12 12-12-5-12-12Z" fill="#ffe2c8" stroke="#8d503d" strokeWidth="1.5"/><circle cx="20" cy="24" r="1.5" fill="#503b38"/><circle cx="28" cy="24" r="1.5" fill="#503b38"/><path d="M21 29q3 2 6 0" fill="none" stroke="#8d503d" strokeWidth="1.5" strokeLinecap="round"/></>,
-    'user-owl':<><path d="M11 21q1-11 13-11t13 11l-5-3-4 3-4-3-5 3-4-2Z" fill="#397c68"/><path d="M13 25c0-6 4-10 11-10s11 4 11 10-4 11-11 11-11-5-11-11Z" fill="#d8f0df" stroke="#356c5e" strokeWidth="1.5"/><circle cx="20" cy="25" r="1.5" fill="#30433d"/><circle cx="28" cy="25" r="1.5" fill="#30433d"/><path d="M21 30q3 2 6 0" fill="none" stroke="#356c5e" strokeWidth="1.5" strokeLinecap="round"/></>,
-    'user-whale':<><path d="M10 25c0-7 5-12 13-12 8 0 13 5 13 12 0 6-6 11-14 11-7 0-12-4-12-11Z" fill="#cce9ff" stroke="#3979b7" strokeWidth="1.5"/><path d="M20 15q-1-5 3-7m0 7q2-4 5-4" fill="none" stroke="#3979b7" strokeWidth="2" strokeLinecap="round"/><circle cx="20" cy="24" r="1.5" fill="#294969"/><circle cx="29" cy="24" r="1.5" fill="#294969"/><path d="m23 29 3 2 3-2" fill="none" stroke="#3979b7" strokeWidth="1.5" strokeLinecap="round"/></>,
-    'user-flower':<><path d="m24 8 3 8 8-3-4 8 7 5-9 1-2 9-5-7-8 4 3-9-7-4 9-2Z" fill="#d879a0"/><circle cx="24" cy="25" r="10" fill="#ffe4ed" stroke="#9b4f72" strokeWidth="1.5"/><circle cx="20" cy="24" r="1.4" fill="#503544"/><circle cx="28" cy="24" r="1.4" fill="#503544"/><path d="M21 29q3 2 6 0" fill="none" stroke="#9b4f72" strokeWidth="1.5" strokeLinecap="round"/></>,
-    'user-robot':<><path d="M24 9v5m-9 3h18a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3V20a3 3 0 0 1 3-3Z" fill="#e2e5ed" stroke="#606b7c" strokeWidth="1.5"/><circle cx="19" cy="25" r="2" fill="#657287"/><circle cx="29" cy="25" r="2" fill="#657287"/><path d="M20 31h8" stroke="#657287" strokeWidth="1.5" strokeLinecap="round"/><circle cx="24" cy="8" r="2" fill="#8794a8"/></>
-  }[variant];
-  const brandBackgrounds={workbuddy:'#22aa72',claude:'#fff0e7',codex:'#6357d9',deepseek:'#e8f0ff',glm:'#edf4ff',agent:'#e5e8ef'};
-  const userBackgrounds={'user-dog':'#f6e5c9','user-sun':'#f4ddcf','user-owl':'#dceee2','user-whale':'#dcedfa','user-flower':'#f5deea','user-robot':'#e5e8ef'};
-  return <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="24" fill={brandBackgrounds[variant]||userBackgrounds[variant]}/>{art}</svg>;
-}
-
-function AnnotationAvatar({ name, avatarUrl, variant = '' }) {
+function AnnotationAvatar({ avatarUrl, variant = '' }) {
   const [failed,setFailed]=useState(false);
   useEffect(()=>{setFailed(false)},[avatarUrl]);
-  const illustration=['workbuddy','claude','codex','deepseek','glm','agent'].includes(variant)?variant:avatarForName(name.trim() || '?');
+  const fallback=agentAvatars[variant]||userDefaultAvatar;
   return <span className={`space-annotation-avatar${avatarUrl && !failed?' is-image':''}`} aria-hidden="true">
     {avatarUrl && !failed
       ? <img src={avatarUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>
-      : <AvatarIllustration variant={illustration}/>}
+      : <img src={fallback} alt=""/>}
   </span>;
 }
 
