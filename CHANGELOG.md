@@ -4,6 +4,8 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+## 0.2.5
+
 - Restore the Node.js Local Server as a first-class npm package with a WorkBuddy MCP and Skill installer.
 - Keep the DSH package pinned to the host version verified by its seam checks, DSH `0.2.3-alpha.3`.
 - Forward the Host-admitted Peer to the review API and keep the signed-in account profile readable by the `owner` principal only.
