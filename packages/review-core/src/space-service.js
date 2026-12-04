@@ -23,12 +23,12 @@ export function documentWithTitle(title) {
 }
 
 export class SpaceService {
-  constructor(home) {
+  constructor(home, options) {
     if (typeof home !== 'string' || !home) throw new Error('Space home is required');
     this.home = path.resolve(home);
     mkdirSync(this.home, { recursive: true, mode: 0o700 });
     const databaseFile = path.join(this.home, 'review.sqlite');
-    this.repository = new SpaceRepository(databaseFile);
+    this.repository = new SpaceRepository(databaseFile, options);
     this.changeListeners = new Set();
     this.changeCursor = 0;
     this.changeBuffer = [];

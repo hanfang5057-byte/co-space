@@ -9,8 +9,8 @@ const normalizeAgent = value => { const key = typeof value === 'string' ? value.
 
 /** Persistence boundary for document review data. All SQL stays behind this class. */
 export class SpaceRepository {
-  constructor(databaseFile) {
-    this.store = new ReviewStore(databaseFile);
+  constructor(databaseFile, options) {
+    this.store = new ReviewStore(databaseFile, options);
     this.store.db.prepare("INSERT OR IGNORE INTO space_tree_meta(key,value) VALUES('tree_revision',0)").run();
     this.comments = new CommentStore(this.store.db);
   }

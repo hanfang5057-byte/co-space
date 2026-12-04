@@ -1,3 +1,4 @@
+import { createDiagnostics, safeErrorCode, safeOperation, validRequestId } from '../../diagnostics/src/index.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
@@ -60,21 +61,36 @@ async function dispatchMcp(space, collaboration, method, args = {}) {
   }
 }
 
-export async function startLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000) } = {}) {
+export async function startLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), diagnostics } = {}) {
   if (!dataHome || !runtimeHome || !versionHome) throw new TypeError('dataHome, runtimeHome, and versionHome are required');
   await Promise.all([
     mkdir(dataHome, { recursive: true, mode: 0o700 }),
     mkdir(runtimeHome, { recursive: true, mode: 0o700 }),
   ]);
-  const existingLayout = readDataLayout(dataHome);
-  if (existingLayout > DATA_LAYOUT_VERSION) throw Object.assign(new Error('CoSpace data was created by an incompatible newer runtime'), { code: 'DATA_LAYOUT_MISMATCH' });
+  const databaseLog = createDiagnostics({ ...diagnostics, host: 'local', component: 'database', runtimeId: diagnostics?.runtimeId || randomUUID(), appVersion: version });
+  let existingLayout;
+  try {
+    existingLayout = readDataLayout(dataHome);
+    if (existingLayout > DATA_LAYOUT_VERSION) throw Object.assign(new Error('CoSpace data was created by an incompatible newer runtime'), { code: 'DATA_LAYOUT_MISMATCH' });
+    databaseLog('database.open', { outcome: 'success', dataLayoutVersion: existingLayout });
+  } catch (error) { databaseLog('database.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
   const secrets = await loadSecrets(runtimeHome);
-  const space = new SpaceService(dataHome);
-  const collaboration = new CollaborationStore(dataHome);
+  const space = new SpaceService(dataHome, { diagnostics: databaseLog });
+  const collaboration = new CollaborationStore(dataHome, { diagnostics: databaseLog });
   space.markInterruptedUnknown();
   const api = createHostApi({ home: dataHome, space, collaboration, markInterrupted: false });
-  const uiHandler = createHttpHandler(api, { token: secrets.uiToken });
-  const eventHandler = createChangeStreamHandler(space, { token: secrets.uiToken, runtimeId: randomUUID() });
+  const log = createDiagnostics({ ...diagnostics, host: 'local', component: 'http', runtimeId: diagnostics?.runtimeId || randomUUID(), appVersion: version });
+  const streamLog = createDiagnostics({ ...diagnostics, host: 'local', component: 'sse', runtimeId: diagnostics?.runtimeId || randomUUID(), appVersion: version });
+  let lastAuthRejection = 0, authRejections = 0;
+  const rejectedAuth = () => {
+    authRejections++;
+    if (Date.now() - lastAuthRejection >= 60000) {
+      log('request.failure', { level: 'warn', outcome: 'rejected', errorCode: 'FORBIDDEN', count: Math.min(authRejections, 86400000) });
+      authRejections = 0; lastAuthRejection = Date.now();
+    }
+  };
+  const uiHandler = createHttpHandler(api, { token: secrets.uiToken, diagnostics: log });
+  const eventHandler = createChangeStreamHandler(space, { token: secrets.uiToken, runtimeId: randomUUID(), diagnostics: streamLog });
   const webRoot = path.join(versionHome, 'web');
   const runtimeId = path.basename(runtimeHome);
   const mcpSessions = new Map();
@@ -112,23 +128,25 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     let counted = false;
     try {
       const expectedHost = endpoint ? `${host}:${endpoint.port}` : null;
-      if (!expectedHost || req.headers.host !== expectedHost) { res.writeHead(403); res.end(); return; }
+      if (!expectedHost || req.headers.host !== expectedHost) { rejectedAuth(); res.writeHead(403); res.end(); return; }
       if (req.method === 'GET' && req.url === '/__cospace/health') {
         pruneSessions();
-        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size });
+        let logStatus = 'unknown';
+        try { const value = diagnostics?.status?.(); if (['available', 'unavailable', 'pending'].includes(value)) logStatus = value; } catch {}
+        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
         return;
       }
       if (stopping) { json(res, 503, { error: { code: 'SERVICE_STOPPING', message: 'Service is stopping' } }); return; }
       if (req.method === 'GET' && req.url?.startsWith('/cospace-events')) {
         pruneSessions();
         const sessionId = new URL(req.url, `http://${expectedHost}`).searchParams.get('sessionId');
-        if (!sessionId || !uiSessions.has(sessionId)) { res.writeHead(403); res.end(); return; }
+        if (!sessionId || !uiSessions.has(sessionId)) { rejectedAuth(); res.writeHead(403); res.end(); return; }
         eventHandler(req, res); return;
       }
       inFlight++;
       counted = true;
       if (req.method === 'POST' && req.url === '/__cospace/mcp/session') {
-        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local RPC authorization' } }); return; }
+        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local RPC authorization' } }); return; }
         if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
         const input = await readJsonBody(req);
         pruneSessions();
@@ -141,7 +159,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
         return;
       }
       if (req.method === 'POST' && req.url === '/__cospace/ui/session') {
-        if (req.headers['x-cospace-token'] !== secrets.uiToken || !req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local UI session authorization' } }); return; }
+        if (req.headers['x-cospace-token'] !== secrets.uiToken || !req.headers['content-type']?.toLowerCase().startsWith('application/json')) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local UI session authorization' } }); return; }
         const input = await readJsonBody(req);
         pruneSessions();
         if (!/^[0-9a-f-]{36}$/i.test(input.id || '')) { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session id' } }); return; }
@@ -154,24 +172,32 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
       }
       if (req.method === 'POST' && req.url === '/__cospace/mcp/rpc') {
         if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken || (req.headers.origin && req.headers.origin !== `http://${expectedHost}`)) {
+          rejectedAuth();
           json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local RPC authorization' } });
           return;
         }
         if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
         const input = await readJsonBody(req);
-        const result = await dispatchMcp(space, collaboration, input.method, input.args);
-        json(res, 200, { result });
+        const started = performance.now(); const requestId = validRequestId(req.headers['x-cospace-request-id']) ? req.headers['x-cospace-request-id'] : randomUUID(); const operation = safeOperation(input.method); const operationId = validRequestId(input.args?.operationId) ? input.args.operationId : undefined;
+        try {
+          const result = await dispatchMcp(space, collaboration, input.method, input.args);
+          log('request.complete', { requestId, operationId, operation, outcome: 'success', durationMs: Math.round(performance.now() - started) });
+          json(res, 200, { result });
+        } catch (error) {
+          log('request.failure', { level: 'warn', requestId, operationId, operation, outcome: 'failure', errorCode: safeErrorCode(error), durationMs: Math.round(performance.now() - started) });
+          throw error;
+        }
         return;
       }
       if (req.method === 'POST' && req.url === '/__cospace/control/stop') {
-        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid service authorization' } }); return; }
+        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid service authorization' } }); return; }
         let allowActiveUiSessions = false;
         if (req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
           const input = await readJsonBody(req);
           allowActiveUiSessions = input.allowActiveUiSessions === true;
         }
         pruneSessions();
-        if (mcpSessions.size > 0 || (!allowActiveUiSessions && uiSessions.size > 0) || inFlight > 1) { json(res, 409, { error: { code: 'ACTIVE_MCP_CLIENTS', message: `Cannot stop CoSpace while ${mcpSessions.size} Agent connection(s), ${allowActiveUiSessions ? 0 : uiSessions.size} review page(s), or ${Math.max(0, inFlight - 1)} request(s) are active.` } }); return; }
+        if (mcpSessions.size > 0 || (!allowActiveUiSessions && uiSessions.size > 0) || inFlight > 1) { log('service.stop.rejected', { level: 'warn', errorCode: 'ACTIVE_MCP_CLIENTS', outcome: 'rejected' }); json(res, 409, { error: { code: 'ACTIVE_MCP_CLIENTS', message: `Cannot stop CoSpace while ${mcpSessions.size} Agent connection(s), ${allowActiveUiSessions ? 0 : uiSessions.size} review page(s), or ${Math.max(0, inFlight - 1)} request(s) are active.` } }); return; }
         stopping = true;
         json(res, 200, { result: { stopping: true } });
         setImmediate(() => { void closeService(); });
@@ -232,6 +258,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
   let closing;
   const close = () => closing ??= (async () => {
     stopping = true;
+    log('service.stop');
     clearTimeout(idleTimer);
     clearInterval(sessionTimer);
     eventHandler.closeAll();

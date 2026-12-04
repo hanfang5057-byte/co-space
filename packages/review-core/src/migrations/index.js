@@ -1,3 +1,4 @@
+import { safeErrorCode } from '../../../diagnostics/src/index.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -253,7 +254,7 @@ function makePreMigrationBackup(db, databasePath, suffix = 'pre-v3') {
   } finally { backup.close(); }
 }
 
-function migrateReviewSchema(db, databasePath) {
+function migrateReviewSchema(db, databasePath, diagnostics = () => {}) {
   const hasDocuments = hasTable(db, 'review_documents');
   const hasMeta = hasTable(db, 'space_meta');
   const version = hasMeta ? db.prepare("SELECT value FROM space_meta WHERE key='schema'").get()?.value : null;
@@ -288,9 +289,12 @@ function migrateReviewSchema(db, databasePath) {
       db.exec('COMMIT');
       return;
     }
-    if (lockedVersion === 'markdown-text-v1' || lockedVersion === 'markdown-text-v2') makePreMigrationBackup(db, databasePath, 'pre-v3');
-    else if (lockedVersion === 'markdown-text-v3') makePreMigrationBackup(db, databasePath, 'pre-v4');
-    else if (lockedVersion === REVIEW_SCHEMA && Number(lockedLayout) === 4) makePreMigrationBackup(db, databasePath, 'pre-v5');
+    const backupSuffix = lockedVersion === 'markdown-text-v1' || lockedVersion === 'markdown-text-v2' ? 'pre-v3' : lockedVersion === 'markdown-text-v3' ? 'pre-v4' : lockedVersion === REVIEW_SCHEMA && Number(lockedLayout) === 4 ? 'pre-v5' : null;
+    if (backupSuffix) {
+      diagnostics('database.backup.start');
+      try { makePreMigrationBackup(db, databasePath, backupSuffix); diagnostics('database.backup.complete', { outcome: 'success' }); }
+      catch (error) { diagnostics('database.backup.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
+    }
     const sourceVersion = version ?? 'new';
     const expectedColumns = {
       review_documents: ['id','version','content','created_at','updated_at','ui_revision'],
@@ -370,10 +374,19 @@ function migrateLegacyCollaboration(home, db) {
   } finally { legacy.close(); }
 }
 
-export function migrateDatabase(db, home, { journalMode = false, databasePath = null } = {}) {
-  db.exec('PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
-  if (journalMode) db.exec('PRAGMA journal_mode=WAL');
-  migrateReviewSchema(db, databasePath);
-  migrateLegacyCollaboration(home, db);
-  db.exec('PRAGMA foreign_keys=ON');
+export function migrateDatabase(db, home, { journalMode = false, databasePath = null, diagnostics: emit = () => {} } = {}) {
+  const diagnostics = (...args) => { try { emit(...args); } catch {} };
+  const started = performance.now();
+  diagnostics('database.migration.start');
+  try {
+    db.exec('PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
+    if (journalMode) db.exec('PRAGMA journal_mode=WAL');
+    migrateReviewSchema(db, databasePath, diagnostics);
+    migrateLegacyCollaboration(home, db);
+    db.exec('PRAGMA foreign_keys=ON');
+    diagnostics('database.migration.complete', { outcome: 'success', durationMs: Math.round(performance.now() - started) });
+  } catch (error) {
+    diagnostics('database.migration.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error), durationMs: Math.round(performance.now() - started) });
+    throw error;
+  }
 }

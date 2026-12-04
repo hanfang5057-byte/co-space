@@ -10,6 +10,7 @@
     "@cospace/adapter-contract": "0.0.0",
     "@floating-ui/dom": "^1.8.0",
     "@milkdown/crepe": "^7.23.0",
-    "lucide-react": "^1.78.0"
+    "lucide-react": "^1.78.0",
+    "@cospace/diagnostics": "0.0.0"
   }
 }

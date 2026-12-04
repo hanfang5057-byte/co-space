@@ -43,3 +43,20 @@ Run `npm run dev:local` from the repository root. It builds the server, opens th
 Development documents default to `cospace-local-dev` in the system temporary directory, separate from the production Local Server and DSH profiles. Set `COSPACE_DEV_HOME` to select a different development directory; it must not be a Local Server or DSH data directory (including a custom DSH `home`). Documents remain after the watcher stops. `COSPACE_DEV_NO_OPEN=1` disables opening a browser.
 
 To connect an Agent to the running development server, configure its MCP command as `node` with the absolute path to `scripts/dev-local.mjs` and argument `mcp`. When using `COSPACE_DEV_HOME`, set the same environment variable in the Agent's MCP configuration. The watcher must already be running. After stopping the watcher and disconnecting Agents, run `node scripts/dev-local.mjs clean` to remove saved development runtime builds without deleting documents; use the same `COSPACE_DEV_HOME` when customized.
+
+### Local diagnostics
+
+`cospace-local diagnostics` prints a local, read-only service summary. Run
+`cospace-local diagnostics export /path/to/report.json.gz` to create a gzip
+JSON report from the current profile's structured daemon logs. The destination
+must not already exist. The summary reports `logFilePresent` separately from
+`logStatus`: a file may exist while the active writer is unavailable, and an
+offline or older service reports the writer status as unknown. Inspect the report before sharing it; it is never sent
+automatically. Legacy `daemon.log`, browser diagnostics and DSH host logs are
+not included. Logs are best effort and cannot prove whether a write committed.
+
+To enable additional stream lifecycle events for a short investigation, run
+`cospace-local diagnostics debug 5` (1–30 minutes) and reproduce the problem.
+The setting expires automatically; `cospace-local diagnostics debug off` disables
+it. The same privacy rules apply. The daemon picks up a change within five
+seconds. A missing or unreachable daemon is reported without starting it.

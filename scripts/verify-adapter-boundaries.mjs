@@ -72,13 +72,14 @@ for (const [directory, forbidden] of boundaries) {
 // dynamic imports. Resolve workspace aliases and relative paths before checking
 // the allowed package graph, so spelling an edge differently cannot bypass it.
 const allowed = {
+  'diagnostics': [],
   'agent-contract': [],
-  'review-core': [],
-  'local-runtime': ['review-core', 'host-api', 'transport-http', 'transport-mcp'],
+  'review-core': ['diagnostics'],
+  'local-runtime': ['diagnostics', 'review-core', 'host-api', 'transport-http', 'transport-mcp'],
   'adapter-contract': ['agent-contract'],
   'host-api': ['adapter-contract'],
-  'review-ui': ['adapter-contract', 'brand'],
-  'transport-http': [],
+  'review-ui': ['adapter-contract', 'brand', 'diagnostics'],
+  'transport-http': ['diagnostics'],
   'transport-mcp': ['agent-contract'],
 };
 const packageOf = file => {

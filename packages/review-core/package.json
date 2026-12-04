@@ -3,5 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/space-service.js"
+  "exports": "./src/space-service.js",
+  "dependencies": {
+    "@cospace/diagnostics": "0.0.0"
+  }
 }

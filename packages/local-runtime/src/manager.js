@@ -85,7 +85,7 @@ async function reachableEndpoint(runtimeHome) {
     const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/health`, { signal: AbortSignal.timeout(700) });
     const health = await response.json();
     if (!response.ok || health.ready !== true || health.runtimeId !== endpoint.runtimeId) return null;
-    return { ...endpoint, implementation: health.implementation, version: health.version, protocolVersion: health.protocolVersion, activeMcpClients: health.activeMcpClients || 0, activeUiSessions: health.activeUiSessions || 0 };
+    return { ...endpoint, implementation: health.implementation, version: health.version, protocolVersion: health.protocolVersion, activeMcpClients: health.activeMcpClients || 0, activeUiSessions: health.activeUiSessions || 0, logStatus: ['available', 'unavailable', 'pending'].includes(health.logStatus) ? health.logStatus : 'unknown' };
   } catch { return null; }
 }
 
@@ -95,11 +95,13 @@ function assertCompatible(endpoint) {
   }
 }
 
-export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort } = {}) {
+export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, diagnostics = () => {} } = {}) {
   if (!versionHome) versionHome = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version });
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   await ensureSecrets(runtimeHome);
+  const emit = (...args) => { try { diagnostics(...args); } catch {} };
   const useEndpoint = async current => {
+    emit('service.reused', { outcome: 'success' });
     const secrets = await readSecrets(runtimeHome);
     if (!secrets?.rpcToken || !secrets?.uiToken) throw new Error('CoSpace service credentials are missing; stop and restart the service to recover.');
     return { ...current, dataHome, runtimeHome, rpcToken: secrets.rpcToken, uiToken: secrets.uiToken };
@@ -121,6 +123,7 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     return useEndpoint(endpoint);
   }
 
+  emit('service.start');
   const lockPath = path.join(runtimeHome, 'start.lock');
   const nonce = randomBytes(16).toString('hex');
   const deadline = Date.now() + timeoutMs;
@@ -167,12 +170,11 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     }
     catch (error) { await rm(lockPath, { force: true }); throw error; }
     const daemonPath = path.join(versionHome, 'daemon.cjs');
-    const logHandle = await open(path.join(runtimeHome, 'daemon.log'), 'a', 0o600);
-    try {
+    {
       const child = spawn(node, [daemonPath], {
         detached: true,
         windowsHide: true,
-        stdio: ['ignore', logHandle.fd, logHandle.fd],
+        stdio: 'ignore',
         env: {
           ...process.env,
           COSPACE_DATA_HOME: dataHome,
@@ -183,7 +185,7 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
         },
       });
       child.unref();
-    } finally { await logHandle.close(); }
+    }
   }
 
   while (Date.now() < deadline) {
@@ -200,6 +202,7 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
       if (lockInfo.nonce === nonce) await rm(lockPath, { force: true });
     } catch {}
   }
+  emit('service.failure', { level: 'error', errorCode: 'LOCAL_SERVER_START_TIMEOUT', outcome: 'failure' });
   throw Object.assign(new Error('CoSpace service did not become ready. Restart the local service and try again.'), { code: 'LOCAL_SERVER_START_TIMEOUT' });
 }
 
