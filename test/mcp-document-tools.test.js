@@ -15,9 +15,13 @@ test('outline follows CommonMark headings and absolute CRLF offsets', () => {
 test('literal search uses UTF-16 source offsets and safe emoji boundaries', () => {
   const text = '😀 A.b 😀 a.B';
   const matches = findMatches(text, 'a.b', false);
-  assert.deepEqual(matches.map(item => item.from), [3, 10]);
-  assert.deepEqual(matches.map(item => item.text), ['A.b', 'a.B']);
-  assert.equal(findMatches('aXb', 'a.b', false).length, 0);
+  assert.deepEqual(matches.items.map(item => item.from), [3, 10]);
+  assert.deepEqual(matches.items.map(item => item.text), ['A.b', 'a.B']);
+  assert.equal(findMatches('aXb', 'a.b', false).items.length, 0);
+  const first = findMatches('a '.repeat(1000), 'a', true, { limit: 3 });
+  assert.equal(first.items.length, 3);
+  assert.equal(first.nextCursor, 5);
+  assert.deepEqual(findMatches('a '.repeat(1000), 'a', true, { limit: 3, cursor: first.nextCursor }).items.map(item => item.from), [6, 8, 10]);
   assert.throws(() => readRange(text, 1, 2), { code: 'INVALID_RANGE' });
   assert.equal(readRange(text, 0, 2), '😀');
   assert.throws(() => requireVersion({ version: 2 }, 1), { code: 'VERSION_CONFLICT' });

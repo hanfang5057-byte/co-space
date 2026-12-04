@@ -154,7 +154,17 @@ export function createToolSpecs(service, collaboration = null, { reviewUrl, docu
     async execute(args) {
       const document = await readTarget(args.docId, args.version);
       const { docId, ...rest } = args;
-      return { docId: resolveSpaceRef(docId), version: document.version, ...page(findMatches(document.content, rest.query, rest.caseSensitive ?? true), rest, [docId, document.version, rest.query, rest.caseSensitive]) };
+      const fingerprint = [docId, document.version, rest.query, rest.caseSensitive];
+      let searchCursor = 0;
+      if (rest.cursor) {
+        let state;
+        try { state = JSON.parse(Buffer.from(rest.cursor, 'base64url').toString('utf8')); } catch { throw Object.assign(new Error('Invalid cursor'), { code: 'INVALID_CURSOR' }); }
+        if (state.fingerprint !== createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex') || !Number.isSafeInteger(state.offset) || state.offset < 0 || state.offset > document.content.length) throw Object.assign(new Error('Invalid cursor'), { code: 'INVALID_CURSOR' });
+        searchCursor = state.offset;
+      }
+      const result = findMatches(document.content, rest.query, rest.caseSensitive ?? true, { limit: rest.limit ?? 50, cursor: searchCursor });
+      const nextCursor = result.nextCursor === null ? undefined : Buffer.from(JSON.stringify({ fingerprint: createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex'), offset: result.nextCursor })).toString('base64url');
+      return { docId: resolveSpaceRef(docId), version: document.version, items: result.items, ...(nextCursor ? { nextCursor } : {}) };
     },
   });
   specs.set('space_comment_list', {
