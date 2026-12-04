@@ -2,12 +2,13 @@
 import { useEffect, useState } from 'react';
 import { useCurrentUser } from './current-user.js';
 import { rememberDocumentTitle, useDocumentTitle } from './document-titles.js';
-import { translate, zh } from './locale.js';
+import { errorText, translate, zh } from './locale.js';
 import { documentIdFromResource } from './space-reference.js';
 import { SpaceAlertDialog } from './SpaceDialog.jsx';
 import { ReviewToolsMenu, SpaceAgentPromptDialog, SpaceDocumentPreferencesDialog, SpaceReviewSurface, SpaceSurfaceHeader, ModeSwitch, useDocumentExport, useDocumentPreferences, useSpaceReview } from './SpaceApp.jsx';
 import { themeRootProps } from './theme/index.js';
 import { supportsCapability } from '../../adapter-contract/src/index.js';
+import { useDocumentChangeSync } from './use-document-change-sync.js';
 
 const fallbackT = (key, vars) => translate(zh, key, vars);
 
@@ -33,6 +34,17 @@ export function SpaceSidebarDocument({ useTabInfo, adapter, t = fallbackT, theme
   const requestApi=adapter.core.request;
   const user = useCurrentUser(adapter.identity?.getCurrentUser);
   const review = useSpaceReview(requestApi, docId, sessionId, t, adapter);
+  // The Sidebar tab is kept mounted, so without this subscription an open tab
+  // would keep showing the snapshot it loaded at open time while the Agent and
+  // the page moved on.
+  useDocumentChangeSync(adapter, {
+    docId,
+    revision: review.doc?.revision ?? null,
+    reload: review.reload,
+    // There is no document list in the tab; reloading a deleted document lets
+    // the host's DOCUMENT_NOT_FOUND reach the shared alert dialog.
+    onDeleted: () => { void review.reload(docId).catch(error => review.setError(errorText(error, t))); },
+  });
   const { exporting, exportDocument } = useDocumentExport({ docId, adapter });
   const preferences = useDocumentPreferences({ docId, adapter, t });
   const [promptTask,setPromptTask]=useState(null);
