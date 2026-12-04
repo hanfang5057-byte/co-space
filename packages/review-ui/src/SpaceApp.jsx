@@ -5,12 +5,14 @@ import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.js';
 import { errorText, translate, zh } from './locale.js';
 import { useDocumentChangeSync } from './use-document-change-sync.js';
 import { MarkdownEditor } from './markdown-editor.jsx';
+import { annotationTone, suggestionVisuals } from './annotation-tone.js';
 import { capturePreviewSelection, rangeRects, readSourceSpans, scrollSourceRange, sourceOffsetAtDomPoint, sourceRangeToDom } from './markdown-dom.js';
 import { rememberDocumentTitle } from './document-titles.js';
 import { sortHomeDocuments } from './home-documents.js';
 import { createDocx, exportFileName } from './export.js';
 import { useCurrentUser } from './current-user.js';
 import { annotationConnector } from './annotation-connector.js';
+import { hoverPreviewPosition } from './hover-preview.js';
 import { supportsCapability } from '../../adapter-contract/src/index.js';
 import { themeRootProps } from './theme/index.js';
 import { autonomousReviewPrompt, commentProcessingPrompt } from '../../adapter-contract/src/prompts.js';
@@ -848,27 +850,39 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
     const spans=readSourceSpans(paper,doc.content);
     const activeKey=active!=null?`suggestion:${active}`:activeComment!=null?`comment:${activeComment}`:null;
     const anchorRects=new Map(), highlights=[];
+    const suggestionMarks=suggestionVisuals(paper);
     for(const annotation of items){
       const range=annotation.kind==='suggestion'
         ? {from:annotation.item.from,to:annotation.item.to}
         : commentRange(annotation.item);
       if(!range) continue;
+      const visual=suggestionMarks.get(String(annotation.id));
+      const visualEnd=annotation.kind==='suggestion' ? visual?.end : null;
       const mapped=sourceRangeToDom(spans,range.from,range.to);
-      if(!mapped) continue;
-      let rects=rangeRects(mapped.range,stageRect).map(rect=>Object.fromEntries(Object.entries(rect).map(([key,value])=>[key,typeof value==='number'?value/scale:value])));
+      if(!mapped&&!visualEnd) continue;
+      const anchorRange=visualEnd?.range || mapped.range;
+      const operationTone=annotationTone(annotation);
+      const tone=visualEnd?.tone || operationTone;
+      const toStageRect=rect=>Object.fromEntries(Object.entries(rect).map(([key,value])=>[key,typeof value==='number'?value/scale:value]));
+      const sourceRects=mapped ? rangeRects(mapped.range,stageRect).map(toStageRect) : [];
+      let rects=rangeRects(anchorRange,stageRect).map(toStageRect);
       if(!rects.length){
-        const fallback=mapped.startSpan.element.getBoundingClientRect();
+        const fallback=(mapped?.startSpan.element || anchorRange.startContainer.parentElement)?.getBoundingClientRect();
         if(fallback&&(fallback.width||fallback.height)) rects=[{left:(fallback.left-stageRect.left)/scale,top:(fallback.top-stageRect.top)/scale,right:(fallback.right-stageRect.left)/scale,bottom:(fallback.bottom-stageRect.top)/scale,width:fallback.width/scale,height:fallback.height/scale}];
       }
       const first=rects[0];
       if(!first) continue;
       const last=rects[rects.length-1];
-      anchorRects.set(annotation.key,{left:first.left,right:first.right,top:first.top,bottom:first.bottom,height:first.height,end:last});
+      anchorRects.set(annotation.key,{left:first.left,right:first.right,top:first.top,bottom:first.bottom,height:first.height,end:last,tone});
       const isActive=annotation.key===activeKey;
-      if(range.from===range.to){
-        highlights.push({key:`${annotation.key}:caret`,kind:annotation.kind,active:isActive,left:Math.max(0,first.left-1),top:first.top,width:2,height:Math.max(first.height,18),caret:true});
+      if(annotation.kind==='suggestion'&&visual?.ranges.length){
+        visual.ranges.forEach(({range:markRange,tone:markTone},markIndex)=>rangeRects(markRange,stageRect).forEach((rect,rectIndex)=>{
+          if(rect.width>0&&rect.height>0) highlights.push({key:`${annotation.key}:mark:${markIndex}:${rectIndex}`,kind:annotation.kind,tone:markTone||operationTone,deleted:(markTone||operationTone)==='deletion',active:isActive,left:rect.left/scale,top:rect.top/scale,width:rect.width/scale,height:rect.height/scale,caret:false});
+        }));
+      } else if(range.from===range.to){
+        highlights.push({key:`${annotation.key}:caret`,kind:annotation.kind,tone:operationTone,active:isActive,left:Math.max(0,first.left-1),top:first.top,width:2,height:Math.max(first.height,18),caret:true});
       } else {
-        rects.forEach((rect,index)=>{if(rect.width>0&&rect.height>0)highlights.push({key:`${annotation.key}:${index}`,kind:annotation.kind,deleted:annotation.kind==='suggestion'&&Boolean(annotation.item.expected),active:isActive,left:rect.left,top:rect.top,width:rect.width,height:rect.height,caret:false});});
+        sourceRects.forEach((rect,index)=>{if(rect.width>0&&rect.height>0)highlights.push({key:`${annotation.key}:${index}`,kind:annotation.kind,tone:operationTone,deleted:operationTone==='deletion',active:isActive,left:rect.left,top:rect.top,width:rect.width,height:rect.height,caret:false});});
       }
     }
     const mergedHighlights=mergeCommentHighlights(highlights);
@@ -890,7 +904,7 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
       cursor=top+height+10;
       if(anchor){
         const geometry=annotationConnector(anchor.end,(railRect.left-stageRect.left)/scale,top,height,(paperRect.right-stageRect.left)/scale);
-        lines.push({key:annotation.key,kind:annotation.kind,active:annotation.key===activeKey,...geometry});
+        lines.push({key:annotation.key,kind:annotation.kind,tone:anchor.tone,active:annotation.key===activeKey,...geometry});
       }
     }
     const minHeight=Math.max(paper.offsetHeight,cursor);
@@ -970,6 +984,22 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
   const activateFromBalloon=id=>{setActive(null);setActiveComment(id);scrollToAnchor(id)};
   const activateSuggestion=id=>{setActiveComment(null);setActive(id);chooseCard(id)};
   const keepHover=()=>{clearTimeout(hoverTimer.current);hoverTimer.current=null;};
+  const showHoverPreview=(annotation,event)=>{
+    const card=annotation.kind==='suggestion'
+      ? cardRefs.current.get(annotation.id)
+      : commentRefs.current.get(annotation.id);
+    const width=card?.offsetWidth||300;
+    const height=card?.offsetHeight||180;
+    const position={key:annotation.key,...hoverPreviewPosition({
+      pointerX:event.clientX,
+      pointerY:event.clientY,
+      width,
+      height,
+      viewportWidth:typeof window!=='undefined'?window.innerWidth:1280,
+      viewportHeight:typeof window!=='undefined'?window.innerHeight:800,
+    })};
+    setHoverPreview(previous=>previous?.key===position.key?previous:position);
+  };
   const closeHover=()=>{
     if(hoverTimer.current!==null) return;
     hoverTimer.current=setTimeout(()=>{hoverTimer.current=null;setHoverPreview(null);},180);
@@ -981,7 +1011,7 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
     const insertedAnnotation=suggestionId==null?null:suggestionItems.find(item=>String(item.id)===suggestionId);
     if(insertedAnnotation){
       keepHover();
-      setHoverPreview(previous=>previous?.key===insertedAnnotation.key ? previous : {key:insertedAnnotation.key,left:event.clientX,top:event.clientY});
+      showHoverPreview(insertedAnnotation,event);
       return;
     }
     const range=document.caretRangeFromPoint?.(event.clientX,event.clientY);
@@ -997,7 +1027,7 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
     });
     if(annotation) {
       keepHover();
-      setHoverPreview(previous=>previous?.key===annotation.key ? previous : {key:annotation.key,left:event.clientX,top:event.clientY});
+      showHoverPreview(annotation,event);
     }
     else closeHover();
   };
@@ -1027,6 +1057,9 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
   const anchor=selection?.anchor;
   const fabBelow=(anchor?.top || 0)<60;
   const fabLeft=Math.max(40,Math.min(anchor?.x || 0,(anchor?.wrapWidth || 120)-40));
+  // The preview counters the paper zoom so it keeps its natural size and its
+  // viewport coordinates from hoverPreviewPosition apply without conversion.
+  const previewZoom=1/(Number.isFinite(zoom)&&zoom>0?zoom:1);
   // A measured position is only valid for the range it was measured for; a new
   // selection falls back to the capture-time anchor until the next measurement.
   const positionedFab=fabPosition&&selection&&fabPosition.from===selection.from&&fabPosition.to===selection.to?{left:fabPosition.left,top:fabPosition.top}:null;
@@ -1034,12 +1067,12 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
     {editing&&dockEditorToolbar&&<div className="space-editor-toolbar-host"><div className="milkdown" ref={toolbarHostRef}/></div>}
     <div className={`space-doc-stage${hasAnnotations?' has-annotations':''}`} ref={stageRef} style={{zoom}}>
       <div ref={surface} onClickCapture={handleMarkdownLinkClick} onPointerMove={editing?undefined:trackHover} onPointerLeave={closeHover} className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/,'').trim()?'':' is-empty'}`} tabIndex={-1}><MarkdownEditor key={editing?'edit':`review-${doc.version}`} markdown={editing?(editInitialContent??doc.content):doc.content} toolbarHostRef={editing&&dockEditorToolbar?toolbarHostRef:null} editorRef={editorRef} onChange={markEditDirty} onDecorationsReady={()=>setResizeTick(tick=>tick+1)} onEditorReady={restoreModeScroll} t={t} readOnly={!editing} autoFocus={review.autoFocus} suggestions={suggestions}/></div>
-      <div className="space-anchor-layer" aria-hidden="true">{layout.highlights?.map(highlight=><span key={highlight.key} className={`space-anchor-rect is-${highlight.kind}${highlight.deleted?' is-deleted':''}${highlight.active?' is-active':''}${highlight.caret?' is-caret':''}${highlight.outline?' is-outline':''}`} style={{left:highlight.left,top:highlight.top,width:highlight.width,height:highlight.height}}/>)}</div>
+      <div className="space-anchor-layer" aria-hidden="true">{layout.highlights?.map(highlight=><span key={highlight.key} className={`space-anchor-rect is-${highlight.kind} is-${highlight.tone||highlight.kind}${highlight.deleted?' is-deleted':''}${highlight.active?' is-active':''}${highlight.caret?' is-caret':''}${highlight.outline?' is-outline':''}`} style={{left:highlight.left,top:highlight.top,width:highlight.width,height:highlight.height}}/>)}</div>
       {hasAnnotations && <aside className="space-comment-rail" ref={railRef} aria-label={t('annotations.title')} style={{minHeight:layout.minHeight||undefined}}>
         <div className="space-comment-spacer" style={{height:layout.height||0}} />
         <div className="space-comment-balloons is-positioned">
-          {suggestionItems.map(annotation=><SuggestionBalloon key={annotation.key} item={annotation.item} index={annotation.index} active={active===annotation.item.id} busy={busy} t={t} onActivate={()=>activateSuggestion(annotation.item.id)} onDecide={decision=>decide(annotation.item.id,decision)} onPointerEnter={keepHover} onPointerLeave={closeHover} setRef={(id,el)=>{if(el)cardRefs.current.set(id,el);else cardRefs.current.delete(id)}} style={{top:layout.positions[annotation.key],visibility:layout.positions[annotation.key]===undefined?'hidden':undefined,...(hoverPreview?.key===annotation.key?{'--hover-x':`${hoverPreview.left}px`,'--hover-y':`${hoverPreview.top}px`}: {})}} className={hoverPreview?.key===annotation.key?'is-hover-preview':''}/>) }
-          {liveComments.map(comment=><CommentBalloon key={comment.id} comment={comment} author={user} active={activeComment===comment.id} busy={busy} t={t} statusText={statusText} confirming={confirmDelete===comment.id} onAskDelete={askDelete} onConfirmDelete={doDelete} onCancelDelete={()=>setConfirmDelete(null)} onActivate={activateFromBalloon} onPointerEnter={keepHover} onPointerLeave={closeHover} setRef={(id,el)=>{if(el)commentRefs.current.set(id,el);else commentRefs.current.delete(id)}} style={{top:layout.positions[`comment:${comment.id}`],visibility:layout.positions[`comment:${comment.id}`]===undefined?'hidden':undefined,...(hoverPreview?.key===`comment:${comment.id}`?{'--hover-x':`${hoverPreview.left}px`,'--hover-y':`${hoverPreview.top}px`}: {})}} className={hoverPreview?.key===`comment:${comment.id}`?'is-hover-preview':''}/>) }
+          {suggestionItems.map(annotation=><SuggestionBalloon key={annotation.key} item={annotation.item} index={annotation.index} active={active===annotation.item.id} busy={busy} t={t} onActivate={()=>activateSuggestion(annotation.item.id)} onDecide={decision=>decide(annotation.item.id,decision)} onPointerEnter={keepHover} onPointerLeave={closeHover} setRef={(id,el)=>{if(el)cardRefs.current.set(id,el);else cardRefs.current.delete(id)}} style={{top:layout.positions[annotation.key],visibility:layout.positions[annotation.key]===undefined?'hidden':undefined,...(hoverPreview?.key===annotation.key?{'--hover-x':`${hoverPreview.left}px`,'--hover-y':`${hoverPreview.top}px`,'--preview-zoom':String(previewZoom)}: {})}} className={hoverPreview?.key===annotation.key?'is-hover-preview':''}/>) }
+          {liveComments.map(comment=><CommentBalloon key={comment.id} comment={comment} author={user} active={activeComment===comment.id} busy={busy} t={t} statusText={statusText} confirming={confirmDelete===comment.id} onAskDelete={askDelete} onConfirmDelete={doDelete} onCancelDelete={()=>setConfirmDelete(null)} onActivate={activateFromBalloon} onPointerEnter={keepHover} onPointerLeave={closeHover} setRef={(id,el)=>{if(el)commentRefs.current.set(id,el);else commentRefs.current.delete(id)}} style={{top:layout.positions[`comment:${comment.id}`],visibility:layout.positions[`comment:${comment.id}`]===undefined?'hidden':undefined,...(hoverPreview?.key===`comment:${comment.id}`?{'--hover-x':`${hoverPreview.left}px`,'--hover-y':`${hoverPreview.top}px`,'--preview-zoom':String(previewZoom)}: {})}} className={hoverPreview?.key===`comment:${comment.id}`?'is-hover-preview':''}/>) }
         </div>
         {staleComments.length>0 && <section className="space-comment-stale" aria-label={t('comment.staleGroup')}>
           <h3>{t('comment.staleGroup')}</h3><p className="space-muted">{t('comment.staleHint')}</p>
@@ -1047,9 +1080,9 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
         </section>}
       </aside>}
       {layout.lines.length>0 && <svg className="space-comment-lines" aria-hidden="true">{layout.lines.map(line=><g key={line.key} className={line.active?'is-active':undefined}>
-        <path pathLength="1" className={`space-connector-line ${line.kind==='suggestion'?'is-suggestion':'is-comment'}`} d={line.d}/>
-        <circle className={`space-connector-dot is-origin ${line.kind==='suggestion'?'is-suggestion':'is-comment'}`} cx={line.x1} cy={line.y1} r="2"/>
-        <circle className={`space-connector-dot is-target ${line.kind==='suggestion'?'is-suggestion':'is-comment'}`} cx={line.x2} cy={line.y2} r="4"/>
+        <path pathLength="1" className={`space-connector-line is-${line.kind} is-${line.tone}`} d={line.d}/>
+        <circle className={`space-connector-dot is-origin is-${line.kind} is-${line.tone}`} cx={line.x1} cy={line.y1} r="2"/>
+        <circle className={`space-connector-dot is-target is-${line.kind} is-${line.tone}`} cx={line.x2} cy={line.y2} r="4"/>
       </g>)}</svg>}
     </div>
     <div className="space-comment-layer">
@@ -1072,6 +1105,35 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
   </section>;
 }
 
+/** Shared document page used in the workbench and host document tabs. */
+export function SpaceDocumentView({ review, docId, user, adapter, sessionId, t = defaultT, surface = 'page', leading = null, busy = false }) {
+  const { exporting, exportDocument } = useDocumentExport({ docId, adapter });
+  const preferences = useDocumentPreferences({ docId, adapter, t });
+  const [promptTask, setPromptTask] = useState(null);
+  const [exportError, setExportError] = useState('');
+  const visibleComments = review.comments.filter(comment => !['sent', 'processed'].includes(comment.status));
+  const tools = review.doc ? <ReviewToolsMenu exporting={exporting}
+    onExport={format=>{void exportDocument(format).then(ok=>{if(!ok)setExportError(t('export.failed'))})}}
+    onReview={adapter.prompts?()=>setPromptTask({kind:'review',docId}):null}
+    onPreferences={()=>preferences.openPreferences('document')}
+    onOpenPage={surface==='sidebar'&&typeof adapter.navigation?.openDocumentInPage==='function'?()=>adapter.navigation.openDocumentInPage(docId):null}
+    canExport={supportsCapability(adapter.capabilities,'files.export.save')} t={t}/> : null;
+  return <>
+    <SpaceSurfaceHeader surface={surface} leading={leading} tools={tools}
+      viewTools={review.doc ? <ModeSwitch review={review} busy={busy} t={t}/> : null}
+      review={review} sessionId={sessionId} adapter={adapter} t={t}
+      showSend={!review.editing&&visibleComments.length>0}/>
+    {!review.doc ? <main className="space-preview-loading" aria-live="polite">{review.message||t('empty.loading')}</main> :
+      <main className={surface==='sidebar'?'space-sidebar-main':'space-main'}>
+        {review.editing&&review.editDirty&&review.remoteVersion!==null&&<div className="space-remote-change" role="status"><span>{t('edit.remoteChanged')}</span><div><button type="button" onClick={review.keepEditDraft}>{t('edit.keepDraft')}</button><button type="button" onClick={()=>review.discardEditDraftAndReload()}>{t('edit.loadLatest')}</button></div></div>}
+        <SpaceReviewSurface review={review} user={user} t={t} dockEditorToolbar/>
+      </main>}
+    <SpaceAlertDialog open={Boolean(exportError)} title={t('dialog.errorTitle')} description={exportError} closeLabel={t('dialog.close')} confirmLabel={t('dialog.dismiss')} onClose={()=>setExportError('')}/>
+    <SpaceAgentPromptDialog task={promptTask} adapter={adapter} t={t} onClose={()=>setPromptTask(null)}/>
+    <SpaceDocumentPreferencesDialog preferences={preferences} t={t}/>
+  </>;
+}
+
 export function SpaceApp({ adapter, t = defaultT, theme }) {
   const sessionId=adapter.conversation?.current?.id || null;
   const api=adapter.core.request;
@@ -1082,7 +1144,8 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   const [deleteTarget,setDeleteTarget]=useState(null);
   const [treeDialog,setTreeDialog]=useState(null);
   const [promptTask,setPromptTask]=useState(null);
-  const [narrowWorkbench,setNarrowWorkbench]=useState(false), [sidebarOpen,setSidebarOpen]=useState(true);
+  const [narrowWorkbench,setNarrowWorkbench]=useState(false), [sidebarOpen,setSidebarOpen]=useState(()=>!docId);
+  const docIdRef=useRef(docId); docIdRef.current=docId;
   const [draggedNodeId,setDraggedNodeId]=useState(null), [dropTarget,setDropTarget]=useState(null);
   const workbenchShellRef=useRef(null);
   const narrowWorkbenchRef=useRef(false);
@@ -1090,8 +1153,6 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   const treeDialogTitleId=useId(), treeDialogNameId=useId();
   const user=useCurrentUser(adapter.identity?.getCurrentUser);
   const review=useSpaceReview(api,docId,sessionId,t,adapter,autoEditDocId);
-  const {exporting,exportDocument}=useDocumentExport({docId,adapter});
-  const preferences=useDocumentPreferences({docId,adapter,t});
   const translateNow=useRef(t); translateNow.current=t;
   const call=useCallback((method,args={})=>api(method,args),[api]);
   useEffect(()=>{
@@ -1102,7 +1163,7 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
       if(narrowWorkbenchRef.current!==narrow){
         narrowWorkbenchRef.current=narrow;
         setNarrowWorkbench(narrow);
-        setSidebarOpen(!narrow);
+        if(!docIdRef.current)setSidebarOpen(!narrow);
       }
     });
     observer.observe(element);
@@ -1111,13 +1172,15 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   const selectDocument=useCallback((next,{replace=false}={})=>{
     adapter.navigation?.setDocumentId?.(next,{replace});
     setDocId(next || null);
-    if(narrowWorkbench)setSidebarOpen(false);
+    if(next)setSidebarOpen(false);
+    else if(!narrowWorkbench)setSidebarOpen(true);
   },[adapter.navigation,narrowWorkbench]);
   useEffect(()=>{
     if(!adapter.navigation?.getDocumentId)return;
-    const onPopState=()=>setDocId(adapter.navigation.getDocumentId() || null);
+    const onPopState=()=>{const next=adapter.navigation.getDocumentId() || null;setDocId(next);if(next)setSidebarOpen(false);};
     window.addEventListener('popstate',onPopState);
-    return()=>window.removeEventListener('popstate',onPopState);
+    const unsubscribe=adapter.navigation.subscribeDocumentId?.(onPopState);
+    return()=>{window.removeEventListener('popstate',onPopState);unsubscribe?.();};
   },[adapter.navigation]);
   const documentsSnapshot=useRef(null);
   const reloadDocs=useCallback(async()=>{const snapshot=await call('getTreeSnapshot');const list=snapshot.documents||[];const signature=JSON.stringify(list);if(signature!==documentsSnapshot.current){documentsSnapshot.current=signature;setDocuments(list)}setTree({treeRevision:snapshot.treeRevision||0,nodes:snapshot.nodes||[]});return list;},[call]);
@@ -1185,7 +1248,6 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     return true;
   };
   const goToSection=async(section,nextFilter='all',nextSort=sort)=>{if(docId&&!(await backToHome()))return;setWorkbenchSection(section);setFolderId(null);setFilter(nextFilter);setSort(nextSort);if(narrowWorkbench)setSidebarOpen(false);};
-  const visibleComments=review.comments.filter(comment=>!['sent','processed'].includes(comment.status));
   const selectedDocument=documents.find(item=>item.id===docId);
   const pendingTotal=documents.reduce((total,item)=>total+(item.pending||0),0);
   const shownDocuments=useMemo(()=>{
@@ -1265,10 +1327,10 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   })}</ul>;
   const versionIndicator=<span className="space-build-version" title={t('build.versionTitle')}>{displayVersion}</span>;
   return <div {...themeRootProps('page', { className: 'space-app', tokens: (theme ?? adapter?.theme)?.tokens })}>
-    <div ref={workbenchShellRef} className={`space-workbench-shell${narrowWorkbench?' is-narrow':''}${narrowWorkbench&&sidebarOpen?' is-sidebar-open':''}`}>
+    <div ref={workbenchShellRef} className={`space-workbench-shell${narrowWorkbench?' is-narrow':''}${!sidebarOpen?' is-collapsed':''}${docId?' has-document':''}${narrowWorkbench&&sidebarOpen?' is-sidebar-open':''}`}>
       {narrowWorkbench&&sidebarOpen&&<button type="button" className="space-workbench-scrim" aria-label="关闭工作台侧栏" onClick={()=>setSidebarOpen(false)}/>}
       <aside className="space-workbench-sidebar" aria-label="工作台导航">
-        <div className="space-workbench-brand"><BrandLockup versionIndicator={versionIndicator}/><button type="button" className="space-workbench-collapse" aria-label={sidebarOpen?'收起侧栏':'展开侧栏'} title={sidebarOpen?'收起侧栏':'展开侧栏'} onClick={()=>setSidebarOpen(open=>!open)}>{sidebarOpen?<PanelLeftClose size={17}/>:<PanelLeftOpen size={17}/>}</button></div>
+        <div className="space-workbench-brand"><BrandLockup versionIndicator={versionIndicator}/><button type="button" className="space-workbench-collapse" aria-expanded={sidebarOpen} aria-label={sidebarOpen?'收起侧栏':'展开侧栏'} title={sidebarOpen?'收起侧栏':'展开侧栏'} onClick={()=>setSidebarOpen(open=>!open)}>{sidebarOpen?<PanelLeftClose size={17}/>:<PanelLeftOpen size={17}/>}</button></div>
         <nav className="space-workbench-primary" aria-label="主要导航">
           <button type="button" title="开始" className={workbenchSection==='home'?'is-active':''} onClick={()=>void goToSection('home')}><Home size={16}/><span>开始</span></button>
           <button type="button" title="待审阅" className={workbenchSection==='notes'?'is-active':''} onClick={()=>void goToSection('notes','pending')}><StickyNote size={16}/><span>待审阅</span><i>{pendingTotal}</i></button>
@@ -1300,15 +1362,8 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
       </section>
       </div>
     </main> : <>
-      <SpaceSurfaceHeader
-        surface="page"
-        leading={<IconButton className="space-back" label={t('home.back')} disabled={busy||review.busy} onClick={backToHome}><ArrowLeft size={17} aria-hidden="true"/></IconButton>}
-        tools={review.doc ? <ReviewToolsMenu exporting={exporting} onExport={format=>{void exportDocument(format).then(ok=>{if(!ok)setError(t('export.failed'))})}} onReview={adapter.prompts?()=>setPromptTask({kind:'review',docId}):null} onPreferences={()=>preferences.openPreferences('document')} canExport={supportsCapability(adapter.capabilities,'files.export.save')} t={t}/> : null}
-        viewTools={review.doc ? <ModeSwitch review={review} busy={busy} t={t}/> : null}
-        review={review} sessionId={sessionId} adapter={adapter} t={t}
-        showSend={!review.editing&&visibleComments.length>0}
-      />
-      {!review.doc ? <main className="space-preview-loading" aria-live="polite">{review.message||t('empty.loading')}</main> : <main className="space-main">{review.editing&&review.editDirty&&review.remoteVersion!==null&&<div className="space-remote-change" role="status"><span>{t('edit.remoteChanged')}</span><div><button type="button" onClick={review.keepEditDraft}>{t('edit.keepDraft')}</button><button type="button" onClick={()=>review.discardEditDraftAndReload()}>{t('edit.loadLatest')}</button></div></div>}<SpaceReviewSurface review={review} user={user} t={t} dockEditorToolbar/></main>}
+      <SpaceDocumentView review={review} docId={docId} user={user} adapter={adapter} sessionId={sessionId} t={t} busy={busy}
+        leading={<IconButton className="space-back" label={t('home.back')} disabled={busy||review.busy} onClick={backToHome}><ArrowLeft size={17} aria-hidden="true"/></IconButton>}/>
     </>}
       </div>
     </div>
@@ -1322,6 +1377,5 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     <SpaceDialog open={Boolean(deleteTarget)} onClose={()=>setDeleteTarget(null)} labelledBy={deleteTitleId} title={t('document.deleteTitle')} closeLabel={t('dialog.close')} className="space-delete-dialog" actions={<><button type="button" autoFocus disabled={busy} onClick={()=>setDeleteTarget(null)}>{t('document.deleteCancel')}</button><button type="button" className="is-danger" disabled={busy} onClick={deleteDocument}>{t('document.deleteConfirm')}</button></>}>
       <p>{t('document.deleteDescription',{title:deleteTarget?.title || deleteTarget?.id || ''})}</p>
     </SpaceDialog>
-    <SpaceDocumentPreferencesDialog preferences={preferences} t={t}/>
   </div>;
 }
