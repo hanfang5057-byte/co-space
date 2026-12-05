@@ -16,7 +16,7 @@ import {
   installedBuilds,
   migrateLocalService,
   probeLocalService,
-  releaseLocalDaemon,
+  stopLocalDaemon,
   selectTargetBuild,
 } from '../packages/local-runtime/src/manager.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
@@ -178,43 +178,17 @@ test('ensure blocks a newer daemon whose protocol is incompatible with a protoco
   } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a busy older daemon stays available until its ordinary idle timeout', async () => {
+test('a newer build replaces an older daemon even with an MCP connection', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-retire-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'run');
   const daemon = await startLocalService({ dataHome, runtimeHome, versionHome: root, version: '0.2.3', daemonIdleTimeoutMs: 300 });
   const sessionId = 'compat-retire-session';
   try {
-    assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'open', id: sessionId }) })).status, 200);
     const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: path.resolve('apps/local-server/dist'), version: '0.2.6', timeoutMs: 5000 });
-    assert.equal(endpoint.deferredUpgrade, true);
-    assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'the busy daemon keeps serving');
-    assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'close', id: sessionId }) })).status, 200);
-    for (let i = 0; i < 100; i++) {
-      if (!existsSync(endpointFile(runtimeHome))) return;
-      await wait(20);
-    }
-    throw new Error('the idle daemon did not stop after its last client left');
-  } finally { await daemon.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
-});
-
-test('legacy retire requests do not schedule a separate shutdown', async () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-release-'));
-  const dataHome = path.join(root, 'data');
-  const runtimeHome = path.join(root, 'run');
-  const daemon = await startLocalService({ dataHome, runtimeHome, versionHome: root, version: '0.2.3', daemonIdleTimeoutMs: 60_000, releaseGraceMs: 100 });
-  const sessionId = 'compat-release-session';
-  try {
-    await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'open', id: sessionId }) });
-    const released = await releaseLocalDaemon({ runtimeHome, dataHome, intent: 'retire' });
-    assert.equal(released.released, false);
-    assert.equal(released.pending, false);
-    await wait(200);
-    assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'a retire request cannot stop a busy daemon');
-    await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'close', id: sessionId }) });
-    await wait(200);
-    assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200);
-  } finally { await daemon.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
+    assert.equal(endpoint.version, '0.2.6');
+    assert.notEqual(endpoint.instanceId, daemon.instanceId);
+  } finally { await stopLocalDaemon({ dataHome, runtimeHome }).catch(() => {}); await daemon.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('a layout upgrade is refused without explicit permission and migrates with a backup when allowed', async () => {
@@ -275,8 +249,7 @@ test('daemon rejects missing or incompatible MCP protocols before dispatch', asy
   const post = (url, headers, body) => fetch(`${daemon.url}${url}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, ...headers }, body: JSON.stringify(body) });
   try {
     const session = await post('__cospace/mcp/session', { [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION - 1) }, { action: 'open', id: 'old-protocol-session-123' });
-    assert.equal(session.status, 409);
-    assert.equal((await session.json()).error.code, 'LOCAL_SERVER_PROTOCOL_MISMATCH');
+    assert.equal(session.status, 404);
 
     const request = { method: 'createDocument', args: { content: '# Protocol gate', operationId: 'protocol-gate-create' } };
     const missing = await post('__cospace/mcp/rpc', {}, request);
@@ -293,7 +266,8 @@ test('daemon rejects missing or incompatible MCP protocols before dispatch', asy
 
 test('the CLI upgrades the data layout with a backup', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-cli-'));
-  const dataHome = path.join(root, 'data');
+  const dataRoot = path.join(root, 'data');
+  const dataHome = path.join(dataRoot, 'workbuddy');
   mkdirSync(dataHome, { recursive: true });
   const file = path.join(dataHome, 'review.sqlite');
   const legacy = new DatabaseSync(file);
@@ -307,7 +281,7 @@ test('the CLI upgrades the data layout with a backup', async () => {
   } finally { legacy.close(); }
   try {
     const bin = path.resolve('apps/local-server/bin/cospace-local.js');
-    const env = { ...process.env, COSPACE_WEB_HOME: dataHome, XDG_DATA_HOME: path.join(root, 'xdg') };
+    const env = { ...process.env, COSPACE_WEB_HOME: dataRoot, COSPACE_AGENT: 'workbuddy', XDG_DATA_HOME: path.join(root, 'xdg') };
     const output = execFileSync(process.execPath, [bin, 'service', 'upgrade'], { env, encoding: 'utf8' });
     assert.match(output, /data layout: 5/);
     assert.equal(existsSync(path.join(dataHome, 'review.sqlite.pre-v5.bak')), true);
@@ -372,8 +346,9 @@ test('host API forwards the operation id to restart and upgrade', async () => {
 
 test('service status reports the relation and the next action', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-status-'));
-  const dataHome = path.join(root, 'data');
-  const env = { ...process.env, HOME: root, XDG_DATA_HOME: path.join(root, 'xdg'), COSPACE_WEB_HOME: dataHome };
+  const dataRoot = path.join(root, 'data');
+  const dataHome = path.join(dataRoot, 'workbuddy');
+  const env = { ...process.env, HOME: root, XDG_DATA_HOME: path.join(root, 'xdg'), COSPACE_WEB_HOME: dataRoot, COSPACE_AGENT: 'workbuddy' };
   const runtimeHome = resolveRuntimeHome({ dataHome, env: { HOME: root, XDG_DATA_HOME: path.join(root, 'xdg') }, platform: process.platform });
   const bin = path.resolve('apps/local-server/bin/cospace-local.js');
   let newer;

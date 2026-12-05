@@ -40,7 +40,8 @@
     "check:theme": "node scripts/check-theme.mjs",
     "build:local": "npm run build --workspace apps/local-server",
     "dev:local": "node scripts/dev-local.mjs",
-    "dev:local:workbuddy": "node scripts/dev-local.mjs --workbuddy"
+    "dev:local:workbuddy": "node scripts/dev-local.mjs --workbuddy",
+    "dev:local:web": "node scripts/dev-local.mjs web"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

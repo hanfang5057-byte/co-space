@@ -6,14 +6,15 @@ import { isDeepStrictEqual } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ensureLocalDaemon, installRuntimeVersion, localServiceStatus, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, installRuntimeVersion, installedBuilds, localServiceStatus, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
 import { startStdioMcp } from '../packages/local-runtime/src/mcp-client.js';
-import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+import { LOCAL_PROTOCOL_VERSION, canonicalPathIncludingMissingSegments, resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const dataHome = resolveDevelopmentDataHome();
 const runtimeHome = resolveRuntimeHome({ dataHome });
 const runtimeVersion = JSON.parse(await readFile(path.join(root, 'apps/local-server/package.json'), 'utf8')).version;
+const devBuildPointer = path.join(runtimeHome, 'latest-dev-build.json');
 const watched = ['packages', 'apps/local-server/src', 'apps/local-server/scripts', 'assets'];
 const ignored = new Set(['node_modules', 'dist', '.git']);
 const workBuddyConfigPath = path.join(os.homedir(), '.workbuddy', 'mcp.json');
@@ -40,7 +41,7 @@ async function installWorkBuddyMcp() {
     command: 'node',
     args: [path.join(root, 'scripts', 'dev-local.mjs'), 'mcp'],
     runtime: { type: 'node', version: '>=22.22.2' },
-    ...(process.env.COSPACE_DEV_HOME ? { env: { COSPACE_DEV_HOME: process.env.COSPACE_DEV_HOME } } : {}),
+    ...((process.env.COSPACE_DEV_HOME || process.env.COSPACE_AGENT) ? { env: { ...(process.env.COSPACE_DEV_HOME ? { COSPACE_DEV_HOME: process.env.COSPACE_DEV_HOME } : {}), ...(process.env.COSPACE_AGENT ? { COSPACE_AGENT: process.env.COSPACE_AGENT } : {}) } } : {}),
   };
   const hasExisting = Object.hasOwn(config.mcpServers ?? {}, 'cospace-local-dev');
   const existing = config.mcpServers?.['cospace-local-dev'];
@@ -76,20 +77,67 @@ export function shouldRebuild(name) {
 
 function assertIsolatedDataHome() {
   const devProfile = resolveRuntimeHome({ dataHome });
-  const configuredLocalHome = process.env.COSPACE_WEB_HOME && path.resolve(process.env.COSPACE_WEB_HOME) !== dataHome ? [process.env.COSPACE_WEB_HOME] : [];
-  const productionHomes = [resolveDataHome({}), ...configuredLocalHome, path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'space'), ...(process.env.DSH_SPACE_HOME ? [process.env.DSH_SPACE_HOME] : [])];
-  if (productionHomes.some(home => resolveRuntimeHome({ dataHome: home }) === devProfile)) {
+  const configuredLocalHome = process.env.COSPACE_WEB_HOME ? [process.env.COSPACE_WEB_HOME] : [];
+  const productionHomes = [path.join(process.env.HOME || os.homedir(), '.cospace', 'agents'), resolveDataHome(process.env), path.join(os.homedir(), '.cospace', 'webapp'), ...configuredLocalHome, path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'space'), ...(process.env.DSH_SPACE_HOME ? [process.env.DSH_SPACE_HOME] : [])];
+  const devPath = canonicalPathIncludingMissingSegments(dataHome);
+  if (productionHomes.some(home => { const prod = canonicalPathIncludingMissingSegments(home); const relative = path.relative(prod, devPath); return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)) || resolveRuntimeHome({ dataHome: home }) === devProfile; })) {
     throw new Error('The shared development profile must differ from production Local Server and DSH data directories.');
   }
 }
 
 async function mcp() {
   assertIsolatedDataHome();
-  const status = await localServiceStatus({ dataHome, runtimeHome });
-  if (!status.running) throw new Error('Dev server is not running. Start npm run dev:local first.');
-  if (!status.compatible || status.implementation !== 'node') throw new Error('The dev service protocol is incompatible. Stop it and restart npm run dev:local.');
-  const secrets = JSON.parse(await readFile(path.join(runtimeHome, 'secrets.json'), 'utf8'));
-  await startStdioMcp({ ...status, rpcToken: secrets.rpcToken, uiToken: secrets.uiToken });
+  const connect = async (timeoutMs = 0) => {
+    const deadline = Date.now() + timeoutMs;
+    do {
+      const status = await localServiceStatus({ dataHome, runtimeHome });
+      if (status.running && status.compatible) {
+        const secrets = JSON.parse(await readFile(path.join(runtimeHome, 'secrets.json'), 'utf8'));
+        return { ...status, ...secrets };
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise(resolve => setTimeout(resolve, 150));
+    } while (true);
+    throw Object.assign(new Error('Development daemon is unavailable. Start the watcher and wait for it to be ready.'), { code: 'LOCAL_SERVER_UNAVAILABLE' });
+  };
+  const endpoint = await connect();
+  await startStdioMcp({ ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` }, {
+    packageVersion: `${runtimeVersion}-dev`,
+    recoverEndpoint: () => connect(8000),
+  });
+}
+
+async function ensureDevelopmentService() {
+  const pointer = JSON.parse(await readFile(devBuildPointer, 'utf8').catch(() => {
+    throw new Error('No staged development build. Start npm run dev:local:workbuddy and wait for the initial build.');
+  }));
+  if (pointer?.schemaVersion !== 1 || pointer.version !== `${runtimeVersion}-dev` || !/^[0-9a-f]{12}$/.test(pointer.buildId || '')) {
+    throw new Error('The staged development build record is invalid; restart the development watcher.');
+  }
+  const target = installedBuilds(runtimeHome).find(build => build.version === pointer.version && build.buildId === pointer.buildId && build.protocolVersion === LOCAL_PROTOCOL_VERSION);
+  if (!target) throw new Error('The staged development build is missing; restart the development watcher.');
+  return ensureLocalDaemon({
+    dataHome,
+    runtimeHome,
+    versionHome: target.versionHome,
+    version: target.version,
+    replaceBuildDrift: true,
+  });
+}
+
+function openBrowser(url) {
+  const [command, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : ['xdg-open', [url]];
+  const opener = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
+  opener.on('error', error => console.error(`[dev:local] Could not open browser: ${error.message}`));
+  opener.unref();
+}
+
+async function openDevelopmentPage() {
+  assertIsolatedDataHome();
+  const endpoint = await ensureDevelopmentService();
+  const url = `http://${endpoint.host}:${endpoint.port}/`;
+  if (process.env.COSPACE_DEV_NO_OPEN !== '1') openBrowser(url);
+  console.log(`[dev:local] Development review page: ${url} (${endpoint.version}).`);
 }
 
 async function main() {
@@ -112,19 +160,47 @@ async function main() {
   await lock.close();
   const dirs = [];
   const watchers = [];
-  let running = false, stopping = false, queued = false, timer, retry, port;
+  let running = false, stopping = false, queued = false, timer, retry, activation, activationAgain = false;
+  const activate = () => {
+    if (activation) { activationAgain = true; return activation; }
+    return activation = (async () => {
+    do {
+    activationAgain = false;
+    if (stopping) return;
+    try {
+      const endpoint = await ensureDevelopmentService();
+      if (stopping) return;
+      if (endpoint.deferredUpgrade) {
+        console.log('[dev:local] Review page is open; save and close it to apply the staged build.');
+        retry = setTimeout(() => void activate(), 2000);
+      } else console.log(`[dev:local] daemon ready: http://${endpoint.host}:${endpoint.port}/`);
+    } catch (error) {
+      console.error(`[dev:local] Could not start or replace the daemon: ${error.message}`);
+      if (!stopping) retry = setTimeout(() => void activate(), 2000);
+    }
+    } while (activationAgain && !stopping);
+  })().finally(() => {
+    activation = null;
+    if (activationAgain && !stopping) void activate();
+  });
+  };
+  const monitor = setInterval(() => {
+    if (!stopping && !running && !activation) void localServiceStatus({ dataHome, runtimeHome }).then(status => { if (!status.running) void activate(); }).catch(() => {});
+  }, 2000);
+  monitor.unref?.();
   const stop = () => { void shutdown(); };
   async function shutdown() {
     if (stopping) return;
     stopping = true;
-    clearTimeout(timer); clearTimeout(retry);
+    clearTimeout(timer); clearTimeout(retry); clearInterval(monitor);
     watchers.forEach(watcher => watcher.close());
     while (running) await new Promise(resolve => setTimeout(resolve, 100));
-    try { await stopLocalDaemon({ dataHome, runtimeHome, allowActiveUiSessions: true }); }
-    catch (error) { console.error(`[dev:local] Service kept running: ${error.message}`); }
+    await activation;
+    try { await stopLocalDaemon({ dataHome, runtimeHome }); }
+    catch (error) { console.error(`[dev:local] Could not stop daemon; save and close review pages, then stop it manually: ${error.message}`); process.exitCode = 1; }
     await rm(lockPath, { force: true });
     await Promise.all(dirs.map(dir => rm(dir, { recursive: true, force: true })));
-    console.log('[dev:local] stopped; data preserved');
+    console.log('[dev:local] watcher stopped.');
   }
   process.once('SIGINT', stop); process.once('SIGTERM', stop);
   async function build() {
@@ -145,36 +221,16 @@ async function main() {
       try {
         output = await build();
         if (stopping) break;
-        // The debug build shares the released version with a `-dev` suffix, the
-        // same label the review UI shows. The content-addressed install
-        // directory still separates rebuilds, so a stable label cannot mask a
-        // stale build.
         const version = `${runtimeVersion}-dev`;
-        const existing = await localServiceStatus({ dataHome, runtimeHome });
-        if (existing.running) {
-          port = existing.port;
-          try { await stopLocalDaemon({ dataHome, runtimeHome, allowActiveUiSessions: true }); }
-          catch (error) {
-            console.error(`[dev:local] Restart deferred: ${error.message}. Retrying after Agent disconnects.`);
-            retry = setTimeout(() => { queued = true; void pump(); }, 3000);
-            continue;
-          }
-        }
-        const { versionHome } = await installRuntimeVersion({ sourceVersionHome: output, runtimeHome, version });
-        // The watcher owns replacement of its own daemon: a reused debug profile
-        // must never make the DSH debug build and this watcher restart each other.
-        const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome, version, devPort: port, allowVersionSkew: true });
-        port = endpoint.port;
-        const url = `http://${endpoint.host}:${endpoint.port}/`;
-        console.log(`[dev:local] ${url} | ${version} | data: ${dataHome}`);
-        if (!main.opened && process.env.COSPACE_DEV_NO_OPEN !== '1') {
-          main.opened = true;
-          const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'rundll32' : 'xdg-open';
-          const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
-          const opener = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
-          opener.on('error', error => console.error(`[dev:local] Could not open browser: ${error.message}`)); opener.unref();
-        }
-        console.log('[dev:local] Refresh the page after rebuild. Ctrl-C stops the server.');
+        const { buildId } = await installRuntimeVersion({ sourceVersionHome: output, runtimeHome, version });
+        const temporary = `${devBuildPointer}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+        try {
+          await writeFile(temporary, `${JSON.stringify({ schemaVersion: 1, version, buildId })}\n`, { mode: 0o600, flag: 'wx' });
+          await rename(temporary, devBuildPointer);
+        } finally { await rm(temporary, { force: true }); }
+        console.log(`[dev:local] staged ${version} (${buildId}).`);
+        clearTimeout(retry);
+        await activate();
       } catch (error) { console.error(`[dev:local] ${error.message}; watching for changes`); }
       finally { if (output) { await rm(output, { recursive: true, force: true }); dirs.splice(dirs.indexOf(output), 1); } }
     }
@@ -183,14 +239,13 @@ async function main() {
   for (const dir of watched) {
     const watcher = watch(path.join(root, dir), { recursive: true }, (_event, filename) => {
       if (!filename || !shouldRebuild(filename.toString())) return;
-      clearTimeout(timer); clearTimeout(retry);
+      clearTimeout(timer);
       timer = setTimeout(() => { queued = true; void pump(); }, 150);
     });
     watcher.on('error', error => console.error(`[dev:local] watcher error: ${error.message}`));
     watchers.push(watcher);
   }
   console.log(`[dev:local] watching ${watched.join(', ')}`);
-  console.log(`[dev:local] daemon log: ${path.join(runtimeHome, 'daemon.log')}`);
   queued = true;
   await pump();
 }
@@ -200,7 +255,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error('[dev:local] --workbuddy can only be used when starting the watcher.');
     process.exitCode = 1;
   } else {
-    (process.argv[2] === 'mcp' ? mcp() : process.argv[2] === 'clean' ? clean() : main()).catch(error => { console.error(`[dev:local] ${error.message}`); process.exitCode = 1; });
+    (process.argv[2] === 'mcp' ? mcp() : process.argv[2] === 'web' ? openDevelopmentPage() : process.argv[2] === 'clean' ? clean() : main()).catch(error => { console.error(`[dev:local] ${error.message}`); process.exitCode = 1; });
   }
 }
 
@@ -212,6 +267,7 @@ async function clean() {
   try {
     if ((await localServiceStatus({ dataHome, runtimeHome })).running) throw new Error('Stop the development service before cleaning.');
     await rm(path.join(runtimeHome, 'versions'), { recursive: true, force: true });
+    await rm(devBuildPointer, { force: true });
     console.log('[dev:local] Removed development runtime builds; documents preserved.');
   } finally { await rm(path.join(runtimeHome, 'dev.lock'), { force: true }); }
 }

@@ -323,7 +323,7 @@ export function decideServiceAction({ runningVersion, targetVersion, allowDowngr
   return allowDowngrade ? 'downgrade' : 'refuse';
 }
 
-export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, allowVersionSkew = false, allowDowngrade = process.env.COSPACE_DAEMON_ALLOW_DOWNGRADE === '1', allowMigration = process.env.COSPACE_ALLOW_AUTO_MIGRATE === '1' ? true : undefined, diagnostics = () => {} } = {}) {
+export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, replaceBuildDrift = false, allowDowngrade = process.env.COSPACE_DAEMON_ALLOW_DOWNGRADE === '1', allowMigration = process.env.COSPACE_ALLOW_AUTO_MIGRATE === '1' ? true : undefined, diagnostics = () => {} } = {}) {
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   const emit = (...args) => { try { diagnostics(...args); } catch {} };
   const mode = version.endsWith('-dev') ? 'dev' : 'prod';
@@ -394,13 +394,16 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     }
     if (endpoint) {
       const action = decideServiceAction({ runningVersion: endpoint.version, targetVersion: target.version, allowDowngrade });
-      if (action === 'join') return await useEndpoint(endpoint);
-      if (allowVersionSkew) {
-        // Two development watchers share the development profile; replacing
-        // each other's daemon would turn them into a restart fight, so the
-        // debug build joins and records the skew instead.
-        emit('service.skew', { level: 'warn', outcome: 'success', mode, ...(endpoint.buildId ? { buildId: endpoint.buildId } : {}) });
-        return await useEndpoint(endpoint, { relation: 'build-drift', deferredUpgrade: true });
+      const buildDrift = action === 'join' && compareSemver(endpoint.version, version) === 0 && target.buildId && endpoint.buildId && target.buildId !== endpoint.buildId;
+      if (action === 'join' && !buildDrift) return await useEndpoint(endpoint);
+      if (buildDrift && !replaceBuildDrift) return await useEndpoint(endpoint, { relation: 'build-drift' });
+      if (buildDrift) {
+        await prepareTarget();
+        const busy = endpoint.activeUiSessions > 0;
+        if (busy) {
+          emit('service.upgrade.deferred', { level: 'warn', outcome: 'success', count: endpoint.activeMcpClients + endpoint.activeUiSessions });
+          return await useEndpoint(endpoint, { relation: 'build-drift', deferredUpgrade: true, releasePending: false });
+        }
       }
       if (action === 'refuse') {
         // The daemon is ahead of this plugin. Never replace it: join it and let
@@ -409,7 +412,7 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
         return await useEndpoint(endpoint, { relation: 'daemon-ahead', pluginBehind: true });
       }
       await prepareTarget();
-      const busy = endpoint.activeMcpClients > 0 || endpoint.activeUiSessions > 0;
+      const busy = endpoint.activeUiSessions > 0;
       if (busy) {
         if (action === 'downgrade') throw Object.assign(new Error('A busy CoSpace service cannot be downgraded; close review pages and Agent connections first.'), { code: 'ACTIVE_MCP_CLIENTS' });
         // Stage the caller's build before returning: this host may disappear
@@ -482,36 +485,6 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
 export async function localServiceStatus({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }) } = {}) {
   const endpoint = await reachableEndpoint(runtimeHome);
   return endpoint ? { running: true, compatible: endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION, ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` } : { running: false, dataHome, runtimeHome };
-}
-
-/**
- * Ask a running daemon to stop after a short grace once it is idle.
- *
- * A host releases the shared daemon when its plugin unloads or the host
- * shuts down, so an otherwise idle service does not linger for the full idle
- * timeout. The daemon still refuses the release while any client is attached,
- * so another host's work is never interrupted; this only shortens the tail
- * after the last client of this host disconnected.
- * @returns the daemon's answer, or `{ released: false }` when nothing runs.
- */
-export async function releaseLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), intent = 'unload', timeoutMs = 1500 } = {}) {
-  const endpoint = await reachableEndpoint(runtimeHome);
-  if (!endpoint) return { released: false, running: false };
-  const secrets = await readSecrets(runtimeHome);
-  if (!secrets?.rpcToken) return { released: false, running: true, activeMcpClients: endpoint.activeMcpClients, activeUiSessions: endpoint.activeUiSessions };
-  try {
-    const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/control/release`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': secrets.rpcToken },
-      body: JSON.stringify({ intent: intent === 'retire' ? 'retire' : 'unload' }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || !body?.result) return { released: false, running: true };
-    return { ...body.result, running: true, version: endpoint.version, buildId: endpoint.buildId };
-  } catch {
-    return { released: false, running: true, errorCode: 'LOCAL_SERVER_UNAVAILABLE' };
-  }
 }
 
 export async function probeLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), version, sourceVersionHome, versionHome } = {}) {
@@ -598,7 +571,7 @@ export async function upgradeLocalService({ dataHome = resolveDataHome(), runtim
 export async function restartLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome, version, operationId } = {}) {
   return guardServiceOperation({ runtimeHome, operationId, run: async () => {
   const before = await probeLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
-  if (before.running && (before.activeMcpClients > 0 || before.activeUiSessions > 0)) {
+  if (before.running && before.activeUiSessions > 0) {
     return { restarted: false, running: true, activeMcpClients: before.activeMcpClients, activeUiSessions: before.activeUiSessions, reason: 'ACTIVE_SESSIONS' };
   }
   if (before.running) {
@@ -620,17 +593,22 @@ export async function stopLocalDaemon({ dataHome = resolveDataHome(), runtimeHom
   if (!endpoint) return { stopped: true, wasRunning: false };
   if (!(allowIncompatible && endpoint.implementation === 'node')) assertCompatible(endpoint);
   const secrets = await readSecrets(runtimeHome);
-  const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/control/stop`, {
+  const deadline = Date.now() + timeoutMs;
+  let response;
+  while (true) {
+    response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/control/stop`, {
     method: 'POST',
     headers: { 'x-cospace-rpc-token': secrets?.rpcToken || '', ...(allowActiveUiSessions ? { 'content-type': 'application/json' } : {}) },
     ...(allowActiveUiSessions ? { body: JSON.stringify({ allowActiveUiSessions: true }) } : {}),
     signal: AbortSignal.timeout(1500),
-  });
-  if (!response.ok) {
+    });
+    if (response.ok) break;
     const body = await response.json().catch(() => ({}));
-    throw Object.assign(new Error(body.error?.message || `CoSpace service refused to stop (${response.status})`), { code: body.error?.code || 'LOCAL_SERVER_STOP_REJECTED', details: body.error?.details });
+    if (body.error?.code !== 'ACTIVE_MCP_CLIENTS' || body.error?.details?.activeUiSessions !== 0 || !body.error?.details?.inFlight || Date.now() >= deadline) {
+      throw Object.assign(new Error(body.error?.message || `CoSpace service refused to stop (${response.status})`), { code: body.error?.code || 'LOCAL_SERVER_STOP_REJECTED', details: body.error?.details });
+    }
+    await sleep(100);
   }
-  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try { await stat(endpointFile(runtimeHome)); }
     catch (error) { if (error.code === 'ENOENT') return { stopped: true, wasRunning: true }; throw error; }

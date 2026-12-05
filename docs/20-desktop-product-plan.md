@@ -66,7 +66,7 @@
 
 GitHub Actions 可实现此流程；[Tauri 官方提供 GitHub Actions 工作流](https://v2.tauri.app/distribute/pipelines/github/)。PR 只构建、测试并上传临时产物，不接触发布密钥；发布从受保护的版本 tag 和环境执行，最小化 `contents: write` 权限，固定并审查第三方 action 版本。发布任务使用一致的桌面版本来源和 `desktop-vX.Y.Z` tag，不复用 DSH tag。
 
-当前首发构建目标为 macOS arm64 和 Linux x64 的 deb、AppImage；Windows 暂停发布，本地仍可构建 Windows 调试包。后续恢复 Windows 发布前，需配置代码签名证书，并在干净系统验证 MSI/NSIS 安装、更新与签名。验收后可增加其他 Linux 包格式。其他架构和 UOS 在对应 runner、系统依赖和目标机器上验证后再宣称支持。Linux deb 默认由包管理器或手动安装更新；AppImage 可使用 Tauri updater，不应把两者的更新路径混同。确认各平台的安装格式和 Tauri updater 产物一一匹配。
+当前首发构建目标为 macOS arm64 和 Linux x64 的 deb、AppImage；Windows 暂停发布，本地仍可构建 Windows 调试包。后续恢复 Windows 发布前，需配置代码签名证书，并在干净系统验证 MSI/NSIS 安装、更新与签名。验收后可增加其他 Linux 包格式。其他架构的支持以实际验证结果为准。Linux deb 默认由包管理器或手动安装更新；AppImage 可使用 Tauri updater，不应把两者的更新路径混同。确认各平台的安装格式和 Tauri updater 产物一一匹配。
 
 流水线先安装锁定依赖、运行共享检查和桌面测试，随后在目标平台构建并验证 Rust daemon/MCP、stdio MCP、安装资产和更新签名；验证通过后自动发布 GitHub Release 并更新站点清单。当前没有 Apple 开发者账号，macOS 先使用 ad-hoc 签名，不公证；GitHub Actions 无需 Apple 证书即可构建。该签名不能证明开发者身份或消除 Gatekeeper 提示，用户可能需要在“隐私与安全性”中确认打开，受管理设备可能不允许。发布页应如实说明，并在干净 macOS 上验证下载、首次启动及更新后启动；以后取得 Developer ID 时再升级为正式签名和公证。恢复 Windows 发布时，再配置正式代码签名并验证证书与时间戳；Tauri 更新签名与系统代码签名相互独立，仍须验证。所有签名密钥使用受保护 secrets，禁止输出到日志或暴露给不受信任 PR。
 

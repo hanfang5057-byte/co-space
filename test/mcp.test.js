@@ -98,17 +98,19 @@ test('blocked MCP remains available and returns protocol guidance without connec
   }
 });
 
-test('MCP session protocol mismatch becomes a local tool guidance response', async () => {
+test('MCP forwards RPC protocol mismatch without opening a session', async () => {
   let toolRequests = 0;
+  let sessionRequests = 0;
   const daemon = createServer((req, res) => {
     if (req.url === '/__cospace/mcp/session') {
+      sessionRequests++;
       res.writeHead(404);
       res.end('{}');
       return;
     }
     if (req.url === '/__cospace/mcp/rpc') toolRequests++;
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ result: {} }));
+    res.writeHead(409, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH', message: 'Update to a compatible package.' } }));
   });
   await new Promise(resolve => daemon.listen(0, '127.0.0.1', resolve));
   const address = daemon.address();
@@ -123,7 +125,8 @@ test('MCP session protocol mismatch becomes a local tool guidance response', asy
     assert.equal(result.isError, true);
     assert.equal(body.error.code, 'LOCAL_SERVER_PROTOCOL_MISMATCH');
     assert.match(body.error.message, /compatible package/);
-    assert.equal(toolRequests, 0);
+    assert.equal(toolRequests, 1);
+    assert.equal(sessionRequests, 0);
   } finally {
     await client.close().catch(() => {});
     await handle?.close().catch(() => {});

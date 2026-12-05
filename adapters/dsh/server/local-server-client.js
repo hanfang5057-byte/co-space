@@ -19,13 +19,13 @@ function sourceRuntimeVersion() {
   catch { return null; }
 }
 export function resolveDshDataHome({ env = process.env, workspaceDebug = workspaceDebugBuild } = {}) {
-  return workspaceDebug ? resolveDevelopmentDataHome(env) : resolveDataHome(env);
+  const dshEnv = { ...env, COSPACE_AGENT: 'dsh' };
+  return workspaceDebug ? resolveDevelopmentDataHome(dshEnv, 'dsh') : resolveDataHome(dshEnv, 'dsh');
 }
 export function resolveDshRuntimeVersion(workspaceDebug = workspaceDebugBuild) {
   const runtimeVersion = inlinedRuntimeVersion ?? sourceRuntimeVersion();
   if (!runtimeVersion) throw Object.assign(new Error('The CoSpace runtime version is missing from the DSH plugin package.'), { code: 'LOCAL_SERVER_RUNTIME_MISSING' });
-  // A debug DSH build joins the daemon selected by the shared debug profile and
-  // is labelled with the same `-dev` suffix the review UI shows.
+  // A debug DSH build uses its own profile and the UI's `-dev` suffix.
   return workspaceDebug ? `${runtimeVersion}-dev` : runtimeVersion;
 }
 const READ_ONLY_RPC = new Set(['readDocument', 'listSuggestions', 'listComments', 'getDocumentRevision', 'readInstructions', 'readCollaboration', 'listSpaces', 'listDocuments', 'getDocumentSummaries', 'getTreeSnapshot', 'getChangesAfter', 'findSend']);
@@ -68,9 +68,8 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
           try { await Promise.all(['daemon.cjs','package.json','web/index.html','web/app.js','web/app.css'].map(file=>access(path.join(sourceVersionHome,file)))); }
           catch { throw Object.assign(new Error('CoSpace runtime files are missing from the DSH plugin package.'),{code:'LOCAL_SERVER_RUNTIME_MISSING'}); }
         }
-        // A debug build tolerates sharing the development profile with any build
-        // the watcher produced; a release build must match version and build id.
-        const target=await ensure({ dataHome, runtimeHome, sourceVersionHome, version, allowVersionSkew: workspaceDebugBuild, diagnostics });
+        // Debug rebuilds replace their own idle daemon after the plugin reloads.
+        const target=await ensure({ dataHome, runtimeHome, sourceVersionHome, version, replaceBuildDrift: workspaceDebugBuild, diagnostics });
         currentTarget = {...target,url:target.url||`http://${target.host}:${target.port}/`};
         return currentTarget;
       })();
@@ -168,8 +167,7 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
     }).catch(() => {})));
   };
   // Tool-facing service state: the review page can show a drift before the
-  // first document request fails, and restart the shared daemon once no other
-  // client (including other hosts) is attached.
+  // first document request fails, and restart the daemon once pages are closed.
   const service = {
     status: () => probeLocalService({ dataHome, runtimeHome, version, sourceVersionHome }),
     // A host can forward streams for several pages; a request from one page
@@ -179,7 +177,7 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
     // entries cannot disagree about backups or ordering.
     upgrade: operationId => upgradeLocalService({ dataHome, runtimeHome, version, sourceVersionHome, operationId }),
   };
-  // Dispose only this host's sessions; the shared daemon owns its idle timer.
+  // Dispose this host's sessions; the daemon remains running.
   const close = () => closeOwnedUiSessions();
   return { space, collaboration, forwardEvents, forwardPageSession, service, close };
 }

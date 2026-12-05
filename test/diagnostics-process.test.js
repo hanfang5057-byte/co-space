@@ -37,8 +37,9 @@ test('a killed daemon restarts from the same profile without losing documents or
   const { resolveRuntimeHome } = await import('../packages/local-runtime/src/paths.js');
   const { localServiceStatus } = await import('../packages/local-runtime/src/manager.js');
   const root = await mkdtemp(path.join(tmpdir(), 'cospace-diag-crash-'));
-  const dataHome = path.join(root, 'data');
-  const env = { ...process.env, HOME: root, XDG_DATA_HOME: path.join(root, 'runtime'), LOCALAPPDATA: path.join(root, 'runtime'), COSPACE_WEB_HOME: dataHome };
+  const dataRoot = path.join(root, 'data');
+  const dataHome = path.join(dataRoot, 'workbuddy');
+  const env = { ...process.env, HOME: root, XDG_DATA_HOME: path.join(root, 'runtime'), LOCALAPPDATA: path.join(root, 'runtime'), COSPACE_WEB_HOME: dataRoot, COSPACE_AGENT: 'workbuddy' };
   const runtimeHome = resolveRuntimeHome({ dataHome, env });
   const run = (...args) => exec(process.execPath, [cli, ...args], { env, timeout: 30000 });
   t.after(async () => { await run('service', 'stop').catch(() => {}); await rm(root, { recursive: true, force: true }); });
@@ -74,8 +75,9 @@ test('diagnostics reports the active sink failing and recovering independently o
   const { resolveRuntimeHome } = await import('../packages/local-runtime/src/paths.js');
   const { localServiceStatus } = await import('../packages/local-runtime/src/manager.js');
   const root = await mkdtemp(path.join(tmpdir(), 'cospace-diag-status-'));
-  const dataHome = path.join(root, 'data');
-  const env = { ...process.env, HOME: root, XDG_DATA_HOME: path.join(root, 'runtime'), LOCALAPPDATA: path.join(root, 'runtime'), COSPACE_WEB_HOME: dataHome };
+  const dataRoot = path.join(root, 'data');
+  const dataHome = path.join(dataRoot, 'workbuddy');
+  const env = { ...process.env, HOME: root, XDG_DATA_HOME: path.join(root, 'runtime'), LOCALAPPDATA: path.join(root, 'runtime'), COSPACE_WEB_HOME: dataRoot, COSPACE_AGENT: 'workbuddy' };
   const runtimeHome = resolveRuntimeHome({ dataHome, env });
   const run = (...args) => exec(process.execPath, [cli, ...args], { env, timeout: 30000 });
   t.after(async () => { await run('service', 'stop').catch(() => {}); await rm(root, { recursive: true, force: true }); });

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { appendFile, cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, request } from 'node:http';
+import { identityProof } from '../packages/local-runtime/src/endpoint-identity.js';
 import os from 'node:os';
 import path from 'node:path';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
@@ -11,7 +12,50 @@ import { ensureLocalDaemon, installRuntimeVersion, installedBuilds, restartLocal
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('Local Server daemon idle lifecycle preserves active MCP sessions and closes after their last session', async () => {
+test('stop waits for an in-flight write before releasing the profile', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-drain-'));
+  const dataHome = path.join(root, 'data'), runtimeHome = path.join(root, 'runtime');
+  const versionHome = path.resolve('apps/local-server/dist');
+  let daemon, replacement, pending;
+  try {
+    daemon = await startLocalService({ dataHome, runtimeHome, versionHome });
+    const body = JSON.stringify({ method: 'createDocument', args: { content: '# Drained', operationId: 'drain-create-1' } });
+    let responseResolve, responseReject;
+    const completed = new Promise((resolve, reject) => { responseResolve = resolve; responseReject = reject; });
+    pending = request(`${daemon.url}__cospace/mcp/rpc`, { method: 'POST', headers: {
+      'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
+      'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION),
+    } }, res => { let data = ''; res.setEncoding('utf8'); res.on('data', chunk => { data += chunk; }); res.on('end', () => responseResolve({ status: res.statusCode, body: JSON.parse(data) })); });
+    pending.on('error', responseReject);
+    pending.write(body.slice(0, 1));
+    let busy = false;
+    for (let i = 0; i < 100 && !busy; i++) {
+      const res = await fetch(`${daemon.url}__cospace/control/stop`, { method: 'POST', headers: { 'x-cospace-rpc-token': daemon.rpcToken } });
+      if (res.status === 409) busy = (await res.json()).error.details.inFlight === 1;
+      else assert.fail('daemon stopped before the write was registered');
+      if (!busy) await wait(10);
+    }
+    assert.equal(busy, true);
+    let stopped = false;
+    const stopping = stopLocalDaemon({ dataHome, runtimeHome }).then(result => { stopped = true; return result; });
+    await wait(150);
+    assert.equal(stopped, false, 'stop must wait for the pending request');
+    pending.end(body.slice(1));
+    const result = await completed;
+    assert.equal(result.status, 200);
+    assert.equal((await stopping).stopped, true);
+    replacement = await startLocalService({ dataHome, runtimeHome, versionHome });
+    const read = await fetch(`${replacement.url}__cospace/mcp/rpc`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': replacement.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ method: 'readDocument', args: { id: result.body.result.id } }) });
+    assert.equal((await read.json()).result.content, '# Drained');
+  } finally {
+    pending?.destroy();
+    await replacement?.close().catch(() => {});
+    await daemon?.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Local Server daemon remains available after its last session closes', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-daemon-idle-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'runtime');
@@ -19,14 +63,7 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
   await mkdir(path.join(versionHome, 'web'), { recursive: true });
   await writeFile(path.join(versionHome, 'web', 'index.html'), '<html><!--COSPACE_TOKEN--></html>');
   const daemon = await startLocalService({ dataHome, runtimeHome, versionHome, daemonIdleTimeoutMs: 1_000, sessionSweepIntervalMs: 20 });
-  const sessionId = 'test-session-123456';
-  const session = action => fetch(`${daemon.url}__cospace/mcp/session`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
-    body: JSON.stringify({ action, id: sessionId }),
-  });
   try {
-    assert.equal((await session('open')).status, 200);
     await wait(1_100);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200);
     assert.equal(JSON.parse(await readFile(endpointFile(runtimeHome), 'utf8')).pid, process.pid);
@@ -36,7 +73,6 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
     const token = html.match(/window\.__COSPACE_LOCAL_TOKEN__=("[^"]+")/);
     const uiSession = html.match(/window\.__COSPACE_UI_SESSION_ID__=("[^"]+")/);
     assert.ok(token && uiSession);
-    assert.equal((await session('close')).status, 200);
     await wait(1_100);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'open review pages keep the daemon alive');
     const closePage = await fetch(`${daemon.url}__cospace/ui/session`, {
@@ -45,62 +81,16 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
       body: JSON.stringify({ id: JSON.parse(uiSession[1]), action: 'close' }),
     });
     assert.equal(closePage.status, 200);
-    for (let i = 0; i < 100; i++) {
-      try { await readFile(endpointFile(runtimeHome)); }
-      catch (error) { if (error.code === 'ENOENT') return; throw error; }
-      await wait(20);
-    }
-    assert.fail('daemon endpoint was not removed after the idle timeout');
-  } finally {
-    await daemon.close().catch(() => {});
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('legacy release does not schedule an additional shutdown', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-daemon-release-'));
-  const dataHome = path.join(root, 'data');
-  const runtimeHome = path.join(root, 'runtime');
-  const versionHome = path.join(root, 'version');
-  await mkdir(path.join(versionHome, 'web'), { recursive: true });
-  await writeFile(path.join(versionHome, 'web', 'index.html'), '<html><!--COSPACE_TOKEN--></html>');
-  // A long idle timeout keeps the short release path observable on its own.
-  const daemon = await startLocalService({ dataHome, runtimeHome, versionHome, daemonIdleTimeoutMs: 60_000, releaseGraceMs: 250, sessionSweepIntervalMs: 20 });
-  const sessionId = 'release-session-123456';
-  const session = action => fetch(`${daemon.url}__cospace/mcp/session`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
-    body: JSON.stringify({ action, id: sessionId }),
-  });
-  const release = () => fetch(`${daemon.url}__cospace/control/release`, {
-    method: 'POST',
-    headers: { 'x-cospace-rpc-token': daemon.rpcToken },
-  });
-  try {
-    assert.equal((await session('open')).status, 200);
-    const busy = await release();
-    assert.equal(busy.status, 200);
-    const busyBody = await busy.json();
-    assert.equal(busyBody.result.released, false, 'release must not schedule a stop while a client is attached');
-    assert.equal(busyBody.result.activeMcpClients, 1);
-    await wait(500);
-    assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'the attached client keeps the daemon alive');
-
-    assert.equal((await session('close')).status, 200);
-    const idle = await release();
-    assert.equal(idle.status, 200);
-    const idleBody = await idle.json();
-    assert.equal(idleBody.result.released, false);
-    assert.equal(idleBody.result.pending, false);
-    await wait(300);
+    await wait(1_100);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200);
+    assert.equal(JSON.parse(await readFile(endpointFile(runtimeHome), 'utf8')).pid, process.pid);
   } finally {
     await daemon.close().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test('restart refuses to interrupt an attached client and leaves the daemon running', async () => {
+test('restart refuses to interrupt an open review page and leaves the daemon running', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-daemon-restart-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'runtime');
@@ -108,20 +98,37 @@ test('restart refuses to interrupt an attached client and leaves the daemon runn
   await mkdir(path.join(versionHome, 'web'), { recursive: true });
   await writeFile(path.join(versionHome, 'web', 'index.html'), '<html></html>');
   const daemon = await startLocalService({ dataHome, runtimeHome, versionHome, daemonIdleTimeoutMs: 0 });
-  const sessionId = 'restart-session-123456';
   try {
-    assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
-      body: JSON.stringify({ action: 'open', id: sessionId }),
-    })).status, 200);
+    await fetch(daemon.url);
     const result = await restartLocalService({ dataHome, runtimeHome, version: '0.0.0', sourceVersionHome: versionHome });
     assert.equal(result.restarted, false);
     assert.equal(result.reason, 'ACTIVE_SESSIONS');
-    assert.equal(result.activeMcpClients, 1);
+    assert.equal(result.activeUiSessions, 1);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'the refusal must not stop the service');
   } finally {
     await daemon.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('development MCP startup replaces a same-version build', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-build-drift-'));
+  const dataHome = path.join(root, 'data');
+  const runtimeHome = path.join(root, 'runtime');
+  const sourceA = path.join(root, 'source-a');
+  const sourceB = path.join(root, 'source-b');
+  const base = path.resolve('apps/local-server/dist');
+  const options = { dataHome, runtimeHome, version: '0.2.6-dev', replaceBuildDrift: true };
+  let daemon;
+  try {
+    await Promise.all([cp(base, sourceA, { recursive: true }), cp(base, sourceB, { recursive: true })]);
+    await appendFile(path.join(sourceB, 'web', 'app.css'), '\n/* development build drift */\n');
+    const first = await ensureLocalDaemon({ ...options, sourceVersionHome: sourceA });
+    daemon = await ensureLocalDaemon({ ...options, sourceVersionHome: sourceB });
+    assert.notEqual(daemon.pid, first.pid);
+    assert.notEqual(daemon.buildId, first.buildId);
+  } finally {
+    await stopLocalDaemon({ dataHome, runtimeHome }).catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -135,13 +142,6 @@ test('a newer package version defers replacement while clients are attached, the
   let oldDaemon;
   try {
     oldDaemon = await startLocalService({ dataHome, runtimeHome, versionHome: oldVersionHome, version: '0.3.0-test.1', daemonIdleTimeoutMs: 300 });
-    const sessionId = 'version-test-session-123456';
-    const session = action => fetch(`${oldDaemon.url}__cospace/mcp/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': oldDaemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
-      body: JSON.stringify({ action, id: sessionId }),
-    });
-    await session('open');
     const page = await fetch(oldDaemon.url);
     const html = await page.text();
     const token = html.match(/window\.__COSPACE_LOCAL_TOKEN__=("[^"]+")/);
@@ -154,17 +154,12 @@ test('a newer package version defers replacement while clients are attached, the
     assert.equal(deferred.relation, 'host-ahead');
     assert.ok(installedBuilds(runtimeHome).some(build => build.version === '0.3.0-test.2'), 'the newer build is staged before the new host leaves');
     assert.equal((await fetch(`${oldDaemon.url}__cospace/health`)).status, 200);
-    await session('close');
     await fetch(`${oldDaemon.url}__cospace/ui/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-cospace-token': JSON.parse(token[1]) },
       body: JSON.stringify({ id: JSON.parse(uiSession[1]), action: 'close' }),
     });
-    for (let i = 0; i < 150; i++) {
-      if (!existsSync(endpointFile(runtimeHome))) break;
-      await wait(20);
-    }
-    assert.equal(existsSync(endpointFile(runtimeHome)), false, 'the idle daemon must exit once its last client left');
+    assert.equal(existsSync(endpointFile(runtimeHome)), true, 'the daemon stays available until replacement is requested');
     const upgraded = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.3.0-test.1' });
     assert.equal(upgraded.version, '0.3.0-test.2');
     assert.equal((await fetch(`http://${upgraded.host}:${upgraded.port}/__cospace/health`)).status, 200);
@@ -193,9 +188,9 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
       res.end(JSON.stringify({ ready: true, implementation: 'node', runtimeId, instanceId, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1, activeMcpClients, activeUiSessions }));
       return;
     }
-    if (req.url === '/__cospace/identity' && req.headers['x-cospace-rpc-token'] === rpcToken) {
+    if (req.url === '/__cospace/identity' && req.headers['x-cospace-challenge']) {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ runtimeId, instanceId }));
+      res.end(JSON.stringify({ runtimeId, instanceId, proof: identityProof(rpcToken, req.headers['x-cospace-challenge'], runtimeId, instanceId) }));
       return;
     }
     if (req.url === '/__cospace/control/stop' && req.headers['x-cospace-rpc-token'] === rpcToken) {

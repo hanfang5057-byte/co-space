@@ -4,10 +4,10 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 
-// Version 8 retires the separate release/retire lifecycle.
+// Version 9 removes MCP session registration and heartbeat.
 // Increment for every incompatible RPC/lifecycle contract or data layout
 // change. scripts/verify-protocol-version.mjs enforces the layout coupling.
-export const LOCAL_PROTOCOL_VERSION = 8;
+export const LOCAL_PROTOCOL_VERSION = 9;
 export const LOCAL_DATA_LAYOUT_VERSION = DATA_LAYOUT_VERSION;
 export const LOCAL_PROTOCOL_VERSION_HEADER = 'x-cospace-protocol-version';
 
@@ -31,12 +31,21 @@ export function envAbsolutePath(name, value, pathApi = path) {
   return value;
 }
 
-export function resolveDataHome(env = process.env) {
-  return path.resolve(envAbsolutePath('COSPACE_WEB_HOME', env.COSPACE_WEB_HOME) ?? path.join(homedir(), '.cospace', 'webapp'));
+export function resolveDataHome(env = process.env, defaultAgent = 'workbuddy') {
+  const agent = env.COSPACE_AGENT ?? defaultAgent;
+  if (typeof agent !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(agent) || agent.length > 64) {
+    throw Object.assign(new Error('COSPACE_AGENT must be a lowercase agent identifier'), { code: 'INVALID_INPUT' });
+  }
+  const root = envAbsolutePath('COSPACE_WEB_HOME', env.COSPACE_WEB_HOME) ?? path.join(env.HOME || homedir(), '.cospace', 'agents');
+  return path.resolve(root, agent);
 }
 
-export function resolveDevelopmentDataHome(env = process.env) {
-  return path.resolve(envAbsolutePath('COSPACE_DEV_HOME', env.COSPACE_DEV_HOME) ?? path.join(tmpdir(), 'cospace-local-dev'));
+export function resolveDevelopmentDataHome(env = process.env, defaultAgent = 'workbuddy') {
+  const agent = env.COSPACE_AGENT ?? defaultAgent;
+  if (typeof agent !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(agent) || agent.length > 64) {
+    throw Object.assign(new Error('COSPACE_AGENT must be a lowercase agent identifier'), { code: 'INVALID_INPUT' });
+  }
+  return path.resolve(envAbsolutePath('COSPACE_DEV_HOME', env.COSPACE_DEV_HOME) ?? path.join(tmpdir(), `cospace-${agent}-dev`));
 }
 
 export function resolveLegacyDataHome(env = process.env) {
@@ -47,7 +56,7 @@ function pathApiFor(platform) {
   return platform === 'win32' ? path.win32 : path.posix;
 }
 
-function canonicalPathIncludingMissingSegments(target, pathApi) {
+export function canonicalPathIncludingMissingSegments(target, pathApi = path) {
   const resolved = pathApi.resolve(target);
   const missingSegments = [];
   let current = resolved;

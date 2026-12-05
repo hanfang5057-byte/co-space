@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 /** Unified offline data migration entry point. DSH is retained as one legacy source adapter. */
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { SpaceService } from '../packages/review-core/src/space-service.js';
 import { readDataLayout, DATA_LAYOUT_VERSION } from '../packages/review-core/src/data-layout.js';
 import { resolveDataHome } from '../packages/local-runtime/src/paths.js';
+import { acquireServiceOwnership } from '../packages/local-runtime/src/ownership.js';
 
 const args = process.argv.slice(2);
 const value = name => { const i=args.indexOf(name); return i<0 ? null : args[i+1] || null; };
 const sourceType=value('--from') || 'dsh';
-if(sourceType!=='dsh') { console.error(`Unsupported migration source: ${sourceType}`); process.exit(2); }
-const sourceHome = path.resolve(value('--source') || process.env.DSH_SPACE_HOME || path.join(process.env.DSH_HOME || path.join(homedir(),'.dsh'),'space'));
-const targetHome = path.resolve(value('--target') || resolveDataHome());
+if(!['dsh','shared'].includes(sourceType)) { console.error(`Unsupported migration source: ${sourceType}`); process.exit(2); }
+const agent=value('--agent') || (sourceType === 'dsh' ? 'dsh' : null);
+if (!agent && !value('--target')) { console.error('Choose a target with --agent <agent> or --target <absolute-path>.'); process.exit(2); }
+const sourceHome = path.resolve(value('--source') || (sourceType === 'shared' ? path.join(homedir(),'.cospace','webapp') : process.env.DSH_SPACE_HOME || path.join(process.env.DSH_HOME || path.join(homedir(),'.dsh'),'space')));
+const targetHome = path.resolve(value('--target') || resolveDataHome({ ...process.env, COSPACE_AGENT: agent }));
 const sourceDb = path.join(sourceHome,'review.sqlite'), targetDb = path.join(targetHome,'review.sqlite');
 const fail = message => { throw new Error(message); };
 const sqlPath = file => `'${file.replaceAll("'", "''")}'`;
@@ -26,13 +29,17 @@ const backup = (file, label) => {
 };
 const tables=['review_documents','review_operations','review_changes','review_suggestions','space_comments','space_comment_sends','space_comment_completions','space_comment_results','collaboration_instructions','collaboration_operations','space_nodes'];
 const temporary=mkdtempSync(path.join(tmpdir(),'cospace-dsh-import-'));
-let sourceBackup, targetBackup;
+let sourceBackup, targetBackup, releaseTarget;
 try {
   if(sourceHome===targetHome) fail('Source and target data homes are identical.');
-  if(!existsSync(sourceDb)) fail('No legacy DSH review.sqlite was found at the selected source.');
+  if(!existsSync(sourceDb)) fail('No review.sqlite was found at the selected source.');
   const sourceLayout=readDataLayout(sourceHome);
   if(sourceLayout>DATA_LAYOUT_VERSION) fail(`Legacy database layout ${sourceLayout} is newer than supported layout ${DATA_LAYOUT_VERSION}.`);
   mkdirSync(targetHome,{recursive:true,mode:0o700});
+  if (realpathSync(sourceHome) === realpathSync(targetHome)) fail('Source and target data homes are identical.');
+  // Import owns the target for its entire lifetime, just like the daemon.
+  // A live source is snapshotted by SQLite's VACUUM INTO without altering it.
+  releaseTarget = await acquireServiceOwnership(targetHome);
   sourceBackup=backup(sourceDb,'pre-cospace-import');
   const stagedHome=path.join(temporary,'source'); mkdirSync(stagedHome);
   const stagedDb=path.join(stagedHome,'review.sqlite');
@@ -42,8 +49,8 @@ try {
   if(existsSync(targetDb)) {
     const targetLayout=readDataLayout(targetHome);
     if(targetLayout>DATA_LAYOUT_VERSION) fail(`Target database layout ${targetLayout} is newer than supported layout ${DATA_LAYOUT_VERSION}.`);
-    const target=new SpaceService(targetHome); target.close();
     targetBackup=backup(targetDb,'pre-dsh-import');
+    const target=new SpaceService(targetHome); target.close();
   } else { const target=new SpaceService(targetHome); target.close(); }
   const destination=new DatabaseSync(targetDb);
   try {
@@ -74,8 +81,8 @@ try {
   console.log(JSON.stringify({status:'imported',sourceType,documents:count,sourceBackup,targetBackup:targetBackup||null,sourcePreserved:true}));
   } finally { destination.close(); }
 } catch(error) {
-  console.error(`DSH data import failed: ${error.message}`);
+  console.error(`Data import failed: ${error.message}`);
   if(sourceBackup) console.error(`Source backup: ${sourceBackup}`);
   if(targetBackup) console.error(`Target backup: ${targetBackup}`);
   process.exitCode=1;
-} finally { rmSync(temporary,{recursive:true,force:true}); }
+} finally { releaseTarget?.(); rmSync(temporary,{recursive:true,force:true}); }

@@ -11,7 +11,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const exec = promisify(execFile);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('stdio MCP idle timeout starts on real tool activity and then closes the session', async () => {
+test('stdio MCP stays connected while its host remains open', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-mcp-idle-'));
   const env = {
     ...process.env,
@@ -37,7 +37,7 @@ test('stdio MCP idle timeout starts on real tool activity and then closes the se
     // Leave a broad scheduling margin after the original deadline. A ping must
     // not restart it, and CI event-loop contention should not make this flaky.
     await wait(650);
-    assert.equal(closed, true, 'MCP ping should not reset the idle timeout');
+    assert.equal(closed, false, 'MCP follows the host connection rather than an idle timeout');
   } finally {
     await client.close().catch(() => {});
     await exec(process.execPath, [command, 'service', 'stop'], { env }).catch(() => {});

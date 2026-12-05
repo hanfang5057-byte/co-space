@@ -62,7 +62,7 @@ test('MCP replays a committed create with the same operation ID after a lost res
     assert.equal(tree.result.documents.length, 1, 'the lost response must not create a second document');
     assert.equal(tree.result.documents[0].id, document.id);
     const health = await (await fetch(`${daemon.url}__cospace/health`)).json();
-    assert.ok(health.activeMcpClients >= 1);
+    assert.equal(health.ready, true);
   } finally { await client.close().catch(() => {}); await mcp?.close().catch(() => {}); if (proxy) await new Promise(resolve => proxy.close(resolve)); await daemon?.close().catch(() => {}); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -101,7 +101,7 @@ test('MCP recovers from a killed daemon when its preferred port is occupied', as
   }
 });
 
-test('MCP heartbeat rediscovers a dead daemon without waiting for a tool call', async () => {
+test('MCP rediscovers a restarted daemon on the next tool call', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-heartbeat-recovery-'));
   const options = { dataHome: path.join(root, 'data'), runtimeHome: path.join(root, 'run'), versionHome: path.resolve('apps/local-server/dist'), port: 0, daemonIdleTimeoutMs: 0 };
   const client = new Client({ name: 'heartbeat-recovery-test', version: '1' });
@@ -114,9 +114,8 @@ test('MCP heartbeat rediscovers a dead daemon without waiting for a tool call', 
     await client.connect(transport);
     await daemon.close();
     daemon = await startLocalService(options);
-    let active = 0;
-    for (let n = 0; n < 40 && !active; n++) { await new Promise(resolve => setTimeout(resolve, 25)); active = (await (await fetch(`${daemon.url}__cospace/health`)).json()).activeMcpClients; }
-    assert.equal(active, 1);
+    const result = await client.callTool({ name: 'space_document_read', arguments: { id: 'missing' } });
+    assert.equal(result.isError, true);
     assert.equal(replacements, 1);
   } finally { await client.close().catch(() => {}); await mcp?.close().catch(() => {}); await daemon?.close().catch(() => {}); await rm(root, { recursive: true, force: true }); }
 });

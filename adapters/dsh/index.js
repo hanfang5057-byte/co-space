@@ -46,7 +46,7 @@ export function activate(ctx, config, createServices) {
   const streamDiagnostics = createDiagnostics({ ...context, component: 'sse' });
   const toolDiagnostics = createDiagnostics({ ...context, component: 'mcp' });
   const databaseDiagnostics = createDiagnostics({ ...context, component: 'database' });
-  // Review state is owned by the shared Local Server daemon. DSH supplies the
+  // Review state is owned by the DSH profile's daemon. DSH supplies the
   // host integration and reaches the daemon through its authenticated RPC.
   lifecycleDiagnostics('service.start');
   let services;
@@ -54,7 +54,7 @@ export function activate(ctx, config, createServices) {
   catch (error) { lifecycleDiagnostics('service.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
   const { space, collaboration } = services;
   lifecycleDiagnostics('service.ready', { outcome: 'success' });
-  // Preflight the shared daemon: a plugin update that has not been followed by
+  // Preflight the profile daemon: a plugin update that has not been followed by
   // a service replacement shows up in host diagnostics before the first
   // document request fails, instead of surfacing as an opaque error.
   const preflight = services.service?.status?.();

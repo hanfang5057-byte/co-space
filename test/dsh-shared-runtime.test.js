@@ -11,19 +11,19 @@ import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveDevelopme
 
 const runtimeVersion = JSON.parse(readFileSync(new URL('../apps/local-server/package.json', import.meta.url), 'utf8')).version;
 
-test('workspace-linked DSH and Local Server debug scripts resolve the same data and runtime profiles', () => {
+test('workspace-linked DSH and Local Server use independent debug profiles by default', () => {
   const root=mkdtempSync(path.join(tmpdir(),'cospace-debug-profile-'));
   try {
     const dataHome=resolveDshDataHome({workspaceDebug:true,env:{}});
-    assert.equal(dataHome,resolveDevelopmentDataHome({}));
+    assert.notEqual(dataHome,resolveDevelopmentDataHome({}));
     assert.equal(resolveDshDataHome({workspaceDebug:true,env:{COSPACE_DEV_HOME:path.join(root,'custom')}}),path.join(root,'custom'));
-    assert.equal(resolveDshDataHome({workspaceDebug:true,env:{COSPACE_WEB_HOME:path.join(root,'production-override')}}),resolveDevelopmentDataHome({}));
+    assert.equal(resolveDshDataHome({workspaceDebug:true,env:{COSPACE_WEB_HOME:path.join(root,'production-override')}}),dataHome);
     assert.notEqual(resolveDshDataHome({workspaceDebug:false,env:{}}),resolveDevelopmentDataHome({}));
     // A debug build keeps the released version and only adds the `-dev` label,
     // so a stale plugin can never be mistaken for another release line.
     assert.equal(resolveDshRuntimeVersion(true), `${runtimeVersion}-dev`);
     assert.equal(resolveDshRuntimeVersion(false), runtimeVersion);
-    assert.equal(resolveRuntimeHome({dataHome}),resolveRuntimeHome({dataHome:resolveDevelopmentDataHome({})}));
+    assert.notEqual(resolveRuntimeHome({dataHome}),resolveRuntimeHome({dataHome:resolveDevelopmentDataHome({})}));
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
@@ -107,7 +107,7 @@ test('the DSH client forwards host diagnostics and the debug skew policy to daem
   assert.equal(calls[0].version,runtimeVersion);
   assert.equal(calls[0].diagnostics,diagnostics,'daemon start, reuse and skew must reach the host logger');
   // A released build is strict; only a workspace debug build tolerates skew.
-  assert.equal(calls[0].allowVersionSkew,false);
+  assert.equal(calls[0].replaceBuildDrift,false);
 });
 
 test('actual DSH client and Local Server simultaneously cold-start one shared daemon', { timeout: 60000 }, async () => {

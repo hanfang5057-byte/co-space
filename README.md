@@ -29,11 +29,11 @@ CoSpace 提供两个产品入口，当前可用状态和安装方式见[官网](
 
 CoSpace 将文档保存为 Markdown。Agent 对已有文档提交有版本约束的文本替换建议；你可以逐条接受或拒绝。新文档可以由用户创建空白文档，也可以由 Agent 创建并提供初始正文。评论属于用户上下文，只有在用户明确触发处理后才交给 Agent。
 
-文档和审阅记录保存在本机 SQLite。0.2.5 稳定版的 DSH 与 Local Server 使用独立数据目录；0.2.6 预览版默认共享 `~/.cospace/webapp`，由 Local Server daemon 统一管理。旧 DSH 数据需要先备份并运行[专用迁移脚本](apps/local-server/README.md)。MCP 工具针对指定文档操作，不提供文档枚举。
+文档和审阅记录保存在本机 SQLite。每个 Agent 默认使用独立的数据目录和 daemon；DSH 也有自己的独立目录。旧数据可通过[专用迁移脚本](apps/local-server/README.md)导入指定 profile。MCP 工具针对指定文档操作，不提供文档枚举。
 
 ## 架构
 
-0.2.6 预览版的 DSH 插件和 Local Server 使用同一套 Node.js 审阅核心与共享 daemon；DSH 通过经过认证的本地接口连接 daemon，不直接访问共享数据库。
+DSH 插件和 Local Server 使用同一套 Node.js 审阅核心；DSH 通过经过认证的本地接口连接其独立 daemon，不直接访问数据库。
 
 详细边界、新增入口流程和审阅语义见[Node Local Server 恢复说明](docs/26-node-local-server-restoration.md)和[审阅内核说明](docs/07-review-core.md)。
 
@@ -47,7 +47,8 @@ npm run test:fast
 npm run check
 npm run build:dsh
 npm run dev:dsh    # 监听并重建 DSH 插件
-npm run dev:local  # 启动并监听 Local Server
+npm run dev:local  # 构建并监听开发版；daemon 随 MCP 连接启动
+npm run dev:local:web  # 显式启动 daemon 并打开审阅页
 ```
 
 `test:fast` 适合日常开发；`check` 运行完整测试，包括本地服务和数据迁移测试。

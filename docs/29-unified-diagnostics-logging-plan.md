@@ -1,6 +1,8 @@
 # 29 · 统一排障日志方案
 
-> 状态：功能已在功能分支实现，尚未发布；用户同意本轮跳过暂无环境的 Windows 和真实 UOS 实机验收，见文末。适用于 Node Local Server 和 DSH；两者保留独立数据及宿主边界。
+> 架构更新：本文中的共享数据目录与跨宿主 daemon 描述是历史方案；当前实现按 Agent 隔离 profile，daemon 常驻，详见 [26](26-node-local-server-restoration.md)。本文的诊断隐私、字段校验、存储边界和故障处理约束仍适用。
+
+> 状态：功能已在功能分支实现，尚未发布；用户同意本轮跳过暂无环境的 Windows 实机验收，见文末。适用于 Node Local Server 和 DSH；两者保留独立数据及宿主边界。
 
 ## 目标与实施前现状
 
@@ -62,10 +64,10 @@ DSH 首版至少提供可复制的安全诊断摘要和故障码；能否合并�
 
 Local Server 可运行 `cospace-local diagnostics`、`cospace-local diagnostics export <路径>`、`cospace-local diagnostics debug <1-30>` 或 `cospace-local diagnostics debug off`。调试设置最多持续 30 分钟，daemon 最多五秒内读取更改；仍执行相同隐私规则。DSH 需要额外事件时，可在启动宿主前为该进程设置 `COSPACE_DIAGNOSTICS_DEBUG_UNTIL` 为不超过 30 分钟后的 Unix 毫秒时间；其持久化和级别过滤由宿主控制。旧自由文本日志留在原处，可能包含敏感信息，分享前需人工检查。
 
-本机已在 macOS arm64 用隔离 Local Server profile 验证页面摘要和 CLI 诊断，使用隔离 DSH web profile 安装本地构建，验证无凭据访问被拒、通过临时启动凭据后可访问 CoSpace API；另使用 DSH 源码的实际 logger 验证事件进入宿主内存缓冲。Linux x64 容器通过模拟运行日志针对性测试，包括文件权限；它不代表真实 UOS 或 Linux 桌面。Windows 的文件权限和轮转、真实 UOS 与其他目标设备尚未实测，不应据此宣称平台兼容或完全通过目标平台验收。
+本机已在 macOS arm64 用隔离 Local Server profile 验证页面摘要和 CLI 诊断，使用隔离 DSH web profile 安装本地构建，验证无凭据访问被拒、通过临时启动凭据后可访问 CoSpace API；另使用 DSH 源码的实际 logger 验证事件进入宿主内存缓冲。Linux x64 容器通过模拟运行日志针对性测试，包括文件权限；它不代表 Linux 桌面实机。Windows 的文件权限和轮转与其他目标设备尚未实测，不应据此宣称平台兼容或完全通过目标平台验收。
 
-后续故障注入补充覆盖：日志目录不可用时导出部分摘要；重复写入失败后恢复并准确报告丢弃数量；并发轮转与导出；隔离 daemon 被强制终止后重新启动、保留文档与前后启动记录。另在 Linux x64 模拟容器的 1 MiB 独立 tmpfs 上实际触发 ENOSPC：数据位于另一文件系统时，文档事务成功，释放空间后日志恢复并准确报告丢弃数。可用 `test/support/diagnostics-enospc.mjs` 在显式指定的小型临时文件系统上复现；它不会证明数据与日志同时位于满盘时的写入能力。这些结果不替代 Windows 权限与轮转或真实 UOS 实机测试。
+后续故障注入补充覆盖：日志目录不可用时导出部分摘要；重复写入失败后恢复并准确报告丢弃数量；并发轮转与导出；隔离 daemon 被强制终止后重新启动、保留文档与前后启动记录。另在 Linux x64 模拟容器的 1 MiB 独立 tmpfs 上实际触发 ENOSPC：数据位于另一文件系统时，文档事务成功，释放空间后日志恢复并准确报告丢弃数。可用 `test/support/diagnostics-enospc.mjs` 在显式指定的小型临时文件系统上复现；它不会证明数据与日志同时位于满盘时的写入能力。这些结果不替代 Windows 权限与轮转测试。
 
 诊断摘要区分日志文件是否存在（`logFilePresent`）与运行中写入器的实际状态（`logStatus`）；服务离线或旧服务未报告状态时标记 `unknown`，不会将已有文件当作可写证明。隔离进程测试覆盖写入器不可用、业务服务继续运行及恢复后状态变化。
 
-用户确认短期没有 Windows 或真实 UOS 测试平台，本轮验收可跳过这两项；这不构成对这些平台兼容性的验证或发布承诺。
+用户确认短期没有 Windows 测试平台，本轮验收可跳过 Windows 实机；这不构成对该平台兼容性的验证或发布承诺。
