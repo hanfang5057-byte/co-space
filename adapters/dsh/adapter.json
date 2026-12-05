@@ -1,6 +1,6 @@
 {
   "id": "dsh",
-  "version": "0.2.6-rc.1",
+  "version": "0.2.6-rc.2",
   "contractVersion": 1,
   "capabilities": [
     "conversation.current.read",
@@ -14,6 +14,7 @@
     "clipboard.write",
     "navigation.document.open",
     "navigation.deepLink.register",
-    "documents.changes.subscribe"
+    "documents.changes.subscribe",
+    "runtime.localService.manage"
   ]
 }

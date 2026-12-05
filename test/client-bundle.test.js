@@ -8,6 +8,10 @@ test('client bundle uses the host React runtime and ships no React copy', async 
     assert.equal(manifest[section]?.react, undefined, `${section}.react must stay host-provided`);
     assert.equal(manifest[section]?.['react-dom'], undefined, `${section}.react-dom must stay host-provided`);
   }
+  const source = await readFile(new URL('../adapters/dsh/client/index.jsx', import.meta.url), 'utf8');
+  // The service-handle capability must be advertised, or the review page can
+  // never show a daemon state or ask for an upgrade.
+  assert.match(source, /available\.push\('runtime\.localService\.manage'\)/);
   const bundle = await readFile(new URL('../adapters/dsh/client.js', import.meta.url), 'utf8');
   // The module-loader id is the package name the Host resolves; keep them equal.
   assert.match(bundle, new RegExp(`load\\(\\{id:'${manifest.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`));

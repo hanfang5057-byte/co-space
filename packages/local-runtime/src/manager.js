@@ -1,11 +1,52 @@
-import { acquireOwnership } from './ownership.js';
+import { acquireOwnership, acquireServiceOwnership } from './ownership.js';
 import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { open, mkdir, readFile, rm, stat, writeFile, copyFile, rename, chmod } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { SpaceService } from '../../review-core/src/space-service.js';
+import { DATA_LAYOUT_VERSION, readDataLayout } from '../../review-core/src/data-layout.js';
+import { compareSemver } from './semver.js';
 import { endpointFile, LOCAL_PROTOCOL_VERSION, resolveDataHome, resolveRuntimeHome, secretFile } from './paths.js';
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+// Mutating service operations are serialized per runtime home. A caller
+// operation id also makes a retry replay the first result instead of restarting
+// the shared service twice.
+const serviceOperationRuns = new Map();
+const serviceOperationResults = new Map();
+const SERVICE_OPERATION_TTL_MS = 5 * 60_000;
+
+export function guardServiceOperation({ runtimeHome, operationId, run } = {}) {
+  if (typeof run !== 'function') throw new TypeError('run must be a function');
+  const id = typeof operationId === 'string' && /^[A-Za-z0-9._:-]{8,200}$/.test(operationId) ? operationId : null;
+  const resultKey = id ? `${runtimeHome}:${id}` : null;
+  if (resultKey) {
+    const done = serviceOperationResults.get(resultKey);
+    if (done && Date.now() - done.at < SERVICE_OPERATION_TTL_MS) return Promise.resolve(done.result);
+    if (done) serviceOperationResults.delete(resultKey);
+  }
+  const current = serviceOperationRuns.get(runtimeHome);
+  if (current) {
+    // A retry of the same operation joins its first run; anything else is
+    // refused so two clicks cannot restart the service twice.
+    if (id && current.operationId === id) return current.promise;
+    return Promise.reject(Object.assign(new Error('Another CoSpace service operation is already running.'), { code: 'SERVICE_RESTART_CONFLICT' }));
+  }
+  const entry = { operationId: id, promise: null };
+  serviceOperationRuns.set(runtimeHome, entry);
+  entry.promise = (async () => {
+    try {
+      const result = await run();
+      if (resultKey) serviceOperationResults.set(resultKey, { at: Date.now(), result });
+      return result;
+    } finally {
+      if (serviceOperationRuns.get(runtimeHome) === entry) serviceOperationRuns.delete(runtimeHome);
+    }
+  })();
+  return entry.promise;
+}
 
 async function readEndpoint(runtimeHome) {
   try { return JSON.parse(await readFile(endpointFile(runtimeHome), 'utf8')); }
@@ -193,6 +234,8 @@ async function reachableEndpoint(runtimeHome) {
       activeMcpClients: health.activeMcpClients || 0,
       activeUiSessions: health.activeUiSessions || 0,
       logStatus: ['available', 'unavailable', 'pending'].includes(health.logStatus) ? health.logStatus : 'unknown',
+      dataLayoutVersion: Number.isInteger(health.dataLayoutVersion) ? health.dataLayoutVersion : null,
+      releasePending: health.releasePending === true,
     };
   } catch { return null; }
 }
@@ -203,50 +246,83 @@ function assertCompatible(endpoint) {
   }
 }
 
-export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, allowVersionSkew = false, diagnostics = () => {} } = {}) {
+/** Read the runtime builds installed under one runtime home. */
+export function installedBuilds(runtimeHome) {
+  const directory = path.join(runtimeHome, 'versions');
+  let names;
+  try { names = readdirSync(directory); } catch { return []; }
+  const builds = [];
+  for (const name of names) {
+    if (name.includes('.staging-')) continue;
+    const versionHome = path.join(directory, name);
+    try {
+      const metadata = JSON.parse(readFileSync(path.join(versionHome, 'runtime.json'), 'utf8'));
+      if (!metadata || typeof metadata.version !== 'string' || !Number.isInteger(metadata.protocolVersion)) continue;
+      const suffix = /-([0-9a-f]{12})$/.exec(name)?.[1] ?? null;
+      builds.push({
+        versionHome,
+        version: metadata.version,
+        protocolVersion: metadata.protocolVersion,
+        dataLayoutVersion: Number.isInteger(metadata.dataLayoutVersion) ? metadata.dataLayoutVersion : null,
+        buildId: typeof metadata.buildId === 'string' && /^[0-9a-f]{12}$/.test(metadata.buildId) ? metadata.buildId : suffix,
+      });
+    } catch { /* an unreadable install is not a candidate */ }
+  }
+  return builds;
+}
+
+/**
+ * Pick the newest compatible installed build, falling back to the caller's own
+ * build. Compatibility here is only the RPC protocol: version and build id
+ * decide which build runs, never whether another host may use it.
+ */
+export function selectTargetBuild({ builds = [], ownVersion, ownBuildId = null } = {}) {
+  if (typeof ownVersion !== 'string') throw new TypeError('ownVersion is required');
+  let best = { version: ownVersion, buildId: ownBuildId, versionHome: null, own: true };
+  for (const build of builds) {
+    if (build.protocolVersion !== LOCAL_PROTOCOL_VERSION) continue;
+    if (typeof build.version !== 'string') continue;
+    const order = compareSemver(build.version, best.version);
+    if (order > 0) { best = { ...build, own: false }; continue; }
+    // The same version with the identical build needs no reinstall; another
+    // build of the same version keeps the caller's build as the target because
+    // version order alone cannot rank them.
+    if (order === 0 && best.own && ownBuildId && build.buildId === ownBuildId) best = { ...build, own: false };
+  }
+  return { version: best.version, buildId: best.buildId ?? null, versionHome: best.versionHome ?? null, own: Boolean(best.own) };
+}
+
+/**
+ * Decide how one host treats a running daemon: join it, replace it, or leave it
+ * alone. A running daemon is never replaced by an equal or lower version unless
+ * the caller explicitly allows a downgrade.
+ */
+export function decideServiceAction({ runningVersion, targetVersion, allowDowngrade = false }) {
+  const order = compareSemver(runningVersion, targetVersion);
+  if (order === 0) return 'join';
+  if (order < 0) return 'upgrade';
+  return allowDowngrade ? 'downgrade' : 'refuse';
+}
+
+export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, allowVersionSkew = false, allowDowngrade = process.env.COSPACE_DAEMON_ALLOW_DOWNGRADE === '1', allowMigration = process.env.COSPACE_ALLOW_AUTO_MIGRATE === '1' ? true : undefined, diagnostics = () => {} } = {}) {
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   const emit = (...args) => { try { diagnostics(...args); } catch {} };
   const mode = version.endsWith('-dev') ? 'dev' : 'prod';
-  // The build this caller is about to run. A version directory answers for
-  // itself through its marker; a source tree answers by hashing its assets.
+  const builds = installedBuilds(runtimeHome);
   const wantedBuildId = sourceVersionHome ? await runtimeBuildId(sourceVersionHome) : versionHome ? await installedBuildId(versionHome) : null;
-  const useEndpoint = async current => {
+  // A pinned version home answers for itself; otherwise the newest compatible
+  // installed build wins, and the caller's own build is the fallback target.
+  const target = versionHome
+    ? { version, buildId: wantedBuildId, versionHome, own: false }
+    : selectTargetBuild({ builds, ownVersion: version, ownBuildId: wantedBuildId });
+  const relationFor = current => compareSemver(current.version, target.version) === 0
+    ? (current.buildId && target.buildId && current.buildId !== target.buildId ? 'build-drift' : 'match')
+    : compareSemver(current.version, target.version) > 0 ? 'daemon-ahead' : 'host-ahead';
+  const useEndpoint = async (current, extra = {}) => {
     emit('service.reused', { outcome: 'success' });
     const secrets = await readSecrets(runtimeHome);
     if (!secrets?.rpcToken || !secrets?.uiToken) throw new Error('CoSpace service credentials are missing; stop and restart the service to recover.');
-    return { ...current, dataHome, runtimeHome, rpcToken: secrets.rpcToken, uiToken: secrets.uiToken };
-  };
-  const checkEndpoint = async current => {
-    if (current && current.implementation === 'node' && current.protocolVersion !== LOCAL_PROTOCOL_VERSION) {
-      if (current.activeMcpClients > 0 || current.activeUiSessions > 0) {
-        throw Object.assign(new Error(`CoSpace protocol ${current.protocolVersion} is still in use by ${current.activeMcpClients} Agent connection(s) and ${current.activeUiSessions} review page(s). Close them before upgrading the local service.`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
-      }
-      await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
-      return null;
-    }
-    assertCompatible(current);
-    if (!current) return current;
-    const sameVersion = current.version === version;
-    // A build id is only comparable when both sides publish one: a daemon from
-    // an older build reports none, and a caller that was given only a version
-    // directory cannot derive one.
-    const sameBuild = !wantedBuildId || !current.buildId || current.buildId === wantedBuildId;
-    if (sameVersion && sameBuild) return current;
-    if (allowVersionSkew) {
-      // Debug hosts deliberately share one development profile. Replacing each
-      // other's daemon would turn two watchers into a restart fight, so join and
-      // record the skew instead of refusing or restarting.
-      emit('service.skew', { level: 'warn', outcome: 'success', mode, ...(current.buildId ? { buildId: current.buildId } : {}) });
-      return current;
-    }
-    const active = current.activeMcpClients > 0 || current.activeUiSessions > 0;
-    const errorCode = sameVersion ? 'LOCAL_SERVER_BUILD_MISMATCH' : 'LOCAL_SERVER_VERSION_MISMATCH';
-    const running = sameVersion ? `build ${current.buildId ?? 'unknown'}` : current.version;
-    if (active) {
-      throw Object.assign(new Error(`CoSpace ${running} is still in use by ${current.activeMcpClients} Agent connection(s) and ${current.activeUiSessions} review page(s). Close them before starting ${version}.`), { code: errorCode });
-    }
-    await stopLocalDaemon({ dataHome, runtimeHome });
-    return null;
+    return { ...current, dataHome, runtimeHome, rpcToken: secrets.rpcToken, uiToken: secrets.uiToken, targetVersion: target.version, relation: relationFor(current), ...extra };
   };
   emit('service.start');
   const deadline = Date.now() + timeoutMs;
@@ -265,23 +341,91 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
   try {
     await ensureSecrets(runtimeHome);
     // All version decisions and launches are serialized, including replacement.
-    let endpoint = await checkEndpoint(await reachableEndpoint(runtimeHome));
-    if (endpoint) return await useEndpoint(endpoint);
-    if (!versionHome) versionHome = (await installRuntimeVersion({ sourceVersionHome, runtimeHome, version })).versionHome;
+    let endpoint = await reachableEndpoint(runtimeHome);
+    if (endpoint && (endpoint.implementation !== 'node' || endpoint.protocolVersion !== LOCAL_PROTOCOL_VERSION)) {
+      const order = compareSemver(endpoint.version, target.version);
+      const busy = endpoint.activeMcpClients > 0 || endpoint.activeUiSessions > 0;
+      if (order > 0) {
+        emit('service.skew', { level: 'warn', outcome: 'success', mode, errorCode: 'PLUGIN_UPGRADE_REQUIRED' });
+        throw Object.assign(new Error(`CoSpace service ${endpoint.version} is newer than this plugin (${target.version}); upgrade the plugin to keep using the shared data.`), { code: 'PLUGIN_UPGRADE_REQUIRED' });
+      }
+      if (busy) {
+        throw Object.assign(new Error(`CoSpace protocol ${endpoint.protocolVersion} is in use by ${endpoint.activeMcpClients} Agent connection(s) and ${endpoint.activeUiSessions} review page(s). Close them before upgrading the local service.`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
+      }
+      await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
+      endpoint = null;
+    }
+    if (endpoint && Number.isInteger(endpoint.dataLayoutVersion) && endpoint.dataLayoutVersion > DATA_LAYOUT_VERSION) {
+      emit('service.skew', { level: 'warn', outcome: 'success', mode, errorCode: 'PLUGIN_UPGRADE_REQUIRED' });
+      throw Object.assign(new Error(`CoSpace data was upgraded by service ${endpoint.version}; upgrade this plugin before using it.`), { code: 'PLUGIN_UPGRADE_REQUIRED' });
+    }
+    if (endpoint) {
+      const action = decideServiceAction({ runningVersion: endpoint.version, targetVersion: target.version, allowDowngrade });
+      if (action === 'join') return await useEndpoint(endpoint);
+      if (allowVersionSkew) {
+        // Two development watchers share the development profile; replacing
+        // each other's daemon would turn them into a restart fight, so the
+        // debug build joins and records the skew instead.
+        emit('service.skew', { level: 'warn', outcome: 'success', mode, ...(endpoint.buildId ? { buildId: endpoint.buildId } : {}) });
+        return await useEndpoint(endpoint, { relation: 'build-drift', deferredUpgrade: true });
+      }
+      if (action === 'refuse') {
+        // The daemon is ahead of this plugin. Never replace it: join it and let
+        // the host tell the person to upgrade the plugin.
+        emit('service.skew', { level: 'warn', outcome: 'success', mode, ...(endpoint.buildId ? { buildId: endpoint.buildId } : {}) });
+        return await useEndpoint(endpoint, { relation: 'daemon-ahead', pluginBehind: true });
+      }
+      const busy = endpoint.activeMcpClients > 0 || endpoint.activeUiSessions > 0;
+      if (busy) {
+        if (action === 'downgrade') throw Object.assign(new Error('A busy CoSpace service cannot be downgraded; close review pages and Agent connections first.'), { code: 'ACTIVE_MCP_CLIENTS' });
+        // Defer the replacement: ask the daemon to retire once its last client
+        // leaves, and keep serving from it until then.
+        const released = await releaseLocalDaemon({ dataHome, runtimeHome, intent: 'retire' }).catch(() => null);
+        emit('service.upgrade.deferred', { level: 'warn', outcome: 'success', count: endpoint.activeMcpClients + endpoint.activeUiSessions });
+        return await useEndpoint(endpoint, { relation: 'host-ahead', deferredUpgrade: true, releasePending: Boolean(released && (released.pending || released.released)) });
+      }
+      if (action === 'downgrade') emit('service.downgrade', { level: 'warn', outcome: 'success', ...(endpoint.buildId ? { buildId: endpoint.buildId } : {}) });
+      await stopLocalDaemon({ dataHome, runtimeHome });
+      endpoint = null;
+    }
+    let targetVersionHome = target.versionHome;
+    if (!targetVersionHome) targetVersionHome = (await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: target.version })).versionHome;
+    const databasePresent = existsSync(path.join(dataHome, 'review.sqlite'));
+    const existingLayout = readDataLayout(dataHome);
+    if (existingLayout > DATA_LAYOUT_VERSION) {
+      throw Object.assign(new Error('CoSpace data was created by a newer runtime; upgrade this plugin before using it.'), { code: 'DATA_LAYOUT_MISMATCH' });
+    }
+    let migrationAllowed = allowMigration;
+    if (migrationAllowed === undefined) {
+      // A layout upgrade strands every older installed build, so it is automatic
+      // only when no other build could still be in use.
+      const otherBuilds = builds.filter(build => build.versionHome !== targetVersionHome && build.dataLayoutVersion !== null && build.dataLayoutVersion < DATA_LAYOUT_VERSION);
+      migrationAllowed = otherBuilds.length === 0;
+    }
+    if (databasePresent && existingLayout < DATA_LAYOUT_VERSION && !migrationAllowed) {
+      emit('service.layout.migration_required', { level: 'warn', outcome: 'rejected', errorCode: 'DATA_LAYOUT_MIGRATION_REQUIRED', dataLayoutVersion: existingLayout });
+      throw Object.assign(new Error('CoSpace data needs a layout upgrade. Close review pages and Agent connections, then run `cospace-local service upgrade`.'), { code: 'DATA_LAYOUT_MIGRATION_REQUIRED', details: { dataLayoutVersion: existingLayout } });
+    }
     await clearDeadEndpoint(runtimeHome);
-    const daemonPath = path.join(versionHome, 'daemon.cjs');
+    const daemonPath = path.join(targetVersionHome, 'daemon.cjs');
     let child;
     let exited = true;
     let retryAt = 0;
     while (Date.now() < deadline) {
-      endpoint = await checkEndpoint(await reachableEndpoint(runtimeHome));
-      if (endpoint) return await useEndpoint(endpoint);
+      endpoint = await reachableEndpoint(runtimeHome);
+      if (endpoint) {
+        if (endpoint.implementation === 'node' && endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION) return await useEndpoint(endpoint);
+        if (compareSemver(endpoint.version, target.version) > 0) {
+          throw Object.assign(new Error(`CoSpace service ${endpoint.version} is newer than this plugin (${target.version}); upgrade the plugin to keep using the shared data.`), { code: 'PLUGIN_UPGRADE_REQUIRED' });
+        }
+      }
       if (exited && Date.now() >= retryAt) {
         exited = false;
         child = spawn(node, [daemonPath], {
           detached: true, windowsHide: true, stdio: 'ignore',
           env: { ...process.env, COSPACE_DATA_HOME: dataHome, COSPACE_RUNTIME_HOME: runtimeHome,
-            COSPACE_VERSION_HOME: versionHome, COSPACE_PACKAGE_VERSION: version,
+            COSPACE_VERSION_HOME: targetVersionHome, COSPACE_PACKAGE_VERSION: target.version,
+            COSPACE_DAEMON_ALLOW_MIGRATION: migrationAllowed ? '1' : '0',
             ...(devPort ? { COSPACE_DEV_PORT: String(devPort) } : {}) },
         });
         const finished = () => { exited = true; retryAt = Date.now() + 250; };
@@ -300,6 +444,130 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
 export async function localServiceStatus({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }) } = {}) {
   const endpoint = await reachableEndpoint(runtimeHome);
   return endpoint ? { running: true, compatible: endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION, ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` } : { running: false, dataHome, runtimeHome };
+}
+
+/**
+ * Ask a running daemon to stop after a short grace once it is idle.
+ *
+ * A host releases the shared daemon when its plugin unloads or the host
+ * shuts down, so an otherwise idle service does not linger for the full idle
+ * timeout. The daemon still refuses the release while any client is attached,
+ * so another host's work is never interrupted; this only shortens the tail
+ * after the last client of this host disconnected.
+ * @returns the daemon's answer, or `{ released: false }` when nothing runs.
+ */
+export async function releaseLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), intent = 'unload', timeoutMs = 1500 } = {}) {
+  const endpoint = await reachableEndpoint(runtimeHome);
+  if (!endpoint) return { released: false, running: false };
+  const secrets = await readSecrets(runtimeHome);
+  if (!secrets?.rpcToken) return { released: false, running: true, activeMcpClients: endpoint.activeMcpClients, activeUiSessions: endpoint.activeUiSessions };
+  try {
+    const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/control/release`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': secrets.rpcToken },
+      body: JSON.stringify({ intent: intent === 'retire' ? 'retire' : 'unload' }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || !body?.result) return { released: false, running: true };
+    return { ...body.result, running: true, version: endpoint.version, buildId: endpoint.buildId };
+  } catch {
+    return { released: false, running: true, errorCode: 'LOCAL_SERVER_UNAVAILABLE' };
+  }
+}
+
+export async function probeLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), version, sourceVersionHome, versionHome } = {}) {
+  const builds = installedBuilds(runtimeHome);
+  const wantedBuildId = sourceVersionHome ? await runtimeBuildId(sourceVersionHome) : null;
+  const target = selectTargetBuild({ builds, ownVersion: version ?? '0.0.0', ownBuildId: wantedBuildId });
+  let dataLayout = null;
+  try { dataLayout = readDataLayout(dataHome); } catch { dataLayout = null; }
+  const databasePresent = existsSync(path.join(dataHome, 'review.sqlite'));
+  const migrationRequired = databasePresent && Number.isInteger(dataLayout) && dataLayout < DATA_LAYOUT_VERSION;
+  const endpoint = await reachableEndpoint(runtimeHome);
+  if (!endpoint) {
+    return { running: false, relation: 'absent', compatible: false, upgradeRequired: false, pluginBehind: false, migrationRequired, dataLayoutVersion: dataLayout, targetVersion: target.version, expectedVersion: version ?? null, dataHome, runtimeHome };
+  }
+  const protocolCompatible = endpoint.implementation === 'node' && endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION;
+  const order = typeof version === 'string' ? compareSemver(endpoint.version, version) : 0;
+  const relation = !protocolCompatible
+    ? (Number.isInteger(endpoint.dataLayoutVersion) && endpoint.dataLayoutVersion > DATA_LAYOUT_VERSION ? 'incompatible-data' : 'incompatible-protocol')
+    : order > 0 ? 'daemon-ahead'
+      : order < 0 ? 'host-ahead'
+        : (endpoint.buildId && target.buildId && endpoint.buildId !== target.buildId ? 'build-drift' : 'match');
+  const pluginBehind = relation === 'daemon-ahead' || relation === 'incompatible-data' || (relation === 'incompatible-protocol' && order > 0);
+  const upgradeRequired = relation === 'host-ahead' || (relation === 'incompatible-protocol' && order <= 0);
+  return {
+    running: true,
+    compatible: protocolCompatible,
+    relation,
+    pluginBehind,
+    upgradeRequired,
+    migrationRequired,
+    dataLayoutVersion: Number.isInteger(endpoint.dataLayoutVersion) ? endpoint.dataLayoutVersion : dataLayout,
+    expectedVersion: version ?? null,
+    targetVersion: target.version,
+    version: endpoint.version,
+    buildId: endpoint.buildId,
+    runtimeId: endpoint.runtimeId,
+    protocolVersion: endpoint.protocolVersion,
+    mode: endpoint.mode,
+    activeMcpClients: endpoint.activeMcpClients,
+    activeUiSessions: endpoint.activeUiSessions,
+    dataHome,
+    runtimeHome,
+    url: `http://${endpoint.host}:${endpoint.port}/`,
+  };
+}
+
+/**
+ * Upgrade one data home's layout with the backup the existing migrations take.
+ * The service must not be running; the data-home ownership lock enforces that.
+ */
+export async function migrateLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }) } = {}) {
+  const before = readDataLayout(dataHome);
+  if (before > DATA_LAYOUT_VERSION) throw Object.assign(new Error('CoSpace data was created by a newer runtime; upgrade this plugin before using it.'), { code: 'DATA_LAYOUT_MISMATCH' });
+  if (before === DATA_LAYOUT_VERSION) return { dataLayoutVersion: before, backupPath: null };
+  const release = await acquireServiceOwnership(dataHome);
+  try {
+    const space = new SpaceService(dataHome);
+    space.close();
+  } finally { release(); }
+  const after = readDataLayout(dataHome);
+  const backupPath = path.join(dataHome, `review.sqlite.pre-v${DATA_LAYOUT_VERSION}.bak`);
+  return { dataLayoutVersion: after, backupPath: existsSync(backupPath) ? backupPath : null };
+}
+
+/** Stop the daemon, migrate the data layout, then start the target build again. */
+export async function upgradeLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), version = '0.0.0', sourceVersionHome, operationId } = {}) {
+  return guardServiceOperation({ runtimeHome, operationId, run: async () => {
+  const current = await reachableEndpoint(runtimeHome);
+  if (current) await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
+  const migration = await migrateLocalService({ dataHome, runtimeHome });
+  const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, version, sourceVersionHome, allowMigration: true });
+  const { rpcToken, uiToken, ...safe } = endpoint;
+  return { ...migration, ...safe };
+  }});
+}
+
+export async function restartLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome, version, operationId } = {}) {
+  return guardServiceOperation({ runtimeHome, operationId, run: async () => {
+  const before = await probeLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
+  if (before.running && (before.activeMcpClients > 0 || before.activeUiSessions > 0)) {
+    return { restarted: false, running: true, activeMcpClients: before.activeMcpClients, activeUiSessions: before.activeUiSessions, reason: 'ACTIVE_SESSIONS' };
+  }
+  if (before.running) {
+    try { await stopLocalDaemon({ dataHome, runtimeHome }); }
+    catch (error) {
+      // An idle daemon from a protocol this caller cannot talk to is stopped
+      // explicitly; any active/incompatible refusal is left to ensure below.
+      if (error.code !== 'LOCAL_SERVER_PROTOCOL_MISMATCH') throw error;
+      await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
+    }
+  }
+  const target = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version });
+  return { restarted: before.running, running: true, version: target.version ?? version ?? null, buildId: target.buildId ?? null, activeMcpClients: 0, activeUiSessions: 0 };
+  }});
 }
 
 export async function stopLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), timeoutMs = 8000, allowActiveUiSessions = false, allowIncompatible = false } = {}) {

@@ -66,6 +66,23 @@ test('the shared handler guards same-origin by default and can leave admission t
   } finally {host.close();rmSync(home,{recursive:true,force:true});}
 });
 
+test('local-service status and restart are optional host methods',async()=>{
+ const home=mkdtempSync(path.join(tmpdir(),'space-service-host-'));let restarts=0;
+ const host=createHostApi({home,service:{status:async()=>({running:true,upgradeRequired:true}),restart:async()=>{restarts++;return{restarted:true};}}});
+ try{
+   assert.deepEqual(await host.dispatch('getServiceStatus'),{running:true,upgradeRequired:true});
+   assert.deepEqual(await host.dispatch('restartService'),{restarted:true});
+   assert.equal(restarts,1);
+ } finally {host.close();rmSync(home,{recursive:true,force:true});}
+ // A host without a daemon must keep the method table honest rather than
+ // pretending the operation exists.
+ const other=mkdtempSync(path.join(tmpdir(),'space-service-none-'));const plain=createHostApi({home:other});
+ try{
+   await assert.rejects(()=>plain.dispatch('getServiceStatus'),error=>error.code==='METHOD_NOT_FOUND'&&error.details?.method==='getServiceStatus');
+   await assert.rejects(()=>plain.dispatch('restartService'),error=>error.code==='METHOD_NOT_FOUND');
+ } finally {plain.close();rmSync(other,{recursive:true,force:true});}
+});
+
 test('UI creates an untitled document with an empty body and replays its operation',async()=>{
  const home=mkdtempSync(path.join(tmpdir(),'space-create-'));
  const host=createHostApi({home,prompt:async()=>({accepted:true})});

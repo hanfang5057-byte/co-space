@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -140,4 +140,28 @@ test('DSH event stream refreshes a stale cached endpoint on reconnect', async ()
     assert.equal(attempts, 2);
     response.emit('close'); await forwarding.catch(() => {}); services.close();
   } finally { await daemon?.close(); rmSync(root, {recursive:true,force:true}); }
+});
+
+test('DSH remote services report daemon drift and release an idle daemon on close', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-dsh-release-'));
+  const dataHome = path.join(root, 'data');
+  const runtimeHome = path.join(root, 'run');
+  let daemon;
+  try {
+    daemon = await startLocalService({ dataHome, runtimeHome, versionHome: root, daemonIdleTimeoutMs: 0, releaseGraceMs: 100 });
+    const services = createDshRemoteServices({ dataHome, runtimeHome, sourceVersionHome: root, ensure: async () => daemon });
+    const status = await services.service.status();
+    assert.equal(status.running, true);
+    // The test daemon reports the default 0.0.0 build, so the adapter's shipped
+    // runtime version differs: the preflight must surface that drift.
+    assert.equal(status.upgradeRequired, true);
+    assert.equal(status.relation, 'host-ahead');
+    const released = await services.close();
+    assert.equal(released.released, true);
+    for (let i = 0; i < 100; i++) {
+      if (!existsSync(path.join(runtimeHome, 'endpoint.json'))) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('released daemon did not stop');
+  } finally { await daemon?.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
 });
