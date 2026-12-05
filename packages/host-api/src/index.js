@@ -89,7 +89,13 @@ export function createHostApi({ prompt, getUser, resolveTarget, space, collabora
           };
         }
       }
-      default: throw Object.assign(new Error('未知操作'),{code:'METHOD_NOT_FOUND'});
+      default: {
+        // Name the rejected method so a stale host (an older plugin still loaded
+        // in memory) is diagnosable without the request body. The value is
+        // re-validated, never echoed from arbitrary input.
+        const requested = typeof method === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(method) ? method : null;
+        throw Object.assign(new Error('未知操作'), { code: 'METHOD_NOT_FOUND', details: requested ? { method: requested } : undefined });
+      }
     }
   };
   return { dispatch, space, collaboration, close() {} };

@@ -4,7 +4,7 @@
 
 CoSpace has two active entry points: the DSH plugin and the standalone Node.js Local Server. Both use the shared JavaScript review core and MCP contract. The Local Server starts through `npx` in WorkBuddy or through its CLI, and provides the browser review application, local HTTP API, and stdio MCP bridge. DSH embeds the shared UI in its host and registers MCP and HTTP routes with DSH.
 
-The Local Server and DSH use separate data homes and runtime lifecycles. They must not open the same profile concurrently. Desktop product code and the Rust production core were removed from this branch; already published releases and their user data are preserved. No Desktop data import or merge is provided.
+The Local Server daemon is the sole owner of the shared production data home used by Local Server and DSH. DSH connects through authenticated loopback RPC and forwards daemon change events through its authenticated host route; it never opens the database or starts a second writer. Its UI/API authentication, admitted-peer identity lookup, native agent registration, and comment delivery remain DSH-host responsibilities. `node scripts/migrate-data.mjs --from dsh` imports legacy DSH data offline with verified backups and all-or-nothing ID conflict handling. Desktop product code and the Rust production core were removed from this branch; already published releases and their user data are preserved.
 
 ## Dependency direction
 

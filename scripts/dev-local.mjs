@@ -6,11 +6,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureLocalDaemon, installRuntimeVersion, localServiceStatus, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
 import { startStdioMcp } from '../packages/local-runtime/src/mcp-client.js';
-import { resolveDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
 
 const root = path.resolve(import.meta.dirname, '..');
-const dataHome = path.resolve(process.env.COSPACE_DEV_HOME || path.join(os.tmpdir(), 'cospace-local-dev'));
-const runtimeHome = path.join(dataHome, '.runtime');
+const dataHome = resolveDevelopmentDataHome();
+const runtimeHome = resolveRuntimeHome({ dataHome });
+const runtimeVersion = JSON.parse(await readFile(path.join(root, 'apps/local-server/package.json'), 'utf8')).version;
 const watched = ['packages', 'apps/local-server/src', 'apps/local-server/scripts', 'assets'];
 const ignored = new Set(['node_modules', 'dist', '.git']);
 export function shouldRebuild(name) {
@@ -20,9 +21,10 @@ export function shouldRebuild(name) {
 
 function assertIsolatedDataHome() {
   const devProfile = resolveRuntimeHome({ dataHome });
-  const productionHomes = [resolveDataHome(), path.join(os.homedir(), '.cospace', 'webapp'), path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'space'), ...(process.env.DSH_SPACE_HOME ? [process.env.DSH_SPACE_HOME] : [])];
+  const configuredLocalHome = process.env.COSPACE_WEB_HOME && path.resolve(process.env.COSPACE_WEB_HOME) !== dataHome ? [process.env.COSPACE_WEB_HOME] : [];
+  const productionHomes = [resolveDataHome({}), ...configuredLocalHome, path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'space'), ...(process.env.DSH_SPACE_HOME ? [process.env.DSH_SPACE_HOME] : [])];
   if (productionHomes.some(home => resolveRuntimeHome({ dataHome: home }) === devProfile)) {
-    throw new Error('COSPACE_DEV_HOME must differ from the Local Server and DSH data directories.');
+    throw new Error('The shared development profile must differ from production Local Server and DSH data directories.');
   }
 }
 
@@ -73,7 +75,7 @@ async function main() {
     const output = await mkdtemp(path.join(os.tmpdir(), 'cospace-build-'));
     dirs.push(output);
     const child = spawn(process.execPath, [path.join(root, 'apps/local-server/scripts/build.mjs')], {
-      cwd: root, env: { ...process.env, COSPACE_BUILD_OUTPUT: output }, stdio: 'inherit',
+      cwd: root, env: { ...process.env, COSPACE_BUILD_OUTPUT: output, COSPACE_DEBUG_BUILD: '1' }, stdio: 'inherit',
     });
     await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', code => code === 0 ? resolve() : reject(new Error(`build exited with ${code}`))); });
     return output;
@@ -87,7 +89,11 @@ async function main() {
       try {
         output = await build();
         if (stopping) break;
-        const version = `0.0.0-dev.${Date.now()}.${process.pid}`;
+        // The debug build shares the released version with a `-dev` suffix, the
+        // same label the review UI shows. The content-addressed install
+        // directory still separates rebuilds, so a stable label cannot mask a
+        // stale build.
+        const version = `${runtimeVersion}-dev`;
         const existing = await localServiceStatus({ dataHome, runtimeHome });
         if (existing.running) {
           port = existing.port;
@@ -98,8 +104,10 @@ async function main() {
             continue;
           }
         }
-        const versionHome = await installRuntimeVersion({ sourceVersionHome: output, runtimeHome, version });
-        const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome, version, devPort: port });
+        const { versionHome } = await installRuntimeVersion({ sourceVersionHome: output, runtimeHome, version });
+        // The watcher owns replacement of its own daemon: a reused debug profile
+        // must never make the DSH debug build and this watcher restart each other.
+        const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome, version, devPort: port, allowVersionSkew: true });
         port = endpoint.port;
         const url = `http://${endpoint.host}:${endpoint.port}/`;
         console.log(`[dev:local] ${url} | ${version} | data: ${dataHome}`);

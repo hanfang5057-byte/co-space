@@ -7,6 +7,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { createServices, SpaceService } from './support/node-services.js';
 import { createMcpServer } from '../packages/transport-mcp/server.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { publicError } from '../packages/transport-mcp/handlers.js';
+
+test('local service startup and RPC failures retain actionable public error codes', () => {
+  for (const code of ['LOCAL_SERVER_UNAVAILABLE','LOCAL_SERVER_START_TIMEOUT','LOCAL_SERVER_PROTOCOL_MISMATCH','LOCAL_SERVER_VERSION_MISMATCH','SERVICE_STATE_UNCERTAIN','LOCAL_SERVER_REQUEST_FAILED']) {
+    assert.equal(publicError(Object.assign(new Error('safe detail'),{code})).code,code);
+  }
+});
 
 const payload = result => {
   const block = result?.content?.find(item => item.type === 'text');

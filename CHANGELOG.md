@@ -4,6 +4,18 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+## 0.2.6
+
+Coordinated `dsh-plugin-space` and `agent-co-space` release that hardens the shared daemon whenever both products run at once.
+
+- Make runtime installation idempotent and publish it with one atomic rename, so concurrent cold starts of DSH and Local Server no longer fail with `ENOTEMPTY` or `RUNTIME_INSTALL_CONFLICT`. Installation now runs inside the profile start lock.
+- Inline the runtime version into the DSH plugin at build time and gate the release on the plugin, adapter, Local Server and release-marker versions agreeing, so the plugin can never request a daemon version it does not ship.
+- Report a `buildId` next to the version in the daemon endpoint and health payload, and treat "same version, different build" as a first-class mismatch (`LOCAL_SERVER_BUILD_MISMATCH`) instead of silently reusing another build's code.
+- Label debug builds with the released version plus `-dev` and let them join the shared development profile with a recorded `service.skew` warning instead of replacing each other's daemon.
+- Reject an empty, relative, whitespace-padded or `~`-prefixed `COSPACE_WEB_HOME`/`COSPACE_DEV_HOME` (and the internal daemon paths) with `INVALID_INPUT` before anything is created on disk, instead of silently resolving another profile.
+- Show the active profile and data home in `cospace-local service status`, and include `profileId`, `mode`, `buildId` and `dataHomeIsDefault` in the diagnostics summary; DSH now records daemon start/reuse/skew events in its own diagnostics.
+- Report an unknown host method as `HOST_OUTDATED` with a "reload the CoSpace plugin" message instead of a bare `METHOD_NOT_FOUND`, and name the rejected method in the error details so a host running an older plugin build is diagnosable.
+
 ## 0.2.5
 
 - Restore the Node.js Local Server as a first-class npm package with a WorkBuddy MCP and Skill installer.

@@ -5,6 +5,9 @@ import { BRAND } from '../../brand/brand.js';
 export const NS = 'space';
 
 export const zh = {
+  'service.unavailableTitle':'工作台暂不可用',
+  'service.unavailableDescription':'服务发生错误，操作已暂停。请重试，服务恢复后才能继续使用。',
+  'service.checking':'正在检查服务…',
   'dialog.close':'关闭弹窗',
   'diagnostics.title':'排障信息',
   'diagnostics.description':'仅包含本页面的安全诊断事件，不含宿主日志或其他进程的信息。复制前请检查内容；不会自动发送。',
@@ -114,7 +117,7 @@ export const zh = {
   'review.toggleHide': '修改建议 收起',
   'review.refresh': '刷新文档',
   'export.button': '导出',
-  'build.versionTitle': '本地构建版本；发布版本不变',
+  'build.versionTitle': '本地调试构建（-dev）；发布版本不变',
   'export.busy': '准备中…',
   'export.note': '仅导出已接受正文，不含待处理建议和评论。',
   'export.failed': '导出失败，请重试。',
@@ -212,6 +215,7 @@ export const zh = {
   'error.requestFailed': '请求失败',
   'error.limitExceeded': '请求内容过大。',
   'error.methodNotFound': '该操作不受支持。',
+  'error.hostOutdated': '宿主中的 CoSpace 插件与当前页面版本不一致，请重新加载 CoSpace 插件后刷新页面。',
   'error.sessionUnavailable': '当前对话发送能力不可用。',
   'error.unauthorized': '登录状态已失效，请刷新页面后重试。',
   'error.forbidden': '请求未通过访问检查。',
@@ -274,6 +278,9 @@ export const zh = {
 };
 
 export const en = {
+  'service.unavailableTitle':'Workspace unavailable',
+  'service.unavailableDescription':'The service encountered an error. Actions are paused until the service recovers.',
+  'service.checking':'Checking service…',
   'dialog.close':'Close dialog',
   'diagnostics.title':'Diagnostics',
   'diagnostics.description':'Includes safe events from this page only. Host logs and other processes are not included. Review before copying; nothing is sent automatically.',
@@ -383,7 +390,7 @@ export const en = {
   'review.toggleHide': 'Suggested changes — collapse',
   'review.refresh': 'Refresh document',
   'export.button': 'Export',
-  'build.versionTitle': 'Local build version; the release version is unchanged',
+  'build.versionTitle': 'Local debug build (-dev); the release version is unchanged',
   'export.busy': 'Preparing…',
   'export.note': 'Exports accepted content only; pending suggestions and comments are excluded.',
   'export.failed': 'Export failed. Please try again.',
@@ -481,6 +488,7 @@ export const en = {
   'error.requestFailed': 'Request failed',
   'error.limitExceeded': 'The request is too large.',
   'error.methodNotFound': 'This operation is not supported.',
+  'error.hostOutdated': 'The CoSpace plugin in this host is older than this page. Reload the CoSpace plugin, then refresh the page.',
   'error.sessionUnavailable': 'Sending to the conversation is unavailable.',
   'error.unauthorized': 'Your sign-in is no longer valid. Refresh the page and try again.',
   'error.forbidden': 'The request did not pass the access check.',
@@ -547,6 +555,7 @@ const ERROR_KEYS = {
   REQUEST_FAILED: 'error.requestFailed',
   LIMIT_EXCEEDED: 'error.limitExceeded',
   METHOD_NOT_FOUND: 'error.methodNotFound',
+  HOST_OUTDATED: 'error.hostOutdated',
   SESSION_UNAVAILABLE: 'error.sessionUnavailable',
   UNAUTHORIZED: 'error.unauthorized',
   FORBIDDEN: 'error.forbidden',

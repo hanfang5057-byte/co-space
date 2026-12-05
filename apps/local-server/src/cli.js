@@ -5,7 +5,7 @@ import { readDataLayout, DATA_LAYOUT_VERSION } from '../../../packages/review-co
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ensureLocalDaemon, installRuntimeVersion, localServiceStatus, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, localServiceStatus, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
 import { exportDiagnostics } from '../../../packages/local-runtime/src/diagnostics.js';
 import { resolveDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
@@ -15,8 +15,7 @@ const managerLog = createDiagnostics({ host: 'local', component: 'manager', runt
 async function ensureService() {
   const dataHome = resolveDataHome();
   const runtimeHome = resolveRuntimeHome({ dataHome });
-  const versionHome = await installRuntimeVersion({ sourceVersionHome: distRoot, runtimeHome, version: metadata.version });
-  return ensureLocalDaemon({ dataHome, runtimeHome, versionHome, version: metadata.version, diagnostics: managerLog });
+  return ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: distRoot, version: metadata.version, diagnostics: managerLog });
 }
 function openBrowser(url) {
   const [command, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : ['xdg-open', [url]];
@@ -62,7 +61,7 @@ try {
     const logPresent = await exists(path.join(runtimeHome, 'logs', 'daemon.jsonl'));
     let layout = null;
     if (databasePresent) { try { layout = readDataLayout(dataHome); } catch {} }
-    const summary = { version: metadata.version, platform: process.platform, architecture: process.arch, nodeVersion: process.versions.node, service: status?.running ? 'running' : endpointPresent === false && status ? 'not_advertised' : 'unknown', protocolCompatible: status?.running ? status.compatible : null, dataLayoutVersion: layout, dataLayoutVersionNotNewer: layout === null ? null : layout <= DATA_LAYOUT_VERSION, logFilePresent: logPresent, logStatus: status?.running ? status.logStatus : 'unknown' };
+    const summary = { version: metadata.version, platform: process.platform, architecture: process.arch, nodeVersion: process.versions.node, service: status?.running ? 'running' : endpointPresent === false && status ? 'not_advertised' : 'unknown', protocolCompatible: status?.running ? status.compatible : null, profileId: status?.runtimeId ?? path.basename(runtimeHome), mode: status?.mode ?? null, buildId: status?.buildId ?? null, dataHomeIsDefault: path.resolve(dataHome) === path.resolve(resolveDataHome({})), dataLayoutVersion: layout, dataLayoutVersionNotNewer: layout === null ? null : layout <= DATA_LAYOUT_VERSION, logFilePresent: logPresent, logStatus: status?.running ? status.logStatus : 'unknown' };
 
     if (action === 'export') {
       const destination = process.argv[4];
@@ -78,7 +77,11 @@ try {
     await startStdioMcp({ ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` }, { packageVersion: metadata.version });
   } else if (mode === 'service' && action === 'status') {
     const status = await localServiceStatus();
-    process.stdout.write(status.running ? `CoSpace ${status.version} ${status.url}\n` : 'CoSpace Local Server is not running.\n');
+    // Human-facing output only: the data home disambiguates two profiles at a
+    // glance, and this line never reaches the diagnostic log.
+    process.stdout.write(status.running
+      ? `CoSpace ${status.version} ${status.url}\n  profile ${status.runtimeId ?? 'unknown'}${status.mode === 'dev' ? ' (dev)' : ''}\n  data ${resolveDataHome()}\n`
+      : 'CoSpace Local Server is not running.\n');
   } else if (mode === 'service' && action === 'stop') {
     await stopLocalDaemon(); process.stdout.write('CoSpace Local Server stopped. Data was preserved.\n');
   } else if (mode === 'service' && ['start', 'open', 'restart'].includes(action)) {
@@ -89,7 +92,7 @@ try {
   } else throw new Error(`Unknown command: ${[mode, action].filter(Boolean).join(' ')}`);
 } catch (error) {
   const code = safeErrorCode(error);
-  const help = { ALREADY_EXISTS: 'The output already exists; choose another destination.', PERMISSION_DENIED: 'Access denied; check destination permissions.', STORAGE_FULL: 'Storage is full; free space and retry.', ACTIVE_MCP_CLIENTS: 'Close active review pages and Agent connections before stopping the service.', LOCAL_SERVER_START_TIMEOUT: 'The service did not become ready; inspect the diagnostics report.', INVALID_INPUT: 'Invalid command or argument; check the command usage.' };
+  const help = { ALREADY_EXISTS: 'The output already exists; choose another destination.', PERMISSION_DENIED: 'Access denied; check destination permissions.', STORAGE_FULL: 'Storage is full; free space and retry.', ACTIVE_MCP_CLIENTS: 'Close active review pages and Agent connections before stopping the service.', LOCAL_SERVER_START_TIMEOUT: 'The service did not become ready; inspect the diagnostics report.', INVALID_INPUT: 'Invalid command, argument or configured path; COSPACE_WEB_HOME and COSPACE_DEV_HOME must be absolute paths without shell expansion.', RUNTIME_ASSETS_INVALID: 'The CoSpace runtime files are incomplete; reinstall the package.', RUNTIME_INTEGRITY_FAILED: 'The CoSpace runtime copy was damaged; retry, then reinstall.', RUNTIME_INSTALL_CONFLICT: 'Another process kept replacing the runtime; retry in a moment.', LOCAL_SERVER_VERSION_MISMATCH: 'Close active review pages and Agent connections before switching versions.', LOCAL_SERVER_BUILD_MISMATCH: 'Close active review pages and Agent connections before switching builds.' };
   managerLog('service.failure', { level: 'error', outcome: 'failure', errorCode: code });
   process.stderr.write(`CoSpace Local Server: ${code}. ${help[code] || 'Run cospace-local diagnostics for details.'}\n`);
   process.exitCode = 1;
