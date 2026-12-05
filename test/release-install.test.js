@@ -120,9 +120,8 @@ test('every checked-in install surface advertises the release version', () => {
 });
 
 test('the Pages workflow gates the site command on the published version', () => {
-  // Pinning to the release marker lets a release PR name a version that npm has
-  // not approved yet. The deploy gate is what keeps that off the live site, so
-  // silently dropping it would reopen the window it exists to close.
+  // The built page must be pinned to the registry's stable latest version,
+  // independently from an in-progress release candidate.
   const workflow = readFileSync(path.join(root, '.github/workflows/pages.yml'), 'utf8');
-  assert.match(workflow, /verify-site-install-command\.mjs --wait-for-registry/);
+  assert.match(workflow, /verify-site-install-command\.mjs --built --wait-for-registry/);
 });
