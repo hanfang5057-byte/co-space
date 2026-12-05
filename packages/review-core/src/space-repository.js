@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ReviewError, ReviewStore } from './review-core.js';
 import { CommentStore } from './comments.js';
 
@@ -16,7 +16,34 @@ export class SpaceRepository {
   }
   close() { this.comments.close(); this.store.close(); }
   createDocument(input) { return this.createDocumentInTree(input); }
-  createDocumentInTree({id,content,operationId,parentId=null,baseTreeRevision}) { const db=this.store.db; return this.store.transaction(()=>{ const payload={action:'create',id,content,parentId};const fingerprint=createHash('sha256').update(JSON.stringify(payload)).digest('hex');const legacyFingerprint=parentId===null?createHash('sha256').update(JSON.stringify({action:'create',id,content})).digest('hex'):null;const existing=db.prepare('SELECT fingerprint,result FROM review_operations WHERE id=?').get(operationId); if(existing){if(existing.fingerprint!==fingerprint&&existing.fingerprint!==legacyFingerprint)throw new ReviewError('OPERATION_ID_CONFLICT','Operation ID reused');if(existing.fingerprint===legacyFingerprint)db.prepare('UPDATE review_operations SET fingerprint=? WHERE id=?').run(fingerprint,operationId);return JSON.parse(existing.result);} const revision=db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0;if(baseTreeRevision!==undefined&&baseTreeRevision!==revision)throw Object.assign(new Error('目录已被其他窗口修改，请刷新后重试'),{code:'TREE_CONFLICT'});if(parentId&&!db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(parentId))throw Object.assign(new Error('目标文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'});const result=this.store.createDocument({id,content,operationId});if(!db.prepare('SELECT id FROM space_nodes WHERE document_id=?').get(id)){const order=db.prepare('SELECT COALESCE(MAX(sort_order),-1)+1 n FROM space_nodes WHERE parent_id IS ?').get(parentId).n,now=new Date().toISOString();db.prepare("INSERT INTO space_nodes VALUES(?,'document',?,?,NULL,?,?,?)").run(`document:${id}`,parentId,order,id,now,now);db.prepare("UPDATE space_tree_meta SET value=value+1 WHERE key='tree_revision'").run();}db.prepare('UPDATE review_operations SET fingerprint=? WHERE id=?').run(fingerprint,operationId);return result;}); }
+  createDocumentInTree({id,content,operationId,parentId=null,baseTreeRevision}) {
+    const db=this.store.db;
+    return this.store.transaction(()=>{
+      const payload={action:'create',...(id===undefined?{}:{id}),content,parentId};
+      const fingerprint=createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+      const existing=db.prepare('SELECT fingerprint,result FROM review_operations WHERE id=?').get(operationId);
+      if(existing){
+        const result=JSON.parse(existing.result);
+        // Accept operation records written before the daemon owned ID generation.
+        const legacy=createHash('sha256').update(JSON.stringify({action:'create',id:result.id,content,parentId})).digest('hex');
+        const olderLegacy=parentId===null?createHash('sha256').update(JSON.stringify({action:'create',id:result.id,content})).digest('hex'):null;
+        if(existing.fingerprint!==fingerprint&&existing.fingerprint!==legacy&&existing.fingerprint!==olderLegacy)throw new ReviewError('OPERATION_ID_CONFLICT','Operation ID reused');
+        if(existing.fingerprint!==fingerprint)db.prepare('UPDATE review_operations SET fingerprint=? WHERE id=?').run(fingerprint,operationId);
+        return result;
+      }
+      const revision=db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0;
+      if(baseTreeRevision!==undefined&&baseTreeRevision!==revision)throw Object.assign(new Error('目录已被其他窗口修改，请刷新后重试'),{code:'TREE_CONFLICT'});
+      if(parentId&&!db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(parentId))throw Object.assign(new Error('目标文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'});
+      const documentId=id??`doc-${randomUUID()}`;
+      const result=this.store.createDocument({id:documentId,content,operationId});
+      const order=db.prepare('SELECT COALESCE(MAX(sort_order),-1)+1 n FROM space_nodes WHERE parent_id IS ?').get(parentId).n;
+      const now=new Date().toISOString();
+      db.prepare("INSERT INTO space_nodes VALUES(?,'document',?,?,NULL,?,?,?)").run(`document:${documentId}`,parentId,order,documentId,now,now);
+      db.prepare("UPDATE space_tree_meta SET value=value+1 WHERE key='tree_revision'").run();
+      db.prepare('UPDATE review_operations SET fingerprint=? WHERE id=?').run(fingerprint,operationId);
+      return result;
+    });
+  }
   treeSnapshot() { const db=this.store.db; return { treeRevision:db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0, nodes:db.prepare('SELECT id,kind,parent_id AS parentId,sort_order AS sortOrder,folder_name AS name,document_id AS documentId,created_at AS createdAt,updated_at AS updatedAt FROM space_nodes ORDER BY parent_id,sort_order,id').all() }; }
   #treeWrite(baseTreeRevision,fn) { const db=this.store.db; db.exec('BEGIN IMMEDIATE'); try { const revision=db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0; if(baseTreeRevision!==undefined&&baseTreeRevision!==revision) throw Object.assign(new Error('目录已被其他窗口修改，请刷新后重试'),{code:'TREE_CONFLICT',details:{currentTreeRevision:revision}}); const result=fn(db); db.prepare("UPDATE space_tree_meta SET value=value+1 WHERE key='tree_revision'").run(); const treeRevision=revision+1; db.exec('COMMIT'); return {...result,treeRevision}; } catch(e) { try{db.exec('ROLLBACK')}catch{} throw e; } }
   createFolder({id,parentId=null,name,baseTreeRevision}) { if(typeof id!=='string'||!id||typeof name!=='string'||!name.trim()||[...name.trim()].length>100) throw Object.assign(new Error('文件夹名称无效'),{code:'INVALID_INPUT'}); return this.#treeWrite(baseTreeRevision,db=>{if(parentId&&db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(parentId)===undefined) throw Object.assign(new Error('目标文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'}); const order=db.prepare('SELECT COALESCE(MAX(sort_order),-1)+1 n FROM space_nodes WHERE parent_id IS ?').get(parentId).n,now=new Date().toISOString();db.prepare("INSERT INTO space_nodes VALUES(?,'folder',?,?,?,NULL,?,?)").run(id,parentId,order,name.trim(),now,now);return{id,kind:'folder',parentId,name:name.trim()};}); }

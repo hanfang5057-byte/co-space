@@ -61,7 +61,7 @@ async function readRuntimeBuildId(versionHome) {
 
 async function dispatchMcp(space, collaboration, method, args = {}) {
   switch (method) {
-    case 'createDocument': return space.createDocument(args);
+    case 'createDocument': return space.createDocument({ content: args.content, operationId: args.operationId, parentId: args.parentId ?? null, baseTreeRevision: args.baseTreeRevision });
     case 'getTreeSnapshot': return space.getTreeSnapshot();
     case 'createFolder': return space.createFolder(args);
     case 'moveNode': return space.moveNode(args);

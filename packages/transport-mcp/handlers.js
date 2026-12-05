@@ -34,7 +34,6 @@ export function publicErrorMessage(error) {
 export const resolveSpaceRef = value => { if (!value.startsWith('space:')) return value; try { return decodeURIComponent(value.slice(6)); } catch { throw Object.assign(new Error('Invalid Space reference'), {code:'INVALID_INPUT'}); } };
 const referenceFor = value => `space:${encodeURIComponent(value)}`;
 const agentComment = ({ id, docId, quote, body, anchor, resolved, status, stale }) => ({ id, docId, quote, body, anchor, resolved, status, stale });
-const generatedId = operationId => `doc-${createHash('sha256').update(operationId).digest('hex').slice(0, 24)}`;
 const opId = z.string().min(1).max(200).describe('Generate a unique operation ID for each new operation (a UUID is suitable). Reuse that exact ID only when retrying the same operation.');
 const status = z.enum(['all', 'pending', 'accepted', 'rejected', 'conflicted']).optional().describe('Decision status to return; omit or use "all" for the complete history.');
 const id = z.string().min(1).max(200);
@@ -106,11 +105,10 @@ export function createToolSpecs(service, collaboration = null, { reviewUrl, docu
   const specs = new Map();
 
   specs.set('space_document_create', {
-    description: 'CoSpace: create a new document only when the user explicitly asks for one; an existing-document reference is not required. Provide its complete initial content as CommonMark Markdown, including a heading if you want a title. The system generates a stable document ID from operationId. This cannot overwrite an existing document. Returns the id and its space:<id> reference.',
+    description: 'CoSpace: create a new document only when the user explicitly asks for one; an existing-document reference is not required. Provide its complete initial content as CommonMark Markdown, including a heading if you want a title. The daemon generates a random document ID and returns it. Reuse the same operationId and arguments when retrying an uncertain request; the daemon returns the same document. This cannot overwrite an existing document. Returns the id and its space:<id> reference.',
     inputSchema: { text: z.string().describe('Complete initial Markdown content; include a heading if the document should have a title.'), operationId: opId },
     async execute(args) {
-      const docId = generatedId(args.operationId);
-      const result = await service.createDocument({ id: docId, content: documentFromMarkdown(args.text), operationId: args.operationId });
+      const result = await service.createDocument({ content: documentFromMarkdown(args.text), operationId: args.operationId });
       return { ...result, reference: referenceFor(result.id) };
     },
   });

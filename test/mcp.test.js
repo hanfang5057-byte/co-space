@@ -44,7 +44,7 @@ async function connectMcp(home, client) {
 test('MCP tools await asynchronous Local Server services', async () => {
   const documents = new Map();
   const service = {
-    async createDocument({ id, content }) { const document = { id, content, version: 0, title: 'Async', comments: [] }; documents.set(id, document); return document; },
+    async createDocument({ content, operationId }) { const id = `daemon-${operationId}`; const document = { id, content, version: 0, title: 'Async', comments: [] }; documents.set(id, document); return document; },
     async readDocument(id) { return documents.get(id); },
     async propose(input) { return { suggestion: input }; },
     async listSuggestions(id) { return { id, suggestions: [{ id: 1, status: 'pending' }] }; },
@@ -58,7 +58,7 @@ test('MCP tools await asynchronous Local Server services', async () => {
   try {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     const created = await call(client, 'space_document_create', { text: '# Async', operationId: 'async-create' });
-    assert.match(created.id, /^doc-[a-f0-9]{24}$/);
+    assert.match(created.id, /^daemon-async-create$/);
     assert.equal(created.reference, `space:${created.id}`);
     assert.equal(new URL(created.reviewUrl).searchParams.get('document'), created.id);
     assert.equal(created.documentLink, `dsh-resource://space/${encodeURIComponent(created.id)}`);
@@ -94,16 +94,15 @@ test('the Space MCP server scopes tools to named documents and processes comment
     assert.equal(Object.hasOwn(tools.tools.find(tool => tool.name === 'space_document_create').inputSchema.properties, 'id'), false);
 
     const created = await call(client, 'space_document_create', {
-      id: 'semantic-document-name',
       text: '# Agent document\n\nHello world',
       operationId: 'agent-create-1',
     });
-    assert.match(created.id, /^doc-[a-f0-9]{24}$/);
+    assert.match(created.id, /^doc-[0-9a-f-]{36}$/);
     assert.equal(created.reference, `space:${encodeURIComponent(created.id)}`);
     assert.equal(created.documentLink, `dsh-resource://space/${encodeURIComponent(created.id)}`);
     assert.equal(created.title, 'Agent document');
 
-    // A supplied ID is ignored; retrying the operation replays the same document.
+    // Retrying the operation replays the same daemon-generated document ID.
     const replayed = await call(client, 'space_document_create', {
       text: '# Agent document\n\nHello world',
       operationId: 'agent-create-1',

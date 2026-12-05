@@ -72,12 +72,14 @@ export class SpaceService {
     return result;
   }
   createDocument({ id, content, operationId, parentId=null, baseTreeRevision }) {
-    const before = typeof id === 'string' ? this.getDocumentRevision(id) : null;
+    const treeBefore = this.repository.treeSnapshot().treeRevision;
     const created = this.repository.createDocumentInTree({ id, content, operationId, parentId, baseTreeRevision });
-    const revision = this.getDocumentRevision(id);
-    if (before === null && revision !== null) this.#publish(id, revision, ['document.created']);
-    if (before === null && revision !== null) this.#publishTree(this.repository.treeSnapshot().treeRevision);
-    return { ...created, title: titleFor(created.content, id) };
+    const documentId = created.id;
+    const revision = this.getDocumentRevision(documentId);
+    const treeAfter = this.repository.treeSnapshot().treeRevision;
+    if (treeAfter > treeBefore && revision !== null) this.#publish(documentId, revision, ['document.created']);
+    if (treeAfter > treeBefore) this.#publishTree(treeAfter);
+    return { ...created, title: titleFor(created.content, documentId) };
   }
   readDocument(id) {
     const doc = this.repository.readDocument(id);

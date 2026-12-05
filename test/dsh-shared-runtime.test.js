@@ -34,11 +34,11 @@ test('DSH remote services share daemon writes and receive daemon SSE changes', a
     daemon=await startLocalService({dataHome:path.join(root,'data'),runtimeHome:path.join(root,'run'),versionHome:root,daemonIdleTimeoutMs:0});
     const services=createDshRemoteServices({dataHome:path.join(root,'data'),runtimeHome:path.join(root,'run'),sourceVersionHome:root,ensure:async()=>daemon});
     const response=new EventEmitter();let payload='',resolveChanged;response.writeHead=()=>{};response.write=chunk=>{payload+=Buffer.from(chunk).toString();resolveChanged?.();return true;};response.end=()=>{};
-    const changed=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('SSE change did not arrive')),3000);resolveChanged=()=>{if(payload.includes('event: document.changed')&&payload.includes('shared-doc')){clearTimeout(timeout);resolve();}};});
+    const changed=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('SSE change did not arrive')),3000);resolveChanged=()=>{if(payload.includes('event: document.changed')){clearTimeout(timeout);resolve();}};});
     const forwarding=services.forwardEvents({url:'/cospace-events?after=0',method:'GET'},response);
     const created=await services.space.createDocument({id:'shared-doc',content:'# Shared',operationId:'shared-op'});
-    assert.equal(created.id,'shared-doc');
-    assert.equal((await services.space.readDocument('shared-doc')).content,'# Shared');
+    assert.match(created.id,/^doc-[0-9a-f-]{36}$/);
+    assert.equal((await services.space.readDocument(created.id)).content,'# Shared');
     await changed;
     response.emit('close');await forwarding.catch(()=>{});
     services.close();
@@ -56,8 +56,8 @@ test('DSH and Local Server reuse one daemon when their debug profiles match', as
     const created=await services.space.createDocument({id:'one-daemon-doc',content:'# Shared profile',operationId:'shared-profile-create'});
     const docs=await services.space.listDocuments();
     const status=await localServiceStatus({dataHome,runtimeHome});
-    assert.equal(created.id,'one-daemon-doc');
-    assert.equal(docs.some(doc=>doc.id==='one-daemon-doc'),true);
+    assert.match(created.id,/^doc-[0-9a-f-]{36}$/);
+    assert.equal(docs.some(doc=>doc.id===created.id),true);
     assert.equal(status.pid,daemon.pid);
     assert.equal(status.runtimeId,daemon.runtimeId);
     assert.equal(status.activeUiSessions,0);
@@ -99,7 +99,7 @@ test('actual DSH client and Local Server simultaneously cold-start one shared da
     assert.ok(Array.isArray(docs));
     assert.equal((await localServiceStatus({ dataHome, runtimeHome })).pid, daemon.pid);
     const doc = await services.space.createDocument({ id: 'dual-start-test', content: '# Shared', operationId: 'dual-start-test' });
-    assert.equal(doc.id, 'dual-start-test');
+    assert.match(doc.id, /^doc-[0-9a-f-]{36}$/);
     const headers = { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken };
     const response = await fetch(`http://${daemon.host}:${daemon.port}/__cospace/mcp/rpc`, { method: 'POST', headers, body: JSON.stringify({ method: 'readDocument', args: { id: doc.id } }) });
     assert.equal((await response.json()).result.content, '# Shared');

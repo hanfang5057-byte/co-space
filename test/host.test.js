@@ -88,7 +88,7 @@ test('UI creates an untitled document with an empty body and replays its operati
  const host=createHostApi({home,prompt:async()=>({accepted:true})});
  try {
    const first=await host.dispatch('createDocument',{title:'未命名文档',operationId:'ui-create-1'});
-   assert.equal(first.id,'doc-ui-create-1');assert.equal(first.title,'未命名文档');
+   assert.match(first.id,/^doc-[0-9a-f-]{36}$/);assert.equal(first.title,'未命名文档');
    const list=await host.dispatch('listDocuments');assert.equal(list.length,1);assert.equal(list[0].title,'未命名文档');
    const doc=await host.dispatch('readDocument',{docId:first.id});
    assert.equal(doc.content,'# 未命名文档\n\n\n');
