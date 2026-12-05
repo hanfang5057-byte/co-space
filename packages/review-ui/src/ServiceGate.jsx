@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createServiceState } from './service-state.js';
 import { ServiceBlockedContext } from './service-context.js';
 import { errorText } from './locale.js';
+import { dismissPluginBehind, isPluginBehindDismissed } from './service-notice.js';
 import { themeRootProps } from './theme/index.js';
 
 const newOperationId = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -25,6 +26,7 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
   const [hasOpened, setHasOpened] = useState(false);
   const [serviceStatus, setServiceStatus] = useState(null);
   const [notice, setNotice] = useState({ busy: false, error: null, copied: false });
+  const [pluginBehindDismissed, setPluginBehindDismissed] = useState(false);
   const request = adapter.core.request;
   const service = adapter.service;
   useEffect(() => {
@@ -65,6 +67,13 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
       setNotice(current => ({ ...current, busy: false, error }));
     }
   };
+  useEffect(() => {
+    setPluginBehindDismissed(Boolean(serviceStatus && typeof window !== 'undefined' && isPluginBehindDismissed(window.localStorage, serviceStatus)));
+  }, [serviceStatus]);
+  const dismissPluginBehindNotice = () => {
+    if (serviceStatus) dismissPluginBehind(typeof window === 'undefined' ? null : window.localStorage, serviceStatus);
+    setPluginBehindDismissed(true);
+  };
   const restartService = () => runAction(() => service?.restart?.(newOperationId()), result => result?.restarted === true);
   const upgradeService = () => runAction(() => service?.upgrade?.(newOperationId()), result => result?.dataLayoutVersion != null && result?.restarted !== false);
   // The host owns how it is upgraded; the page only offers to copy that text.
@@ -89,7 +98,7 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
   const blocked = status.phase !== 'ready';
   const busyConnections = Boolean(notice.busy);
   const migrationRequired = Boolean(serviceStatus?.migrationRequired && !blocked);
-  const pluginBehind = Boolean(serviceStatus?.pluginBehind && !blocked);
+  const pluginBehind = Boolean(serviceStatus?.pluginBehind && !blocked && !pluginBehindDismissed);
   const serviceBehind = Boolean(serviceStatus?.upgradeRequired && !blocked);
   const showNotice = hasOpened && !blocked && (migrationRequired || pluginBehind || serviceBehind);
   const activeLine = serviceStatus && (serviceStatus.activeMcpClients || serviceStatus.activeUiSessions)
@@ -115,7 +124,7 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
       {migrationRequired
         ? <button type="button" disabled={busyConnections} onClick={() => void upgradeService()}>{busyConnections ? t('service.migrationUpgrading') : t('service.migrationUpgrade')}</button>
         : pluginBehind
-          ? upgradeCommand ? <button type="button" onClick={() => void copyUpgrade()}>{notice.copied ? t('service.copied') : t('service.copyUpgrade')}</button> : null
+          ? <>{upgradeCommand ? <button type="button" onClick={() => void copyUpgrade()}>{notice.copied ? t('service.copied') : t('service.copyUpgrade')}</button> : null}<button type="button" className="space-service-dismiss" aria-label={t('service.dismiss')} title={t('service.dismiss')} onClick={dismissPluginBehindNotice}>×</button></>
           : <button type="button" disabled={busyConnections} onClick={() => void restartService()}>{busyConnections ? t('service.upgradeRestarting') : t('service.upgradeRestart')}</button>}
     </div>}
     {blocked && <div className="space-service-unavailable">

@@ -5,7 +5,7 @@ import { readDataLayout, DATA_LAYOUT_VERSION } from '../../../packages/review-co
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ensureLocalDaemon, localServiceStatus, migrateLocalService, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, localServiceStatus, migrateLocalService, probeLocalService, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
 import { exportDiagnostics } from '../../../packages/local-runtime/src/diagnostics.js';
 import { resolveDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
@@ -17,6 +17,17 @@ async function ensureService({ allowDowngrade = false } = {}) {
   const runtimeHome = resolveRuntimeHome({ dataHome });
   return ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: distRoot, version: metadata.version, allowDowngrade, diagnostics: managerLog });
 }
+function serviceAdvice(status) {
+  const lines = [];
+  if (status.migrationRequired) lines.push('run `cospace-local service upgrade` to migrate the data layout (a backup is taken first).');
+  if (status.pluginBehind) lines.push(`the service is newer than this package; upgrade the package to ${status.version}.`);
+  else if (status.relation === 'incompatible-protocol' || status.relation === 'incompatible-data') lines.push('close review pages and Agent connections, then run `cospace-local service restart`.');
+  else if (status.relation === 'host-ahead') lines.push('run `cospace-local service restart` to replace the older service (it closes review pages first).');
+  else if (status.relation === 'build-drift') lines.push('the service has the same version but a different build; stop and start it to run this package\'s build.');
+  if (lines.length === 0) lines.push('the service and this package agree.');
+  return lines;
+}
+
 function openBrowser(url) {
   const [command, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : ['xdg-open', [url]];
   const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
@@ -76,12 +87,24 @@ try {
     const { startStdioMcp } = await import(pathToFileURL(path.join(distRoot, 'mcp.cjs')).href);
     await startStdioMcp({ ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` }, { packageVersion: metadata.version });
   } else if (mode === 'service' && action === 'status') {
-    const status = await localServiceStatus();
+    const dataHome = resolveDataHome();
+    const runtimeHome = resolveRuntimeHome({ dataHome });
     // Human-facing output only: the data home disambiguates two profiles at a
     // glance, and this line never reaches the diagnostic log.
-    process.stdout.write(status.running
-      ? `CoSpace ${status.version} ${status.url}\n  profile ${status.runtimeId ?? 'unknown'}${status.mode === 'dev' ? ' (dev)' : ''}\n  data ${resolveDataHome()}\n`
-      : 'CoSpace Local Server is not running.\n');
+    const status = await probeLocalService({ dataHome, runtimeHome, version: metadata.version, sourceVersionHome: distRoot }).catch(() => null);
+    if (!status?.running) {
+      process.stdout.write(`CoSpace Local Server is not running.\n  data ${dataHome}\n`);
+    } else {
+      const lines = [
+        `CoSpace ${status.version} ${status.url}`,
+        `  profile ${status.runtimeId ?? 'unknown'}${status.mode === 'dev' ? ' (dev)' : ''}`,
+        `  data ${dataHome}`,
+        `  package ${metadata.version}`,
+        `  relation ${status.relation}${status.migrationRequired ? ' (data layout upgrade required)' : ''}`,
+        ...serviceAdvice(status).map(line => `  ${line}`),
+      ];
+      process.stdout.write(`${lines.join('\n')}\n`);
+    }
   } else if (mode === 'service' && action === 'stop') {
     await stopLocalDaemon(); process.stdout.write('CoSpace Local Server stopped. Data was preserved.\n');
   } else if (mode === 'service' && action === 'upgrade') {

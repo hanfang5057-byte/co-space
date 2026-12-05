@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,11 +19,12 @@ import {
   selectTargetBuild,
 } from '../packages/local-runtime/src/manager.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
-import { endpointFile, secretFile } from '../packages/local-runtime/src/paths.js';
+import { endpointFile, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
 import { createHostApi } from '../packages/host-api/src/index.js';
 import { createServices } from './support/node-services.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const exec = promisify(execFile);
 const json = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 
 function writeRuntime(runtimeHome, name, meta) {
@@ -305,4 +307,27 @@ test('host API forwards the operation id to restart and upgrade', async () => {
     assert.deepEqual(await host.dispatch('upgradeService', { operationId: 'op-dddddddd' }), { dataLayoutVersion: 5 });
     assert.deepEqual(calls, [['restart', 'op-cccccccc'], ['upgrade', 'op-dddddddd']]);
   } finally { host.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('service status reports the relation and the next action', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-status-'));
+  const dataHome = path.join(root, 'data');
+  const env = { ...process.env, HOME: root, XDG_DATA_HOME: path.join(root, 'xdg'), COSPACE_WEB_HOME: dataHome };
+  const runtimeHome = resolveRuntimeHome({ dataHome, env: { HOME: root, XDG_DATA_HOME: path.join(root, 'xdg') }, platform: process.platform });
+  const bin = path.resolve('apps/local-server/bin/cospace-local.js');
+  let newer;
+  try {
+    newer = await fakeDaemon({ runtimeHome, version: '99.0.0' });
+    const behind = (await exec(process.execPath, [bin, 'service', 'status'], { env })).stdout;
+    assert.match(behind, /relation daemon-ahead/);
+    assert.match(behind, /upgrade the package/i);
+    await newer.close(); newer = null;
+    const older = await fakeDaemon({ runtimeHome, version: '0.0.1' });
+    try {
+      const ahead = (await exec(process.execPath, [bin, 'service', 'status'], { env })).stdout;
+      assert.match(ahead, /relation host-ahead/);
+      assert.match(ahead, /service restart/i);
+    } finally { await older.close(); }
+  } finally { await newer?.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
 });

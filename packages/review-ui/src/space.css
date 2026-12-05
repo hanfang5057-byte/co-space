@@ -1109,6 +1109,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-service-upgrade p { margin: 2px 0 0; color: var(--cospace-text-secondary); font-weight: 400; overflow-wrap: anywhere; }
 .space-service-upgrade button { flex: none; min-block-size: 30px; padding: 4px 12px; border: 0; border-radius: var(--cospace-radius-control); background: var(--cospace-accent); color: var(--cospace-text-on-accent); cursor: pointer; }
 .space-service-upgrade button:disabled { opacity: .6; cursor: default; }
+.space-service-upgrade .space-service-dismiss { min-block-size: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--cospace-text-secondary); font-size: 14px; line-height: 1; }
 .space-service-unavailable { box-sizing: border-box; min-height: 100%; padding: 32px; background: var(--cospace-surface-canvas); color: var(--cospace-text-primary); font-family: var(--cospace-font-ui); }
 .space-service-unavailable section { max-width: 42rem; }
 .space-service-unavailable h2 { font-size: 1.2rem; }

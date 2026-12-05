@@ -509,6 +509,7 @@ export async function probeLocalService({ dataHome = resolveDataHome(), runtimeH
     targetVersion: target.version,
     version: endpoint.version,
     buildId: endpoint.buildId,
+    runtimeId: endpoint.runtimeId,
     protocolVersion: endpoint.protocolVersion,
     mode: endpoint.mode,
     activeMcpClients: endpoint.activeMcpClients,
