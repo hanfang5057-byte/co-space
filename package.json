@@ -39,7 +39,8 @@
     "verify:dsh-package": "npm run build:dsh && npm run verify:architecture && node scripts/verify-dsh-package.mjs && npm pack ./dist/dsh-plugin --dry-run",
     "check:theme": "node scripts/check-theme.mjs",
     "build:local": "npm run build --workspace apps/local-server",
-    "dev:local": "node scripts/dev-local.mjs"
+    "dev:local": "node scripts/dev-local.mjs",
+    "dev:local:workbuddy": "node scripts/dev-local.mjs --workbuddy"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
