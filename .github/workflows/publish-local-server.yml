@@ -60,10 +60,8 @@ jobs:
           LOCAL_SERVER_VERSION: ${{ steps.version.outputs.version }}
           LOCAL_SERVER_PACKAGE: ${{ steps.version.outputs.package }}
         run: |
-          npm run build:local
-          npm run verify-package --workspace apps/local-server
           mkdir -p "$RUNNER_TEMP/local-server-package"
-          npm pack ./apps/local-server --pack-destination "$RUNNER_TEMP/local-server-package"
+          COSPACE_PACK_DESTINATION="$RUNNER_TEMP/local-server-package" npm run pack --workspace apps/local-server
           tarball="$RUNNER_TEMP/local-server-package/$LOCAL_SERVER_PACKAGE-$LOCAL_SERVER_VERSION.tgz"
           test -f "$tarball"
           npm install --prefix "$RUNNER_TEMP/local-server-install" "$tarball"

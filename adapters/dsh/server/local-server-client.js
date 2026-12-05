@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { safeErrorCode } from '../../../packages/diagnostics/src/index.js';
 import { ensureLocalDaemon, probeLocalService, releaseLocalDaemon, restartLocalService, upgradeLocalService } from '../../../packages/local-runtime/src/manager.js';
-import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
+import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
 const runtimeSource = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
 const workspaceDebugBuild = typeof __COSPACE_DSH_WORKSPACE_DEBUG__ !== 'undefined' && __COSPACE_DSH_WORKSPACE_DEBUG__ === true;
@@ -32,7 +32,7 @@ async function callWith(endpoint, invalidate, method, args = {}, retry = true) {
   let response;
   try { response = await fetch(`${target.url.replace(/\/$/, '')}/__cospace/mcp/rpc`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': target.rpcToken, 'x-cospace-request-id': randomUUID() },
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': target.rpcToken, 'x-cospace-request-id': randomUUID(), [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ method, args }),
     signal: AbortSignal.timeout(15000),
   }); } catch (error) {
@@ -45,6 +45,11 @@ async function callWith(endpoint, invalidate, method, args = {}, retry = true) {
 }
 
 const listMethods = ['createDocument','getTreeSnapshot','createFolder','moveNode','deleteFolder','renameFolder','readDocument','propose','proposeWithComment','proposeBatch','listSuggestions','listComments','readInstructions','saveInstructions','listSpaces','listDocuments','getDocumentSummaries','readCollaboration','deleteDocument','decide','decideBatch','updateContent','createComment','deleteComment','completeCommentProcessing','linkCommentSuggestion','findSend','prepareSend','finishSend','getDocumentRevision','getChangesAfter'];
+const startFailureMessages = {
+  LOCAL_SERVER_PROTOCOL_MISMATCH: 'CoSpace is blocked because the Local Server protocol is incompatible. Update or restart CoSpace with a compatible package, then reconnect the Agent.',
+  DATA_LAYOUT_MISMATCH: 'CoSpace is blocked because the data layout is newer than this plugin supports. Update the plugin before reconnecting; do not alter the data directory.',
+  DATA_LAYOUT_MIGRATION_REQUIRED: 'CoSpace is blocked until its data layout is upgraded. Close other CoSpace sessions, run the Local Server service upgrade, then reconnect the Agent.',
+};
 
 export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome = runtimeSource, version = resolveDshRuntimeVersion(), ensure = ensureLocalDaemon, diagnostics = () => {} } = {}) {
   let endpointTask;
@@ -62,7 +67,7 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
         currentTarget = {...target,url:target.url||`http://${target.host}:${target.port}/`};
         return currentTarget;
       })();
-      endpointTask=task.catch(error=>{endpointTask=null;throw Object.assign(new Error('CoSpace local service could not be started.'),{code:safeErrorCode(error)});});
+      endpointTask=task.catch(error=>{endpointTask=null;const code=safeErrorCode(error);throw Object.assign(new Error(startFailureMessages[code]||'CoSpace local service could not be started.'),{code});});
     }
     return endpointTask;
   };

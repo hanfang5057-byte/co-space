@@ -3,6 +3,7 @@ import { createServiceState } from './service-state.js';
 import { ServiceBlockedContext } from './service-context.js';
 import { errorText } from './locale.js';
 import { dismissPluginBehind, isPluginBehindDismissed } from './service-notice.js';
+import { serviceCompatibilityState } from './service-compatibility.js';
 import { themeRootProps } from './theme/index.js';
 
 const newOperationId = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -95,23 +96,31 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
   }, []);
   const guardedAdapter = useMemo(() => ({ ...adapter, core: { ...adapter.core, request: guardedRequest } }), [adapter, guardedRequest]);
   useEffect(() => { if (status.phase === 'failed') retryRef.current?.focus(); }, [status.phase]);
-  const blocked = status.phase !== 'ready';
   const busyConnections = Boolean(notice.busy);
-  // Migration and plugin-behind states stay actionable while the workspace is
-  // blocked: they are the reason it cannot become ready.
+  const compatibility = serviceCompatibilityState(serviceStatus, pluginBehindDismissed);
+  const { protocolBlocked, dataLayoutBlocked } = compatibility;
+  const blocked = status.phase !== 'ready' || compatibility.blocked;
   const migrationRequired = Boolean(serviceStatus?.migrationRequired);
-  const pluginBehind = Boolean(serviceStatus?.pluginBehind && !pluginBehindDismissed);
+  const pluginBehind = compatibility.pluginBehind;
   const serviceBehind = Boolean(serviceStatus?.upgradeRequired && !blocked && hasOpened);
-  const stateNotice = migrationRequired || pluginBehind;
+  // Compatibility failures take precedence over version advice. A version
+  // notice is non-blocking only after protocol and data compatibility pass.
+  const stateNotice = protocolBlocked || dataLayoutBlocked || migrationRequired || pluginBehind;
   const showNotice = stateNotice || serviceBehind;
   const activeLine = serviceStatus && (serviceStatus.activeMcpClients || serviceStatus.activeUiSessions)
     ? t('service.upgradeBusy', { agents: serviceStatus.activeMcpClients || 0, pages: serviceStatus.activeUiSessions || 0 })
     : null;
   return <div {...themeRootProps(surface, { className: 'space-service-gate', tokens: (theme ?? adapter?.theme)?.tokens })}>
     {hasOpened && <div className="space-service-content" hidden={blocked} inert={blocked}><ServiceBlockedContext.Provider value={blocked}>{children(guardedAdapter)}</ServiceBlockedContext.Provider></div>}
-    {showNotice && <div className="space-service-upgrade" role="region" aria-label={migrationRequired ? t('service.migrationTitle') : pluginBehind ? t('service.pluginBehindTitle') : t('service.upgradeTitle')}>
+    {showNotice && <div className="space-service-upgrade" role="region" aria-label={protocolBlocked ? t('service.protocolBlockedTitle') : dataLayoutBlocked ? t('service.dataBlockedTitle') : migrationRequired ? t('service.migrationTitle') : pluginBehind ? t('service.pluginBehindTitle') : t('service.upgradeTitle')}>
       <div>
-        {migrationRequired ? <>
+        {protocolBlocked ? <>
+          <strong>{t('service.protocolBlockedTitle')}</strong>
+          <p role="alert">{t('service.protocolBlockedDescription', { running: serviceStatus.protocolVersion ?? '—', expected: serviceStatus.supportedProtocolVersion ?? '—' })}</p>
+        </> : dataLayoutBlocked ? <>
+          <strong>{t('service.dataBlockedTitle')}</strong>
+          <p role="alert">{t('service.dataBlockedDescription', { running: serviceStatus.dataLayoutVersion ?? '—', expected: serviceStatus.supportedDataLayoutVersion ?? '—' })}</p>
+        </> : migrationRequired ? <>
           <strong>{t('service.migrationTitle')}</strong>
           <p role="status" aria-live="polite">{t('service.migrationDescription', { layout: serviceStatus.dataLayoutVersion ?? '—' })}</p>
         </> : pluginBehind ? <>
@@ -124,7 +133,7 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
         </>}
         {notice.error && <p role="alert">{errorText(notice.error, t)}</p>}
       </div>
-      {migrationRequired
+      {protocolBlocked || dataLayoutBlocked ? null : migrationRequired
         ? <button type="button" disabled={busyConnections} onClick={() => void upgradeService()}>{busyConnections ? t('service.migrationUpgrading') : t('service.migrationUpgrade')}</button>
         : pluginBehind
           ? <>{upgradeCommand ? <button type="button" onClick={() => void copyUpgrade()}>{notice.copied ? t('service.copied') : t('service.copyUpgrade')}</button> : null}<button type="button" className="space-service-dismiss" aria-label={t('service.dismiss')} title={t('service.dismiss')} onClick={dismissPluginBehindNotice}>×</button></>

@@ -42,6 +42,8 @@ An MCP process exits after 30 minutes without a tool request. The daemon exits a
 
 Hosts share one data home, so service upgrades are monotonic: a host joins a newer compatible service and reports that its plugin is behind (upgrade the plugin, never downgrade the service); a host whose shipped build is newer replaces an idle service, or asks a busy one to retire and waits for its last client. A build with the same version never replaces a running service, and a data-layout upgrade is explicit whenever more than one runtime build is installed, because it would strand the older ones. `COSPACE_DAEMON_ALLOW_DOWNGRADE=1` or `service start --allow-downgrade` permits an explicit downgrade for troubleshooting or CI only.
 
+Version skew and protocol compatibility are separate. A newer daemon with the supported protocol remains usable: MCP tool calls continue, and the server tells the Agent to advise the user to upgrade the package. An incompatible protocol blocks MCP tool calls locally and returns upgrade/restart guidance without forwarding document operations to that daemon. The review UI shows a blocking compatibility state as well. A daemon data layout newer than the package is a separate safety block.
+
 Data defaults to `~/.cospace/webapp`; `COSPACE_WEB_HOME` selects the shared profile used by Local Server and DSH. The daemon is the sole database writer; DSH connects through authenticated loopback RPC. Before first use with legacy DSH data, stop both products and run `node scripts/migrate-data.mjs --from dsh`; source data is preserved and ID conflicts abort the import.
 
 ## Development

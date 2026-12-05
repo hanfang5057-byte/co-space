@@ -4,14 +4,12 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 
-// Version 3 removes the former npm upgrade control endpoints.
-// Version 4 adds the shared tree/document RPC operations used by the DSH
-// adapter. Version-only checks are insufficient because both builds can have
-// the same package version while a daemon from an earlier build is running.
-// Version 5 requires daemon-owned lifecycle exclusion.
-export const LOCAL_PROTOCOL_VERSION = 5;
-// Increment when a runtime changes the on-disk layout incompatibly.
+// Version 7 requires clients to declare their protocol on every MCP request.
+// Increment for every incompatible RPC/lifecycle contract or data layout
+// change. scripts/verify-protocol-version.mjs enforces the layout coupling.
+export const LOCAL_PROTOCOL_VERSION = 7;
 export const LOCAL_DATA_LAYOUT_VERSION = DATA_LAYOUT_VERSION;
+export const LOCAL_PROTOCOL_VERSION_HEADER = 'x-cospace-protocol-version';
 
 const invalidEnvPath = name => Object.assign(
   new Error(`${name} must be an absolute path; shell expansion and relative paths are not accepted`),

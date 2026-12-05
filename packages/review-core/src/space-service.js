@@ -42,7 +42,6 @@ export class SpaceService {
     return this.repository.getDocumentSummaries().map(row => ({ id: row.id, version: row.version, revision: row.ui_revision, pending: row.pending, createdAt: row.created_at || null, updatedAt: row.updated_at || null }));
   }
   getTreeSnapshot() { const tree=this.repository.treeSnapshot(); return {...tree,documents:this.listDocuments()}; }
-  createFolder(input) { const result=this.repository.createFolder(input); this.#publishTree(result.treeRevision); return result; }
   moveNode(input) { const result=this.repository.moveNode(input); this.#publishTree(result.treeRevision); return result; }
   deleteFolder(input) { const result=this.repository.deleteFolder(input); this.#publishTree(result.treeRevision); return result; }
   renameFolder(input) { const result=this.repository.renameFolder(input); this.#publishTree(result.treeRevision); return result; }
@@ -71,13 +70,24 @@ export class SpaceService {
     }
     return result;
   }
-  createDocument({ id, content, operationId, parentId=null, baseTreeRevision }) {
-    const before = typeof id === 'string' ? this.getDocumentRevision(id) : null;
-    const created = this.repository.createDocumentInTree({ id, content, operationId, parentId, baseTreeRevision });
-    const revision = this.getDocumentRevision(id);
-    if (before === null && revision !== null) this.#publish(id, revision, ['document.created']);
-    if (before === null && revision !== null) this.#publishTree(this.repository.treeSnapshot().treeRevision);
-    return { ...created, title: titleFor(created.content, id) };
+  createDocument({ id, content, title, operationId, parentId=null, baseTreeRevision }) {
+    if(title!==undefined&&content!==undefined)throw Object.assign(new Error('Provide title or Markdown content, not both'),{code:'INVALID_INPUT'});
+    const markdown=title===undefined?documentFromMarkdown(content):documentWithTitle(title);
+    const treeBefore = this.repository.treeSnapshot().treeRevision;
+    const created = this.repository.createDocumentInTree({ id, content:markdown, operationId, parentId, baseTreeRevision });
+    const documentId = created.id;
+    const revision = this.getDocumentRevision(documentId);
+    const treeAfter = this.repository.treeSnapshot().treeRevision;
+    if (treeAfter > treeBefore && revision !== null) this.#publish(documentId, revision, ['document.created']);
+    if (treeAfter > treeBefore) this.#publishTree(treeAfter);
+    return { ...created, title: titleFor(created.content, documentId) };
+  }
+  createFolder(input) {
+    const treeBefore=this.repository.treeSnapshot().treeRevision;
+    const result=this.repository.createFolder(input);
+    const treeAfter=this.repository.treeSnapshot().treeRevision;
+    if(treeAfter>treeBefore)this.#publishTree(treeAfter);
+    return result;
   }
   readDocument(id) {
     const doc = this.repository.readDocument(id);

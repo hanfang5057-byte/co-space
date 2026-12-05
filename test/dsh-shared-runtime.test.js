@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { createDshRemoteServices, resolveDshDataHome, resolveDshRuntimeVersion } from '../adapters/dsh/server/local-server-client.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
 import { localServiceStatus } from '../packages/local-runtime/src/manager.js';
-import { resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
 
 const runtimeVersion = JSON.parse(readFileSync(new URL('../apps/local-server/package.json', import.meta.url), 'utf8')).version;
 
@@ -34,11 +34,16 @@ test('DSH remote services share daemon writes and receive daemon SSE changes', a
     daemon=await startLocalService({dataHome:path.join(root,'data'),runtimeHome:path.join(root,'run'),versionHome:root,daemonIdleTimeoutMs:0});
     const services=createDshRemoteServices({dataHome:path.join(root,'data'),runtimeHome:path.join(root,'run'),sourceVersionHome:root,ensure:async()=>daemon});
     const response=new EventEmitter();let payload='',resolveChanged;response.writeHead=()=>{};response.write=chunk=>{payload+=Buffer.from(chunk).toString();resolveChanged?.();return true;};response.end=()=>{};
-    const changed=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('SSE change did not arrive')),3000);resolveChanged=()=>{if(payload.includes('event: document.changed')&&payload.includes('shared-doc')){clearTimeout(timeout);resolve();}};});
+    const changed=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('SSE change did not arrive')),3000);resolveChanged=()=>{if(payload.includes('event: document.changed')){clearTimeout(timeout);resolve();}};});
     const forwarding=services.forwardEvents({url:'/cospace-events?after=0',method:'GET'},response);
+    const folder=await services.space.createFolder({id:'caller-folder-id',name:'Shared folder',baseTreeRevision:0,operationId:'shared-folder-create'});
+    assert.match(folder.id,/^folder-[0-9a-f-]{36}$/);
+    assert.equal((await services.space.createFolder({id:'another-caller-id',name:'Shared folder',baseTreeRevision:0,operationId:'shared-folder-create'})).id,folder.id);
+    const titled=await services.space.createDocument({title:'Daemon formats titles',operationId:'shared-title-create'});
+    assert.equal(titled.content,'# Daemon formats titles\n\n\n');
     const created=await services.space.createDocument({id:'shared-doc',content:'# Shared',operationId:'shared-op'});
-    assert.equal(created.id,'shared-doc');
-    assert.equal((await services.space.readDocument('shared-doc')).content,'# Shared');
+    assert.match(created.id,/^doc-[0-9a-f-]{36}$/);
+    assert.equal((await services.space.readDocument(created.id)).content,'# Shared');
     await changed;
     response.emit('close');await forwarding.catch(()=>{});
     services.close();
@@ -56,8 +61,8 @@ test('DSH and Local Server reuse one daemon when their debug profiles match', as
     const created=await services.space.createDocument({id:'one-daemon-doc',content:'# Shared profile',operationId:'shared-profile-create'});
     const docs=await services.space.listDocuments();
     const status=await localServiceStatus({dataHome,runtimeHome});
-    assert.equal(created.id,'one-daemon-doc');
-    assert.equal(docs.some(doc=>doc.id==='one-daemon-doc'),true);
+    assert.match(created.id,/^doc-[0-9a-f-]{36}$/);
+    assert.equal(docs.some(doc=>doc.id===created.id),true);
     assert.equal(status.pid,daemon.pid);
     assert.equal(status.runtimeId,daemon.runtimeId);
     assert.equal(status.activeUiSessions,0);
@@ -70,6 +75,27 @@ test('a rejected daemon startup is not cached and a later DSH request retries st
   await assert.rejects(services.space.listDocuments());
   await assert.rejects(services.space.listDocuments());
   assert.equal(attempts,3); // The second request refreshes its unreachable endpoint once.
+});
+
+test('DSH Agent calls receive local protocol guidance without making an RPC request', async () => {
+  let starts = 0;
+  const services = createDshRemoteServices({
+    dataHome: '/tmp/dsh-protocol-data',
+    runtimeHome: '/tmp/dsh-protocol-runtime',
+    sourceVersionHome: '/tmp/dsh-protocol-assets',
+    ensure: async () => {
+      starts++;
+      throw Object.assign(new Error('internal protocol details'), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
+    },
+  });
+  await assert.rejects(services.space.listDocuments(), error => {
+    assert.equal(error.code, 'LOCAL_SERVER_PROTOCOL_MISMATCH');
+    assert.match(error.message, /protocol is incompatible/);
+    assert.match(error.message, /reconnect the Agent/);
+    assert.doesNotMatch(error.message, /internal protocol details/);
+    return true;
+  });
+  assert.equal(starts, 1);
 });
 
 test('the DSH client forwards host diagnostics and the debug skew policy to daemon startup', async () => {
@@ -99,8 +125,8 @@ test('actual DSH client and Local Server simultaneously cold-start one shared da
     assert.ok(Array.isArray(docs));
     assert.equal((await localServiceStatus({ dataHome, runtimeHome })).pid, daemon.pid);
     const doc = await services.space.createDocument({ id: 'dual-start-test', content: '# Shared', operationId: 'dual-start-test' });
-    assert.equal(doc.id, 'dual-start-test');
-    const headers = { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken };
+    assert.match(doc.id, /^doc-[0-9a-f-]{36}$/);
+    const headers = { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) };
     const response = await fetch(`http://${daemon.host}:${daemon.port}/__cospace/mcp/rpc`, { method: 'POST', headers, body: JSON.stringify({ method: 'readDocument', args: { id: doc.id } }) });
     assert.equal((await response.json()).result.content, '# Shared');
   } finally {

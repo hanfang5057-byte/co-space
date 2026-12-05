@@ -25,7 +25,7 @@
     "test": "node --test test/*.test.js",
     "pretest:fast": "npm run build:client && npm run build:local",
     "test:fast": "node scripts/test-fast.mjs",
-    "precheck": "node scripts/build-agent-skill.mjs --check && npm run build:client && npm run verify:architecture && npm run build:local",
+    "precheck": "node scripts/build-agent-skill.mjs --check && node scripts/verify-protocol-version.mjs && npm run build:client && npm run verify:architecture && npm run build:local",
     "check": "node --test test/*.test.js",
     "build:client": "node scripts/build-client.mjs",
     "build:market": "node scripts/build-market.mjs",
