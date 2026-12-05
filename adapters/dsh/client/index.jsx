@@ -163,8 +163,8 @@ export function apply(ctx) {
     // host reports and asks for an explicit restart when the daemon is idle.
     service:capabilities.available.includes('runtime.localService.manage')?{
       status:()=>api('getServiceStatus'),
-      restart:()=>api('restartService'),
-      upgrade:()=>api('upgradeService'),
+      restart:operationId=>api('restartService',operationId?{operationId}:{}),
+      upgrade:operationId=>api('upgradeService',operationId?{operationId}:{}),
       // Host-specific: the review UI only copies this text.
       upgradeCommand:version=>`dsh plugin add dsh-plugin-space@${version||'latest'}`,
     }:undefined,

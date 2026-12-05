@@ -4,6 +4,10 @@ import { ServiceBlockedContext } from './service-context.js';
 import { errorText } from './locale.js';
 import { themeRootProps } from './theme/index.js';
 
+const newOperationId = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : `op-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+
 const probeService = async request => {
   const snapshot = await request('getTreeSnapshot', {});
   if (!snapshot || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.documents) || !Number.isSafeInteger(snapshot.treeRevision)) {
@@ -61,8 +65,8 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
       setNotice(current => ({ ...current, busy: false, error }));
     }
   };
-  const restartService = () => runAction(() => service?.restart?.(), result => result?.restarted === true);
-  const upgradeService = () => runAction(() => service?.upgrade?.(), result => result?.dataLayoutVersion != null && result?.restarted !== false);
+  const restartService = () => runAction(() => service?.restart?.(newOperationId()), result => result?.restarted === true);
+  const upgradeService = () => runAction(() => service?.upgrade?.(newOperationId()), result => result?.dataLayoutVersion != null && result?.restarted !== false);
   // The host owns how it is upgraded; the page only offers to copy that text.
   const upgradeCommand = typeof service?.upgradeCommand === 'function'
     ? service.upgradeCommand(serviceStatus?.version || serviceStatus?.targetVersion)

@@ -10,6 +10,7 @@ import { compareSemver } from '../packages/local-runtime/src/semver.js';
 import {
   decideServiceAction,
   ensureLocalDaemon,
+  guardServiceOperation,
   installedBuilds,
   migrateLocalService,
   probeLocalService,
@@ -250,4 +251,58 @@ test('the CLI upgrades the data layout with a backup', async () => {
     const check = new DatabaseSync(file, { readOnly: true });
     try { assert.equal(check.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get().version, 5); } finally { check.close(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('a service operation is idempotent per operation id and rejects a concurrent different one', async () => {
+  const runtimeHome = path.join(tmpdir(), `cospace-op-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  let runs = 0;
+  const first = guardServiceOperation({
+    runtimeHome,
+    operationId: 'op-aaaaaaaa',
+    run: async () => { runs++; await wait(30); return { value: 1 }; },
+  });
+  const same = guardServiceOperation({
+    runtimeHome,
+    operationId: 'op-aaaaaaaa',
+    run: async () => { runs++; return { value: 2 }; },
+  });
+  await assert.rejects(
+    () => Promise.resolve().then(() => guardServiceOperation({ runtimeHome, operationId: 'op-bbbbbbbb', run: async () => ({ value: 3 }) })),
+    error => error.code === 'SERVICE_RESTART_CONFLICT',
+  );
+  assert.deepEqual(await first, { value: 1 });
+  assert.deepEqual(await same, { value: 1 });
+  assert.equal(runs, 1);
+  // A completed operation replays its result instead of running again.
+  assert.deepEqual(await guardServiceOperation({ runtimeHome, operationId: 'op-aaaaaaaa', run: async () => { runs++; return { value: 4 }; } }), { value: 1 });
+  assert.equal(runs, 1);
+  // Without an operation id, concurrent calls still conflict.
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const bare = guardServiceOperation({ runtimeHome, run: async () => { await gate; return { value: 5 }; } });
+  await assert.rejects(
+    () => Promise.resolve().then(() => guardServiceOperation({ runtimeHome, run: async () => ({ value: 6 }) })),
+    error => error.code === 'SERVICE_RESTART_CONFLICT',
+  );
+  release();
+  assert.deepEqual(await bare, { value: 5 });
+});
+
+test('host API forwards the operation id to restart and upgrade', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-op-api-'));
+  const services = createServices(root);
+  const calls = [];
+  const host = createHostApi({
+    ...services,
+    service: {
+      restart: async operationId => { calls.push(['restart', operationId]); return { restarted: true }; },
+      upgrade: async operationId => { calls.push(['upgrade', operationId]); return { dataLayoutVersion: 5 }; },
+    },
+  });
+  try {
+    assert.deepEqual(await host.dispatch('restartService', { operationId: 'op-cccccccc' }), { restarted: true });
+    assert.deepEqual(await host.dispatch('upgradeService', { operationId: 'op-dddddddd' }), { dataLayoutVersion: 5 });
+    assert.deepEqual(calls, [['restart', 'op-cccccccc'], ['upgrade', 'op-dddddddd']]);
+  } finally { host.close(); rmSync(root, { recursive: true, force: true }); }
 });

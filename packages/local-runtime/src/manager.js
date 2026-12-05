@@ -11,6 +11,43 @@ import { endpointFile, LOCAL_PROTOCOL_VERSION, resolveDataHome, resolveRuntimeHo
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
+// Mutating service operations are serialized per runtime home. A caller
+// operation id also makes a retry replay the first result instead of restarting
+// the shared service twice.
+const serviceOperationRuns = new Map();
+const serviceOperationResults = new Map();
+const SERVICE_OPERATION_TTL_MS = 5 * 60_000;
+
+export function guardServiceOperation({ runtimeHome, operationId, run } = {}) {
+  if (typeof run !== 'function') throw new TypeError('run must be a function');
+  const id = typeof operationId === 'string' && /^[A-Za-z0-9._:-]{8,200}$/.test(operationId) ? operationId : null;
+  const resultKey = id ? `${runtimeHome}:${id}` : null;
+  if (resultKey) {
+    const done = serviceOperationResults.get(resultKey);
+    if (done && Date.now() - done.at < SERVICE_OPERATION_TTL_MS) return Promise.resolve(done.result);
+    if (done) serviceOperationResults.delete(resultKey);
+  }
+  const current = serviceOperationRuns.get(runtimeHome);
+  if (current) {
+    // A retry of the same operation joins its first run; anything else is
+    // refused so two clicks cannot restart the service twice.
+    if (id && current.operationId === id) return current.promise;
+    return Promise.reject(Object.assign(new Error('Another CoSpace service operation is already running.'), { code: 'SERVICE_RESTART_CONFLICT' }));
+  }
+  const entry = { operationId: id, promise: null };
+  serviceOperationRuns.set(runtimeHome, entry);
+  entry.promise = (async () => {
+    try {
+      const result = await run();
+      if (resultKey) serviceOperationResults.set(resultKey, { at: Date.now(), result });
+      return result;
+    } finally {
+      if (serviceOperationRuns.get(runtimeHome) === entry) serviceOperationRuns.delete(runtimeHome);
+    }
+  })();
+  return entry.promise;
+}
+
 async function readEndpoint(runtimeHome) {
   try { return JSON.parse(await readFile(endpointFile(runtimeHome), 'utf8')); }
   catch { return null; }
@@ -501,16 +538,19 @@ export async function migrateLocalService({ dataHome = resolveDataHome(), runtim
 }
 
 /** Stop the daemon, migrate the data layout, then start the target build again. */
-export async function upgradeLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), version = '0.0.0', sourceVersionHome } = {}) {
+export async function upgradeLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), version = '0.0.0', sourceVersionHome, operationId } = {}) {
+  return guardServiceOperation({ runtimeHome, operationId, run: async () => {
   const current = await reachableEndpoint(runtimeHome);
   if (current) await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
   const migration = await migrateLocalService({ dataHome, runtimeHome });
   const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, version, sourceVersionHome, allowMigration: true });
   const { rpcToken, uiToken, ...safe } = endpoint;
   return { ...migration, ...safe };
+  }});
 }
 
-export async function restartLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome, version } = {}) {
+export async function restartLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome, version, operationId } = {}) {
+  return guardServiceOperation({ runtimeHome, operationId, run: async () => {
   const before = await probeLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
   if (before.running && (before.activeMcpClients > 0 || before.activeUiSessions > 0)) {
     return { restarted: false, running: true, activeMcpClients: before.activeMcpClients, activeUiSessions: before.activeUiSessions, reason: 'ACTIVE_SESSIONS' };
@@ -526,6 +566,7 @@ export async function restartLocalService({ dataHome = resolveDataHome(), runtim
   }
   const target = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version });
   return { restarted: before.running, running: true, version: target.version ?? version ?? null, buildId: target.buildId ?? null, activeMcpClients: 0, activeUiSessions: 0 };
+  }});
 }
 
 export async function stopLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), timeoutMs = 8000, allowActiveUiSessions = false, allowIncompatible = false } = {}) {

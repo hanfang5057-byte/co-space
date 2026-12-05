@@ -98,11 +98,11 @@ export function createHostApi({ prompt, getUser, resolveTarget, service, space, 
       }
       case 'restartService': {
         if (typeof service?.restart !== 'function') throw Object.assign(new Error('未知操作'), { code: 'METHOD_NOT_FOUND', details: { method: 'restartService' } });
-        return service.restart();
+        return service.restart(args.operationId);
       }
       case 'upgradeService': {
         if (typeof service?.upgrade !== 'function') throw Object.assign(new Error('未知操作'), { code: 'METHOD_NOT_FOUND', details: { method: 'upgradeService' } });
-        return service.upgrade();
+        return service.upgrade(args.operationId);
       }
       default: {
         // Name the rejected method so a stale host (an older plugin still loaded
