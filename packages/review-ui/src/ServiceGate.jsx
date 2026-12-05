@@ -43,13 +43,13 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
   // separates "this plugin is behind the service" from "the service is behind
   // this plugin"; only the latter may replace the daemon.
   useEffect(() => {
-    if (!service || typeof service.status !== 'function' || status.phase !== 'ready') return;
+    if (!service || typeof service.status !== 'function') return;
     let cancelled = false;
     void service.status().then(next => {
       if (!cancelled && next && typeof next === 'object') setServiceStatus(next);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [service, status.phase]);
+  }, [service]);
   const runAction = async (action, success) => {
     if (typeof action !== 'function') return;
     setNotice(current => ({ ...current, busy: true, error: null }));
@@ -97,10 +97,13 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
   useEffect(() => { if (status.phase === 'failed') retryRef.current?.focus(); }, [status.phase]);
   const blocked = status.phase !== 'ready';
   const busyConnections = Boolean(notice.busy);
-  const migrationRequired = Boolean(serviceStatus?.migrationRequired && !blocked);
-  const pluginBehind = Boolean(serviceStatus?.pluginBehind && !blocked && !pluginBehindDismissed);
-  const serviceBehind = Boolean(serviceStatus?.upgradeRequired && !blocked);
-  const showNotice = hasOpened && !blocked && (migrationRequired || pluginBehind || serviceBehind);
+  // Migration and plugin-behind states stay actionable while the workspace is
+  // blocked: they are the reason it cannot become ready.
+  const migrationRequired = Boolean(serviceStatus?.migrationRequired);
+  const pluginBehind = Boolean(serviceStatus?.pluginBehind && !pluginBehindDismissed);
+  const serviceBehind = Boolean(serviceStatus?.upgradeRequired && !blocked && hasOpened);
+  const stateNotice = migrationRequired || pluginBehind;
+  const showNotice = stateNotice || serviceBehind;
   const activeLine = serviceStatus && (serviceStatus.activeMcpClients || serviceStatus.activeUiSessions)
     ? t('service.upgradeBusy', { agents: serviceStatus.activeMcpClients || 0, pages: serviceStatus.activeUiSessions || 0 })
     : null;
@@ -127,7 +130,7 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
           ? <>{upgradeCommand ? <button type="button" onClick={() => void copyUpgrade()}>{notice.copied ? t('service.copied') : t('service.copyUpgrade')}</button> : null}<button type="button" className="space-service-dismiss" aria-label={t('service.dismiss')} title={t('service.dismiss')} onClick={dismissPluginBehindNotice}>×</button></>
           : <button type="button" disabled={busyConnections} onClick={() => void restartService()}>{busyConnections ? t('service.upgradeRestarting') : t('service.upgradeRestart')}</button>}
     </div>}
-    {blocked && <div className="space-service-unavailable">
+    {blocked && !stateNotice && <div className="space-service-unavailable">
       {status.error ? <section role="alert" aria-labelledby={titleId}>
         <h2 id={titleId}>{t('service.unavailableTitle')}</h2>
         <p>{t('service.unavailableDescription')}</p>

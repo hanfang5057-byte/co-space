@@ -98,6 +98,10 @@ function resolveDshCapabilities(ctx, conversation) {
   if (typeof services('sidebarRight')?.openResource === 'function') available.push('navigation.document.open');
   if (typeof services('sidebarRightTabs')?.register === 'function') available.push('navigation.deepLink.register');
   if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') available.push('files.export.save');
+  // The DSH host registers getServiceStatus/restartService/upgradeService for
+  // this adapter, so the page may manage the shared daemon whenever the plugin
+  // is installed; the server still enforces idle-only replacement.
+  available.push('runtime.localService.manage');
   if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') available.push('clipboard.write');
   // DSH server registers this endpoint; the account plugin may still be absent,
   // in which case the API safely resolves to an anonymous user.
