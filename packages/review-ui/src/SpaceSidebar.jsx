@@ -40,6 +40,7 @@ function SpaceSidebarContent({ useTabInfo, adapter, t = fallbackT, theme }) {
   useDocumentChangeSync(adapter, {
     docId,
     revision: review.doc?.revision ?? null,
+    revisionRef: review.revisionRef,
     reload: review.reload,
     // There is no document list in the tab; reloading a deleted document lets
     // the host's DOCUMENT_NOT_FOUND reach the shared alert dialog.

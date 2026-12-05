@@ -110,7 +110,11 @@ export class SpaceService {
   propose(input) { return this.#mutate(input.docId, ['suggestions'], () => this.repository.propose(input)); }
   proposeWithComment(input) { return this.#mutate(input.docId, ['suggestions', 'comments'], () => this.repository.proposeWithComment(input)); }
   proposeBatch(input) { return this.#mutate(input.docId, ['suggestions', ...(input.commentId ? ['comments'] : [])], () => this.repository.proposeBatch(input)); }
-  decide(input) { return this.#mutate(input.docId, [...(input.decision === 'accept' ? ['content'] : []), 'suggestions'], () => this.repository.decide(input)); }
+  decide(input) { return this.#mutate(input.docId, [...(input.decision === 'accept' ? ['content'] : []), 'suggestions'], () => {
+    const result = this.repository.decide(input);
+    const { comments, ...document } = result.document;
+    return { ...result, document: { ...document, title: titleFor(document.content, document.id), comments } };
+  }); }
   decideBatch(decisions) { const list = Array.isArray(decisions) ? decisions : []; return this.#mutate(list[0]?.docId, [...(list.some(item => item.decision === 'accept') ? ['content'] : []), 'suggestions'], () => this.repository.decideBatch(decisions)); }
   updateContent(input) { return this.#mutate(input.docId, ['content'], () => this.repository.updateContent(input)); }
   createComment(input) { return this.#mutate(input.docId, ['comments'], () => this.repository.createComment(input)); }

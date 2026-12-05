@@ -25,6 +25,7 @@ export function useDocumentChangeSync(adapter, options = {}) {
   target.current = {
     docId: options.docId ?? null,
     revision: Number.isInteger(options.revision) ? options.revision : null,
+    revisionRef: options.revisionRef,
     reload: options.reload,
   };
   const latest = useRef(options);

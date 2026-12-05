@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { browserDiagnostic } from '../../diagnostics/src/browser.js';
 import { CrepeBuilder } from '@milkdown/crepe/builder';
 import { Plugin, Selection } from '@milkdown/kit/prose/state';
@@ -143,7 +143,7 @@ function blockBoundaryPosition(doc, position) {
   return position - start <= end - position ? start : end;
 }
 
-function suggestionPlugin(surface, markdown, suggestions, getParser, onReady) {
+function suggestionPlugin(surface, configRef, getParser, onReady) {
   // The editor context resolves the parser only after the document schema exists,
   // so read it lazily on the first decoration pass instead of at plugin setup.
   let parser = null;
@@ -165,6 +165,7 @@ function suggestionPlugin(surface, markdown, suggestions, getParser, onReady) {
   let destroyed = false;
   let attempts = 0;
   const refresh = view => {
+    const { markdown, suggestions } = configRef.current;
     const spans = readSourceSpans(surface, markdown);
     const next = [];
     for (const item of suggestions) {
@@ -311,16 +312,25 @@ function suggestionPlugin(surface, markdown, suggestions, getParser, onReady) {
         refresh(view);
       };
       queueMicrotask(run);
-      return { destroy() { destroyed = true; } };
+      const requestRefresh = () => queueMicrotask(run);
+      surface.__spaceSuggestionRefresh = requestRefresh;
+      return { destroy() {
+        destroyed = true;
+        if (surface.__spaceSuggestionRefresh === requestRefresh) delete surface.__spaceSuggestionRefresh;
+      } };
     },
   });
 }
 
 export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsReady, onEditorReady, toolbarHostRef = null, t, readOnly = false, suggestions = [], autoFocus = false }) {
   const rootRef = useRef(null);
+  const configRef = useRef(null);
+  const syncRef = useRef(null);
+  const suppressedMarkdownRef = useRef(null);
   const callbacksRef = useRef({ onChange, onDecorationsReady, onEditorReady, t });
   callbacksRef.current = { onChange, onDecorationsReady, onEditorReady, t };
   const activeSuggestions = readOnly ? suggestions : NO_SUGGESTIONS;
+  configRef.current = { markdown, suggestions: activeSuggestions };
 
   useEffect(() => {
     let cancelled = false;
@@ -329,9 +339,10 @@ export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsRea
     let builder;
 
     const initialize = async () => {
-      builder = new CrepeBuilder({ root: rootRef.current, defaultValue: markdown });
+      const initialMarkdown = configRef.current.markdown;
+      builder = new CrepeBuilder({ root: rootRef.current, defaultValue: initialMarkdown });
       builder.setReadonly(readOnly);
-      if (activeSuggestions.length) builder.editor.use($prose(ctx => suggestionPlugin(rootRef.current, markdown, activeSuggestions, () => ctx.get(parserCtx), () => callbacksRef.current.onDecorationsReady?.())));
+      if (readOnly) builder.editor.use($prose(ctx => suggestionPlugin(rootRef.current, configRef, () => ctx.get(parserCtx), () => callbacksRef.current.onDecorationsReady?.())));
       builder
         .addFeature(cursor)
         .addFeature(listItem)
@@ -341,7 +352,11 @@ export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsRea
         .addFeature(table)
         .addFeature(placeholder, { text: callbacksRef.current.t('edit.placeholder'), mode: 'block' });
       builder.on(listener => listener.markdownUpdated((_ctx, next, previous) => {
-        if (ready && next !== previous) callbacksRef.current.onChange();
+        if (!ready || next === previous) return;
+        const suppressed = suppressedMarkdownRef.current;
+        suppressedMarkdownRef.current = null;
+        if (suppressed !== null && next === suppressed) return;
+        callbacksRef.current.onChange();
       }));
       await builder.create();
       const toolbarElement=rootRef.current?.querySelector('.milkdown-top-bar');
@@ -361,6 +376,31 @@ export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsRea
       });
       ready = true;
       editorRef.current = builder;
+      const syncDocument = nextMarkdown => {
+        if (!created || cancelled) return;
+        try {
+          const view = builder.editor.action(ctx => ctx.get(editorViewCtx));
+          const parse = builder.editor.action(ctx => ctx.get(parserCtx));
+          const nextDoc = parse(nextMarkdown);
+          if (nextDoc) {
+            const currentDoc = view.state.doc;
+            const start = currentDoc.content.findDiffStart(nextDoc.content);
+            if (start !== null) {
+              const end = currentDoc.content.findDiffEnd(nextDoc.content);
+              if (end) {
+                view.dispatch(view.state.tr.replace(start, end.a, nextDoc.content.slice(start, end.b)));
+                suppressedMarkdownRef.current = builder.getMarkdown();
+              }
+            }
+          }
+          rootRef.current?.__spaceSuggestionRefresh?.();
+        } catch {
+          // A parser failure leaves the current view intact; the next document
+          // update can retry without destroying the editor instance.
+        }
+      };
+      syncRef.current = syncDocument;
+      if (configRef.current.markdown !== initialMarkdown) syncDocument(configRef.current.markdown);
       if (autoFocus && !readOnly) builder.editor.action(ctx => {
         const view = ctx.get(editorViewCtx);
         const end = view.state.doc.content.size - 1;
@@ -379,10 +419,15 @@ export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsRea
     return () => {
       cancelled = true;
       ready = false;
+      syncRef.current = null;
       if (editorRef.current === builder) editorRef.current = null;
       if (builder && created) void builder.destroy();
     };
-  }, [readOnly, markdown, activeSuggestions, autoFocus]);
+  }, [readOnly, autoFocus]);
+
+  useLayoutEffect(() => {
+    syncRef.current?.(markdown);
+  }, [markdown, activeSuggestions]);
 
   return <div ref={rootRef} className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`} aria-label={t('edit.contentLabel')} />;
 }

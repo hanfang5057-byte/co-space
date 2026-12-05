@@ -169,7 +169,8 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
   const editorRef=useRef(null);
   const editSessionRef=useRef(null);
   const autoEditInitialized=useRef(new Set());
-  const snapshot=useRef(null), busyRef=useRef(false);
+  const snapshot=useRef(null), busyRef=useRef(false), revisionRef=useRef(null);
+  const currentDocIdRef=useRef(docId); currentDocIdRef.current=docId;
   // Async callbacks may outlive a render; read the active locale at completion time.
   const translateNow=useRef(t); translateNow.current=t;
   const call=useCallback((method,args={})=>api(method,args),[api]);
@@ -178,6 +179,8 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
     const sequence=++loadSequence.current;
     const next=await call('readDocument',{docId:id});
     if (sequence!==loadSequence.current) return;
+    if(Number.isInteger(revisionRef.current)&&Number.isInteger(next?.revision)&&next.revision<revisionRef.current)return null;
+    revisionRef.current=Number.isInteger(next?.revision)?next.revision:null;
     if(id===autoEditDocId&&!autoEditInitialized.current.has(id)){
       autoEditInitialized.current.add(id);
       editSessionRef.current={docId:id,baseVersion:next?.version??null,baseContent:next?.content??'',revision:0,dirty:false,saving:null};
@@ -201,6 +204,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
   },[call,autoEditDocId]);
   useEffect(()=>{
     setEditing(false);editSessionRef.current=null;setEditInitialContent(null);setEditDirty(false);setEditRevision(0);setEditSaveState('idle');setRemoteVersion(null);editorRef.current=null;
+    revisionRef.current=null;
     if (!docId) {
       loadSequence.current++;
       snapshot.current=null;
@@ -224,7 +228,29 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
   const chooseCard=id=>{setActiveComment(null);setActive(id);const item=doc?.suggestions?.find(suggestion=>suggestion.id===id);if(!item||!scrollToSourceOffset(surface.current,item.from,doc?.content||''))setMessage(t('suggestion.unavailable'));};
   const chooseFromText=id=>{setActiveComment(null);setActive(id);cardRefs.current.get(id)?.scrollIntoView({block:'nearest',behavior:'auto'});};
   const perform=async(fn,{inline=false,silent=false}={})=>{setBusy(true);if(inline)setMessage('');else if(!silent)setError('');try{return await fn()}catch(e){const text=errorText(e,translateNow.current);if(inline)setMessage(text);else if(!silent)setError(text);return null}finally{setBusy(false)}};
-  const decide=(suggestionId,decision)=>perform(async()=>{await call('decide',{docId,suggestionId,decision,operationId:requestId()});await reload(docId)});
+  const decide=(suggestionId,decision)=>perform(async()=>{
+    const result=await call('decide',{docId,suggestionId,decision,operationId:requestId()});
+    if(currentDocIdRef.current!==docId)return result;
+    const next=result?.document;
+    if(next?.id===docId&&Number.isInteger(next.revision)){
+      // Publish the revision before React renders so the matching SSE event is
+      // deduplicated. reload() also rejects responses older than this revision.
+      if(revisionRef.current===null||next.revision>=revisionRef.current){
+        revisionRef.current=next.revision;
+        const nextComments=next.comments||comments;
+        const signature=JSON.stringify(next);
+        const contentChanged=!snapshot.current||snapshot.current.content!==next.content||snapshot.current.version!==next.version;
+        setDoc(next);setComments(nextComments);
+        snapshot.current={signature,content:next.content,version:next.version};
+        if(contentChanged)setSelection(null);
+        if(next.title)rememberDocumentTitle(docId,next.title,api);
+      }
+    }else{
+      // Older hosts may not yet return a snapshot.
+      await reload(docId);
+    }
+    return result;
+  });
   const markEditDirty=()=>{
     const session=editSessionRef.current;
     if(!session||session.docId!==docId)return;
@@ -348,7 +374,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
     } finally { await reload(docId);setActiveComment(null); }
   });
   const deleteComment=id=>perform(async()=>{await call('deleteComment',{docId,commentId:id});setActiveComment(null);await reload(docId);});
-  return {doc,setDoc,comments,active,setActive,activeComment,setActiveComment,draft,setDraft,selection,setSelection,zoom,setZoom,busy,message,setMessage,error,setError,dismissError:()=>setError(''),surface,cardRefs,commentRefs,modeScrollPositions,reload,suggestions,statusText,chooseCard,chooseFromText,decide,addComment,deleteComment,send,canCopy,canSend,canCreate,canEdit,editing,autoFocus:doc?.id===autoEditDocId,editSaveError,editDirty,remoteVersion,keepEditDraft,editSaveState,editInitialContent,dismissEditSaveError,discardEditDraftAndReload,editorRef,startEditing,switchToReview,markEditDirty};
+  return {doc,setDoc,comments,active,setActive,activeComment,setActiveComment,draft,setDraft,selection,setSelection,zoom,setZoom,busy,message,setMessage,error,setError,dismissError:()=>setError(''),surface,cardRefs,commentRefs,modeScrollPositions,reload,revisionRef,suggestions,statusText,chooseCard,chooseFromText,decide,addComment,deleteComment,send,canCopy,canSend,canCreate,canEdit,editing,autoFocus:doc?.id===autoEditDocId,editSaveError,editDirty,remoteVersion,keepEditDraft,editSaveState,editInitialContent,dismissEditSaveError,discardEditDraftAndReload,editorRef,startEditing,switchToReview,markEditDirty};
 }
 
 export function ReviewZoomControls({ review, t = defaultT }) {
@@ -1070,7 +1096,7 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
   return <section className={`space-paper-wrap${editing?' is-editing':''}`} aria-label={t('paper.aria')} ref={scrollRef}>
     {editing&&dockEditorToolbar&&<div className="space-editor-toolbar-host"><div className="milkdown" ref={toolbarHostRef}/></div>}
     <div className={`space-doc-stage${hasAnnotations?' has-annotations':''}`} ref={stageRef} style={{zoom}}>
-      <div ref={surface} onClickCapture={handleMarkdownLinkClick} onPointerMove={editing?undefined:trackHover} onPointerLeave={closeHover} className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/,'').trim()?'':' is-empty'}`} tabIndex={-1}><MarkdownEditor key={editing?'edit':`review-${doc.version}`} markdown={editing?(editInitialContent??doc.content):doc.content} toolbarHostRef={editing&&dockEditorToolbar?toolbarHostRef:null} editorRef={editorRef} onChange={markEditDirty} onDecorationsReady={()=>setResizeTick(tick=>tick+1)} onEditorReady={restoreModeScroll} t={t} readOnly={!editing} autoFocus={review.autoFocus} suggestions={suggestions}/></div>
+      <div ref={surface} onClickCapture={handleMarkdownLinkClick} onPointerMove={editing?undefined:trackHover} onPointerLeave={closeHover} className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/,'').trim()?'':' is-empty'}`} tabIndex={-1}><MarkdownEditor key={editing?'edit':'review'} markdown={editing?(editInitialContent??doc.content):doc.content} toolbarHostRef={editing&&dockEditorToolbar?toolbarHostRef:null} editorRef={editorRef} onChange={markEditDirty} onDecorationsReady={()=>setResizeTick(tick=>tick+1)} onEditorReady={restoreModeScroll} t={t} readOnly={!editing} autoFocus={review.autoFocus} suggestions={suggestions}/></div>
       <div className="space-anchor-layer" aria-hidden="true">{layout.highlights?.map(highlight=><span key={highlight.key} className={`space-anchor-rect is-${highlight.kind} is-${highlight.tone||highlight.kind}${highlight.deleted?' is-deleted':''}${highlight.active?' is-active':''}${highlight.caret?' is-caret':''}${highlight.outline?' is-outline':''}`} style={{left:highlight.left,top:highlight.top,width:highlight.width,height:highlight.height}}/>)}</div>
       {hasAnnotations && <aside className="space-comment-rail" ref={railRef} aria-label={t('annotations.title')} style={{minHeight:layout.minHeight||undefined}}>
         <div className="space-comment-spacer" style={{height:layout.height||0}} />
@@ -1202,6 +1228,7 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
   useDocumentChangeSync(adapter, {
     docId,
     revision: review.doc?.revision ?? null,
+    revisionRef: review.revisionRef,
     reload: review.reload,
     onListRefresh: reloadDocs,
     onDeleted: () => { adapter.navigation?.setDocumentId?.(null); setDocId(null); },

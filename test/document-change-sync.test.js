@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SpaceService } from '../packages/review-core/src/space-service.js';
 import { createChangeStreamHandler } from '../packages/transport-http/change-stream.js';
+import { createDocumentChangeSync } from '../packages/review-ui/src/document-change-sync.js';
 
 test('SpaceService publishes committed visible changes once and ignores idempotent replays', () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-change-feed-'));
@@ -49,6 +50,66 @@ test('SpaceService publishes committed visible changes once and ignores idempote
     assert.equal(replay.events[0].cursor, 3);
     assert.equal(space.getChangesAfter(999).reset, true);
   } finally { unsubscribe(); space.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('decisions return a current authoritative snapshot while preserving idempotent decision results', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-decision-snapshot-'));
+  const space = new SpaceService(home);
+  try {
+    const content = 'one two';
+    space.createDocument({ id: 'doc', content, operationId: 'create' });
+    const first = space.propose({ docId: 'doc', baseVersion: 0, from: 0, to: 3, expected: 'one', replacement: 'ONE LONG', operationId: 'first' });
+    const second = space.propose({ docId: 'doc', baseVersion: 0, from: 4, to: 7, expected: 'two', replacement: 'TWO', operationId: 'second' });
+
+    const accepted = space.decide({ docId: 'doc', suggestionId: first.suggestion.id, decision: 'accept', operationId: 'accept-first' });
+    assert.equal(accepted.status, 'accepted');
+    assert.equal(accepted.document.content, 'ONE LONG two');
+    assert.equal(accepted.document.revision, space.readDocument('doc').revision);
+    assert.deepEqual(accepted.document.suggestions.map(({ id, from, to, status }) => ({ id, from, to, status })), [
+      { id: second.suggestion.id, from: 9, to: 12, status: 'pending' },
+    ]);
+
+    const rejected = space.decide({ docId: 'doc', suggestionId: second.suggestion.id, decision: 'reject', operationId: 'reject-second' });
+    assert.equal(rejected.document.suggestions.length, 0);
+    assert.equal(rejected.document.revision, space.readDocument('doc').revision);
+    const replay = space.decide({ docId: 'doc', suggestionId: first.suggestion.id, decision: 'accept', operationId: 'accept-first' });
+    assert.equal(replay.status, 'accepted');
+    assert.equal(replay.document.content, 'ONE LONG two');
+    assert.equal(replay.document.revision, rejected.document.revision);
+    assert.deepEqual(replay.document.suggestions, []);
+  } finally { space.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('document sync deduplicates an SSE revision already applied from a mutation response', async () => {
+  const revisionRef = { current: 8 };
+  let reloadCount = 0;
+  const target = { docId: 'doc', revision: 7, revisionRef, reload: async () => { reloadCount += 1; } };
+  const timers = new Map();
+  let timerId = 0;
+  const sync = createDocumentChangeSync({
+    request: async () => [],
+    getTarget: () => target,
+    isHidden: () => false,
+    debounceMs: 1,
+    timers: { setTimeout(callback) { const id = ++timerId; timers.set(id, callback); return id; }, clearTimeout(id) { timers.delete(id); } },
+  });
+  try {
+    sync.start();
+    const eventPromise = sync.deliver({ type: 'changed', documentId: 'doc', revision: 8 });
+    const callback = [...timers.values()].at(-1);
+    callback();
+    await eventPromise;
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(reloadCount, 0);
+
+    const newerEvent = sync.deliver({ type: 'changed', documentId: 'doc', revision: 9 });
+    [...timers.values()].at(-1)();
+    await newerEvent;
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(reloadCount, 1);
+  } finally { sync.stop(); }
 });
 
 test('document summaries project metadata without exposing or deriving titles from document bodies', () => {

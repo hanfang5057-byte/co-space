@@ -123,7 +123,18 @@ export class SpaceRepository {
     if (new Set(decisions.map(item => item.docId)).size !== 1) throw new ReviewError('INVALID_INPUT', 'All decisions must target one document');
     return this.store.transaction(() => decisions.map(item => this.store.decide(item)));
   }
-  decide(input) { return this.store.decide(input); }
+  decide(input) {
+    // Keep the mutation result idempotent, but attach a fresh authoritative
+    // snapshot outside the operation record so a retry can still reconcile
+    // mutations that happened after the original decision.
+    return this.store.transaction(() => {
+      const decision = this.store.decide(input);
+      return {
+        ...decision,
+        document: { ...this.store.readDocument(input.docId), comments: this.comments.list(input.docId) },
+      };
+    });
+  }
   updateContent(input) { return this.store.updateContent(input); }
   createComment(input) { return this.comments.create(input); }
   deleteComment(input) { return this.comments.delete(input); }
