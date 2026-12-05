@@ -8,7 +8,8 @@ import { DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 // Version 4 adds the shared tree/document RPC operations used by the DSH
 // adapter. Version-only checks are insufficient because both builds can have
 // the same package version while a daemon from an earlier build is running.
-export const LOCAL_PROTOCOL_VERSION = 4;
+// Version 5 requires daemon-owned lifecycle exclusion.
+export const LOCAL_PROTOCOL_VERSION = 5;
 // Increment when a runtime changes the on-disk layout incompatibly.
 export const LOCAL_DATA_LAYOUT_VERSION = DATA_LAYOUT_VERSION;
 

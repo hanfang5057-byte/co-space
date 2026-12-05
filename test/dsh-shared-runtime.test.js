@@ -69,7 +69,7 @@ test('a rejected daemon startup is not cached and a later DSH request retries st
   const services=createDshRemoteServices({dataHome:'/tmp/dsh-retry-data',runtimeHome:'/tmp/dsh-retry-runtime',sourceVersionHome:'/tmp/dsh-retry-assets',ensure:async()=>{attempts++;if(attempts===1)throw new Error('start failed');return {host:'127.0.0.1',port:1,rpcToken:'invalid',uiToken:'invalid'};}});
   await assert.rejects(services.space.listDocuments());
   await assert.rejects(services.space.listDocuments());
-  assert.equal(attempts,2);
+  assert.equal(attempts,3); // The second request refreshes its unreachable endpoint once.
 });
 
 test('the DSH client forwards host diagnostics and the debug skew policy to daemon startup', async () => {
@@ -77,9 +77,67 @@ test('the DSH client forwards host diagnostics and the debug skew policy to daem
   const diagnostics=()=>{};
   const services=createDshRemoteServices({dataHome:'/tmp/dsh-options-data',runtimeHome:'/tmp/dsh-options-runtime',sourceVersionHome:'/tmp/dsh-options-assets',diagnostics,ensure:async options=>{calls.push(options);return {host:'127.0.0.1',port:1,rpcToken:'invalid',uiToken:'invalid'};}});
   await assert.rejects(services.space.listDocuments());
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,2); // The unreachable endpoint is refreshed once.
   assert.equal(calls[0].version,runtimeVersion);
   assert.equal(calls[0].diagnostics,diagnostics,'daemon start, reuse and skew must reach the host logger');
   // A released build is strict; only a workspace debug build tolerates skew.
   assert.equal(calls[0].allowVersionSkew,false);
+});
+
+test('actual DSH client and Local Server simultaneously cold-start one shared daemon', { timeout: 60000 }, async () => {
+  const { ensureLocalDaemon, stopLocalDaemon } = await import('../packages/local-runtime/src/manager.js');
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-dual-cold-start-'));
+  const dataHome = path.join(root, 'data');
+  const runtimeHome = path.join(root, 'runtime');
+  const sourceVersionHome = path.resolve('apps/local-server/dist');
+  const services = createDshRemoteServices({ dataHome, runtimeHome, sourceVersionHome, version: runtimeVersion });
+  try {
+    const [docs, daemon] = await Promise.all([
+      services.space.listDocuments(),
+      ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: runtimeVersion }),
+    ]);
+    assert.ok(Array.isArray(docs));
+    assert.equal((await localServiceStatus({ dataHome, runtimeHome })).pid, daemon.pid);
+    const doc = await services.space.createDocument({ id: 'dual-start-test', content: '# Shared', operationId: 'dual-start-test' });
+    assert.equal(doc.id, 'dual-start-test');
+    const headers = { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken };
+    const response = await fetch(`http://${daemon.host}:${daemon.port}/__cospace/mcp/rpc`, { method: 'POST', headers, body: JSON.stringify({ method: 'readDocument', args: { id: doc.id } }) });
+    assert.equal((await response.json()).result.content, '# Shared');
+  } finally {
+    services.close();
+    await stopLocalDaemon({ dataHome, runtimeHome, allowActiveUiSessions: true }).catch(() => {});
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('DSH reconnects within the same request when its cached daemon endpoint is stale', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-dsh-reconnect-'));
+  let daemon;
+  try {
+    daemon = await startLocalService({ dataHome: path.join(root, 'data'), runtimeHome: path.join(root, 'run'), versionHome: root, daemonIdleTimeoutMs: 0 });
+    let attempts = 0;
+    const services = createDshRemoteServices({ dataHome: path.join(root, 'data'), runtimeHome: path.join(root, 'run'), sourceVersionHome: root, ensure: async () => ++attempts === 1 ? { host: '127.0.0.1', port: 1, rpcToken: 'invalid' } : daemon });
+    const result = await services.space.listDocuments();
+    assert.ok(Array.isArray(result));
+    assert.equal(attempts, 2);
+    services.close();
+  } finally { await daemon?.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('DSH event stream refreshes a stale cached endpoint on reconnect', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-dsh-sse-reconnect-'));
+  let daemon;
+  try {
+    daemon = await startLocalService({ dataHome: path.join(root, 'data'), runtimeHome: path.join(root, 'run'), versionHome: root, daemonIdleTimeoutMs: 0 });
+    let attempts = 0;
+    const services = createDshRemoteServices({ dataHome: path.join(root, 'data'), runtimeHome: path.join(root, 'run'), sourceVersionHome: root, ensure: async () => ++attempts === 1 ? {host:'127.0.0.1',port:1,uiToken:'invalid'} : daemon });
+    const response = new EventEmitter();
+    let opened;
+    const connected = new Promise(resolve => { opened = resolve; });
+    response.writeHead = () => opened(); response.write = () => true; response.end = () => {};
+    const forwarding = services.forwardEvents({url:'/cospace-events?after=0'}, response);
+    await Promise.race([connected, forwarding.then(() => { throw new Error('stream closed before connecting'); })]);
+    assert.equal(attempts, 2);
+    response.emit('close'); await forwarding.catch(() => {}); services.close();
+  } finally { await daemon?.close(); rmSync(root, {recursive:true,force:true}); }
 });

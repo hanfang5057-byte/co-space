@@ -5,6 +5,9 @@ import { BRAND } from '../../brand/brand.js';
 export const NS = 'space';
 
 export const zh = {
+  'service.unavailableTitle':'工作台暂不可用',
+  'service.unavailableDescription':'服务发生错误，操作已暂停。请重试，服务恢复后才能继续使用。',
+  'service.checking':'正在检查服务…',
   'dialog.close':'关闭弹窗',
   'diagnostics.title':'排障信息',
   'diagnostics.description':'仅包含本页面的安全诊断事件，不含宿主日志或其他进程的信息。复制前请检查内容；不会自动发送。',
@@ -275,6 +278,9 @@ export const zh = {
 };
 
 export const en = {
+  'service.unavailableTitle':'Workspace unavailable',
+  'service.unavailableDescription':'The service encountered an error. Actions are paused until the service recovers.',
+  'service.checking':'Checking service…',
   'dialog.close':'Close dialog',
   'diagnostics.title':'Diagnostics',
   'diagnostics.description':'Includes safe events from this page only. Host logs and other processes are not included. Review before copying; nothing is sent automatically.',

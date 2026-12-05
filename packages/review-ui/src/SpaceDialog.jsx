@@ -1,14 +1,17 @@
 /** Shared modal surfaces: the base dialog and the reusable alert/confirm shell. */
-import { useId, useLayoutEffect, useRef } from 'react';
+import { useContext, useId, useLayoutEffect, useRef } from 'react';
+import { ServiceBlockedContext } from './service-context.js';
 import { X } from 'lucide-react';
 
 /** Shared accessible modal surface for all workbench dialogs. */
 export function SpaceDialog({ open, onClose, labelledBy, title, closeLabel, className = '', closeOnBackdrop = false, actions, initialFocusRef = null, children }) {
+  const blocked=useContext(ServiceBlockedContext);
+  const visible=open&&!blocked;
   const dialogRef=useRef(null);
   const onCloseRef=useRef(onClose);
   onCloseRef.current=onClose;
   useLayoutEffect(()=>{
-    if(!open||typeof document==='undefined')return;
+    if(!visible||typeof document==='undefined')return;
     const dialog=dialogRef.current;
     const previousFocus=document.activeElement;
     const previousOverflow=document.body.style.overflow;
@@ -31,8 +34,8 @@ export function SpaceDialog({ open, onClose, labelledBy, title, closeLabel, clas
     };
     document.addEventListener('keydown',onKeyDown);
     return()=>{if(focusFrame!==null)cancelAnimationFrame(focusFrame);document.removeEventListener('keydown',onKeyDown);document.body.style.overflow=previousOverflow;if(previousFocus instanceof HTMLElement&&previousFocus.isConnected)previousFocus.focus()};
-  },[open,initialFocusRef]);
-  if(!open||typeof document==='undefined')return null;
+  },[visible,initialFocusRef]);
+  if(!visible||typeof document==='undefined')return null;
   return <div className="space-dialog-backdrop" onMouseDown={event=>{if(closeOnBackdrop&&event.target===event.currentTarget)onClose()}}><section ref={dialogRef} className={`space-dialog ${className}`} role="dialog" aria-modal="true" aria-labelledby={labelledBy} tabIndex={-1} onMouseDown={event=>event.stopPropagation()}><header className="space-dialog-header"><h2 id={labelledBy}>{title}</h2><button type="button" className="space-dialog-close" aria-label={closeLabel} onClick={()=>onCloseRef.current?.()}><X size={17} aria-hidden="true"/></button></header><div className="space-dialog-content">{children}</div>{actions&&<footer className="space-dialog-actions">{actions}</footer>}</section></div>;
 }
 

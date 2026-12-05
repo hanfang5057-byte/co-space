@@ -1,3 +1,4 @@
+import { acquireServiceOwnership } from './ownership.js';
 import { createDiagnostics, safeErrorCode, safeOperation, validRequestId } from '../../diagnostics/src/index.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -97,7 +98,7 @@ async function dispatchMcp(space, collaboration, method, args = {}) {
   }
 }
 
-export async function startLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), diagnostics } = {}) {
+async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), diagnostics } = {}) {
   if (!dataHome || !runtimeHome || !versionHome) throw new TypeError('dataHome, runtimeHome, and versionHome are required');
   await Promise.all([
     mkdir(dataHome, { recursive: true, mode: 0o700 }),
@@ -110,11 +111,13 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     if (existingLayout > DATA_LAYOUT_VERSION) throw Object.assign(new Error('CoSpace data was created by an incompatible newer runtime'), { code: 'DATA_LAYOUT_MISMATCH' });
     databaseLog('database.open', { outcome: 'success', dataLayoutVersion: existingLayout });
   } catch (error) { databaseLog('database.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
+  let space, collaboration, api, server, sessionTimer;
+  try {
   const secrets = await loadSecrets(runtimeHome);
-  const space = new SpaceService(dataHome, { diagnostics: databaseLog });
-  const collaboration = new CollaborationStore(dataHome, { diagnostics: databaseLog });
+  space = new SpaceService(dataHome, { diagnostics: databaseLog });
+  collaboration = new CollaborationStore(dataHome, { diagnostics: databaseLog });
   space.markInterruptedUnknown();
-  const api = createHostApi({ home: dataHome, space, collaboration, markInterrupted: false });
+  api = createHostApi({ home: dataHome, space, collaboration, markInterrupted: false });
   const log = createDiagnostics({ ...diagnostics, host: 'local', component: 'http', runtimeId: diagnostics?.runtimeId || randomUUID(), appVersion: version });
   const streamLog = createDiagnostics({ ...diagnostics, host: 'local', component: 'sse', runtimeId: diagnostics?.runtimeId || randomUUID(), appVersion: version });
   let lastAuthRejection = 0, authRejections = 0;
@@ -129,6 +132,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
   const eventHandler = createChangeStreamHandler(space, { token: secrets.uiToken, runtimeId: randomUUID(), diagnostics: streamLog });
   const webRoot = path.join(versionHome, 'web');
   const runtimeId = path.basename(runtimeHome);
+  const instanceId = randomUUID();
   const buildId = await readRuntimeBuildId(versionHome);
   const mode = version.endsWith('-dev') ? 'dev' : 'prod';
   const mcpSessions = new Map();
@@ -157,9 +161,8 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     for (const [id, touchedAt] of uiSessions) if (touchedAt < expiredUiBefore) { uiSessions.delete(id); eventHandler.closeSession(id); removed = true; }
     if (removed && !mcpSessions.size && !uiSessions.size && !inFlight) armIdleTimer();
   };
-  const sessionTimer = setInterval(pruneSessions, sessionSweepIntervalMs);
+  sessionTimer = setInterval(pruneSessions, sessionSweepIntervalMs);
   sessionTimer.unref?.();
-  let server;
   let endpoint;
 
   server = createServer(async (req, res) => {
@@ -167,11 +170,15 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     try {
       const expectedHost = endpoint ? `${host}:${endpoint.port}` : null;
       if (!expectedHost || req.headers.host !== expectedHost) { rejectedAuth(); res.writeHead(403); res.end(); return; }
+      if (req.method === 'GET' && req.url === '/__cospace/identity') {
+        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN' } }); return; }
+        json(res, 200, { runtimeId, instanceId }); return;
+      }
       if (req.method === 'GET' && req.url === '/__cospace/health') {
         pruneSessions();
         let logStatus = 'unknown';
         try { const value = diagnostics?.status?.(); if (['available', 'unavailable', 'pending'].includes(value)) logStatus = value; } catch {}
-        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
+        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, instanceId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
         return;
       }
       if (stopping) { json(res, 503, { error: { code: 'SERVICE_STOPPING', message: 'Service is stopping' } }); return; }
@@ -276,22 +283,15 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
   try { await listen(port); }
   catch (error) {
     if (error.code === 'EADDRINUSE' && fallbackPort) await listen(0);
-    else { clearInterval(sessionTimer); api.close(); collaboration.close(); space.close(); throw error; }
+    else throw error;
   }
-  try { await beforeAdvertise?.(); }
-  catch (error) {
-    clearInterval(sessionTimer);
-    await new Promise(resolve => server.close(resolve));
-    api.close(); collaboration.close(); space.close();
-    throw error;
-  }
+  await beforeAdvertise?.();
   const address = server.address();
-  endpoint = { pid: process.pid, runtimeId, host, port: address.port, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode };
+  endpoint = { pid: process.pid, runtimeId, instanceId, host, port: address.port, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode };
   const endpointPath = endpointFile(runtimeHome);
   const tempPath = `${endpointPath}.${process.pid}.tmp`;
   await writeFile(tempPath, `${JSON.stringify(endpoint)}\n`, { mode: 0o600 });
   await rename(tempPath, endpointPath);
-  await rm(path.join(runtimeHome, 'start.lock'), { force: true });
 
   let closing;
   const close = () => closing ??= (async () => {
@@ -309,10 +309,39 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     space.close();
     try {
       const current = JSON.parse(await readFile(endpointPath, 'utf8'));
-      if (current.pid === process.pid && current.runtimeId === runtimeId && current.port === endpoint.port) await rm(endpointPath, { force: true });
+      if (current.instanceId === instanceId) await rm(endpointPath, { force: true });
     } catch {}
   })();
-  closeService = close;
+  closeService = () => serviceHandle.close();
   armIdleTimer();
-  return { ...endpoint, url: `http://${host}:${address.port}/`, uiToken: secrets.uiToken, rpcToken: secrets.rpcToken, close };
+  const serviceHandle = { ...endpoint, url: `http://${host}:${address.port}/`, uiToken: secrets.uiToken, rpcToken: secrets.rpcToken, close };
+  return serviceHandle;
+  } catch (error) {
+    clearInterval(sessionTimer);
+    if (server?.listening) await new Promise(resolve => server.close(resolve));
+    try { api?.close(); } finally { try { collaboration?.close(); } finally { space?.close(); } }
+    throw error;
+  }
+}
+
+// Ownership covers initialization, database use, and all shutdown cleanup.
+export async function startLocalService(options = {}) {
+  if (!options.dataHome || !options.runtimeHome || !options.versionHome) throw new TypeError('dataHome, runtimeHome, and versionHome are required');
+  const release = await acquireServiceOwnership(options.dataHome);
+  let cleanup;
+  try {
+    cleanup = await options.onOwnershipAcquired?.();
+    const service = await startOwnedLocalService(options);
+    const close = service.close;
+    let closing;
+    service.close = () => closing ??= (async () => {
+      // Do not admit a replacement if closing the database failed.
+      await close();
+      try { await cleanup?.(); } finally { release(); }
+    })();
+    return service;
+  } catch (error) {
+    try { await cleanup?.(); } finally { release(); }
+    throw error;
+  }
 }

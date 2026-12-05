@@ -1,3 +1,4 @@
+import { acquireOwnership } from './ownership.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { open, mkdir, readFile, rm, stat, writeFile, copyFile, rename, chmod } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -23,7 +24,8 @@ async function clearDeadEndpoint(runtimeHome) {
   catch (error) {
     if (error.code !== 'ESRCH') throw Object.assign(new Error('CoSpace 服务状态无法确认，请先检查运行中的服务。'), { code: 'SERVICE_STATE_UNCERTAIN' });
     if (await readFile(file, 'utf8') !== source) throw Object.assign(new Error('CoSpace 服务状态已变化，请重试。'), { code: 'SERVICE_STATE_UNCERTAIN' });
-    await rm(file);
+    // Keep the stale advertisement until a new owner atomically replaces it.
+    // Unlinking by path could remove a concurrently published endpoint.
     return;
   }
   throw Object.assign(new Error('CoSpace 服务仍在运行但暂时无法连接，请稍后重试。'), { code: 'SERVICE_STATE_UNCERTAIN' });
@@ -148,6 +150,14 @@ async function reachableEndpoint(runtimeHome) {
     const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/health`, { signal: AbortSignal.timeout(700) });
     const health = await response.json();
     if (!response.ok || health.ready !== true || health.runtimeId !== endpoint.runtimeId) return null;
+    if (health.protocolVersion >= 5) {
+      if (!endpoint.instanceId || health.instanceId !== endpoint.instanceId) return null;
+      const secrets = await readSecrets(runtimeHome);
+      if (!secrets?.rpcToken) return null;
+      const identityResponse = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/identity`, { headers: { 'x-cospace-rpc-token': secrets.rpcToken }, signal: AbortSignal.timeout(700) });
+      const identity = await identityResponse.json();
+      if (!identityResponse.ok || identity.runtimeId !== endpoint.runtimeId || identity.instanceId !== endpoint.instanceId) return null;
+    }
     return {
       ...endpoint,
       implementation: health.implementation,
@@ -170,7 +180,6 @@ function assertCompatible(endpoint) {
 
 export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, allowVersionSkew = false, diagnostics = () => {} } = {}) {
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
-  await ensureSecrets(runtimeHome);
   const emit = (...args) => { try { diagnostics(...args); } catch {} };
   const mode = version.endsWith('-dev') ? 'dev' : 'prod';
   // The build this caller is about to run. A version directory answers for
@@ -214,98 +223,53 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     await stopLocalDaemon({ dataHome, runtimeHome });
     return null;
   };
-  let endpoint = await reachableEndpoint(runtimeHome);
-  endpoint = await checkEndpoint(endpoint);
-  if (endpoint) {
-    return useEndpoint(endpoint);
-  }
-
   emit('service.start');
-  const lockPath = path.join(runtimeHome, 'start.lock');
-  const nonce = randomBytes(16).toString('hex');
   const deadline = Date.now() + timeoutMs;
-  let ownsLock = false;
+  let release;
   while (Date.now() < deadline) {
-    endpoint = await reachableEndpoint(runtimeHome);
-    endpoint = await checkEndpoint(endpoint);
-    if (endpoint) {
-      return useEndpoint(endpoint);
-    }
-    try {
-      const lock = await open(lockPath, 'wx', 0o600);
-      await lock.writeFile(JSON.stringify({ pid: process.pid, nonce, startedAt: Date.now() }));
-      await lock.close();
-      ownsLock = true;
-      break;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      let lockInfo = null;
-      try { lockInfo = JSON.parse(await readFile(lockPath, 'utf8')); } catch {}
-      if (lockInfo?.pid && lockInfo.pid !== process.pid) {
-        try { process.kill(lockInfo.pid, 0); }
-        catch {
-          await rm(lockPath, { force: true });
-          continue;
-        }
-      } else {
-        const info = await stat(lockPath).catch(() => null);
-        if (info && Date.now() - info.mtimeMs > timeoutMs) await rm(lockPath, { force: true });
-      }
-      await sleep(200);
+    try { release = await acquireOwnership(runtimeHome, 'start-coordination.sqlite'); break; }
+    catch (error) {
+      if (error.code !== 'SERVICE_ALREADY_RUNNING') throw error;
+      await sleep(100);
     }
   }
-
-  if (ownsLock) {
-    try {
-      // A daemon may have become ready while this process acquired the lock.
-      endpoint = await reachableEndpoint(runtimeHome);
-      endpoint = await checkEndpoint(endpoint);
-      if (endpoint) { await rm(lockPath, { force: true }); return useEndpoint(endpoint); }
-      // Install while holding the start lock: one process per profile writes
-      // runtime assets, so concurrent cold starts cannot race the installer.
-      // Draining an existing daemon first matters when a protocol bump reuses
-      // the same package version: active processes still run the old code.
-      if (!versionHome) versionHome = (await installRuntimeVersion({ sourceVersionHome, runtimeHome, version })).versionHome;
-      // Never create a second writer when a previous daemon is alive but its
-      // health endpoint is temporarily unreachable.
-      await clearDeadEndpoint(runtimeHome);
-    }
-    catch (error) { await rm(lockPath, { force: true }); throw error; }
+  if (!release) {
+    emit('service.failure', { level: 'error', errorCode: 'LOCAL_SERVER_START_TIMEOUT', outcome: 'failure' });
+    throw Object.assign(new Error('CoSpace service startup is still in progress. Try again.'), { code: 'LOCAL_SERVER_START_TIMEOUT' });
+  }
+  try {
+    await ensureSecrets(runtimeHome);
+    // All version decisions and launches are serialized, including replacement.
+    let endpoint = await checkEndpoint(await reachableEndpoint(runtimeHome));
+    if (endpoint) return await useEndpoint(endpoint);
+    if (!versionHome) versionHome = (await installRuntimeVersion({ sourceVersionHome, runtimeHome, version })).versionHome;
+    await clearDeadEndpoint(runtimeHome);
     const daemonPath = path.join(versionHome, 'daemon.cjs');
-    {
-      const child = spawn(node, [daemonPath], {
-        detached: true,
-        windowsHide: true,
-        stdio: 'ignore',
-        env: {
-          ...process.env,
-          COSPACE_DATA_HOME: dataHome,
-          COSPACE_RUNTIME_HOME: runtimeHome,
-          COSPACE_VERSION_HOME: versionHome,
-          COSPACE_PACKAGE_VERSION: version,
-          ...(devPort ? { COSPACE_DEV_PORT: String(devPort) } : {}),
-        },
-      });
-      child.unref();
+    let child;
+    let exited = true;
+    let retryAt = 0;
+    while (Date.now() < deadline) {
+      endpoint = await checkEndpoint(await reachableEndpoint(runtimeHome));
+      if (endpoint) return await useEndpoint(endpoint);
+      if (exited && Date.now() >= retryAt) {
+        exited = false;
+        child = spawn(node, [daemonPath], {
+          detached: true, windowsHide: true, stdio: 'ignore',
+          env: { ...process.env, COSPACE_DATA_HOME: dataHome, COSPACE_RUNTIME_HOME: runtimeHome,
+            COSPACE_VERSION_HOME: versionHome, COSPACE_PACKAGE_VERSION: version,
+            ...(devPort ? { COSPACE_DEV_PORT: String(devPort) } : {}) },
+        });
+        const finished = () => { exited = true; retryAt = Date.now() + 250; };
+        child.once('exit', finished);
+        child.once('error', finished);
+        child.unref();
+      }
+      await sleep(100);
     }
-  }
+    emit('service.failure', { level: 'error', errorCode: 'LOCAL_SERVER_START_TIMEOUT', outcome: 'failure' });
+    throw Object.assign(new Error('CoSpace service did not become ready. Retry once startup has finished.'), { code: 'LOCAL_SERVER_START_TIMEOUT' });
+  } finally { release(); }
 
-  while (Date.now() < deadline) {
-    endpoint = await reachableEndpoint(runtimeHome);
-    endpoint = await checkEndpoint(endpoint);
-    if (endpoint) {
-      return useEndpoint(endpoint);
-    }
-    await sleep(200);
-  }
-  if (ownsLock) {
-    try {
-      const lockInfo = JSON.parse(await readFile(lockPath, 'utf8'));
-      if (lockInfo.nonce === nonce) await rm(lockPath, { force: true });
-    } catch {}
-  }
-  emit('service.failure', { level: 'error', errorCode: 'LOCAL_SERVER_START_TIMEOUT', outcome: 'failure' });
-  throw Object.assign(new Error('CoSpace service did not become ready. Restart the local service and try again.'), { code: 'LOCAL_SERVER_START_TIMEOUT' });
 }
 
 export async function localServiceStatus({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }) } = {}) {

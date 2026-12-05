@@ -1,3 +1,4 @@
+import { ServiceGate } from './ServiceGate.jsx';
 import { browserDiagnosticsSnapshot } from '../../diagnostics/src/browser.js';
 import { Fragment, createElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
@@ -1137,7 +1138,7 @@ export function SpaceDocumentView({ review, docId, user, adapter, sessionId, t =
   </>;
 }
 
-export function SpaceApp({ adapter, t = defaultT, theme }) {
+function SpaceAppContent({ adapter, t = defaultT, theme }) {
   const sessionId=adapter.conversation?.current?.id || null;
   const api=adapter.core.request;
   const [documents,setDocuments]=useState([]), [tree,setTree]=useState({treeRevision:0,nodes:[]}), [folderId,setFolderId]=useState(null), [expanded,setExpanded]=useState({}), [docId,setDocId]=useState(()=>adapter.navigation?.getDocumentId?.() || null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
@@ -1389,4 +1390,8 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
       <p>{t('document.deleteDescription',{title:deleteTarget?.title || deleteTarget?.id || ''})}</p>
     </SpaceDialog>
   </div>;
+}
+
+export function SpaceApp({ adapter, t = defaultT, theme }) {
+  return <ServiceGate adapter={adapter} t={t} theme={theme}>{guarded => <SpaceAppContent adapter={guarded} t={t} theme={theme}/>}</ServiceGate>;
 }
