@@ -14,7 +14,7 @@ import { COMMON_INSTRUCTIONS, TOOL_NAMES } from '../agent-contract/src/index.js'
 import { requireVersion, page, outline, readRange, findMatches } from './document-tools.js';
 
 const READ_ONLY = Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
-const EXPECTED_ERRORS = new Set(['INVALID_INPUT', 'INVALID_RANGE', 'INVALID_CURSOR', 'LIMIT_EXCEEDED', 'VERSION_CONFLICT', 'ANCHOR_STALE', 'DOCUMENT_EXISTS', 'DOCUMENT_NOT_FOUND', 'COMMENT_NOT_FOUND', 'COMMENT_BUSY', 'COMMENT_ALREADY_PROCESSED', 'SUGGESTION_NOT_FOUND', 'OPERATION_ID_CONFLICT', 'OVERLAPPING_SUGGESTION', 'SERVICE_DRAINING']);
+const EXPECTED_ERRORS = new Set(['INVALID_INPUT', 'INVALID_RANGE', 'INVALID_CURSOR', 'LIMIT_EXCEEDED', 'VERSION_CONFLICT', 'ANCHOR_STALE', 'DOCUMENT_EXISTS', 'DOCUMENT_NOT_FOUND', 'COMMENT_NOT_FOUND', 'COMMENT_BUSY', 'COMMENT_ALREADY_PROCESSED', 'SUGGESTION_NOT_FOUND', 'OPERATION_ID_CONFLICT', 'OVERLAPPING_SUGGESTION', 'SERVICE_DRAINING', 'LOCAL_SERVER_RUNTIME_MISSING', 'LOCAL_SERVER_UNAVAILABLE', 'LOCAL_SERVER_START_TIMEOUT', 'LOCAL_SERVER_PROTOCOL_MISMATCH', 'LOCAL_SERVER_VERSION_MISMATCH', 'SERVICE_STATE_UNCERTAIN', 'LOCAL_SERVER_REQUEST_FAILED', 'FORBIDDEN', 'PERMISSION_DENIED', 'STORAGE_FULL', 'DATA_LAYOUT_MISMATCH', 'UNSUPPORTED_SCHEMA']);
 
 /** Map an unexpected failure to the public error envelope; unexpected details stay out. */
 export function publicError(error) {
@@ -106,10 +106,10 @@ export function createToolSpecs(service, collaboration = null, { reviewUrl, docu
   const specs = new Map();
 
   specs.set('space_document_create', {
-    description: 'CoSpace: create a new document only when the user explicitly asks for one; an existing-document reference is not required. Provide its complete initial content as CommonMark Markdown, including a heading if you want a title. Omit id to derive a stable id from operationId. This cannot overwrite an existing document. Returns the id and its space:<id> reference.',
-    inputSchema: { id: id.optional().describe('Optional document ID; omit to derive one from operationId.'), text: z.string().describe('Complete initial Markdown content; include a heading if the document should have a title.'), operationId: opId },
+    description: 'CoSpace: create a new document only when the user explicitly asks for one; an existing-document reference is not required. Provide its complete initial content as CommonMark Markdown, including a heading if you want a title. The system generates a stable document ID from operationId. This cannot overwrite an existing document. Returns the id and its space:<id> reference.',
+    inputSchema: { text: z.string().describe('Complete initial Markdown content; include a heading if the document should have a title.'), operationId: opId },
     async execute(args) {
-      const docId = args.id || generatedId(args.operationId);
+      const docId = generatedId(args.operationId);
       const result = await service.createDocument({ id: docId, content: documentFromMarkdown(args.text), operationId: args.operationId });
       return { ...result, reference: referenceFor(result.id) };
     },

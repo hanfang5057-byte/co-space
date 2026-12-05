@@ -148,6 +148,7 @@ export function apply(ctx) {
   });
   const mainDocument=createMainDocumentStore();
   const adapter={
+    diagnostics:{host:'dsh',version:adapterDeclaration.version},
     core:{request:api},
     changes:{subscribe:subscribeDocumentChanges},
     capabilities,

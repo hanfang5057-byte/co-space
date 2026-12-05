@@ -1,3 +1,4 @@
+import { safeErrorCode } from '../../diagnostics/src/index.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -14,14 +15,16 @@ const fingerprint=x=>createHash('sha256').update(json(x)).digest('hex');
 const boundarySafe=(s,n)=>!(n>0&&n<s.length&&s.charCodeAt(n-1)>=0xD800&&s.charCodeAt(n-1)<=0xDBFF&&s.charCodeAt(n)>=0xDC00&&s.charCodeAt(n)<=0xDFFF);
 const context=(s,from,to)=>({before:s.slice(Math.max(0,from-32),from),after:s.slice(to,to+32)});
 export class ReviewStore {
-  constructor(databasePath) {
-    this.db=new DatabaseSync(databasePath,{timeout:5000});
+  constructor(databasePath, { diagnostics = () => {} } = {}) {
+    this.diagnostics = (...args) => { try { diagnostics(...args); } catch {} };
+    try { this.db=new DatabaseSync(databasePath,{timeout:5000}); this.diagnostics('database.open', { outcome: 'success' }); }
+    catch (error) { this.diagnostics('database.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
     this.transactionDepth=0;
-    try { migrateDatabase(this.db,databasePath===':memory:'?null:path.dirname(path.resolve(databasePath)),{journalMode:true,databasePath}); }
+    try { migrateDatabase(this.db,databasePath===':memory:'?null:path.dirname(path.resolve(databasePath)),{journalMode:true,databasePath,diagnostics:this.diagnostics}); }
     catch(error) { this.db.close(); throw error; }
   }
   close(){this.db.close()}
-  transaction(fn){if(this.transactionDepth>0)return fn();this.db.exec('BEGIN IMMEDIATE');this.transactionDepth++;try{const result=fn();this.db.exec('COMMIT');return result}catch(error){try{this.db.exec('ROLLBACK')}catch{}throw error}finally{this.transactionDepth--}}
+  transaction(fn){if(this.transactionDepth>0)return fn();let begun=false;try{this.db.exec('BEGIN IMMEDIATE');begun=true;this.transactionDepth++;const result=fn();this.db.exec('COMMIT');return result}catch(error){if(begun)try{this.db.exec('ROLLBACK')}catch{}this.diagnostics('database.transaction.failure',{level:'warn',outcome:'failure',errorCode:safeErrorCode(error)});throw error}finally{if(begun)this.transactionDepth--}}
   operation(id,payload,fn){if(!validId(id))fail('INVALID_INPUT','Stable operationId required');if(this.transactionDepth>0)return this.operationInTransaction(id,payload,fn);return this.transaction(()=>this.operationInTransaction(id,payload,fn))}
   operationInTransaction(id,payload,fn){const fp=fingerprint(payload),old=this.db.prepare('SELECT * FROM review_operations WHERE id=?').get(id);if(old){if(old.fingerprint!==fp)fail('OPERATION_ID_CONFLICT','Operation ID reused');return parse(old.result)}const result=fn();this.db.prepare('INSERT INTO review_operations VALUES(?,?,?)').run(id,fp,json(result));return result}
   createDocument({id,content,operationId}){if(!validId(id)||typeof content!=='string')fail('INVALID_INPUT','Document ID and Markdown text are required');return this.operation(operationId,{action:'create',id,content},()=>{if(this.db.prepare('SELECT id FROM review_documents WHERE id=?').get(id))fail('DOCUMENT_EXISTS','Document exists');const createdAt=new Date().toISOString();this.db.prepare('INSERT INTO review_documents(id,version,content,created_at,updated_at) VALUES(?,0,?,?,?)').run(id,content,createdAt,createdAt);return{id,version:0,content}})}

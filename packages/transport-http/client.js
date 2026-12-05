@@ -1,5 +1,7 @@
 /** Browser transport to the CoSpace Host HTTP route; every surface shares it. */
 import { COSPACE_API_PATH, COSPACE_EVENTS_PATH } from './http-handler.js';
+import { safeErrorCode, safeOperation, validRequestId } from '../diagnostics/src/index.js';
+import { browserDiagnostic, newRequestId } from '../diagnostics/src/browser.js';
 
 const changeSubscribers = new Set();
 let changeController = null;
@@ -7,9 +9,12 @@ let reconnectTask = null;
 let lastCursor = 0;
 let eventRuntimeId = null;
 let connectionState = 'idle';
-const changeChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('cospace-document-changes-v1') : null;
+// The cross-tab channel is only usable together with the Web Locks guard; not
+// creating it under Node keeps module import free of open handles.
+const canShareChannel = typeof window !== 'undefined' && typeof BroadcastChannel === 'function' && Boolean(navigator.locks?.request);
+const changeChannel = canShareChannel ? new BroadcastChannel('cospace-document-changes-v1') : null;
 const canShareConnection = () => Boolean(changeChannel && typeof navigator !== 'undefined' && navigator.locks?.request);
-const setConnectionState = (state, broadcast = true) => { if (connectionState === state) return; connectionState = state; for (const item of changeSubscribers) item.onStatus?.(state); if (broadcast && canShareConnection()) changeChannel.postMessage({ source: 'cospace', state }); };
+const setConnectionState = (state, broadcast = true) => { if (connectionState === state) return; connectionState = state; browserDiagnostic('stream.state', { outcome: state }); for (const item of changeSubscribers) item.onStatus?.(state); if (broadcast && canShareConnection()) changeChannel.postMessage({ source: 'cospace', state }); };
 const publishChange = event => { for (const item of changeSubscribers) { try { item.listener(event); } catch {} } };
 if (changeChannel) changeChannel.onmessage = ({ data }) => {
   if (!canShareConnection() || data?.source !== 'cospace') return;
@@ -114,12 +119,20 @@ function rejectionCode(status) {
 
 export async function api(method, args = {}, options = {}) {
   const token = window.__COSPACE_LOCAL_TOKEN__;
-  const response = await fetch(COSPACE_API_PATH, {
+  const requestId = newRequestId();
+  const started = performance.now();
+  const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
+  let response;
+  try { response = await fetch(COSPACE_API_PATH, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...(token ? { 'x-cospace-token': token } : {}) },
+    headers: { 'content-type': 'application/json', ...(token ? { 'x-cospace-token': token } : {}), ...(requestId ? { 'x-cospace-request-id': requestId } : {}) },
     body: JSON.stringify({ method, args }),
     ...(options.signal ? { signal: options.signal } : {}),
-  });
+  }); } catch (error) {
+    if (!options.signal?.aborted) browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', outcome: 'failure', durationMs: Math.round(performance.now() - started) });
+    if (error && typeof error === 'object') { try { error.requestId = requestId; error.code = 'REQUEST_FAILED'; } catch {} }
+    throw error;
+  }
   // Host admission answers a rejected request with plain text, not the API's
   // JSON envelope; parse once so the caller still receives an explicit code.
   const text = await response.text();
@@ -131,10 +144,19 @@ export async function api(method, args = {}, options = {}) {
   }
   if (!response.ok || body?.error) {
     const error = body?.error ?? { code: rejectionCode(response.status), message: text || `HTTP ${response.status}` };
-    throw Object.assign(new Error(error.message || 'Request failed'), error);
+    // This transport only ever talks to the CoSpace host route, whose method
+    // table ships with the plugin. "Unknown method" therefore means the host
+    // (or the daemon it forwards to) comes from a different build than this
+    // page — typically a workspace-linked plugin rebuilt but not reloaded.
+    // Surface an actionable reload instead of an operator-level code.
+    const hostCode = typeof error.code === 'string' ? error.code : null;
+    const code = hostCode === 'METHOD_NOT_FOUND' ? 'HOST_OUTDATED' : hostCode;
+    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: safeErrorCode({ code }), outcome: 'failure', durationMs: Math.round(performance.now() - started) });
+    throw Object.assign(new Error(error.message || 'Request failed'), error, { code, hostCode, requestId });
   }
   if (body === null) {
-    throw Object.assign(new Error('Request failed'), { code: 'REQUEST_FAILED' });
+    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', outcome: 'failure' });
+    throw Object.assign(new Error('Request failed'), { code: 'REQUEST_FAILED', requestId });
   }
   return body.result;
 }

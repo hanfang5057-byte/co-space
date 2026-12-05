@@ -1100,3 +1100,12 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-workbench-shell.is-collapsed .space-workbench-primary button span, .space-workbench-shell.is-collapsed .space-workbench-primary button i { display:none; }
 .space-workbench-shell.is-collapsed .space-workbench-primary button svg { inline-size:18px; block-size:18px; }
 .space-app .space-workbench-shell.has-document .space-workbench-collapse { display:grid; place-items:center; inline-size:38px; block-size:38px; min-block-size:38px; padding:0; border:0; border-radius:8px; background:transparent; color:var(--cospace-text-secondary); }
+
+.space-service-gate { width: 100%; height: 100%; }
+.space-service-content[hidden] { display: none; }
+.space-service-content { display: contents; }
+.space-service-unavailable { box-sizing: border-box; min-height: 100%; padding: 32px; background: var(--cospace-surface-canvas); color: var(--cospace-text-primary); font-family: var(--cospace-font-ui); }
+.space-service-unavailable section { max-width: 42rem; }
+.space-service-unavailable h2 { font-size: 1.2rem; }
+.space-service-unavailable p { color: var(--cospace-text-secondary); line-height: 1.6; }
+.space-service-unavailable button { min-height: 36px; padding: 6px 16px; color: var(--cospace-text-on-accent); background: var(--cospace-accent); border: 0; border-radius: var(--cospace-radius-control); cursor: pointer; }

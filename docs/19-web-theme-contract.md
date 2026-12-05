@@ -51,7 +51,7 @@
 | Token | 默认值 | 用途 |
 |---|---|---|
 | `--cospace-surface-canvas` | `#f1eee7` | 应用底色 / 桌面 |
-| `--cospace-surface-paper` | `#fffdf8` | 文档纸张 |
+| `--cospace-surface-paper` | `#fffefb` | 文档纸张 |
 | `--cospace-surface-raised` | `#fffdf9` | 卡片、控件、菜单、弹窗 |
 | `--cospace-surface-rail` | `#f8f5ef` | 批注栏与次级填充 |
 | `--cospace-scrim` | `rgba(24,24,27,.38)` | 弹窗遮罩 |
@@ -100,7 +100,7 @@
   --cospace-font-reading: var(--dsh-font-family-text, system-ui, sans-serif);
 }
 .cospace-theme[data-cospace-surface='sidebar'] {
-  --cospace-surface-paper: var(--dsw-alias-bg-layer-1, #fffdf8);
+  --cospace-surface-paper: var(--dsw-alias-bg-layer-1, #fffefb);
 }
 ```
 

@@ -7,7 +7,8 @@
     "@modelcontextprotocol/server": "^2.4.0",
     "@cospace/host-api": "0.0.0",
     "@cospace/review-core": "0.0.0",
-    "@cospace/transport-http": "0.0.0"
+    "@cospace/transport-http": "0.0.0",
+    "@cospace/diagnostics": "0.0.0"
   },
   "exports": {
     "./paths": "./src/paths.js",

@@ -60,14 +60,14 @@
           <div class="guide-prompt">
             <pre id="workbuddy-install-prompt">请帮我安装 CoSpace Local Server，并安装它的 MCP 配置和 cospace-review Skill。
 请在终端执行这条命令：
-npx -y --prefer-online agent-co-space@latest install --agent workbuddy
+npx -y --prefer-online agent-co-space@rc install --agent workbuddy
 如果发现现有 CoSpace MCP 配置或 cospace-review Skill 与安装器预期不一致，请先停止并告诉我冲突，不要覆盖；保留其他 MCP 配置。
 完成后告诉我安装结果，并提醒我重启 WorkBuddy；重启后在新会话确认 CoSpace MCP 工具和 cospace-review Skill 都可用。</pre>
             <div class="prompt-actions">
               <button class="copy" type="button" data-copy-target="workbuddy-install-prompt">复制完整引导文案</button>
             </div>
           </div>
-          <p class="note">当前命令安装 0.2.3 稳定版，选择器已是 <code>agent-co-space@latest</code>，无需再改 <code>~/.workbuddy/mcp.json</code>。安装后重启 WorkBuddy，在新会话中确认 CoSpace MCP 工具与 cospace-review Skill 都可用。WorkBuddy 5.0+ 可为 MCP 托管 Node 运行时。</p>
+          <p class="note">当前命令用于安装 0.2.6 候选版。安装器默认配置稳定版选择器；预览时请将 <code>~/.workbuddy/mcp.json</code> 中的 <code>agent-co-space@latest</code> 改为 <code>agent-co-space@rc</code>。安装后重启 WorkBuddy，在新会话中确认 CoSpace MCP 工具与 cospace-review Skill 都可用。WorkBuddy 5.0+ 可为 MCP 托管 Node 运行时。</p>
         </article>
 
         <article class="card" id="dsh">
@@ -80,8 +80,8 @@ npx -y --prefer-online agent-co-space@latest install --agent workbuddy
             <li>从左侧栏进入 <b>CoSpace</b>。</li>
           </ol>
           <div class="command">
-            <code>dsh plugin add dsh-plugin-space@0.2.5</code>
-            <button class="copy" type="button" data-copy="dsh plugin add dsh-plugin-space@0.2.5">复制</button>
+            <code>dsh plugin add dsh-plugin-space@0.2.6-rc.1</code>
+            <button class="copy" type="button" data-copy="dsh plugin add dsh-plugin-space@0.2.6-rc.1">复制</button>
           </div>
           <p class="note">目标 DSH <code>0.2.3-alpha.3</code>，Node 核心恢复版待宿主验收 · · Node.js 24.x（24.22.3+）/ 26.x（26.3.0+，含 DSH 内置版本）</p>
           <p class="note">想从市场发现：在 <b>Experimental plugins</b> 开启 <b>Custom plugin indexes</b>，再添加<a href="https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json" target="_blank" rel="noreferrer">索引源<span aria-hidden="true">&#8599;</span></a>。</p>

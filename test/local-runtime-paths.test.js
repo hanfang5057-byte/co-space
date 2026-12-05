@@ -3,7 +3,20 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+
+test('a configured data home must be an absolute path', () => {
+  // An unset variable is the ordinary npx/DSH launch and keeps the default.
+  assert.ok(path.isAbsolute(resolveDataHome({})));
+  assert.ok(path.isAbsolute(resolveDevelopmentDataHome({})));
+  for (const value of ['', '   ', './data', '../data', '~/cospace', 'relative/home']) {
+    assert.throws(() => resolveDataHome({ COSPACE_WEB_HOME: value }), error => error.code === 'INVALID_INPUT', `COSPACE_WEB_HOME=${JSON.stringify(value)}`);
+    assert.throws(() => resolveDevelopmentDataHome({ COSPACE_DEV_HOME: value }), error => error.code === 'INVALID_INPUT', `COSPACE_DEV_HOME=${JSON.stringify(value)}`);
+  }
+  // The profile is derived from the data home, so a relative value cannot be
+  // allowed to depend on the caller's working directory either.
+  assert.throws(() => resolveRuntimeHome({ dataHome: 'relative/runtime' }), error => error.code === 'INVALID_INPUT');
+});
 
 test('runtime home stays stable when a symlinked data home is created', { skip: process.platform === 'win32' }, () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-runtime-path-'));

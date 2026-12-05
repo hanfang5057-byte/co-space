@@ -22,7 +22,7 @@ await build({
   platform: 'browser',
   target: 'es2020',
   jsx: 'automatic',
-  define: { __COSPACE_BUILD_VERSION__: JSON.stringify(manifest.version) },
+  define: { __COSPACE_BUILD_VERSION__: JSON.stringify(manifest.version), __COSPACE_DEBUG_BUILD__: process.env.COSPACE_DEBUG_BUILD === '1' ? 'true' : 'false' },
   minify: true,
   loader: { '.css': 'css', '.svg': 'dataurl', '.png': 'dataurl' },
 });

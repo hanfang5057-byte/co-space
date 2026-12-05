@@ -1,8 +1,11 @@
+import { ServiceGate } from './ServiceGate.jsx';
+import { browserDiagnosticsSnapshot } from '../../diagnostics/src/browser.js';
 import { Fragment, createElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
-import { Trash2, Check, X, MessageSquare, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send, Folder, FileText, ChevronRight, ChevronDown, Home, Clock3, StickyNote, Sparkles, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Trash2, Check, X, MessageSquare, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send, Folder, FileText, Library, ChevronRight, ChevronDown, Home, Clock3, StickyNote, Sparkles, Activity, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.js';
 import { errorText, translate, zh } from './locale.js';
+import { displayBuildVersion } from './build-version.js';
 import { useDocumentChangeSync } from './use-document-change-sync.js';
 import { MarkdownEditor } from './markdown-editor.jsx';
 import { annotationTone, suggestionVisuals } from './annotation-tone.js';
@@ -69,7 +72,8 @@ export function renameMarkdownTitle(content, title) {
 /** Fallback translator keeps the panel renderable outside a locale seat, as in the DOM smoke test. */
 const defaultT = (key, vars) => translate(zh, key, vars);
 const localBuildVersion = typeof __COSPACE_BUILD_VERSION__ === 'undefined' ? 'development' : __COSPACE_BUILD_VERSION__;
-const displayVersion = localBuildVersion.split('+', 1)[0];
+const debugBuild = typeof __COSPACE_DEBUG_BUILD__ !== 'undefined' && __COSPACE_DEBUG_BUILD__ === true;
+const displayVersion = displayBuildVersion(localBuildVersion, debugBuild);
 
 export function CospaceMark({ className = '' }) {
   return <img className={className} src={cospaceIcon} alt="" aria-hidden="true"/>;
@@ -1134,7 +1138,7 @@ export function SpaceDocumentView({ review, docId, user, adapter, sessionId, t =
   </>;
 }
 
-export function SpaceApp({ adapter, t = defaultT, theme }) {
+function SpaceAppContent({ adapter, t = defaultT, theme }) {
   const sessionId=adapter.conversation?.current?.id || null;
   const api=adapter.core.request;
   const [documents,setDocuments]=useState([]), [tree,setTree]=useState({treeRevision:0,nodes:[]}), [folderId,setFolderId]=useState(null), [expanded,setExpanded]=useState({}), [docId,setDocId]=useState(()=>adapter.navigation?.getDocumentId?.() || null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
@@ -1144,6 +1148,8 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
   const [deleteTarget,setDeleteTarget]=useState(null);
   const [treeDialog,setTreeDialog]=useState(null);
   const [promptTask,setPromptTask]=useState(null);
+  const [diagnosticSummary,setDiagnosticSummary]=useState(null), [diagnosticCopyState,setDiagnosticCopyState]=useState('');
+  const diagnosticTitleId=useId();
   const [narrowWorkbench,setNarrowWorkbench]=useState(false), [sidebarOpen,setSidebarOpen]=useState(()=>!docId);
   const docIdRef=useRef(docId); docIdRef.current=docId;
   const [draggedNodeId,setDraggedNodeId]=useState(null), [dropTarget,setDropTarget]=useState(null);
@@ -1325,6 +1331,8 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
       {node.kind==='folder'&&expanded[node.id]&&renderTree(node.id,depth+1)}
     </li>;
   })}</ul>;
+  const openDiagnostics=()=>{setDiagnosticCopyState('');setDiagnosticSummary(JSON.stringify({ schemaVersion:1, host:adapter.diagnostics?.host || 'unknown', version:adapter.diagnostics?.version || displayVersion, generatedAt:new Date().toISOString(), missing:['host logs unavailable in this summary','other processes unavailable','previous page sessions unavailable'], events:browserDiagnosticsSnapshot() },null,2));};
+  const copyDiagnostics=async()=>{try{await copyTextWithFallback(diagnosticSummary,adapter.clipboard?.writeText);setDiagnosticCopyState('copied')}catch{setDiagnosticCopyState('failed')}};
   const versionIndicator=<span className="space-build-version" title={t('build.versionTitle')}>{displayVersion}</span>;
   return <div {...themeRootProps('page', { className: 'space-app', tokens: (theme ?? adapter?.theme)?.tokens })}>
     <div ref={workbenchShellRef} className={`space-workbench-shell${narrowWorkbench?' is-narrow':''}${!sidebarOpen?' is-collapsed':''}${docId?' has-document':''}${narrowWorkbench&&sidebarOpen?' is-sidebar-open':''}`}>
@@ -1334,9 +1342,10 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
         <nav className="space-workbench-primary" aria-label="主要导航">
           <button type="button" title="开始" className={workbenchSection==='home'?'is-active':''} onClick={()=>void goToSection('home')}><Home size={16}/><span>开始</span></button>
           <button type="button" title="待审阅" className={workbenchSection==='notes'?'is-active':''} onClick={()=>void goToSection('notes','pending')}><StickyNote size={16}/><span>待审阅</span><i>{pendingTotal}</i></button>
+          <button type="button" title={t('diagnostics.title')} aria-label={t('diagnostics.title')} onClick={openDiagnostics}><Activity size={16} aria-hidden="true"/><span>{t('diagnostics.title')}</span></button>
           <button type="button" title="最近更新" className={workbenchSection==='recent'?'is-active':''} onClick={()=>void goToSection('recent','all','recent')}><Clock3 size={16}/><span>最近更新</span></button>
         </nav>
-        <div className={`space-workbench-tree-head${dropTarget?.root?' is-drop-root':''}`} onDragOver={handleRootDragOver} onDrop={handleRootDrop} onDragLeave={()=>setDropTarget(current=>current?.root?null:current)}><button type="button" className="space-workbench-tree-title" onClick={()=>void goToSection('home')}><ChevronDown size={14}/><span>知识库</span></button><button type="button" className="space-workbench-add" aria-label="新建文件夹" title="新建文件夹" onClick={createFolder}><Plus size={15}/></button></div>
+        <div className={`space-workbench-tree-head${dropTarget?.root?' is-drop-root':''}`} onDragOver={handleRootDragOver} onDrop={handleRootDrop} onDragLeave={()=>setDropTarget(current=>current?.root?null:current)}><button type="button" className="space-workbench-tree-title" onClick={()=>void goToSection('home')}><Library size={14} aria-hidden="true"/><span>空间</span></button><button type="button" className="space-workbench-add" aria-label="新建文件夹" title="新建文件夹" onClick={createFolder}><Plus size={15}/></button></div>
         <div className="space-workbench-tree-scroll">{renderTree(null)}</div>
       </aside>
       <div className="space-workbench-main">
@@ -1369,13 +1378,20 @@ export function SpaceApp({ adapter, t = defaultT, theme }) {
     </div>
     {!home&&<div className="space-message" role="status" aria-live="polite">{review.editSaveError ? '' : review.doc ? review.message : ''}</div>}
     <SpaceAlertDialog open={Boolean(error||review.error)} title={t('dialog.errorTitle')} description={error||review.error} closeLabel={t('dialog.close')} confirmLabel={t('dialog.dismiss')} onClose={()=>{setError('');review.dismissError()}}/>
+    <SpaceDialog open={diagnosticSummary!==null} onClose={()=>setDiagnosticSummary(null)} labelledBy={diagnosticTitleId} title={t('diagnostics.title')} closeLabel={t('dialog.close')} actions={<><button type="button" onClick={()=>setDiagnosticSummary(null)}>{t('dialog.close')}</button><button type="button" className="is-primary" onClick={()=>void copyDiagnostics()}>{t('diagnostics.copy')}</button></>}>
+      <p>{t('diagnostics.description')}</p><textarea aria-label={t('diagnostics.title')} readOnly rows={12} value={diagnosticSummary||''} style={{width:'100%'}}/><p role="status">{diagnosticCopyState?t(`diagnostics.${diagnosticCopyState}`):''}</p>
+    </SpaceDialog>
     <SpaceAgentPromptDialog task={promptTask} adapter={adapter} t={t} onClose={()=>setPromptTask(null)}/>
     <SpaceDialog open={Boolean(treeDialog)} onClose={()=>setTreeDialog(null)} labelledBy={treeDialogTitleId} title={treeDialog?.kind==='createFolder'?'新建文件夹':treeDialog?.kind==='renameFolder'?'重命名文件夹':'重命名文档'} closeLabel={t('dialog.close')} closeOnBackdrop className="space-tree-dialog" actions={<><button type="button" disabled={busy} onClick={()=>setTreeDialog(null)}>取消</button><button type="button" className="is-primary" disabled={busy||!treeDialog?.name?.trim()} onClick={()=>void saveTreeDialog()}>{busy?'处理中…':'保存'}</button></>}>
       <label className="space-tree-dialog-field" htmlFor={treeDialogNameId}><span>{treeDialog?.kind==='renameDocument'?'文档名称':'文件夹名称'}</span><input id={treeDialogNameId} autoFocus maxLength={120} value={treeDialog?.name||''} onChange={event=>setTreeDialog(current=>({...current,name:event.target.value}))} onKeyDown={event=>{if(event.key==='Enter'&&treeDialog?.name?.trim()){event.preventDefault();void saveTreeDialog()}}}/></label>
-      {treeDialog?.kind==='createFolder'&&<p className="space-tree-dialog-help">创建位置：{treeDialog.parentId?pathFor(treeDialog.parentId):'知识库根目录'}</p>}
+      {treeDialog?.kind==='createFolder'&&<p className="space-tree-dialog-help">创建位置：{treeDialog.parentId?pathFor(treeDialog.parentId):'空间根目录'}</p>}
     </SpaceDialog>
     <SpaceDialog open={Boolean(deleteTarget)} onClose={()=>setDeleteTarget(null)} labelledBy={deleteTitleId} title={t('document.deleteTitle')} closeLabel={t('dialog.close')} className="space-delete-dialog" actions={<><button type="button" autoFocus disabled={busy} onClick={()=>setDeleteTarget(null)}>{t('document.deleteCancel')}</button><button type="button" className="is-danger" disabled={busy} onClick={deleteDocument}>{t('document.deleteConfirm')}</button></>}>
       <p>{t('document.deleteDescription',{title:deleteTarget?.title || deleteTarget?.id || ''})}</p>
     </SpaceDialog>
   </div>;
+}
+
+export function SpaceApp({ adapter, t = defaultT, theme }) {
+  return <ServiceGate adapter={adapter} t={t} theme={theme}>{guarded => <SpaceAppContent adapter={guarded} t={t} theme={theme}/>}</ServiceGate>;
 }

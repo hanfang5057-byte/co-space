@@ -1,3 +1,4 @@
+import { ServiceGate } from './ServiceGate.jsx';
 /** Right-Sidebar tab body and chip title for one Space document. */
 import { useEffect } from 'react';
 import { useCurrentUser } from './current-user.js';
@@ -26,7 +27,7 @@ const fallbackT = (key, vars) => translate(zh, key, vars);
  * @param {object} props - tab information hook, session id, optional creator, and locale seat.
  * @returns {React.ReactElement} the scrollable document review surface.
  */
-export function SpaceSidebarDocument({ useTabInfo, adapter, t = fallbackT, theme }) {
+function SpaceSidebarContent({ useTabInfo, adapter, t = fallbackT, theme }) {
   const { tab } = useTabInfo();
   const docId = (adapter.navigation?.parseDocumentLink || documentIdFromResource)(tab.contentId);
   const sessionId=adapter.conversation?.current?.id || null;
@@ -52,6 +53,10 @@ export function SpaceSidebarDocument({ useTabInfo, adapter, t = fallbackT, theme
     <div className="space-message" role="status" aria-live="polite">{review.doc ? review.message : ''}</div>
     <SpaceAlertDialog open={Boolean(review.error)} title={t('dialog.errorTitle')} description={review.error} closeLabel={t('dialog.close')} confirmLabel={t('dialog.dismiss')} onClose={review.dismissError}/>
   </div>;
+}
+
+export function SpaceSidebarDocument({ useTabInfo, adapter, t = fallbackT, theme }) {
+  return <ServiceGate adapter={adapter} t={t} theme={theme} surface="sidebar">{guarded => <SpaceSidebarContent useTabInfo={useTabInfo} adapter={guarded} t={t} theme={theme}/>}</ServiceGate>;
 }
 
 /**
