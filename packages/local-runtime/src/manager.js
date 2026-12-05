@@ -302,6 +302,96 @@ export async function localServiceStatus({ dataHome = resolveDataHome(), runtime
   return endpoint ? { running: true, compatible: endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION, ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` } : { running: false, dataHome, runtimeHome };
 }
 
+/**
+ * Ask a running daemon to stop after a short grace once it is idle.
+ *
+ * A host releases the shared daemon when its plugin unloads or the host
+ * shuts down, so an otherwise idle service does not linger for the full idle
+ * timeout. The daemon still refuses the release while any client is attached,
+ * so another host's work is never interrupted; this only shortens the tail
+ * after the last client of this host disconnected.
+ * @returns the daemon's answer, or `{ released: false }` when nothing runs.
+ */
+export async function releaseLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), timeoutMs = 1500 } = {}) {
+  const endpoint = await reachableEndpoint(runtimeHome);
+  if (!endpoint) return { released: false, running: false };
+  const secrets = await readSecrets(runtimeHome);
+  if (!secrets?.rpcToken) return { released: false, running: true, activeMcpClients: endpoint.activeMcpClients, activeUiSessions: endpoint.activeUiSessions };
+  try {
+    const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/control/release`, {
+      method: 'POST',
+      headers: { 'x-cospace-rpc-token': secrets.rpcToken },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || !body?.result) return { released: false, running: true };
+    return { ...body.result, running: true, version: endpoint.version, buildId: endpoint.buildId };
+  } catch {
+    return { released: false, running: true, errorCode: 'LOCAL_SERVER_UNAVAILABLE' };
+  }
+}
+
+/**
+ * Read-only view of the daemon a caller would reuse, including whether its
+ * version or build differs from the one this caller ships.
+ *
+ * Probing never stops, starts, or replaces anything: it is the preflight a
+ * host runs before the first document request so a drift is visible early.
+ */
+export async function probeLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), version, sourceVersionHome, versionHome } = {}) {
+  const endpoint = await reachableEndpoint(runtimeHome);
+  if (!endpoint) return { running: false, upgradeRequired: false, expectedVersion: version ?? null, dataHome, runtimeHome };
+  const compatible = endpoint.implementation === 'node' && endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION;
+  let wantedBuildId = null;
+  try { wantedBuildId = sourceVersionHome ? await runtimeBuildId(sourceVersionHome) : versionHome ? await installedBuildId(versionHome) : null; }
+  catch { wantedBuildId = null; }
+  const sameVersion = typeof version !== 'string' || endpoint.version === version;
+  // A build id is only comparable when both sides publish one; a daemon from
+  // an older build reports none, and a caller given only a version directory
+  // cannot derive one.
+  const sameBuild = !wantedBuildId || !endpoint.buildId || endpoint.buildId === wantedBuildId;
+  const upgradeReason = !compatible ? 'protocol' : !sameVersion ? 'version' : !sameBuild ? 'build' : null;
+  return {
+    running: true,
+    compatible,
+    upgradeRequired: upgradeReason !== null,
+    upgradeReason,
+    version: endpoint.version,
+    buildId: endpoint.buildId,
+    expectedVersion: version ?? null,
+    protocolVersion: endpoint.protocolVersion,
+    mode: endpoint.mode,
+    activeMcpClients: endpoint.activeMcpClients,
+    activeUiSessions: endpoint.activeUiSessions,
+    dataHome,
+    runtimeHome,
+    url: `http://${endpoint.host}:${endpoint.port}/`,
+  };
+}
+
+/**
+ * Replace the running daemon with this caller's build, refusing while any
+ * client is attached so an upgrade never interrupts other hosts' work.
+ * @returns `{ restarted: boolean, activeMcpClients, activeUiSessions }`.
+ */
+export async function restartLocalService({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome, version } = {}) {
+  const before = await probeLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
+  if (before.running && (before.activeMcpClients > 0 || before.activeUiSessions > 0)) {
+    return { restarted: false, running: true, activeMcpClients: before.activeMcpClients, activeUiSessions: before.activeUiSessions, reason: 'ACTIVE_SESSIONS' };
+  }
+  if (before.running) {
+    try { await stopLocalDaemon({ dataHome, runtimeHome }); }
+    catch (error) {
+      // An idle daemon from a protocol this caller cannot talk to is stopped
+      // explicitly; any active/incompatible refusal is left to ensure below.
+      if (error.code !== 'LOCAL_SERVER_PROTOCOL_MISMATCH') throw error;
+      await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
+    }
+  }
+  const target = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version });
+  return { restarted: before.running, running: true, version: target.version ?? version ?? null, buildId: target.buildId ?? null, activeMcpClients: 0, activeUiSessions: 0 };
+}
+
 export async function stopLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), timeoutMs = 8000, allowActiveUiSessions = false, allowIncompatible = false } = {}) {
   const endpoint = await reachableEndpoint(runtimeHome);
   if (!endpoint) return { stopped: true, wasRunning: false };

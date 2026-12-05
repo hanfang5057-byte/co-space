@@ -159,6 +159,12 @@ export function apply(ctx) {
     prompts:{mcpReady:true},
     identity:{getCurrentUser:()=>api('getUser',{locale:ctx.locale.getSnapshot().active})},
     files:{saveExport},
+    // Service lifecycle is host-owned: the page only renders the state the
+    // host reports and asks for an explicit restart when the daemon is idle.
+    service:capabilities.available.includes('runtime.localService.manage')?{
+      status:()=>api('getServiceStatus'),
+      restart:()=>api('restartService'),
+    }:undefined,
     clipboard:{writeText:text=>navigator.clipboard.writeText(text)},
     navigation:{
       openDocument:docId=>openSpaceDocument(ctx,docId),

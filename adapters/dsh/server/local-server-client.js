@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { safeErrorCode } from '../../../packages/diagnostics/src/index.js';
-import { ensureLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, probeLocalService, releaseLocalDaemon, restartLocalService } from '../../../packages/local-runtime/src/manager.js';
 import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
 const runtimeSource = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
@@ -81,6 +81,11 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
   };
   collaboration.readInstructions = docId => call('readInstructions', { docId });
   collaboration.saveInstructions = args => call('saveInstructions', args);
+  // UI sessions opened by this host's forwarded event streams. Restarting the
+  // daemon must not be blocked by the very page that asked for the restart, so
+  // the host closes its own sessions first; other hosts' sessions still count
+  // and still block the replacement.
+  const ownedUiSessions = new Set();
   const forwardEvents = async (req,res) => {
     let target=await endpoint(); const sessionId=randomUUID();
     let base;
@@ -96,13 +101,42 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
         target=await endpoint();
       }
     }
+    ownedUiSessions.add(sessionId);
     const incoming=new URL(req.url||'/cospace-events','http://localhost');
     const upstreamUrl=new URL(`${base}/cospace-events`); for(const [key,val] of incoming.searchParams)if(key!=='sessionId')upstreamUrl.searchParams.set(key,val);
     upstreamUrl.searchParams.set('sessionId',sessionId);
     const controller=new AbortController(); const close=()=>controller.abort(); res.once('close',close);
     const heartbeat=setInterval(()=>{void fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'heartbeat'})}).catch(()=>{});},20_000);
     try { const upstream=await fetch(upstreamUrl,{headers:{'x-cospace-token':target.uiToken},signal:controller.signal}); if(!upstream.ok||!upstream.body) throw Object.assign(new Error('CoSpace event stream is unavailable'),{code:'LOCAL_SERVER_UNAVAILABLE'}); res.writeHead(upstream.status,Object.fromEntries(upstream.headers)); for await(const chunk of upstream.body) if(!res.write(chunk)) await new Promise(resolve=>res.once('drain',resolve)); }
-    finally {clearInterval(heartbeat);res.off('close',close);controller.abort();void fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'close'})}).catch(()=>{});}
+    finally {clearInterval(heartbeat);res.off('close',close);controller.abort();ownedUiSessions.delete(sessionId);void fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'close'})}).catch(()=>{});}
   };
-  return { space, collaboration, forwardEvents, close() {} };
+  const closeOwnedUiSessions = async () => {
+    if (!ownedUiSessions.size) return;
+    const target = currentTarget;
+    const ids = [...ownedUiSessions];
+    ownedUiSessions.clear();
+    if (!target) return;
+    const base = target.url.replace(/\/$/, '');
+    await Promise.all(ids.map(id => fetch(`${base}/__cospace/ui/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-cospace-token': target.uiToken },
+      body: JSON.stringify({ id, action: 'close' }),
+      signal: AbortSignal.timeout(1500),
+    }).catch(() => {})));
+  };
+  // Tool-facing service state: the review page can show a drift before the
+  // first document request fails, and restart the shared daemon once no other
+  // client (including other hosts) is attached.
+  const service = {
+    status: () => probeLocalService({ dataHome, runtimeHome, version, sourceVersionHome }),
+    restart: async () => {
+      await closeOwnedUiSessions();
+      return restartLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
+    },
+  };
+  // Releasing on disposal shortens an otherwise idle daemon's tail from the
+  // full idle timeout to a short grace. The daemon refuses while any client is
+  // attached, so unloading this plugin never interrupts another host.
+  const close = () => releaseLocalDaemon({ dataHome, runtimeHome }).catch(() => ({ released: false }));
+  return { space, collaboration, forwardEvents, service, close };
 }

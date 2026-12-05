@@ -6,7 +6,7 @@ function documentWithTitle(title) {
 }
 
 /** Host-facing façade. All mutations share the document store used by the agent tools. */
-export function createHostApi({ prompt, getUser, resolveTarget, space, collaboration, markInterrupted = true }) {
+export function createHostApi({ prompt, getUser, resolveTarget, service, space, collaboration, markInterrupted = true }) {
   if (!space || !collaboration) throw new TypeError('Host API requires shared space and collaboration services');
   if (markInterrupted) space.markInterruptedUnknown();
   // `peer` is the identity the carrier already admitted; it is opaque here and
@@ -88,6 +88,17 @@ export function createHostApi({ prompt, getUser, resolveTarget, space, collabora
             ...(target.workspace ? {workspace:target.workspace} : {}),
           };
         }
+      }
+      // Optional local-service management. A host that owns a daemon exposes
+      // it here so the review page can show a stale-version state and ask for
+      // an explicit restart; other hosts leave these methods unregistered.
+      case 'getServiceStatus': {
+        if (typeof service?.status !== 'function') throw Object.assign(new Error('未知操作'), { code: 'METHOD_NOT_FOUND', details: { method: 'getServiceStatus' } });
+        return service.status();
+      }
+      case 'restartService': {
+        if (typeof service?.restart !== 'function') throw Object.assign(new Error('未知操作'), { code: 'METHOD_NOT_FOUND', details: { method: 'restartService' } });
+        return service.restart();
       }
       default: {
         // Name the rejected method so a stale host (an older plugin still loaded

@@ -14,6 +14,7 @@
     "clipboard.write",
     "navigation.document.open",
     "navigation.deepLink.register",
-    "documents.changes.subscribe"
+    "documents.changes.subscribe",
+    "runtime.localService.manage"
   ]
 }
