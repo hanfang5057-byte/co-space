@@ -18,7 +18,7 @@ export type HostCapability =
   | 'application.lifecycle.observe'
   | 'application.window.open'
   | 'application.shortcuts.register'
-  | 'updates.subscribe'
+  | 'documents.changes.subscribe'
   | 'runtime.localService.manage'
   | 'runtime.localStorage.choose';
 
@@ -39,6 +39,10 @@ export interface ResolvedAdapterCapabilities {
 
 export interface CoreApi {
   request<T = unknown>(method: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<T>;
+}
+
+export interface DocumentChangesBridge {
+  subscribe(listener: (event: { type: 'ready' | 'reset' | 'changed'; documentId?: string; revision?: number; cursor?: number; kinds?: string[]; deleted?: boolean; runtimeId?: string }) => void, onStatus?: (state: 'idle' | 'connecting' | 'connected' | 'disconnected') => void): () => void;
 }
 
 export interface ConversationBridge {
@@ -64,6 +68,7 @@ export interface ConversationBridge {
 export interface AdapterBridge {
   capabilities: ResolvedAdapterCapabilities;
   core: CoreApi;
+  changes?: DocumentChangesBridge;
   conversation?: ConversationBridge;
   workspace?: {
     list?(): Promise<Array<{ id: string; title: string }>>;

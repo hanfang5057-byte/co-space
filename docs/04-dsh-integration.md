@@ -19,7 +19,7 @@
 | 提交建议 | 文档、基于版本、定位、原内容、替换内容及可选说明；返回建议 ID 或明确错误 |
 | 查询建议 | 返回建议及状态，供 Agent 处理冲突和用户决策结果 |
 | 用户决策 | 文档、建议 ID、接受或拒绝、操作 ID；按 [01](01-domain-model.md#事务与恢复) 原子执行 |
-| 评论处理 | Agent 在用户明确要求后调用 `space_document_read` 读取评论；提交建议后调用 `space_comment_complete` 记录评论处理结果和建议关联 |
+| 评论处理 | Agent 在用户明确要求后调用 `space_document_read` 读取评论；通过 `space_suggest` 或带 `commentId` 的 `space_suggest_batch` 在同一 SQLite 事务中提交建议和评论关联 |
 
 处理请求以 `space:<docId>` 开头且只出现一次，附简短处理指令；评论正文和 ID 不进入对话消息。
 
@@ -42,7 +42,7 @@
 | 自主审阅入口 | 客户端适配器提供 `prompts.mcpReady`，审阅页显示「让 Agent 起草 / 让 Agent 审阅」；点击后把 `autonomousReviewPrompt` 文本复制到剪贴板，不直接发送消息。原生工具在激活时同步注册，`mcpReady` 是静态能力声明，不再探测 | 已接入；复制与降级有单元测试，真实会话未验收 |
 | 右栏文档动作 | `sidebar.right.tab.menu.item` 注册「复制文档引用 / 复制文档链接 / 在 CoSpace 中打开 / 导出 Markdown / 导出 Word」；面板标题显示文档维度的待处理数量 | 已注册；菜单与导出待 DSH 内实测 |
 | 工具卡片 | 客户端 `tool.call.toolview` 按原生工具名（`space_document_read` 等）接管渲染：文档读取显示标题/版本/待处理与评论数，提交建议显示原文到替换内容的 diff，建议列表显示待处理与总数 | 已注册；解析与回退有单元测试 |
-| 审阅决策卡 | 宿主 `actionCards.register` 注册 `cospace-review`，并用 `skillProvider` 发布模型技能 `cospace-review-card` 教会围栏格式；客户端 `actionCards.register` 渲染 body，「全部接受」经宿主 `act` 复用 `decide` 逐条接受（操作 ID 可重放） | 已注册；决策循环与技能内容有单元测试，真实会话卡片待验收 |
+| 审阅决策卡 | 宿主 `actionCards.register` 注册 `cospace-review`，并用 `skillProvider` 发布模型技能 `cospace-review-card` 教会围栏格式；客户端 `actionCards.register` 渲染 body，「全部接受」经宿主 `act` 使用事务批量决策（操作 ID 可重放） | 已注册；决策循环与技能内容有单元测试，真实会话卡片待验收 |
 | 评论作者 | Host 读取 `deepseekAccount.getState()` / `getProfile()`，只返回登录状态、显示名和头像 URL；客户端回退到本地化通用作者 | 已接入；未登录或账号插件缺失时不影响评论 |
 
 ## 本地开发安装

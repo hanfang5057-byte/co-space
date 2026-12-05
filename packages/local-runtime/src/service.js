@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { createDiagnostics, safeErrorCode, safeOperation, validRequestId } from '../../diagnostics/src/index.js';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import { CollaborationStore } from '../../review-core/src/collaboration-store.js
 import { SpaceService } from '../../review-core/src/space-service.js';
 import { createHostApi } from '../../host-api/src/index.js';
 import { createHttpHandler } from '../../transport-http/http-handler.js';
+import { createChangeStreamHandler } from '../../transport-http/change-stream.js';
 import { endpointFile, LOCAL_PROTOCOL_VERSION, secretFile } from './paths.js';
 import { readDataLayout, DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 
@@ -43,43 +45,79 @@ async function loadSecrets(runtimeHome) {
 async function dispatchMcp(space, collaboration, method, args = {}) {
   switch (method) {
     case 'createDocument': return space.createDocument(args);
+    case 'getTreeSnapshot': return space.getTreeSnapshot();
+    case 'createFolder': return space.createFolder(args);
+    case 'moveNode': return space.moveNode(args);
+    case 'deleteFolder': return space.deleteFolder(args);
+    case 'renameFolder': return space.renameFolder(args);
     case 'readDocument': return space.readDocument(args.id);
     case 'propose': return space.propose(args);
+    case 'proposeWithComment': return space.proposeWithComment(args);
+    case 'proposeBatch': return space.proposeBatch(args);
     case 'listSuggestions': return space.listSuggestions(args.id, args.status || 'all');
-    case 'completeCommentProcessing': return space.completeCommentProcessing(args);
     case 'listComments': return space.listComments(args.id);
-    case 'linkCommentSuggestion': return space.linkCommentSuggestion(args);
     case 'readInstructions': return collaboration.readInstructions(args.docId);
     default: throw Object.assign(new Error('未知 MCP 操作'), { code: 'METHOD_NOT_FOUND' });
   }
 }
 
-export async function startLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000 } = {}) {
+export async function startLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), diagnostics } = {}) {
   if (!dataHome || !runtimeHome || !versionHome) throw new TypeError('dataHome, runtimeHome, and versionHome are required');
   await Promise.all([
     mkdir(dataHome, { recursive: true, mode: 0o700 }),
     mkdir(runtimeHome, { recursive: true, mode: 0o700 }),
   ]);
-  const existingLayout = readDataLayout(dataHome);
-  if (existingLayout > DATA_LAYOUT_VERSION) throw Object.assign(new Error('CoSpace data was created by an incompatible newer runtime'), { code: 'DATA_LAYOUT_MISMATCH' });
+  const databaseLog = createDiagnostics({ ...diagnostics, host: 'local', component: 'database', runtimeId: diagnostics?.runtimeId || randomUUID(), appVersion: version });
+  let existingLayout;
+  try {
+    existingLayout = readDataLayout(dataHome);
+    if (existingLayout > DATA_LAYOUT_VERSION) throw Object.assign(new Error('CoSpace data was created by an incompatible newer runtime'), { code: 'DATA_LAYOUT_MISMATCH' });
+    databaseLog('database.open', { outcome: 'success', dataLayoutVersion: existingLayout });
+  } catch (error) { databaseLog('database.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
   const secrets = await loadSecrets(runtimeHome);
-  const space = new SpaceService(dataHome);
-  const collaboration = new CollaborationStore(dataHome);
+  const space = new SpaceService(dataHome, { diagnostics: databaseLog });
+  const collaboration = new CollaborationStore(dataHome, { diagnostics: databaseLog });
   space.markInterruptedUnknown();
   const api = createHostApi({ home: dataHome, space, collaboration, markInterrupted: false });
-  const uiHandler = createHttpHandler(api, { token: secrets.uiToken });
+  const log = createDiagnostics({ ...diagnostics, host: 'local', component: 'http', runtimeId: diagnostics?.runtimeId || randomUUID(), appVersion: version });
+  const streamLog = createDiagnostics({ ...diagnostics, host: 'local', component: 'sse', runtimeId: diagnostics?.runtimeId || randomUUID(), appVersion: version });
+  let lastAuthRejection = 0, authRejections = 0;
+  const rejectedAuth = () => {
+    authRejections++;
+    if (Date.now() - lastAuthRejection >= 60000) {
+      log('request.failure', { level: 'warn', outcome: 'rejected', errorCode: 'FORBIDDEN', count: Math.min(authRejections, 86400000) });
+      authRejections = 0; lastAuthRejection = Date.now();
+    }
+  };
+  const uiHandler = createHttpHandler(api, { token: secrets.uiToken, diagnostics: log });
+  const eventHandler = createChangeStreamHandler(space, { token: secrets.uiToken, runtimeId: randomUUID(), diagnostics: streamLog });
   const webRoot = path.join(versionHome, 'web');
   const runtimeId = path.basename(runtimeHome);
   const mcpSessions = new Map();
   const uiSessions = new Map();
-  let draining = false;
-  let upgradeRunning = false;
+  let stopping = false;
   let inFlight = 0;
+  let idleTimer;
+  let closeService = async () => {};
+  const armIdleTimer = () => {
+    clearTimeout(idleTimer);
+    if (stopping || daemonIdleTimeoutMs <= 0) return;
+    idleTimer = setTimeout(() => {
+      pruneSessions();
+      if (!stopping && !inFlight && !mcpSessions.size && !uiSessions.size) {
+        stopping = true;
+        void closeService();
+      }
+    }, daemonIdleTimeoutMs);
+    idleTimer.unref?.();
+  };
   const pruneSessions = () => {
+    let removed = false;
     const expiredBefore = Date.now() - mcpSessionTtlMs;
-    for (const [id, touchedAt] of mcpSessions) if (touchedAt < expiredBefore) mcpSessions.delete(id);
+    for (const [id, touchedAt] of mcpSessions) if (touchedAt < expiredBefore) { mcpSessions.delete(id); removed = true; }
     const expiredUiBefore = Date.now() - uiSessionTtlMs;
-    for (const [id, touchedAt] of uiSessions) if (touchedAt < expiredUiBefore) uiSessions.delete(id);
+    for (const [id, touchedAt] of uiSessions) if (touchedAt < expiredUiBefore) { uiSessions.delete(id); eventHandler.closeSession(id); removed = true; }
+    if (removed && !mcpSessions.size && !uiSessions.size && !inFlight) armIdleTimer();
   };
   const sessionTimer = setInterval(pruneSessions, sessionSweepIntervalMs);
   sessionTimer.unref?.();
@@ -90,88 +128,86 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     let counted = false;
     try {
       const expectedHost = endpoint ? `${host}:${endpoint.port}` : null;
-      if (!expectedHost || req.headers.host !== expectedHost) { res.writeHead(403); res.end(); return; }
+      if (!expectedHost || req.headers.host !== expectedHost) { rejectedAuth(); res.writeHead(403); res.end(); return; }
       if (req.method === 'GET' && req.url === '/__cospace/health') {
         pruneSessions();
-        json(res, 200, { ready: !upgradeRunning, draining, runtimeId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, updaterEnabled: false, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size });
+        let logStatus = 'unknown';
+        try { const value = diagnostics?.status?.(); if (['available', 'unavailable', 'pending'].includes(value)) logStatus = value; } catch {}
+        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
         return;
       }
-      if (upgradeRunning) { json(res, 503, { error: { code: 'UPDATE_IN_PROGRESS', message: 'Service update in progress' } }); return; }
+      if (stopping) { json(res, 503, { error: { code: 'SERVICE_STOPPING', message: 'Service is stopping' } }); return; }
+      if (req.method === 'GET' && req.url?.startsWith('/cospace-events')) {
+        pruneSessions();
+        const sessionId = new URL(req.url, `http://${expectedHost}`).searchParams.get('sessionId');
+        if (!sessionId || !uiSessions.has(sessionId)) { rejectedAuth(); res.writeHead(403); res.end(); return; }
+        eventHandler(req, res); return;
+      }
       inFlight++;
       counted = true;
       if (req.method === 'POST' && req.url === '/__cospace/mcp/session') {
-        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local RPC authorization' } }); return; }
+        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local RPC authorization' } }); return; }
         if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
         const input = await readJsonBody(req);
         pruneSessions();
-        if (input.action === 'open' && draining) { json(res, 503, { error: { code: 'SERVICE_DRAINING', message: 'CoSpace is preparing an update. Reconnect after it completes.' } }); return; }
         if (input.action === 'open' && typeof input.id === 'string' && input.id.length >= 16 && input.id.length <= 128) mcpSessions.set(input.id, Date.now());
         else if (input.action === 'heartbeat' && mcpSessions.has(input.id)) mcpSessions.set(input.id, Date.now());
         else if (input.action === 'close') mcpSessions.delete(input.id);
         else { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid MCP session action' } }); return; }
         json(res, 200, { result: { activeMcpClients: mcpSessions.size } });
+        armIdleTimer();
         return;
       }
       if (req.method === 'POST' && req.url === '/__cospace/ui/session') {
-        if (req.headers['x-cospace-token'] !== secrets.uiToken || !req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local UI session authorization' } }); return; }
+        if (req.headers['x-cospace-token'] !== secrets.uiToken || !req.headers['content-type']?.toLowerCase().startsWith('application/json')) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local UI session authorization' } }); return; }
         const input = await readJsonBody(req);
         pruneSessions();
         if (!/^[0-9a-f-]{36}$/i.test(input.id || '')) { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session id' } }); return; }
-        if (draining && (input.action === 'open' || (input.action === 'heartbeat' && !uiSessions.has(input.id)))) { json(res, 503, { error: { code: 'SERVICE_DRAINING', message: 'CoSpace is preparing an update.' } }); return; }
         if (input.action === 'open' || input.action === 'heartbeat') uiSessions.set(input.id, Date.now());
-        else if (input.action === 'close') uiSessions.delete(input.id);
+        else if (input.action === 'close') { uiSessions.delete(input.id); eventHandler.closeSession(input.id); }
         else { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session action' } }); return; }
         json(res, 200, { result: { activeUiSessions: uiSessions.size } });
+        armIdleTimer();
         return;
       }
       if (req.method === 'POST' && req.url === '/__cospace/mcp/rpc') {
         if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken || (req.headers.origin && req.headers.origin !== `http://${expectedHost}`)) {
+          rejectedAuth();
           json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local RPC authorization' } });
           return;
         }
         if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
         const input = await readJsonBody(req);
-        const result = await dispatchMcp(space, collaboration, input.method, input.args);
-        json(res, 200, { result });
+        const started = performance.now(); const requestId = validRequestId(req.headers['x-cospace-request-id']) ? req.headers['x-cospace-request-id'] : randomUUID(); const operation = safeOperation(input.method); const operationId = validRequestId(input.args?.operationId) ? input.args.operationId : undefined;
+        try {
+          const result = await dispatchMcp(space, collaboration, input.method, input.args);
+          log('request.complete', { requestId, operationId, operation, outcome: 'success', durationMs: Math.round(performance.now() - started) });
+          json(res, 200, { result });
+        } catch (error) {
+          log('request.failure', { level: 'warn', requestId, operationId, operation, outcome: 'failure', errorCode: safeErrorCode(error), durationMs: Math.round(performance.now() - started) });
+          throw error;
+        }
         return;
       }
       if (req.method === 'POST' && req.url === '/__cospace/control/stop') {
-        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid service authorization' } }); return; }
-        pruneSessions();
-        if (mcpSessions.size > 0 || uiSessions.size > 0 || inFlight > 1) { json(res, 409, { error: { code: 'ACTIVE_MCP_CLIENTS', message: `Cannot stop CoSpace while ${mcpSessions.size} Agent connection(s), ${uiSessions.size} review page(s), or ${Math.max(0, inFlight - 1)} request(s) are active.` } }); return; }
-        upgradeRunning = true;
-        json(res, 200, { result: { stopping: true } });
-        setImmediate(() => process.kill(process.pid, 'SIGTERM'));
-        return;
-      }
-      if (req.method === 'POST' && req.url === '/__cospace/control/drain') {
-        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid service authorization' } }); return; }
-        if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
-        const input = await readJsonBody(req);
-        if (!['start', 'status', 'cancel', 'finish'].includes(input.action)) { json(res, 400, { error: { code: 'INVALID_DRAIN_ACTION', message: 'Invalid drain action' } }); return; }
-        if (upgradeRunning) { json(res, 503, { error: { code: 'UPDATE_IN_PROGRESS', message: 'Service update in progress' } }); return; }
-        if (input.action === 'start') {
-          if (upgradeRunning) { json(res, 409, { error: { code: 'UPDATE_IN_PROGRESS', message: 'Another update is already in progress.' } }); return; }
-          draining = true;
-        } else if (input.action === 'cancel') draining = false;
-        pruneSessions();
-        if (input.action === 'finish') {
-          if (!draining) { json(res, 409, { error: { code: 'DRAIN_NOT_STARTED', message: 'The service is not draining.' } }); return; }
-          if (mcpSessions.size || uiSessions.size || inFlight > 1) { json(res, 409, { error: { code: 'SERVICE_BUSY', message: 'Agent connections, review pages or requests are still active.' } }); return; }
-          upgradeRunning = true;
-          json(res, 200, { result: { stopping: true } });
-          setImmediate(() => process.kill(process.pid, 'SIGTERM'));
-          return;
+        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid service authorization' } }); return; }
+        let allowActiveUiSessions = false;
+        if (req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+          const input = await readJsonBody(req);
+          allowActiveUiSessions = input.allowActiveUiSessions === true;
         }
-        json(res, 200, { result: { draining, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, inFlight: Math.max(0, inFlight - 1) } });
+        pruneSessions();
+        if (mcpSessions.size > 0 || (!allowActiveUiSessions && uiSessions.size > 0) || inFlight > 1) { log('service.stop.rejected', { level: 'warn', errorCode: 'ACTIVE_MCP_CLIENTS', outcome: 'rejected' }); json(res, 409, { error: { code: 'ACTIVE_MCP_CLIENTS', message: `Cannot stop CoSpace while ${mcpSessions.size} Agent connection(s), ${allowActiveUiSessions ? 0 : uiSessions.size} review page(s), or ${Math.max(0, inFlight - 1)} request(s) are active.` } }); return; }
+        stopping = true;
+        json(res, 200, { result: { stopping: true } });
+        setImmediate(() => { void closeService(); });
         return;
       }
       if (req.method === 'GET' && new URL(req.url, `http://${expectedHost}`).pathname === '/') {
-        if (draining) { json(res, 503, { error: { code: 'SERVICE_DRAINING', message: 'CoSpace is preparing an update.' } }); return; }
         let html = await readFile(path.join(webRoot, 'index.html'), 'utf8');
         const uiSessionId = randomBytes(18).toString('hex');
         uiSessions.set(uiSessionId, Date.now());
-        html = html.replace('<!--COSPACE_TOKEN-->', `<script>window.__COSPACE_LOCAL_TOKEN__=${JSON.stringify(secrets.uiToken)};(()=>{const id=${JSON.stringify(uiSessionId)},token=${JSON.stringify(secrets.uiToken)},base='http://${host}:'+location.port;const send=action=>fetch(base+'/__cospace/ui/session',{method:'POST',headers:{'content-type':'application/json','x-cospace-token':token},body:JSON.stringify({id,action}),keepalive:action==='close'}).catch(()=>{});let timer;const start=()=>{clearInterval(timer);send('open');timer=setInterval(()=>send('heartbeat'),20000)};start();addEventListener('pagehide',()=>{clearInterval(timer);send('close')});addEventListener('pageshow',event=>{if(event.persisted)start()})})()</script>`);
+        html = html.replace('<!--COSPACE_TOKEN-->', `<script>window.__COSPACE_LOCAL_TOKEN__=${JSON.stringify(secrets.uiToken)};window.__COSPACE_UI_SESSION_ID__=${JSON.stringify(uiSessionId)};(()=>{const id=${JSON.stringify(uiSessionId)},token=${JSON.stringify(secrets.uiToken)},base='http://${host}:'+location.port;const send=action=>fetch(base+'/__cospace/ui/session',{method:'POST',headers:{'content-type':'application/json','x-cospace-token':token},body:JSON.stringify({id,action}),keepalive:action==='close'}).catch(()=>{});let timer;const start=()=>{clearInterval(timer);send('open');timer=setInterval(()=>send('heartbeat'),20000)};start();addEventListener('pagehide',()=>{clearInterval(timer);send('close')});addEventListener('pageshow',event=>{if(event.persisted)start()})})()</script>`);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(html);
         return;
@@ -190,6 +226,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
       json(res, 400, { error: { code: error.code || 'INVALID_REQUEST', message: error.message || 'Request failed' } });
     } finally {
       if (counted) inFlight--;
+      if (!inFlight) armIdleTimer();
     }
   });
 
@@ -220,7 +257,11 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
 
   let closing;
   const close = () => closing ??= (async () => {
+    stopping = true;
+    log('service.stop');
+    clearTimeout(idleTimer);
     clearInterval(sessionTimer);
+    eventHandler.closeAll();
     await new Promise(resolve => {
       server.close(resolve);
       server.closeIdleConnections?.();
@@ -230,8 +271,10 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     space.close();
     try {
       const current = JSON.parse(await readFile(endpointPath, 'utf8'));
-      if (current.pid === process.pid) await rm(endpointPath, { force: true });
+      if (current.pid === process.pid && current.runtimeId === runtimeId && current.port === endpoint.port) await rm(endpointPath, { force: true });
     } catch {}
   })();
+  closeService = close;
+  armIdleTimer();
   return { ...endpoint, url: `http://${host}:${address.port}/`, uiToken: secrets.uiToken, rpcToken: secrets.rpcToken, close };
 }

@@ -26,7 +26,7 @@ export const HOST_CAPABILITIES = Object.freeze([
   'application.lifecycle.observe',
   'application.window.open',
   'application.shortcuts.register',
-  'updates.subscribe',
+  'documents.changes.subscribe',
   'runtime.localService.manage',
   'runtime.localStorage.choose',
 ]);

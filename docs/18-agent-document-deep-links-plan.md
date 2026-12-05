@@ -61,7 +61,7 @@ Local Server 使用本机 HTTP 单篇地址；DSH 使用插件已实现的 `dsh-
 5. 更新 Local Server 和 DSH 的 Skill/工具说明，要求 Agent 在结果中给出实际可用入口，并提醒建议仍需用户决策。
 6. 只有当宿主不能可靠呈现现有响应入口时，才评估新增 `space_review_open` 工具；该工具只接受可选的用户指定 `space:<docId>`，启动/确认宿主 UI 并返回状态，不枚举文档。
 
-不得修改 `packages/review-core/src/review-core.js`。本方案的实现应限于 runtime、transport、UI adapter 和文档/Skill。
+文档链接属于 host/runtime 层；Rust review core 不生成宿主 URL。本方案的实现应限于 runtime、transport、UI adapter 和文档/Skill。
 
 ## 验收
 

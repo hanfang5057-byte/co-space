@@ -74,7 +74,7 @@ export async function adoptLegacyHome(ctx, config) {
   } catch (error) {
     // The environment fallback still resolves this profile; report instead of
     // blocking the upgrade.
-    ctx.logger?.error?.(`dsh-space: could not persist the legacy DSH_SPACE_HOME override: ${error?.message || error}`);
+    ctx.logger?.error?.('dsh-space: could not persist the legacy data home override');
     return false;
   }
 }

@@ -9,11 +9,11 @@ const MAX_INSTRUCTIONS = 12000;
 
 /** User-owned global and document-level style preferences. */
 export class CollaborationStore {
-  constructor(home) {
+  constructor(home, { diagnostics } = {}) {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path.join(home, 'review.sqlite'), { timeout: 5000 });
     try {
-      migrateDatabase(this.db,home,{databasePath:path.join(home,'review.sqlite')});
+      migrateDatabase(this.db,home,{databasePath:path.join(home,'review.sqlite'),diagnostics});
     } catch (error) {
       this.db.close();
       throw error;

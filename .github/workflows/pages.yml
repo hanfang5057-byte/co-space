@@ -37,6 +37,30 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Verify the website install channel is published
+        run: |
+          expected="$(node -p "require('./release/local-server-version.json').version")"
+          if [ "${expected#*-}" != "$expected" ]; then tag=rc; else tag=latest; fi
+          selector="$(grep -o 'agent-co-space@\(rc\|latest\)' apps/site/index.html | head -n 1 || true)"
+          if [ "$selector" != "agent-co-space@$tag" ]; then
+            echo "::error::Website install selector ${selector:-missing} does not match release channel $tag for $expected."
+            exit 1
+          fi
+          for attempt in $(seq 1 120); do
+            visible="$(npm view "agent-co-space@$tag" version 2>/dev/null || true)"
+            if [ "$visible" = "$expected" ]; then
+              echo "The WorkBuddy website command resolves to agent-co-space@$tag ($visible)."
+              exit 0
+            fi
+            if [ "$((attempt % 10))" -eq 0 ]; then
+              echo "Waiting for staged npm approval: agent-co-space@$tag should resolve to $expected (attempt $attempt of 120)."
+            fi
+            sleep 10
+          done
+          echo "::error::The WorkBuddy website command is not ready after 20 minutes: expected agent-co-space@$tag=$expected, found ${visible:-nothing}. Approve the staged package in npm, then rerun Pages."
+          exit 1
+      - name: Verify the DSH plugin install channel is published
+        run: node scripts/verify-site-install-command.mjs --wait-for-registry
       - run: npm run build:site
       - run: npm run build:market
       - id: market_version

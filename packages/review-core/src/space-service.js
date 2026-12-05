@@ -23,20 +23,60 @@ export function documentWithTitle(title) {
 }
 
 export class SpaceService {
-  constructor(home) {
+  constructor(home, options) {
     if (typeof home !== 'string' || !home) throw new Error('Space home is required');
     this.home = path.resolve(home);
     mkdirSync(this.home, { recursive: true, mode: 0o700 });
     const databaseFile = path.join(this.home, 'review.sqlite');
-    this.repository = new SpaceRepository(databaseFile);
+    this.repository = new SpaceRepository(databaseFile, options);
+    this.changeListeners = new Set();
+    this.changeCursor = 0;
+    this.changeBuffer = [];
   }
-  close() { this.repository.close(); }
+  close() { this.changeListeners.clear(); this.repository.close(); }
   listSpaces() { return [{ id: SPACE_ID, name: 'Space' }]; }
   listDocuments() {
-    return this.repository.listDocuments().map(row => ({ id: row.id, title: titleFor(row.content, row.id), version: row.version, pending: row.pending, createdAt: row.created_at || null, updatedAt: row.updated_at || null }));
+    return this.repository.listDocuments().map(row => ({ id: row.id, title: titleFor(row.content, row.id), version: row.version, revision: row.ui_revision, pending: row.pending, createdAt: row.created_at || null, updatedAt: row.updated_at || null }));
   }
-  createDocument({ id, content, operationId }) {
-    const created = this.repository.createDocument({ id, content, operationId });
+  getDocumentSummaries() {
+    return this.repository.getDocumentSummaries().map(row => ({ id: row.id, version: row.version, revision: row.ui_revision, pending: row.pending, createdAt: row.created_at || null, updatedAt: row.updated_at || null }));
+  }
+  getTreeSnapshot() { const tree=this.repository.treeSnapshot(); return {...tree,documents:this.listDocuments()}; }
+  createFolder(input) { const result=this.repository.createFolder(input); this.#publishTree(result.treeRevision); return result; }
+  moveNode(input) { const result=this.repository.moveNode(input); this.#publishTree(result.treeRevision); return result; }
+  deleteFolder(input) { const result=this.repository.deleteFolder(input); this.#publishTree(result.treeRevision); return result; }
+  renameFolder(input) { const result=this.repository.renameFolder(input); this.#publishTree(result.treeRevision); return result; }
+  #publishTree(treeRevision) { const event={cursor:++this.changeCursor,type:'tree.changed',treeRevision}; this.changeBuffer.push(event);if(this.changeBuffer.length>512)this.changeBuffer.shift();for(const listener of this.changeListeners){try{listener(event)}catch{}} }
+  getDocumentRevision(id) { return this.repository.getDocumentRevision(id); }
+  subscribeChanges(listener) { this.changeListeners.add(listener); return () => this.changeListeners.delete(listener); }
+  #publish(documentId, revision, kinds, deleted = false) {
+    const event = { cursor: ++this.changeCursor, documentId, revision, kinds, ...(deleted ? { deleted: true } : {}) };
+    this.changeBuffer.push(event);
+    if (this.changeBuffer.length > 512) this.changeBuffer.shift();
+    for (const listener of this.changeListeners) { try { listener(event); } catch {} }
+  }
+  getChangesAfter(cursor) {
+    if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > this.changeCursor) return { reset: true, cursor: this.changeCursor, events: [] };
+    const oldest = this.changeBuffer[0]?.cursor ?? this.changeCursor + 1;
+    if (cursor < oldest - 1) return { reset: true, cursor: this.changeCursor, events: [] };
+    return { reset: false, cursor: this.changeCursor, events: this.changeBuffer.filter(event => event.cursor > cursor) };
+  }
+  #mutate(docId, kinds, fn) {
+    if (typeof docId !== 'string' || !docId) return fn();
+    const before = docId ? this.getDocumentRevision(docId) : null;
+    const result = fn();
+    if (docId) {
+      const revision = this.getDocumentRevision(docId);
+      if (revision !== null && (before === null || revision > before)) this.#publish(docId, revision, kinds);
+    }
+    return result;
+  }
+  createDocument({ id, content, operationId, parentId=null, baseTreeRevision }) {
+    const before = typeof id === 'string' ? this.getDocumentRevision(id) : null;
+    const created = this.repository.createDocumentInTree({ id, content, operationId, parentId, baseTreeRevision });
+    const revision = this.getDocumentRevision(id);
+    if (before === null && revision !== null) this.#publish(id, revision, ['document.created']);
+    if (before === null && revision !== null) this.#publishTree(this.repository.treeSnapshot().treeRevision);
     return { ...created, title: titleFor(created.content, id) };
   }
   readDocument(id) {
@@ -53,18 +93,23 @@ export class SpaceService {
     return this.repository.listSuggestions(id, status);
   }
   deleteDocument(id) {
-    return this.repository.deleteDocument(id);
+    const result = this.repository.deleteDocument(id);
+    this.#publish(id, null, ['document.deleted'], true);
+    return result;
   }
-  propose(input) { return this.repository.propose(input); }
-  decide(input) { return this.repository.decide(input); }
-  updateContent(input) { return this.repository.updateContent(input); }
-  createComment(input) { return this.repository.createComment(input); }
-  deleteComment(input) { return this.repository.deleteComment(input); }
+  propose(input) { return this.#mutate(input.docId, ['suggestions'], () => this.repository.propose(input)); }
+  proposeWithComment(input) { return this.#mutate(input.docId, ['suggestions', 'comments'], () => this.repository.proposeWithComment(input)); }
+  proposeBatch(input) { return this.#mutate(input.docId, ['suggestions', ...(input.commentId ? ['comments'] : [])], () => this.repository.proposeBatch(input)); }
+  decide(input) { return this.#mutate(input.docId, [...(input.decision === 'accept' ? ['content'] : []), 'suggestions'], () => this.repository.decide(input)); }
+  decideBatch(decisions) { const list = Array.isArray(decisions) ? decisions : []; return this.#mutate(list[0]?.docId, [...(list.some(item => item.decision === 'accept') ? ['content'] : []), 'suggestions'], () => this.repository.decideBatch(decisions)); }
+  updateContent(input) { return this.#mutate(input.docId, ['content'], () => this.repository.updateContent(input)); }
+  createComment(input) { return this.#mutate(input.docId, ['comments'], () => this.repository.createComment(input)); }
+  deleteComment(input) { return this.#mutate(input.docId, ['comments'], () => this.repository.deleteComment(input)); }
   listComments(docId) { return this.repository.listComments(docId); }
-  completeCommentProcessing(input) { return this.repository.completeCommentProcessing(input); }
-  linkCommentSuggestion(input) { return this.repository.linkCommentSuggestion(input); }
+  completeCommentProcessing(input) { return this.#mutate(input.docId, ['comments', 'suggestions'], () => this.repository.completeCommentProcessing(input)); }
+  linkCommentSuggestion(input) { return this.#mutate(input.docId, ['comments'], () => this.repository.linkCommentSuggestion(input)); }
   findSend(id) { return this.repository.findSend(id); }
-  prepareSend(input) { return this.repository.prepareSend(input); }
-  finishSend(input) { return this.repository.finishSend(input); }
+  prepareSend(input) { return this.#mutate(input.docId, ['comments'], () => this.repository.prepareSend(input)); }
+  finishSend(input) { const docId = input?.operationId ? this.repository.findSend(input.operationId)?.docId : null; return this.#mutate(docId, ['comments'], () => this.repository.finishSend(input)); }
   markInterruptedUnknown() { return this.repository.markInterruptedUnknown(); }
 }

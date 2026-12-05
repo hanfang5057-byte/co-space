@@ -4,14 +4,15 @@ import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
+import { TOOL_NAMES } from '../packages/agent-contract/src/index.js';
+import { inspectTarball } from './verify-tarball.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const packageRoot = path.join(root, 'dist/dsh-plugin');
 const manifest = JSON.parse(await readFile(path.join(packageRoot, 'package.json'), 'utf8'));
-
 assert.equal(manifest.name, 'dsh-plugin-space');
 assert.equal(manifest.description, brand.description.en);
 assert.equal(manifest.private, undefined, 'the staged npm package must be publishable');
@@ -102,11 +103,9 @@ try {
   assert.ok(plugin.Config, 'the plugin declares its Config schema');
   assert.deepEqual(plugin.inject, ['tools']);
   plugin.apply(ctx, { home });
-  assert.deepEqual([...registeredTools].sort(), [
-    'space_comment_complete', 'space_comment_list', 'space_document_create', 'space_document_find',
-    'space_document_outline', 'space_document_read', 'space_document_read_range', 'space_review_summary',
-    'space_suggest', 'space_suggest_batch', 'space_suggestion_get', 'space_suggestion_list',
-  ]);
+  // Compare with the shared contract instead of a copy: the registry drifts the
+  // moment a tool is added or folded into another one.
+  assert.deepEqual([...registeredTools].sort(), [...TOOL_NAMES].sort());
   assert.equal(registrations[0].route.path, '/cospace-api');
 } finally {
   for (const dispose of disposers.reverse()) dispose?.();
@@ -117,5 +116,18 @@ try {
 }
 
 execFileSync(process.execPath, ['scripts/sync-market.mjs', '--check'], { cwd: root, stdio: 'inherit' });
+// Advertised install commands must name this exact version: a floating dist-tag
+// is resolved by pnpm 11's minimumReleaseAge policy to the lowest published
+// version for a day after each release, which is how `@rc` once installed the
+// deprecated 0.0.0-stage placeholder instead of the release.
+execFileSync(process.execPath, ['scripts/sync-install-commands.mjs', '--check'], { cwd: root, stdio: 'inherit' });
 
-console.log(`Verified ${manifest.name}@${manifest.version}: staged files, bundled source boundaries, native tool registration, and HTTP registration.`);
+// When a packed tarball has already been staged (pack:dsh, or the publish
+// workflow), prove it is a readable archive before it can be uploaded.
+const stagedTarball = path.join(root, 'dist/npm-packages', `${manifest.name}-${manifest.version}.tgz`);
+if (existsSync(stagedTarball)) {
+  const { entries } = inspectTarball(await readFile(stagedTarball), path.basename(stagedTarball));
+  assert.ok(entries.length > 0, 'the staged tarball must contain at least one entry');
+}
+
+console.log(`Verified ${manifest.name}@${manifest.version}: staged files, bundled source boundaries, native tool registration, HTTP registration, install commands, and tarball structure.`);

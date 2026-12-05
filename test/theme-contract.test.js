@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkTheme } from '../scripts/check-theme.mjs';
@@ -19,9 +20,48 @@ import manifest from '../packages/review-ui/src/theme/tokens.json' with { type: 
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+/**
+ * A throwaway repository root that keeps the real theme defaults but swaps the
+ * component stylesheet, so one contract rule can be exercised in isolation.
+ * @param {import('node:test').TestContext} t - owning test, for cleanup.
+ * @param {string} componentCss - contents for `packages/review-ui/src/space.css`.
+ * @returns {Promise<string>} fixture root.
+ */
+async function themeFixture(t, componentCss) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'cospace-theme-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const themeDir = path.join(dir, 'packages/review-ui/src/theme');
+  await mkdir(themeDir, { recursive: true });
+  await mkdir(path.join(dir, 'adapters/dsh/client'), { recursive: true });
+  for (const file of ['tokens.json', 'base.css']) {
+    await copyFile(path.join(root, 'packages/review-ui/src/theme', file), path.join(themeDir, file));
+  }
+  await writeFile(path.join(dir, 'packages/review-ui/src/space.css'), componentCss);
+  await writeFile(path.join(dir, 'adapters/dsh/client/tool-views.css'), '');
+  return dir;
+}
+
 test('the repository obeys the theme contract', async () => {
   const { problems } = await checkTheme();
   assert.deepEqual(problems, []);
+});
+
+test('component styles read font tokens instead of naming a family', async t => {
+  const literal = await themeFixture(t, '.space-probe { font-family: Georgia, serif; }\n');
+  const rejected = await checkTheme({ root: literal });
+  assert.ok(
+    rejected.problems.some(problem => problem.includes('names a font family directly')),
+    rejected.problems.join('\n'),
+  );
+
+  const tokenized = await themeFixture(t, [
+    '.space-probe { font-family: var(--cospace-font-ui); }',
+    '.space-probe-code { font: 500 10px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; }',
+    '.space-probe-inherit { font: inherit; }',
+    '',
+  ].join('\n'));
+  const allowed = await checkTheme({ root: tokenized });
+  assert.deepEqual(allowed.problems, []);
 });
 
 test('the manifest and the module agree on the contract surface', () => {

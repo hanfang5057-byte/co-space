@@ -33,7 +33,7 @@ const normalizeLocale = value => {
  * @param {object} [options] - Overrides for tests and unusual host builds.
  * @param {string} [options.version] - Account client version sent to the Platform.
  * @param {string} [options.locale] - Language used when a caller supplies none.
- * @returns {(locale?: string) => Promise<{signedIn: boolean, name: string|null, avatarUrl: string|null}|null>} reader.
+ * @returns {(locale?: string, peer?: object) => Promise<{signedIn: boolean, name: string|null, avatarUrl: string|null}|null>} reader.
  */
 export function createUserResolver(ctx, options = {}) {
   const version = options.version ?? CLIENT_VERSION;
@@ -42,7 +42,14 @@ export function createUserResolver(ctx, options = {}) {
   // is only reusable for the language it was read with.
   let cached = null;
 
-  return async function currentUser(locale) {
+  return async function currentUser(locale, peer) {
+    // The Host fixes a Peer's identity when it creates the connection and no
+    // wire field can set it, so only the local owner may read the owner's
+    // profile. A carrier without host admission passes no peer and keeps the
+    // previous behaviour.
+    const principal = peer?.principal;
+    if (principal !== undefined && principal?.kind !== 'owner') return null;
+
     const language = normalizeLocale(locale ?? fallbackLocale);
     if (cached && cached.language === language && Date.now() - cached.at < CACHE_MS) {
       return cached.value;

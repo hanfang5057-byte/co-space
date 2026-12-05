@@ -126,7 +126,7 @@ test('unmarked review databases are rejected without deleting user data',async()
  }finally{s?.close();rmSync(dir,{recursive:true,force:true})}
 });
 
-test('version one databases migrate transactionally to version three',()=>{
+test('version one databases migrate transactionally to the current version',()=>{
  const dir=mkdtempSync(path.join(tmpdir(),'md-v1-migration-'));let store;
  try{
   const file=path.join(dir,'db');
@@ -141,7 +141,7 @@ test('version one databases migrate transactionally to version three',()=>{
     CREATE TABLE review_changes(doc_id TEXT NOT NULL,version INTEGER NOT NULL,from_pos INTEGER NOT NULL,to_pos INTEGER NOT NULL,inserted_length INTEGER NOT NULL,PRIMARY KEY(doc_id,version));`);
   legacy.close();
   store=new ReviewStore(path.join(dir,'db'));
-  assert.equal(store.db.prepare("SELECT value FROM space_meta WHERE key='schema'").get().value,'markdown-text-v3');
+  assert.equal(store.db.prepare("SELECT value FROM space_meta WHERE key='schema'").get().value,'markdown-text-v4');
   assert.equal(store.readDocument('kept').content,'# Kept');
   assert.deepEqual(store.readDocument('kept').suggestions.map(({id,author,createdAt,explanation})=>({id,author,createdAt,explanation})),[{id:7,author:'agent',createdAt:null,explanation:''}]);
   const backup=new DatabaseSync(path.join(dir,'db.pre-v3.bak'),{readOnly:true});

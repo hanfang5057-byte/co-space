@@ -1,3 +1,4 @@
+import { safeErrorCode } from '../../diagnostics/src/index.js';
 /** Client locale namespace shared by the Space panel and its composer surfaces. */
 import { BRAND } from '../../brand/brand.js';
 
@@ -5,6 +6,11 @@ export const NS = 'space';
 
 export const zh = {
   'dialog.close':'关闭弹窗',
+  'diagnostics.title':'排障信息',
+  'diagnostics.description':'仅包含本页面的安全诊断事件，不含宿主日志或其他进程的信息。复制前请检查内容；不会自动发送。',
+  'diagnostics.copy':'复制排障信息',
+  'diagnostics.copied':'已复制',
+  'diagnostics.failed':'复制失败，请手动选择并复制。',
   'dialog.errorTitle':'操作失败',
   'dialog.dismiss':'知道了',
   'collab.open':'风格偏好', 'collab.globalOpen':'全局风格偏好', 'collab.title':'风格偏好', 'collab.globalTitle':'全局风格偏好', 'collab.documentTitle':'本文档风格偏好', 'collab.close':'关闭风格偏好', 'collab.placeholder':'例如：面向谁写作、语气、术语、格式和表达习惯', 'collab.save':'保存', 'collab.saving':'正在保存…', 'collab.saved':'已保存', 'collab.saveError':'保存失败', 'collab.loading':'正在读取风格偏好…', 'collab.backendOutdated':'协作服务尚未加载。请在宿主应用中重新加载 CoSpace 插件后重试。',
@@ -23,6 +29,7 @@ export const zh = {
   'edit.keepEditing': '继续编辑',
   'edit.discardAndReload': '丢弃草稿并载入最新版本',
   'edit.versionConflict': '文档在编辑期间已发生变化。当前草稿仍保留；复制草稿后再重新载入。',
+  'edit.remoteChanged': '文档已有新版本。当前草稿仍保留。', 'edit.keepDraft': '保留草稿', 'edit.loadLatest': '载入最新版本',
   'edit.unavailableReason': '仅没有评论和建议的文档可以直接编辑',
   'edit.saving': '保存中',
   'edit.unsaved': '未保存',
@@ -108,20 +115,6 @@ export const zh = {
   'review.refresh': '刷新文档',
   'export.button': '导出',
   'build.versionTitle': '本地构建版本；发布版本不变',
-  'update.versionTitle': '当前运行版本',
-  'update.checking': '正在检查更新',
-  'update.current': '已是最新版本',
-  'update.downloading': '正在下载 v{version}',
-  'update.waiting': 'v{version} 已就绪，等待页面和 Agent 退出（页面 {pages} · Agent {agents}）',
-  'update.switching': '正在更新',
-  'update.updated': '更新完成',
-  'update.failed': '更新失败，将稍后重试',
-  'update.failed.check': '检查更新失败，将稍后重试',
-  'update.failed.download': '下载或校验失败，将稍后重试',
-  'update.failed.stage': '准备更新失败，将稍后重试',
-  'update.failed.switch': '更新未能启动，已尝试恢复旧版',
-  'update.offline': '服务连接中断，请重新打开 CoSpace',
-  'update.disabled': '自动更新未开启',
   'export.busy': '准备中…',
   'export.note': '仅导出已接受正文，不含待处理建议和评论。',
   'export.failed': '导出失败，请重试。',
@@ -282,6 +275,11 @@ export const zh = {
 
 export const en = {
   'dialog.close':'Close dialog',
+  'diagnostics.title':'Diagnostics',
+  'diagnostics.description':'Includes safe events from this page only. Host logs and other processes are not included. Review before copying; nothing is sent automatically.',
+  'diagnostics.copy':'Copy diagnostics',
+  'diagnostics.copied':'Copied',
+  'diagnostics.failed':'Copy failed; select and copy the text manually.',
   'dialog.errorTitle':'Something went wrong',
   'dialog.dismiss':'Got it',
   'collab.open':'Style preferences', 'collab.globalOpen':'Global style preferences', 'collab.title':'Style preferences', 'collab.globalTitle':'Global style preferences', 'collab.documentTitle':'Document style preferences', 'collab.close':'Close style preferences', 'collab.placeholder':'For example: audience, tone, terminology, formatting, and expression preferences', 'collab.save':'Save', 'collab.saving':'Saving…', 'collab.saved':'Saved', 'collab.saveError':'Could not save', 'collab.loading':'Loading style preferences…', 'collab.backendOutdated':'The collaboration service is not loaded. Reload the CoSpace plugin in the host app and try again.',
@@ -300,6 +298,7 @@ export const en = {
   'edit.keepEditing': 'Continue editing',
   'edit.discardAndReload': 'Discard draft and load latest',
   'edit.versionConflict': 'The document changed while you were editing. Your draft is still here; copy it before reloading.',
+  'edit.remoteChanged': 'A newer document version is available. Your draft is still here.', 'edit.keepDraft': 'Keep draft', 'edit.loadLatest': 'Load latest',
   'edit.unavailableReason': 'Direct editing is only available when the document has no comments or suggestions',
   'edit.saving': 'Saving',
   'edit.unsaved': 'Unsaved',
@@ -385,20 +384,6 @@ export const en = {
   'review.refresh': 'Refresh document',
   'export.button': 'Export',
   'build.versionTitle': 'Local build version; the release version is unchanged',
-  'update.versionTitle': 'Running version',
-  'update.checking': 'Checking for updates',
-  'update.current': 'Up to date',
-  'update.downloading': 'Downloading v{version}',
-  'update.waiting': 'v{version} ready; waiting for pages and Agents to disconnect ({pages} pages · {agents} Agents)',
-  'update.switching': 'Updating',
-  'update.updated': 'Updated',
-  'update.failed': 'Update failed; will retry later',
-  'update.failed.check': 'Update check failed; will retry later',
-  'update.failed.download': 'Download or verification failed; will retry later',
-  'update.failed.stage': 'Update preparation failed; will retry later',
-  'update.failed.switch': 'Update did not start; recovery was attempted',
-  'update.offline': 'Service disconnected; reopen CoSpace',
-  'update.disabled': 'Automatic updates disabled',
   'export.busy': 'Preparing…',
   'export.note': 'Exports accepted content only; pending suggestions and comments are excluded.',
   'export.failed': 'Export failed. Please try again.',
@@ -596,6 +581,8 @@ export function translate(dict, key, vars) {
 export function errorText(error, t) {
   const code = error?.code;
   const key = typeof code === 'string' ? ERROR_KEYS[code] : undefined;
-  if (key !== undefined) return t(key);
-  return t('error.generic', { message: error?.message || t('error.genericAction') });
+  const message = key !== undefined ? t(key) : t('error.generic', { message: t('error.genericAction') });
+  const safeCode = code ? safeErrorCode({ code }) : null;
+  const requestId = typeof error?.requestId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(error.requestId) ? error.requestId : null;
+  return `${message}${safeCode ? ` (${safeCode})` : ''}${requestId ? ` · ${requestId}` : ''}`;
 }

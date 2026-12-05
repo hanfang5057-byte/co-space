@@ -12,7 +12,7 @@ import { SpaceService } from '../packages/review-core/src/space-service.js';
 import { CollaborationStore } from '../packages/review-core/src/collaboration-store.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
 import { createRemoteServices } from '../packages/local-runtime/src/mcp-client.js';
-import { TOOL_NAMES, desktopSkill } from '../packages/agent-contract/src/index.js';
+import { TOOL_NAMES, cospaceReviewSkill } from '../packages/agent-contract/src/index.js';
 
 for (const target of ['direct', 'local', 'dsh']) {
   test(`${target}: scoped reading, batch replay, and feedback`, async () => {
@@ -62,26 +62,33 @@ for (const target of ['direct', 'local', 'dsh']) {
       userService.close();
       const comments = await invoke('space_comment_list', { docId, commentIds: [comment.id] });
       assert.equal(comments.items[0].id, comment.id);
-      const input = { docId, baseVersion: 0, suggestions: [
+      const overlapping = { docId, baseVersion: 0, commentId: comment.id, suggestions: [
         { operationId: 'first', from, to: from + 5, expected: 'hello', replacement: 'hi' },
         { operationId: 'overlap', from, to: from + 5, expected: 'hello', replacement: 'other' },
         { operationId: 'second', from: content.indexOf('world'), to: content.indexOf('world') + 5, expected: 'world', replacement: 'space' },
       ] };
+      const failedBatch = await client.callTool({ name: 'space_suggest_batch', arguments: overlapping });
+      assert.equal(failedBatch.isError, true);
+      assert.equal(JSON.parse(failedBatch.content[0].text).error.code, 'OVERLAPPING_SUGGESTION');
+      assert.equal((await invoke('space_suggestion_list', { docId })).suggestions.length, 0);
+      assert.equal((await invoke('space_document_read', { id: docId })).comments[0].status, 'pending');
+      const input = { ...overlapping, suggestions: [overlapping.suggestions[0], overlapping.suggestions[2]] };
       const batch = await invoke('space_suggest_batch', input);
-      assert.deepEqual(batch.results.map(item => item.success), [true, false, true]);
-      assert.equal(batch.results[1].error.code, 'OVERLAPPING_SUGGESTION');
+      assert.deepEqual(batch.results.map(item => item.success), [true, true]);
+      assert.equal(batch.comment.status, 'processed');
       const replay = await invoke('space_suggest_batch', input);
       assert.equal(replay.results[0].suggestion.id, batch.results[0].suggestion.id);
-      assert.equal(replay.results[2].suggestion.id, batch.results[2].suggestion.id);
+      assert.equal(replay.results[1].suggestion.id, batch.results[1].suggestion.id);
       const changed = structuredClone(input); changed.suggestions[0].replacement = 'changed';
-      assert.equal((await invoke('space_suggest_batch', changed)).results[0].error.code, 'OPERATION_ID_CONFLICT');
+      const conflict = await client.callTool({ name: 'space_suggest_batch', arguments: changed });
+      assert.equal(conflict.isError, true);
+      assert.equal(JSON.parse(conflict.content[0].text).error.code, 'OPERATION_ID_CONFLICT');
       const invalidBatch = structuredClone(input); invalidBatch.suggestions[0].commentId = comment.id;
       assert.equal((await client.callTool({ name: 'space_suggest_batch', arguments: invalidBatch })).isError, true);
       const raw = await client.callTool({ name: 'space_suggestion_get', arguments: { docId, suggestionId: batch.results[0].suggestion.id } });
       assert.equal(raw.structuredContent.suggestion.id, batch.results[0].suggestion.id);
       const one = await invoke('space_suggestion_get', { docId, suggestionId: batch.results[0].suggestion.id });
       assert.equal(one.suggestion.status, 'pending');
-      assert.equal((await invoke('space_review_summary', { docId })).suggestions.pending, 2);
       if (target === 'dsh') assert.match(one.documentLink, /^dsh-resource:\/\/space\//);
       else assert.equal(new URL(one.reviewUrl).searchParams.get('document'), created.id);
       const human = new SpaceService(home);
@@ -97,19 +104,19 @@ for (const target of ['direct', 'local', 'dsh']) {
   });
 }
 
-test('packaged Desktop skill matches its contract source', async () => {
-  assert.equal(await readFile(new URL('../apps/desktop/src/agent/skill/SKILL.md', import.meta.url), 'utf8'), desktopSkill());
+test('packaged Local Server skill matches its contract source', async () => {
+  const actual = (await readFile(new URL('../apps/local-server/skills/cospace-review/SKILL.md', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  assert.equal(actual, cospaceReviewSkill());
 });
 
-test('comment link failure reveals the committed suggestion and a retry recovers', async () => {
+test('comment link failure rolls back the suggestion and a retry commits both', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-link-failure-'));
   const service = new SpaceService(root);
-  const actualLink = service.linkCommentSuggestion.bind(service);
-  let loseReply = true;
-  service.linkCommentSuggestion = input => {
-    const result = actualLink(input);
-    if (loseReply) { loseReply = false; throw new Error('simulated response lost'); }
-    return result;
+  const actualComplete = service.repository.comments.completeProcessingInTransaction.bind(service.repository.comments);
+  let failOnce = true;
+  service.repository.comments.completeProcessingInTransaction = input => {
+    if (failOnce) { failOnce = false; throw new Error('simulated transaction failure'); }
+    return actualComplete(input);
   };
   const document = service.createDocument({ id: 'd', content: '# Hello', operationId: 'create' });
   const comment = service.createComment({ docId: document.id, quote: 'Hello', body: 'Change', anchor: { from: 2, to: 7, version: 0 } });
@@ -119,14 +126,17 @@ test('comment link failure reveals the committed suggestion and a retry recovers
   try {
     await Promise.all([server.connect(a), client.connect(b)]);
     const args = { docId: 'd', baseVersion: 0, from: 2, to: 7, expected: 'Hello', replacement: 'Hi', commentId: comment.id, operationId: 'suggest' };
-    const invoke = async () => JSON.parse((await client.callTool({ name: 'space_suggest', arguments: args })).content[0].text);
+    const invoke = async () => client.callTool({ name: 'space_suggest', arguments: args });
     const first = await invoke();
-    assert.equal(first.commentLink.status, 'unknown');
-    assert.ok(first.suggestion.id);
+    assert.equal(first.isError, true);
+    assert.equal(service.listSuggestions('d').suggestions.length, 0);
+    assert.equal(service.listComments('d')[0].status, 'pending');
     const replay = await invoke();
-    assert.equal(replay.suggestion.id, first.suggestion.id);
-    assert.equal(replay.comment.replay, true);
-    assert.deepEqual(replay.comment.suggestionIds, [first.suggestion.id]);
+    assert.equal(replay.isError, undefined);
+    const committed = JSON.parse(replay.content[0].text);
+    assert.ok(committed.suggestion.id);
+    assert.equal(committed.comment.status, 'processed');
+    assert.deepEqual(committed.comment.suggestionIds, [committed.suggestion.id]);
     assert.equal(service.listSuggestions('d').suggestions.length, 1);
   } finally {
     await client.close(); await server.close(); service.close();

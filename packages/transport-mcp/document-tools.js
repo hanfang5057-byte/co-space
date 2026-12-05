@@ -35,7 +35,14 @@ export function outline(content) {
     const [start, end] = token.map;
     headings.push({ title: tokens[i + 1]?.content || '', level: Number(token.tag.slice(1)), from: offsets[start] ?? content.length, headingTo: offsets[end] ?? content.length });
   }
-  return headings.map((heading, index) => ({ ...heading, to: headings.slice(index + 1).find(item => item.level <= heading.level)?.from ?? content.length }));
+  const nextAtOrAbove = Array(headings.length).fill(content.length);
+  const stack = [];
+  for (let index = headings.length - 1; index >= 0; index -= 1) {
+    while (stack.length && headings[stack[stack.length - 1]].level > headings[index].level) stack.pop();
+    if (stack.length) nextAtOrAbove[index] = headings[stack[stack.length - 1]].from;
+    stack.push(index);
+  }
+  return headings.map((heading, index) => ({ ...heading, to: nextAtOrAbove[index] }));
 }
 
 export function readRange(content, from, to) {
@@ -44,11 +51,13 @@ export function readRange(content, from, to) {
   return content.slice(from, to);
 }
 
-export function findMatches(content, query, caseSensitive) {
+export function findMatches(content, query, caseSensitive, { limit = 100, cursor = 0 } = {}) {
   // Match original text so positions remain valid when Unicode case folding expands.
   const escape = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const expression = new RegExp(escape, caseSensitive ? 'gu' : 'giu');
   const matches = [];
+  expression.lastIndex = cursor;
+  let nextCursor = null;
   for (const match of content.matchAll(expression)) {
     const from = match.index;
     const to = from + match[0].length;
@@ -56,6 +65,7 @@ export function findMatches(content, query, caseSensitive) {
     if (!boundary(content, contextFrom)) contextFrom--;
     if (!boundary(content, contextTo)) contextTo++;
     matches.push({ from, to, text: match[0], contextFrom, contextTo, context: content.slice(contextFrom, contextTo) });
+    if (matches.length >= limit) { nextCursor = match.index + match[0].length; break; }
   }
-  return matches;
+  return { items: matches, nextCursor };
 }

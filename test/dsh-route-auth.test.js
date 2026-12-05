@@ -3,17 +3,18 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { apply } from '../adapters/dsh/index.js';
+import { activate } from '../adapters/dsh/index.js';
+import { createServices } from './support/node-services.js';
 
 /**
  * Minimal Host context: admission belongs to `webServer.register`, so the
  * harness only records the registration and never supplies `connection`.
  */
-function createHarness() {
-  let route;
+function createHarness({ get = () => undefined } = {}) {
+  const routes = [];
   const disposers = [];
   const ctx = {
-    get: () => undefined,
+    get,
     inject: (_deps, callback) => callback(ctx),
     effect: callback => {
       const dispose = callback();
@@ -23,13 +24,13 @@ function createHarness() {
     systemPrompt: { section: () => () => {}, getSectionOrder: () => 0 },
     webServer: {
       register: value => {
-        route = value;
+        routes.push(value);
         return () => {};
       },
     },
   };
-  apply(ctx);
-  return { route, dispose: () => disposers.reverse().forEach(dispose => dispose?.()) };
+  activate(ctx, {}, home => createServices(home));
+  return { routes, route: routes.find(value => value.path === '/cospace-api'), dispose: () => disposers.reverse().forEach(dispose => dispose?.()) };
 }
 
 function request(body, headers = {}) {
@@ -71,6 +72,24 @@ test('the CoSpace HTTP route delegates admission to the Host with auth required'
   }
 });
 
+test('the document event stream uses the same required Host admission', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'space-route-events-auth-'));
+  const previous = process.env.DSH_SPACE_HOME;
+  process.env.DSH_SPACE_HOME = home;
+  const { routes, dispose } = createHarness();
+  try {
+    const route = routes.find(value => value.path === '/cospace-events');
+    assert.equal(route.kind, 'exact');
+    assert.equal(route.auth, 'required');
+    assert.equal(typeof route.handler, 'function');
+  } finally {
+    dispose();
+    if (previous === undefined) delete process.env.DSH_SPACE_HOME;
+    else process.env.DSH_SPACE_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('an admitted request reaches the CoSpace API without the connection service', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-route-auth-allow-'));
   const previous = process.env.DSH_SPACE_HOME;
@@ -102,6 +121,39 @@ test('the handler never re-decides admission the Host already made', async () =>
     await route.handler(request({ method: 'listDocuments' }, { origin: 'https://space.example', host: '127.0.0.1:3080' }), res);
     assert.equal(res.status, 200);
     assert.deepEqual(JSON.parse(res.body), { result: [] });
+  } finally {
+    dispose();
+    if (previous === undefined) delete process.env.DSH_SPACE_HOME;
+    else process.env.DSH_SPACE_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the admitted Peer decides whose account profile the API may read', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'space-route-auth-peer-'));
+  const previous = process.env.DSH_SPACE_HOME;
+  process.env.DSH_SPACE_HOME = home;
+  const account = {
+    async getState() { return { status: 'credential-stored' }; },
+    async getProfile() { return { status: 'ready', value: { name: 'Owner', avatarUrl: 'https://example.com/avatar.png' } }; },
+  };
+  const { route, dispose } = createHarness({ get: name => (name === 'deepseekAccount' ? account : undefined) });
+  try {
+    // The Host fixes a Peer's identity; the plugin may show the local owner's
+    // profile only to that owner.
+    const owner = response();
+    await route.handler(request({ method: 'getUser', args: { locale: 'en' } }), owner, { principal: { kind: 'owner' } });
+    assert.equal(owner.status, 200);
+    assert.deepEqual(JSON.parse(owner.body).result, {
+      signedIn: true,
+      name: 'Owner',
+      avatarUrl: 'https://example.com/avatar.png',
+    });
+
+    const foreign = response();
+    await route.handler(request({ method: 'getUser', args: { locale: 'en' } }), foreign, { principal: { kind: 'delegate' } });
+    assert.equal(foreign.status, 200);
+    assert.equal(JSON.parse(foreign.body).result, null);
   } finally {
     dispose();
     if (previous === undefined) delete process.env.DSH_SPACE_HOME;

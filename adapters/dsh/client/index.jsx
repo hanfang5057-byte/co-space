@@ -3,7 +3,7 @@ import { SpaceApp } from '../../../packages/review-ui/src/SpaceApp.jsx';
 import './theme.css';
 import { SpaceDocumentReference } from '../../../packages/review-ui/src/SpaceReference.jsx';
 import { SpaceSidebarDocument, SpaceSidebarTitle } from '../../../packages/review-ui/src/SpaceSidebar.jsx';
-import { api as request } from '../../../packages/transport-http/client.js';
+import { api as request, subscribeDocumentChanges } from '../../../packages/transport-http/client.js';
 import { NS, en, zh } from '../../../packages/review-ui/src/locale.js';
 import { documentIdFromReference, matchSpaceReference } from '../../../packages/review-ui/src/space-reference.js';
 import { documentTitle } from '../../../packages/review-ui/src/document-titles.js';
@@ -86,6 +86,7 @@ function saveExport({name,type,bytes}) {
 function resolveDshCapabilities(ctx, conversation) {
   const services = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined) ?? ctx[name];
   const available = [];
+  available.push('documents.changes.subscribe');
   if (services('uiSession')?.adapter?.current) available.push('conversation.current.read');
   // DSH registers the prompt endpoint in the server adapter. Availability can
   // still change per request, so send failures remain explicit at the API edge.
@@ -147,7 +148,9 @@ export function apply(ctx) {
   });
   const mainDocument=createMainDocumentStore();
   const adapter={
+    diagnostics:{host:'dsh',version:adapterDeclaration.version},
     core:{request:api},
+    changes:{subscribe:subscribeDocumentChanges},
     capabilities,
     conversation:sendBridge,
     // The review page gates its "let the Agent draft/review" actions on this

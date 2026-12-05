@@ -1,17 +1,20 @@
+import { safeErrorCode } from '../../../diagnostics/src/index.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DATA_LAYOUT_VERSION } from '../data-layout.js';
 
-const REVIEW_SCHEMA = 'markdown-text-v3';
+const REVIEW_SCHEMA = 'markdown-text-v4';
 const DATA_LAYOUT = DATA_LAYOUT_VERSION;
-const MIGRATION_ID = 'sqlite-schema-v3';
+const MIGRATION_ID = 'sqlite-schema-v4';
+const TREE_MIGRATION_ID = 'document-tree-v1';
 const LEGACY_COLLABORATION_ID = 'legacy-collaboration-v1';
 const fail = (code, message, details = {}) => { throw Object.assign(new Error(message), { code, details }); };
 const tables = new Set([
   'review_documents', 'review_suggestions', 'review_operations', 'review_changes',
   'space_comments', 'space_comment_sends', 'space_comment_completions', 'space_comment_results',
   'collaboration_instructions', 'collaboration_operations',
+  'space_nodes', 'space_tree_meta',
 ]);
 
 function hasTable(db, name) {
@@ -26,7 +29,8 @@ function schema(db) {
   db.exec(`
     CREATE TABLE review_documents (
       id TEXT PRIMARY KEY, version INTEGER NOT NULL CHECK(typeof(version)='integer' AND version >= 0), content TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT ''
+      created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+      ui_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(ui_revision)='integer' AND ui_revision >= 0)
     );
     CREATE TABLE review_suggestions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,6 +86,9 @@ function schema(db) {
     CREATE TABLE space_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE cospace_data_layout (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL);
     CREATE TABLE cospace_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE space_nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('folder','document')), parent_id TEXT REFERENCES space_nodes(id) ON DELETE RESTRICT, sort_order INTEGER NOT NULL CHECK(sort_order >= 0), folder_name TEXT, document_id TEXT UNIQUE REFERENCES review_documents(id) ON DELETE RESTRICT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, CHECK((kind='folder' AND folder_name IS NOT NULL AND document_id IS NULL) OR (kind='document' AND folder_name IS NULL AND document_id IS NOT NULL)));
+    CREATE TABLE space_tree_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+    CREATE INDEX space_nodes_parent_order_idx ON space_nodes(parent_id, sort_order, id);
     CREATE INDEX review_suggestions_doc_status_order_idx ON review_suggestions(doc_id, status, created_order);
     CREATE INDEX review_suggestions_doc_order_idx ON review_suggestions(doc_id, created_order);
     CREATE INDEX space_comments_doc_status_idx ON space_comments(doc_id, status);
@@ -89,6 +96,29 @@ function schema(db) {
     CREATE INDEX space_comment_completions_doc_idx ON space_comment_completions(doc_id);
     CREATE INDEX space_comment_results_doc_idx ON space_comment_results(doc_id);
     CREATE INDEX space_comments_request_id_idx ON space_comments(request_id);
+  `);
+}
+
+function createRevisionTriggers(db) {
+  db.exec(`
+    CREATE TRIGGER review_documents_revision AFTER UPDATE OF content,version,updated_at ON review_documents
+      WHEN OLD.content IS NOT NEW.content OR OLD.version IS NOT NEW.version OR OLD.updated_at IS NOT NEW.updated_at
+      BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.id; END;
+    CREATE TRIGGER review_suggestions_revision_insert AFTER INSERT ON review_suggestions BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER review_suggestions_revision_update AFTER UPDATE ON review_suggestions
+      WHEN OLD.status IS NOT NEW.status OR OLD.base_version IS NOT NEW.base_version OR OLD.from_pos IS NOT NEW.from_pos OR OLD.to_pos IS NOT NEW.to_pos OR OLD.expected IS NOT NEW.expected OR OLD.replacement IS NOT NEW.replacement OR OLD.author IS NOT NEW.author OR OLD.explanation IS NOT NEW.explanation
+      BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER review_suggestions_revision_delete AFTER DELETE ON review_suggestions BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=OLD.doc_id; END;
+    CREATE TRIGGER space_comments_revision_insert AFTER INSERT ON space_comments BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER space_comments_revision_update AFTER UPDATE ON space_comments
+      WHEN OLD.status IS NOT NEW.status OR OLD.request_id IS NOT NEW.request_id OR OLD.from_pos IS NOT NEW.from_pos OR OLD.to_pos IS NOT NEW.to_pos OR OLD.doc_version IS NOT NEW.doc_version
+      BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER space_comments_revision_delete AFTER DELETE ON space_comments BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=OLD.doc_id; END;
+    CREATE TRIGGER comment_results_revision_insert AFTER INSERT ON space_comment_results BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER comment_results_revision_update AFTER UPDATE ON space_comment_results
+      WHEN OLD.suggestion_ids IS NOT NEW.suggestion_ids OR OLD.status IS NOT NEW.status OR OLD.reason IS NOT NEW.reason
+      BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=NEW.doc_id; END;
+    CREATE TRIGGER comment_results_revision_delete AFTER DELETE ON space_comment_results BEGIN UPDATE review_documents SET ui_revision=ui_revision+1 WHERE id=OLD.doc_id; END;
   `);
 }
 
@@ -174,7 +204,8 @@ function migrateLegacyProcessing(snapshot) {
 
 function restoreRows(db, snapshot) {
   const insert = (table, columns, row) => db.prepare(`INSERT INTO "${table}" (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`).run(...columns.map(column => pick(row, column, null)));
-  for (const row of snapshot.review_documents) insert('review_documents', ['id', 'version', 'content', 'created_at', 'updated_at'], { ...row, created_at: pick(row, 'created_at', ''), updated_at: pick(row, 'updated_at', '') });
+  for (const row of snapshot.review_documents) insert('review_documents', ['id', 'version', 'content', 'created_at', 'updated_at', 'ui_revision'], { ...row, created_at: pick(row, 'created_at', ''), updated_at: pick(row, 'updated_at', ''), ui_revision: pick(row, 'ui_revision', 0) });
+  // Tree tables are restored after the document rows they reference.
   for (const row of snapshot.review_suggestions) insert('review_suggestions', ['id', 'doc_id', 'status', 'base_version', 'from_pos', 'to_pos', 'expected', 'replacement', 'before_context', 'after_context', 'created_order', 'author', 'created_at', 'explanation'], { ...row, author: pick(row, 'author', 'Agent'), created_at: pick(row, 'created_at', ''), explanation: pick(row, 'explanation', '') });
   for (const row of snapshot.review_operations) insert('review_operations', ['id', 'fingerprint', 'result'], row);
   for (const row of snapshot.review_changes) insert('review_changes', ['doc_id', 'version', 'from_pos', 'to_pos', 'inserted_length', 'suggestion_order'], { ...row, suggestion_order: pick(row, 'suggestion_order', 0) });
@@ -184,20 +215,22 @@ function restoreRows(db, snapshot) {
   for (const row of snapshot.space_comment_results) insert('space_comment_results', ['comment_id', 'doc_id', 'suggestion_ids', 'operation_id', 'updated_at', 'status', 'reason'], { ...row, status: pick(row, 'status', 'processed'), reason: pick(row, 'reason', null) });
   for (const row of snapshot.collaboration_instructions) insert('collaboration_instructions', ['scope', 'content', 'version', 'updated_at'], row);
   for (const row of snapshot.collaboration_operations) insert('collaboration_operations', ['id', 'fingerprint', 'result'], row);
+  if (snapshot.space_nodes?.length) for (const row of snapshot.space_nodes) insert('space_nodes', ['id','kind','parent_id','sort_order','folder_name','document_id','created_at','updated_at'], row);
+  if (snapshot.space_tree_meta?.length) for (const row of snapshot.space_tree_meta) insert('space_tree_meta', ['key','value'], row);
   for (const row of snapshot.cospace_migrations ?? []) db.prepare('INSERT OR IGNORE INTO cospace_migrations(id) VALUES(?)').run(row.id);
 }
 
-function makePreMigrationBackup(db, databasePath) {
+function makePreMigrationBackup(db, databasePath, suffix = 'pre-v3') {
   if (!databasePath || databasePath === ':memory:' || !existsSync(databasePath)) return;
-  const backupPath = `${databasePath}.pre-v3.bak`;
+  const backupPath = `${databasePath}.${suffix}.bak`;
   if (existsSync(backupPath)) {
     const backup = new DatabaseSync(backupPath, { readOnly: true, timeout: 5000 });
     try {
-      if (backup.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') fail('DATA_MIGRATION_INVALID', 'Existing pre-v3 backup failed integrity validation', { backupPath });
+      if (backup.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') fail('DATA_MIGRATION_INVALID', `Existing ${suffix} backup failed integrity validation`, { backupPath });
       const count = (connection, table) => hasTable(connection, table) ? connection.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n : 0;
       const sourceCounts = ['review_documents', 'review_suggestions', 'space_comments'].map(table => count(db, table));
       const backupCounts = ['review_documents', 'review_suggestions', 'space_comments'].map(table => count(backup, table));
-      if (sourceCounts.some((value, index) => value !== backupCounts[index])) fail('DATA_MIGRATION_INVALID', 'Existing pre-v3 backup row counts do not match the source database', { backupPath });
+      if (sourceCounts.some((value, index) => value !== backupCounts[index])) fail('DATA_MIGRATION_INVALID', `Existing ${suffix} backup row counts do not match the source database`, { backupPath });
     } finally { backup.close(); }
     return;
   }
@@ -213,36 +246,71 @@ function makePreMigrationBackup(db, databasePath) {
   finally { source.close(); }
   const backup = new DatabaseSync(backupPath, { readOnly: true, timeout: 5000 });
   try {
-    if (backup.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') fail('DATA_MIGRATION_INVALID', 'Pre-v3 backup failed integrity validation', { backupPath });
+    if (backup.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') fail('DATA_MIGRATION_INVALID', `${suffix} backup failed integrity validation`, { backupPath });
     const count = (connection, table) => hasTable(connection, table) ? connection.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n : 0;
     const sourceCounts = ['review_documents', 'review_suggestions', 'space_comments'].map(table => count(db, table));
     const backupCounts = ['review_documents', 'review_suggestions', 'space_comments'].map(table => count(backup, table));
-    if (sourceCounts.some((count, index) => count !== backupCounts[index])) fail('DATA_MIGRATION_INVALID', 'Pre-v3 backup row counts do not match the source database', { backupPath });
+    if (sourceCounts.some((count, index) => count !== backupCounts[index])) fail('DATA_MIGRATION_INVALID', `${suffix} backup row counts do not match the source database`, { backupPath });
   } finally { backup.close(); }
 }
 
-function migrateReviewSchema(db, databasePath) {
+function migrateReviewSchema(db, databasePath, diagnostics = () => {}) {
   const hasDocuments = hasTable(db, 'review_documents');
   const hasMeta = hasTable(db, 'space_meta');
   const version = hasMeta ? db.prepare("SELECT value FROM space_meta WHERE key='schema'").get()?.value : null;
-  const supported = ['markdown-text-v1', 'markdown-text-v2', REVIEW_SCHEMA];
+  const supported = ['markdown-text-v1', 'markdown-text-v2', 'markdown-text-v3', REVIEW_SCHEMA];
   if ((hasDocuments || hasMeta) && !supported.includes(version)) {
     fail('UNSUPPORTED_SCHEMA', 'Unmarked or unsupported review database; original data was preserved', { schema: version ?? null });
   }
   const oldLayout = hasTable(db, 'cospace_data_layout') ? db.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get()?.version : null;
   if (hasTable(db, 'cospace_data_layout') && (!Number.isInteger(oldLayout) || oldLayout < 1)) fail('DATA_LAYOUT_MISMATCH', 'Invalid CoSpace data layout marker');
   if (Number.isInteger(oldLayout) && oldLayout > DATA_LAYOUT) fail('DATA_LAYOUT_MISMATCH', 'CoSpace data was created by a newer runtime');
-  if (version === REVIEW_SCHEMA && Number(oldLayout) === DATA_LAYOUT) return;
+  if (version === REVIEW_SCHEMA && Number(oldLayout) === DATA_LAYOUT) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!hasTable(db,'space_nodes')) db.exec("CREATE TABLE space_nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('folder','document')), parent_id TEXT REFERENCES space_nodes(id) ON DELETE RESTRICT, sort_order INTEGER NOT NULL CHECK(sort_order >= 0), folder_name TEXT, document_id TEXT UNIQUE REFERENCES review_documents(id) ON DELETE RESTRICT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, CHECK((kind='folder' AND folder_name IS NOT NULL AND document_id IS NULL) OR (kind='document' AND folder_name IS NULL AND document_id IS NOT NULL))); CREATE INDEX space_nodes_parent_order_idx ON space_nodes(parent_id,sort_order,id);");
+      if (!hasTable(db,'space_tree_meta')) db.exec("CREATE TABLE space_tree_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL); INSERT INTO space_tree_meta(key,value) VALUES('tree_revision',0);");
+      db.prepare("INSERT OR IGNORE INTO space_tree_meta(key,value) VALUES('tree_revision',0)").run();
+      if (!db.prepare('SELECT 1 FROM space_nodes LIMIT 1').get()) { const docs=db.prepare("SELECT id,created_at,updated_at FROM review_documents ORDER BY COALESCE(NULLIF(updated_at,''),NULLIF(created_at,'')) DESC,rowid DESC").all();const put=db.prepare("INSERT INTO space_nodes VALUES(?,'document',NULL,?,NULL,?,?,?)");docs.forEach((row,index)=>put.run(`document:${row.id}`,index,row.id,row.created_at||new Date(0).toISOString(),row.updated_at||row.created_at||new Date(0).toISOString())); }
+      db.exec("CREATE INDEX IF NOT EXISTS review_operations_document_idx ON review_operations(CASE WHEN json_valid(result) THEN CASE WHEN json_type(result,'$.content')='text' THEN json_extract(result,'$.id') END END)");
+      db.exec('COMMIT');
+    } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+    return;
+  }
   db.exec('BEGIN IMMEDIATE');
   try {
     const lockedVersion = hasTable(db, 'space_meta') ? db.prepare("SELECT value FROM space_meta WHERE key='schema'").get()?.value : null;
     const lockedLayout = hasTable(db, 'cospace_data_layout') ? db.prepare('SELECT version FROM cospace_data_layout WHERE id=1').get()?.version : null;
     if (lockedVersion === REVIEW_SCHEMA && Number(lockedLayout) === DATA_LAYOUT) {
+      if (!hasTable(db,'space_nodes')) db.exec("CREATE TABLE space_nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('folder','document')), parent_id TEXT REFERENCES space_nodes(id) ON DELETE RESTRICT, sort_order INTEGER NOT NULL CHECK(sort_order >= 0), folder_name TEXT, document_id TEXT UNIQUE REFERENCES review_documents(id) ON DELETE RESTRICT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, CHECK((kind='folder' AND folder_name IS NOT NULL AND document_id IS NULL) OR (kind='document' AND folder_name IS NULL AND document_id IS NOT NULL))); CREATE INDEX space_nodes_parent_order_idx ON space_nodes(parent_id,sort_order,id);");
+      if (!hasTable(db,'space_tree_meta')) db.exec("CREATE TABLE space_tree_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL); INSERT INTO space_tree_meta(key,value) VALUES('tree_revision',0);");
+      db.prepare("INSERT OR IGNORE INTO space_tree_meta(key,value) VALUES('tree_revision',0)").run();
+      if (!db.prepare('SELECT 1 FROM space_nodes LIMIT 1').get()) { const docs=db.prepare("SELECT id,created_at,updated_at FROM review_documents ORDER BY COALESCE(NULLIF(updated_at,''),NULLIF(created_at,'')) DESC,rowid DESC").all();const put=db.prepare("INSERT INTO space_nodes VALUES(?,'document',NULL,?,NULL,?,?,?)");docs.forEach((row,index)=>put.run(`document:${row.id}`,index,row.id,row.created_at||new Date(0).toISOString(),row.updated_at||row.created_at||new Date(0).toISOString())); }
       db.exec('COMMIT');
       return;
     }
-    if (lockedVersion === 'markdown-text-v1' || lockedVersion === 'markdown-text-v2') makePreMigrationBackup(db, databasePath);
+    const backupSuffix = lockedVersion === 'markdown-text-v1' || lockedVersion === 'markdown-text-v2' ? 'pre-v3' : lockedVersion === 'markdown-text-v3' ? 'pre-v4' : lockedVersion === REVIEW_SCHEMA && Number(lockedLayout) === 4 ? 'pre-v5' : null;
+    if (backupSuffix) {
+      diagnostics('database.backup.start');
+      try { makePreMigrationBackup(db, databasePath, backupSuffix); diagnostics('database.backup.complete', { outcome: 'success' }); }
+      catch (error) { diagnostics('database.backup.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
+    }
     const sourceVersion = version ?? 'new';
+    const expectedColumns = {
+      review_documents: ['id','version','content','created_at','updated_at','ui_revision'],
+      review_suggestions: ['id','doc_id','status','base_version','from_pos','to_pos','expected','replacement','before_context','after_context','created_order','author','created_at','explanation'],
+      review_operations: ['id','fingerprint','result'], review_changes: ['doc_id','version','from_pos','to_pos','inserted_length','suggestion_order'],
+      space_comments: ['id','doc_id','quote','body','from_pos','to_pos','doc_version','status','request_id','context_before','context_after','created_at'],
+      space_comment_sends: ['id','fingerprint','session_id','doc_id','payload','status','error'],
+      space_comment_completions: ['id','fingerprint','doc_id','result','created_at'],
+      space_comment_results: ['comment_id','doc_id','suggestion_ids','operation_id','updated_at','status','reason'],
+      collaboration_instructions: ['scope','content','version','updated_at'], collaboration_operations: ['id','fingerprint','result'],
+      space_nodes: ['id','kind','parent_id','sort_order','folder_name','document_id','created_at','updated_at'], space_tree_meta: ['key','value'],
+    };
+    for (const [table, expected] of Object.entries(expectedColumns)) if (hasTable(db, table)) {
+      const actual = db.prepare(`PRAGMA table_info(\"${table}\")`).all().map(column => column.name);
+      if (actual.some(column => !expected.includes(column))) fail('DATA_LAYOUT_MISMATCH', `Unknown columns in ${table}; original data was preserved`, { table });
+    }
     const snapshot = snapshotTables(db);
     if (version === 'markdown-text-v1' || version === 'markdown-text-v2') {
       verifySource(db, version, snapshot);
@@ -253,6 +321,13 @@ function migrateReviewSchema(db, databasePath) {
     }
     schema(db);
     restoreRows(db, snapshot);
+    if (!snapshot.space_nodes?.length && snapshot.review_documents.length) {
+      const put=db.prepare("INSERT INTO space_nodes(id,kind,parent_id,sort_order,folder_name,document_id,created_at,updated_at) VALUES(?,'document',NULL,?,NULL,?,?,?)");
+      snapshot.review_documents.forEach((row,index)=>put.run(`document:${row.id}`,index,row.id,row.created_at||new Date(0).toISOString(),row.updated_at||row.created_at||new Date(0).toISOString()));
+    }
+    db.prepare("INSERT INTO space_tree_meta(key,value) VALUES('tree_revision',0)");
+    createRevisionTriggers(db);
+    db.exec("CREATE INDEX IF NOT EXISTS review_operations_document_idx ON review_operations(CASE WHEN json_valid(result) THEN CASE WHEN json_type(result,'$.content')='text' THEN json_extract(result,'$.id') END END)");
     db.prepare("INSERT INTO space_meta(key,value) VALUES('schema',?)").run(REVIEW_SCHEMA);
     db.prepare('INSERT INTO cospace_data_layout(id,version) VALUES(1,?)').run(DATA_LAYOUT);
     db.prepare('INSERT OR IGNORE INTO cospace_migrations(id) VALUES(?)').run(MIGRATION_ID);
@@ -299,10 +374,19 @@ function migrateLegacyCollaboration(home, db) {
   } finally { legacy.close(); }
 }
 
-export function migrateDatabase(db, home, { journalMode = false, databasePath = null } = {}) {
-  db.exec('PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
-  if (journalMode) db.exec('PRAGMA journal_mode=WAL');
-  migrateReviewSchema(db, databasePath);
-  migrateLegacyCollaboration(home, db);
-  db.exec('PRAGMA foreign_keys=ON');
+export function migrateDatabase(db, home, { journalMode = false, databasePath = null, diagnostics: emit = () => {} } = {}) {
+  const diagnostics = (...args) => { try { emit(...args); } catch {} };
+  const started = performance.now();
+  diagnostics('database.migration.start');
+  try {
+    db.exec('PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL');
+    if (journalMode) db.exec('PRAGMA journal_mode=WAL');
+    migrateReviewSchema(db, databasePath, diagnostics);
+    migrateLegacyCollaboration(home, db);
+    db.exec('PRAGMA foreign_keys=ON');
+    diagnostics('database.migration.complete', { outcome: 'success', durationMs: Math.round(performance.now() - started) });
+  } catch (error) {
+    diagnostics('database.migration.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error), durationMs: Math.round(performance.now() - started) });
+    throw error;
+  }
 }

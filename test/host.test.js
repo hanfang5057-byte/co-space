@@ -4,22 +4,22 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import {createHostApi} from '../packages/host-api/src/index.js';
+import {createTestHostApi as createHostApi} from './support/node-host-api.js';
 import {createHttpHandler} from '../packages/transport-http/http-handler.js';
-import {documentFromMarkdown, SpaceService} from '../packages/review-core/src/space-service.js';
+import {createServices as createNodeServices, documentFromMarkdown, SpaceService} from './support/node-services.js';
 
 test('host comment bridge requires explicit action and treats unconfirmed receipt as unknown',async()=>{
  const home=mkdtempSync(path.join(tmpdir(),'space-host-'));let sent=[];
  const host=createHostApi({home,prompt:async req=>{sent.push(req);return {accepted:false};}});
  try {
    // Agent creates through its service; this opens the same SQLite file.
-   const {SpaceService}=await import('../packages/review-core/src/space-service.js');const service=new SpaceService(home);
+    const service=new SpaceService(home);
    service.createDocument({id:'d',content:documentFromMarkdown('abcd'),operationId:'create'});service.close();
    const note=await host.dispatch('createComment',{docId:'d',quote:'ab',body:'clarify',anchor:{from:0,to:2,version:0}});
    assert.equal(sent.length,0);
    const payload={docId:'d',sessionId:'session-1',commentIds:[note.id],operationId:'send-1'};
    assert.equal((await host.dispatch('sendComments',payload)).status,'unknown');
-   assert.equal(sent.length,1);assert.equal(sent[0].sessionId,'session-1');assert.match(sent[0].content[0].text,/^space:d\n/);assert.match(sent[0].content[0].text,/space_document_read/);assert.match(sent[0].content[0].text,/space_comment_complete/);assert.doesNotMatch(sent[0].content[0].text,/clarify/);assert.match(sent[0].content[0].text,new RegExp(note.id));
+   assert.equal(sent.length,1);assert.equal(sent[0].sessionId,'session-1');assert.match(sent[0].content[0].text,/^space:d\n/);assert.match(sent[0].content[0].text,/space_document_read/);assert.match(sent[0].content[0].text,/space_suggest_batch/);assert.doesNotMatch(sent[0].content[0].text,/clarify/);assert.match(sent[0].content[0].text,new RegExp(note.id));
    assert.equal((await host.dispatch('sendComments',payload)).status,'unknown');assert.equal(sent.length,1);
  } finally {host.close();rmSync(home,{recursive:true,force:true});}
 });
@@ -51,7 +51,7 @@ test('the shared handler guards same-origin by default and can leave admission t
     return {status,body:output?JSON.parse(output):null};
   };
   try {
-    // Carriers without host admission (the Desktop local daemon) keep the guard.
+    // Carriers without host admission (the Local Server daemon) keep the guard.
     const guarded=createHttpHandler(host);
     assert.equal((await invoke(guarded,{origin:'https://attacker.example',host:'127.0.0.1:43127'})).status,403);
     assert.equal((await invoke(guarded,{origin:'http://127.0.0.1:43127',host:'127.0.0.1:43127'})).status,200);
@@ -137,7 +137,7 @@ test('client bundle registers Space panel, picker action, and reference serializ
 });
 
 test('plugin registers native agent tools and the web route against the same home and disposes them', async () => {
-  const { apply } = await import('../adapters/dsh/index.js');
+  const { activate } = await import('../adapters/dsh/index.js');
   const home = mkdtempSync(path.join(tmpdir(), 'space-apply-'));
   const disposers = [];
   const registeredTools = [];
@@ -164,10 +164,10 @@ test('plugin registers native agent tools and the web route against the same hom
   };
 
   try {
-    apply(ctx, { home });
+    activate(ctx, { home }, home => createNodeServices(home));
     assert.deepEqual(registeredTools.map(definition => definition.name).sort(), [
-      'space_comment_complete', 'space_comment_list', 'space_document_create', 'space_document_find',
-      'space_document_outline', 'space_document_read', 'space_document_read_range', 'space_review_summary',
+      'space_comment_list', 'space_document_create', 'space_document_find',
+      'space_document_outline', 'space_document_read', 'space_document_read_range',
       'space_suggest', 'space_suggest_batch', 'space_suggestion_get', 'space_suggestion_list',
     ]);
     for (const definition of registeredTools) {
@@ -265,7 +265,7 @@ test('sending without a conversation resolves a target once and reuses it on ret
     },
   });
   try {
-    const service = (await import('../packages/review-core/src/space-service.js')).SpaceService;
+    const service = SpaceService;
     const docs = new service(home);
     docs.createDocument({ id: 'd', content: '# D\n\nhello', operationId: 'create' });
     docs.close();
@@ -278,7 +278,7 @@ test('sending without a conversation resolves a target once and reuses it on ret
     assert.equal(first.workspace.workspaceId, 'w1');
     assert.equal(sent.length, 1);
     assert.equal(sent[0].sessionId, 'created-session');
-    assert.match(sent[0].content[0].text,/space_comment_complete/);
+    assert.match(sent[0].content[0].text,/space_suggest_batch/);
     assert.doesNotMatch(sent[0].content[0].text,/clarify/);
     assert.equal(resolved, 1);
     const retry = await host.dispatch('sendComments', payload);
@@ -319,6 +319,7 @@ test('document deletion removes comments in one transaction and preserves data w
       db.prepare("UPDATE space_comments SET status='pending' WHERE id=?").run(note.id);
     } finally { db.close(); }
     assert.deepEqual(await host.dispatch('deleteDocument', { docId: created.id }), { id: created.id, deleted: true });
+    host.close();
     const verify = new DatabaseSync(path.join(home, 'review.sqlite'));
     try {
       assert.equal(verify.prepare('SELECT id FROM review_documents WHERE id=?').get(created.id), undefined);
@@ -337,7 +338,7 @@ test('unsupported unmarked databases fail closed without dropping legacy tables'
   db.exec("CREATE TABLE review_documents(id TEXT PRIMARY KEY, version INTEGER NOT NULL, content TEXT NOT NULL); INSERT INTO review_documents VALUES('legacy',0,'keep me');");
   db.close();
   try {
-    assert.throws(() => new SpaceService(home), error => error.code === 'UNSUPPORTED_SCHEMA');
+    assert.throws(() => new SpaceService(home), /Unmarked or unsupported review database/);
     const verify = new DatabaseSync(path.join(home, 'review.sqlite'));
     try { assert.equal(verify.prepare('SELECT content FROM review_documents WHERE id=?').get('legacy')?.content, 'keep me'); }
     finally { verify.close(); }

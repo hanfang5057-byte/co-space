@@ -1,26 +1,33 @@
 import { randomUUID } from 'node:crypto';
 import { commentProcessingPrompt } from '@cospace/adapter-contract/prompts';
-import { SpaceService, documentWithTitle } from '../../review-core/src/space-service.js';
-import { CollaborationStore } from '../../review-core/src/collaboration-store.js';
+function documentWithTitle(title) {
+  const value = title.trim().slice(0, 100);
+  return `# ${value}\n\n\n`;
+}
 
 /** Host-facing façade. All mutations share the document store used by the agent tools. */
-export function createHostApi({ home, prompt, getUser, resolveTarget, space: providedSpace, collaboration: providedCollaboration, markInterrupted = true }) {
-  const ownsSpace = !providedSpace;
-  const ownsCollaboration = !providedCollaboration;
-  const space = providedSpace || new SpaceService(home);
-  const collaboration = providedCollaboration || new CollaborationStore(home);
+export function createHostApi({ prompt, getUser, resolveTarget, space, collaboration, markInterrupted = true }) {
+  if (!space || !collaboration) throw new TypeError('Host API requires shared space and collaboration services');
   if (markInterrupted) space.markInterruptedUnknown();
-  const dispatch = async (method, args = {}) => {
+  // `peer` is the identity the carrier already admitted; it is opaque here and
+  // only forwarded to readers that must respect it.
+  const dispatch = async (method, args = {}, peer) => {
     switch (method) {
       case 'listSpaces': return space.listSpaces();
       case 'listDocuments': return space.listDocuments();
+      case 'getTreeSnapshot': return space.getTreeSnapshot();
+      case 'createFolder': return space.createFolder(args);
+      case 'moveNode': return space.moveNode(args);
+      case 'deleteFolder': return space.deleteFolder(args);
+      case 'renameFolder': return space.renameFolder(args);
+      case 'getDocumentSummaries': return space.getDocumentSummaries();
       case 'createDocument': {
         // The caller's operation id also names the document, so a retried
         // creation replays its stored result instead of adding another file.
         const operationId = typeof args.operationId === 'string' && args.operationId ? args.operationId : randomUUID();
         const title = typeof args.title === 'string' ? args.title.trim() : '';
         if (!title) throw Object.assign(new Error('Title required'), { code: 'INVALID_INPUT' });
-        return space.createDocument({ id: `doc-${operationId}`.slice(0, 200), content: documentWithTitle(title), operationId });
+        return space.createDocument({ id: `doc-${operationId}`.slice(0, 200), content: documentWithTitle(title), operationId, parentId:args.parentId??null, baseTreeRevision:args.baseTreeRevision });
       }
       case 'readDocument': return space.readDocument(args.docId);
       case 'readCollaboration': return collaboration.readInstructions(args.docId);
@@ -39,7 +46,7 @@ export function createHostApi({ home, prompt, getUser, resolveTarget, space: pro
         if (typeof getUser !== 'function') return null;
         // The requesting surface names its language so the Platform can localize
         // the profile payload; a host without locale support ignores the argument.
-        try { return await getUser(args.locale); } catch { return null; }
+        try { return await getUser(args.locale, peer); } catch { return null; }
       }
       case 'sendComments': {
         // Only an explicit UI action enters this method. Request IDs survive retries;
@@ -85,5 +92,5 @@ export function createHostApi({ home, prompt, getUser, resolveTarget, space: pro
       default: throw Object.assign(new Error('未知操作'),{code:'METHOD_NOT_FOUND'});
     }
   };
-  return { dispatch, space, collaboration, close() { if (ownsCollaboration) collaboration.close(); if (ownsSpace) space.close(); } };
+  return { dispatch, space, collaboration, close() {} };
 }
