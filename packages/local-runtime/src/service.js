@@ -11,6 +11,7 @@ import { createHostApi } from '../../host-api/src/index.js';
 import { createHttpHandler } from '../../transport-http/http-handler.js';
 import { createChangeStreamHandler } from '../../transport-http/change-stream.js';
 import { endpointFile, LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, secretFile } from './paths.js';
+import { readPreferredPort, rememberPreferredPort } from './port-preference.js';
 import { readDataLayout, DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 
 const MAX_RPC_BODY = 1024 * 1024;
@@ -101,7 +102,7 @@ async function dispatchMcp(space, collaboration, method, args = {}) {
   }
 }
 
-async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), releaseGraceMs = Number(process.env.COSPACE_DAEMON_RELEASE_GRACE_MS || 45_000), allowMigration = true, diagnostics } = {}) {
+async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), releaseGraceMs = Number(process.env.COSPACE_DAEMON_RELEASE_GRACE_MS || 45_000), allowMigration = true, diagnostics } = {}) {
   if (!dataHome || !runtimeHome || !versionHome) throw new TypeError('dataHome, runtimeHome, and versionHome are required');
   await Promise.all([
     mkdir(dataHome, { recursive: true, mode: 0o700 }),
@@ -339,13 +340,17 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
     const onListening = () => { server.off('error', onError); resolve(); };
     server.once('error', onError); server.once('listening', onListening); server.listen(listenPort, host);
   });
-  try { await listen(port); }
+  const persistPreferredPort = port === undefined;
+  const preferredPort = persistPreferredPort ? await readPreferredPort(runtimeHome) : null;
+  const requestedPort = port ?? preferredPort ?? 0;
+  try { await listen(requestedPort); }
   catch (error) {
-    if (error.code === 'EADDRINUSE' && fallbackPort) await listen(0);
+    if (error.code === 'EADDRINUSE' && (fallbackPort || preferredPort !== null)) await listen(0);
     else throw error;
   }
   await beforeAdvertise?.();
   const address = server.address();
+  if (persistPreferredPort) await rememberPreferredPort(runtimeHome, address.port);
   endpoint = { pid: process.pid, runtimeId, instanceId, host, port: address.port, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, dataLayoutVersion: DATA_LAYOUT_VERSION };
   const endpointPath = endpointFile(runtimeHome);
   const tempPath = `${endpointPath}.${process.pid}.tmp`;

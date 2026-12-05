@@ -8,6 +8,7 @@ import { SpaceService } from '../../review-core/src/space-service.js';
 import { DATA_LAYOUT_VERSION, readDataLayout } from '../../review-core/src/data-layout.js';
 import { compareSemver } from './semver.js';
 import { endpointFile, LOCAL_PROTOCOL_VERSION, resolveDataHome, resolveRuntimeHome, secretFile } from './paths.js';
+import { rememberPreferredPort } from './port-preference.js';
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -322,6 +323,9 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     ? (current.buildId && wantedBuildId && current.buildId !== wantedBuildId ? 'build-drift' : 'match')
     : compareSemver(current.version, version) > 0 ? 'daemon-ahead' : 'host-ahead';
   const useEndpoint = async (current, extra = {}) => {
+    // Adopt the live daemon's port so an older build can hand over to this
+    // runtime without needlessly changing the review URL on its next restart.
+    await rememberPreferredPort(runtimeHome, current.port).catch(() => {});
     emit('service.reused', { outcome: 'success' });
     const secrets = await readSecrets(runtimeHome);
     if (!secrets?.rpcToken || !secrets?.uiToken) throw new Error('CoSpace service credentials are missing; stop and restart the service to recover.');
