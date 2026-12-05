@@ -19,7 +19,7 @@ import {
   selectTargetBuild,
 } from '../packages/local-runtime/src/manager.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
-import { endpointFile, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
+import { endpointFile, LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
 import { createTestHostApi } from './support/node-host-api.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -35,7 +35,7 @@ function writeRuntime(runtimeHome, name, meta) {
   return versionHome;
 }
 
-async function fakeDaemon({ runtimeHome, version, protocolVersion = 5, dataLayoutVersion = 5, activeMcpClients = 0, activeUiSessions = 0 }) {
+async function fakeDaemon({ runtimeHome, version, protocolVersion = LOCAL_PROTOCOL_VERSION, dataLayoutVersion = 5, activeMcpClients = 0, activeUiSessions = 0 }) {
   const runtimeId = path.basename(runtimeHome);
   mkdirSync(runtimeHome, { recursive: true });
   const secrets = { uiToken: 'ui-token', rpcToken: 'rpc-token' };
@@ -82,8 +82,8 @@ test('installed builds are read from version directories and the newest compatib
   const runtimeHome = path.join(root, 'run');
   try {
     writeRuntime(runtimeHome, '0.2.3-p5-aaaaaaaaaaaa', { version: '0.2.3', protocolVersion: 5, dataLayoutVersion: 5, buildId: 'aaaaaaaaaaaa' });
-    writeRuntime(runtimeHome, '0.2.6-p5-bbbbbbbbbbbb', { version: '0.2.6', protocolVersion: 5, dataLayoutVersion: 5, buildId: 'bbbbbbbbbbbb' });
-    writeRuntime(runtimeHome, '0.3.0-p6-cccccccccccc', { version: '0.3.0', protocolVersion: 6, dataLayoutVersion: 6, buildId: 'cccccccccccc' });
+    writeRuntime(runtimeHome, '0.2.6-p7-bbbbbbbbbbbb', { version: '0.2.6', protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion: 5, buildId: 'bbbbbbbbbbbb' });
+    writeRuntime(runtimeHome, '0.3.0-p8-cccccccccccc', { version: '0.3.0', protocolVersion: 8, dataLayoutVersion: 5, buildId: 'cccccccccccc' });
     const builds = installedBuilds(runtimeHome);
     assert.equal(builds.length, 3);
     const target = selectTargetBuild({ builds, ownVersion: '0.2.4', ownBuildId: 'dddddddddddd' });
@@ -111,6 +111,33 @@ test('probe reports the daemon relation instead of a bare boolean', async () => 
   } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a newer daemon with an incompatible protocol is blocked regardless of SemVer', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-incompatible-probe-'));
+  const runtimeHome = path.join(root, 'run');
+  const fake = await fakeDaemon({ runtimeHome, version: '0.3.0', protocolVersion: LOCAL_PROTOCOL_VERSION + 1, dataLayoutVersion: 5 });
+  try {
+    const status = await probeLocalService({ dataHome: path.join(root, 'data'), runtimeHome, version: '0.2.6' });
+    assert.equal(status.relation, 'incompatible-protocol');
+    assert.equal(status.compatible, false);
+    assert.equal(status.protocolBlocked, true);
+    assert.equal(status.pluginBehind, false, 'protocol mismatch must not be downgraded to a non-blocking version notice');
+  } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a compatible protocol does not bypass a newer incompatible data layout', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-incompatible-layout-'));
+  const runtimeHome = path.join(root, 'run');
+  const fake = await fakeDaemon({ runtimeHome, version: '0.2.4', protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion: 99 });
+  try {
+    const status = await probeLocalService({ dataHome: path.join(root, 'data'), runtimeHome, version: '0.2.6' });
+    assert.equal(status.compatible, true, 'the protocol itself is compatible');
+    assert.equal(status.dataLayoutBlocked, true);
+    assert.equal(status.relation, 'incompatible-data');
+    assert.equal(status.pluginBehind, false);
+    assert.equal(status.upgradeRequired, false);
+  } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('ensure joins a newer compatible daemon instead of replacing it', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-join-'));
   const runtimeHome = path.join(root, 'run');
@@ -123,14 +150,27 @@ test('ensure joins a newer compatible daemon instead of replacing it', async () 
   } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('ensure refuses a newer daemon whose protocol is incompatible and asks for a plugin upgrade', async () => {
+test('a cached newer runtime does not hide that the running daemon is newer than the MCP package', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-cached-plugin-behind-'));
+  const runtimeHome = path.join(root, 'run');
+  writeRuntime(runtimeHome, '0.2.6-p5-bbbbbbbbbbbb', { version: '0.2.6', protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion: 5, buildId: 'bbbbbbbbbbbb' });
+  const fake = await fakeDaemon({ runtimeHome, version: '0.2.6' });
+  try {
+    const endpoint = await ensureLocalDaemon({ dataHome: path.join(root, 'data'), runtimeHome, version: '0.2.6-rc.2', timeoutMs: 1000 });
+    assert.equal(endpoint.targetVersion, '0.2.6', 'the compatible cached runtime may serve the request');
+    assert.equal(endpoint.relation, 'daemon-ahead', 'compare the daemon with the requested MCP package version');
+    assert.equal(endpoint.pluginBehind, true);
+  } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ensure blocks a newer daemon whose protocol is incompatible with a protocol-specific error', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-protocol-'));
   const runtimeHome = path.join(root, 'run');
-  const fake = await fakeDaemon({ runtimeHome, version: '0.3.0', protocolVersion: 6, dataLayoutVersion: 6 });
+  const fake = await fakeDaemon({ runtimeHome, version: '0.3.0', protocolVersion: LOCAL_PROTOCOL_VERSION + 1, dataLayoutVersion: 5 });
   try {
     await assert.rejects(
       () => ensureLocalDaemon({ dataHome: path.join(root, 'data'), runtimeHome, version: '0.2.3', timeoutMs: 1000 }),
-      error => error.code === 'PLUGIN_UPGRADE_REQUIRED',
+      error => error.code === 'LOCAL_SERVER_PROTOCOL_MISMATCH',
     );
     assert.equal(fake.state.stopped, 0);
   } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
@@ -143,11 +183,11 @@ test('a busy older daemon is asked to retire and the host keeps working until it
   const daemon = await startLocalService({ dataHome, runtimeHome, versionHome: root, version: '0.2.3', daemonIdleTimeoutMs: 60_000, releaseGraceMs: 100 });
   const sessionId = 'compat-retire-session';
   try {
-    assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken }, body: JSON.stringify({ action: 'open', id: sessionId }) })).status, 200);
+    assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'open', id: sessionId }) })).status, 200);
     const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, version: '0.2.6', timeoutMs: 1000 });
     assert.equal(endpoint.deferredUpgrade, true);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'the busy daemon keeps serving');
-    assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken }, body: JSON.stringify({ action: 'close', id: sessionId }) })).status, 200);
+    assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'close', id: sessionId }) })).status, 200);
     for (let i = 0; i < 100; i++) {
       if (!existsSync(endpointFile(runtimeHome))) return;
       await wait(20);
@@ -163,13 +203,13 @@ test('release with retire intent exits only after the last client leaves', async
   const daemon = await startLocalService({ dataHome, runtimeHome, versionHome: root, version: '0.2.3', daemonIdleTimeoutMs: 60_000, releaseGraceMs: 100 });
   const sessionId = 'compat-release-session';
   try {
-    await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken }, body: JSON.stringify({ action: 'open', id: sessionId }) });
+    await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'open', id: sessionId }) });
     const released = await releaseLocalDaemon({ runtimeHome, dataHome, intent: 'retire' });
     assert.equal(released.released, false);
     assert.equal(released.pending, true);
     await wait(200);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'a retire request cannot stop a busy daemon');
-    await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken }, body: JSON.stringify({ action: 'close', id: sessionId }) });
+    await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'close', id: sessionId }) });
     for (let i = 0; i < 100; i++) {
       if (!existsSync(endpointFile(runtimeHome))) return;
       await wait(20);
@@ -228,6 +268,28 @@ test('a fresh data home needs no migration even when automatic migration is disa
     const health = await (await fetch(`${daemon.url}__cospace/health`)).json();
     assert.equal(health.dataLayoutVersion, 5);
   } finally { await daemon.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('daemon rejects missing or incompatible MCP protocols before dispatch', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-protocol-gate-'));
+  const daemon = await startLocalService({ dataHome: path.join(root, 'data'), runtimeHome: path.join(root, 'run'), versionHome: root, version: '0.2.6', daemonIdleTimeoutMs: 0 });
+  const post = (url, headers, body) => fetch(`${daemon.url}${url}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, ...headers }, body: JSON.stringify(body) });
+  try {
+    const session = await post('__cospace/mcp/session', { [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION - 1) }, { action: 'open', id: 'old-protocol-session-123' });
+    assert.equal(session.status, 409);
+    assert.equal((await session.json()).error.code, 'LOCAL_SERVER_PROTOCOL_MISMATCH');
+
+    const request = { method: 'createDocument', args: { content: '# Protocol gate', operationId: 'protocol-gate-create' } };
+    const missing = await post('__cospace/mcp/rpc', {}, request);
+    assert.equal(missing.status, 409);
+    assert.equal((await missing.json()).error.code, 'LOCAL_SERVER_PROTOCOL_MISMATCH');
+    const old = await post('__cospace/mcp/rpc', { [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION - 1) }, request);
+    assert.equal(old.status, 409);
+
+    const current = await post('__cospace/mcp/rpc', { [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, request);
+    assert.equal(current.status, 200);
+    assert.match((await current.json()).result.id, /^doc-[0-9a-f-]{36}$/);
+  } finally { await daemon.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('the CLI upgrades the data layout with a backup', async () => {

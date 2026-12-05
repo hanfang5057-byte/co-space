@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
-import { resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -54,7 +54,7 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
     const session = randomUUID();
     const uiSession = randomUUID();
     assert.equal((await fetch(`${url}/__cospace/ui/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-token': secrets.uiToken }, body: JSON.stringify({ action: 'open', id: uiSession }) })).status, 200);
-    const send = action => fetch(`${url}/__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': secrets.rpcToken }, body: JSON.stringify({ action, id: session }) });
+    const send = action => fetch(`${url}/__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': secrets.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action, id: session }) });
     assert.equal((await send('open')).status, 200);
     await writeFile(marker, '// development watcher test\n');
     await waitFor(() => output.includes('Restart deferred:'), 'restart deferred', child, () => output);

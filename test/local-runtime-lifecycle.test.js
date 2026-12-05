@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
-import { endpointFile, LOCAL_PROTOCOL_VERSION, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
+import { endpointFile, LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
 import { ensureLocalDaemon, installRuntimeVersion, restartLocalService, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -22,7 +22,7 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
   const sessionId = 'test-session-123456';
   const session = action => fetch(`${daemon.url}__cospace/mcp/session`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken },
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ action, id: sessionId }),
   });
   try {
@@ -69,7 +69,7 @@ test('a released daemon stops after a short grace, but never while a client is a
   const sessionId = 'release-session-123456';
   const session = action => fetch(`${daemon.url}__cospace/mcp/session`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken },
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ action, id: sessionId }),
   });
   const release = () => fetch(`${daemon.url}__cospace/control/release`, {
@@ -116,7 +116,7 @@ test('restart refuses to interrupt an attached client and leaves the daemon runn
   try {
     assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken },
+      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
       body: JSON.stringify({ action: 'open', id: sessionId }),
     })).status, 200);
     const result = await restartLocalService({ dataHome, runtimeHome, version: '0.0.0', sourceVersionHome: versionHome });
@@ -142,7 +142,7 @@ test('a newer package version defers replacement while clients are attached, the
     const sessionId = 'version-test-session-123456';
     const session = action => fetch(`${oldDaemon.url}__cospace/mcp/session`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': oldDaemon.rpcToken },
+      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': oldDaemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
       body: JSON.stringify({ action, id: sessionId }),
     });
     await session('open');
@@ -184,6 +184,7 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'runtime');
   const runtimeId = path.basename(runtimeHome);
+  const instanceId = 'legacy-protocol-instance';
   const rpcToken = 'test-rpc-token';
   const uiToken = 'test-ui-token';
   let activeMcpClients = 1;
@@ -193,7 +194,12 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
   const server = createServer((req, res) => {
     if (req.url === '/__cospace/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ready: true, implementation: 'node', runtimeId, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1, activeMcpClients, activeUiSessions }));
+      res.end(JSON.stringify({ ready: true, implementation: 'node', runtimeId, instanceId, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1, activeMcpClients, activeUiSessions }));
+      return;
+    }
+    if (req.url === '/__cospace/identity' && req.headers['x-cospace-rpc-token'] === rpcToken) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ runtimeId, instanceId }));
       return;
     }
     if (req.url === '/__cospace/control/stop' && req.headers['x-cospace-rpc-token'] === rpcToken) {
@@ -208,7 +214,7 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  await writeFile(endpointFile(runtimeHome), JSON.stringify({ pid: process.pid, runtimeId, host: '127.0.0.1', port, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1 }));
+  await writeFile(endpointFile(runtimeHome), JSON.stringify({ pid: process.pid, runtimeId, instanceId, host: '127.0.0.1', port, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1 }));
   const sourceVersionHome = path.resolve('apps/local-server/dist');
   try {
     await assert.rejects(ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.2.5' }), error => error.code === 'LOCAL_SERVER_PROTOCOL_MISMATCH');

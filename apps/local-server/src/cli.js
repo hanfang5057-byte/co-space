@@ -20,12 +20,23 @@ async function ensureService({ allowDowngrade = false } = {}) {
 function serviceAdvice(status) {
   const lines = [];
   if (status.migrationRequired) lines.push('run `cospace-local service upgrade` to migrate the data layout (a backup is taken first).');
-  if (status.pluginBehind) lines.push(`the service is newer than this package; upgrade the package to ${status.version}.`);
+  if (status.protocolBlocked) lines.push('the service protocol is incompatible; close other CoSpace sessions and update or restart with a compatible package.');
+  else if (status.dataLayoutBlocked) lines.push('the service uses a newer data layout; update this package to a build that supports the data before using it.');
+  else if (status.pluginBehind) lines.push(`the service is newer than this package; upgrade the package to ${status.version}.`);
   else if (status.relation === 'incompatible-protocol' || status.relation === 'incompatible-data') lines.push('close review pages and Agent connections, then run `cospace-local service restart`.');
   else if (status.relation === 'host-ahead') lines.push('run `cospace-local service restart` to replace the older service (it closes review pages first).');
   else if (status.relation === 'build-drift') lines.push('the service has the same version but a different build; stop and start it to run this package\'s build.');
   if (lines.length === 0) lines.push('the service and this package agree.');
   return lines;
+}
+function mcpCompatibilityBlock(error) {
+  const messages = {
+    LOCAL_SERVER_PROTOCOL_MISMATCH: 'CoSpace is blocked because the running Local Server protocol is incompatible. Update or restart CoSpace with a compatible package, then reconnect the Agent.',
+    DATA_LAYOUT_MISMATCH: 'CoSpace is blocked because the data layout is newer than this package supports. Update the Local Server package before reconnecting; do not delete or move the data directory.',
+    DATA_LAYOUT_MIGRATION_REQUIRED: 'CoSpace is blocked until its data layout is upgraded. Close other CoSpace sessions and run `cospace-local service upgrade`, then reconnect the Agent.',
+  };
+  if (!messages[error?.code]) return null;
+  return Object.assign(new Error(messages[error.code]), { code: error.code });
 }
 
 function openBrowser(url) {
@@ -83,9 +94,15 @@ try {
   } else if (mode === 'install' && action === '--agent' && process.argv.length === 5) {
     await installAgent(process.argv[4]);
   } else if (mode === 'mcp') {
-    const endpoint = await ensureService();
+    let endpoint;
+    let blockedError;
+    try { endpoint = await ensureService(); }
+    catch (error) {
+      blockedError = mcpCompatibilityBlock(error);
+      if (!blockedError) throw error;
+    }
     const { startStdioMcp } = await import(pathToFileURL(path.join(distRoot, 'mcp.cjs')).href);
-    await startStdioMcp({ ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` }, { packageVersion: metadata.version });
+    await startStdioMcp(endpoint ? { ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` } : null, { packageVersion: metadata.version, blockedError });
   } else if (mode === 'service' && action === 'status') {
     const dataHome = resolveDataHome();
     const runtimeHome = resolveRuntimeHome({ dataHome });

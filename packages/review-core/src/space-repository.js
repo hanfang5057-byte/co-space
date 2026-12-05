@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ReviewError, ReviewStore } from './review-core.js';
 import { CommentStore } from './comments.js';
 
@@ -16,10 +16,52 @@ export class SpaceRepository {
   }
   close() { this.comments.close(); this.store.close(); }
   createDocument(input) { return this.createDocumentInTree(input); }
-  createDocumentInTree({id,content,operationId,parentId=null,baseTreeRevision}) { const db=this.store.db; return this.store.transaction(()=>{ const payload={action:'create',id,content,parentId};const fingerprint=createHash('sha256').update(JSON.stringify(payload)).digest('hex');const legacyFingerprint=parentId===null?createHash('sha256').update(JSON.stringify({action:'create',id,content})).digest('hex'):null;const existing=db.prepare('SELECT fingerprint,result FROM review_operations WHERE id=?').get(operationId); if(existing){if(existing.fingerprint!==fingerprint&&existing.fingerprint!==legacyFingerprint)throw new ReviewError('OPERATION_ID_CONFLICT','Operation ID reused');if(existing.fingerprint===legacyFingerprint)db.prepare('UPDATE review_operations SET fingerprint=? WHERE id=?').run(fingerprint,operationId);return JSON.parse(existing.result);} const revision=db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0;if(baseTreeRevision!==undefined&&baseTreeRevision!==revision)throw Object.assign(new Error('目录已被其他窗口修改，请刷新后重试'),{code:'TREE_CONFLICT'});if(parentId&&!db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(parentId))throw Object.assign(new Error('目标文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'});const result=this.store.createDocument({id,content,operationId});if(!db.prepare('SELECT id FROM space_nodes WHERE document_id=?').get(id)){const order=db.prepare('SELECT COALESCE(MAX(sort_order),-1)+1 n FROM space_nodes WHERE parent_id IS ?').get(parentId).n,now=new Date().toISOString();db.prepare("INSERT INTO space_nodes VALUES(?,'document',?,?,NULL,?,?,?)").run(`document:${id}`,parentId,order,id,now,now);db.prepare("UPDATE space_tree_meta SET value=value+1 WHERE key='tree_revision'").run();}db.prepare('UPDATE review_operations SET fingerprint=? WHERE id=?').run(fingerprint,operationId);return result;}); }
+  createDocumentInTree({id,content,operationId,parentId=null,baseTreeRevision}) {
+    const db=this.store.db;
+    return this.store.transaction(()=>{
+      const payload={action:'create',...(id===undefined?{}:{id}),content,parentId};
+      const fingerprint=createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+      const existing=db.prepare('SELECT fingerprint,result FROM review_operations WHERE id=?').get(operationId);
+      if(existing){
+        const result=JSON.parse(existing.result);
+        // Accept operation records written before the daemon owned ID generation.
+        const legacy=createHash('sha256').update(JSON.stringify({action:'create',id:result.id,content,parentId})).digest('hex');
+        const olderLegacy=parentId===null?createHash('sha256').update(JSON.stringify({action:'create',id:result.id,content})).digest('hex'):null;
+        if(existing.fingerprint!==fingerprint&&existing.fingerprint!==legacy&&existing.fingerprint!==olderLegacy)throw new ReviewError('OPERATION_ID_CONFLICT','Operation ID reused');
+        if(existing.fingerprint!==fingerprint)db.prepare('UPDATE review_operations SET fingerprint=? WHERE id=?').run(fingerprint,operationId);
+        return result;
+      }
+      const revision=db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0;
+      if(baseTreeRevision!==undefined&&baseTreeRevision!==revision)throw Object.assign(new Error('目录已被其他窗口修改，请刷新后重试'),{code:'TREE_CONFLICT'});
+      if(parentId&&!db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(parentId))throw Object.assign(new Error('目标文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'});
+      const documentId=id??`doc-${randomUUID()}`;
+      const result=this.store.createDocument({id:documentId,content,operationId});
+      const order=db.prepare('SELECT COALESCE(MAX(sort_order),-1)+1 n FROM space_nodes WHERE parent_id IS ?').get(parentId).n;
+      const now=new Date().toISOString();
+      db.prepare("INSERT INTO space_nodes VALUES(?,'document',?,?,NULL,?,?,?)").run(`document:${documentId}`,parentId,order,documentId,now,now);
+      db.prepare("UPDATE space_tree_meta SET value=value+1 WHERE key='tree_revision'").run();
+      db.prepare('UPDATE review_operations SET fingerprint=? WHERE id=?').run(fingerprint,operationId);
+      return result;
+    });
+  }
   treeSnapshot() { const db=this.store.db; return { treeRevision:db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0, nodes:db.prepare('SELECT id,kind,parent_id AS parentId,sort_order AS sortOrder,folder_name AS name,document_id AS documentId,created_at AS createdAt,updated_at AS updatedAt FROM space_nodes ORDER BY parent_id,sort_order,id').all() }; }
   #treeWrite(baseTreeRevision,fn) { const db=this.store.db; db.exec('BEGIN IMMEDIATE'); try { const revision=db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0; if(baseTreeRevision!==undefined&&baseTreeRevision!==revision) throw Object.assign(new Error('目录已被其他窗口修改，请刷新后重试'),{code:'TREE_CONFLICT',details:{currentTreeRevision:revision}}); const result=fn(db); db.prepare("UPDATE space_tree_meta SET value=value+1 WHERE key='tree_revision'").run(); const treeRevision=revision+1; db.exec('COMMIT'); return {...result,treeRevision}; } catch(e) { try{db.exec('ROLLBACK')}catch{} throw e; } }
-  createFolder({id,parentId=null,name,baseTreeRevision}) { if(typeof id!=='string'||!id||typeof name!=='string'||!name.trim()||[...name.trim()].length>100) throw Object.assign(new Error('文件夹名称无效'),{code:'INVALID_INPUT'}); return this.#treeWrite(baseTreeRevision,db=>{if(parentId&&db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(parentId)===undefined) throw Object.assign(new Error('目标文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'}); const order=db.prepare('SELECT COALESCE(MAX(sort_order),-1)+1 n FROM space_nodes WHERE parent_id IS ?').get(parentId).n,now=new Date().toISOString();db.prepare("INSERT INTO space_nodes VALUES(?,'folder',?,?,?,NULL,?,?)").run(id,parentId,order,name.trim(),now,now);return{id,kind:'folder',parentId,name:name.trim()};}); }
+  createFolder({parentId=null,name,baseTreeRevision,operationId}) {
+    const folderName=typeof name==='string'?name.trim():'';
+    if((parentId!==null&&(typeof parentId!=='string'||parentId===''))||!folderName||[...folderName].length>100)throw Object.assign(new Error('文件夹名称无效'),{code:'INVALID_INPUT'});
+    return this.store.transaction(()=>this.store.operationInTransaction(operationId,{action:'create-folder',parentId,name:folderName},()=>{
+      const db=this.store.db;
+      const revision=db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get()?.value??0;
+      if(baseTreeRevision!==undefined&&baseTreeRevision!==revision)throw Object.assign(new Error('目录已被其他窗口修改，请刷新后重试'),{code:'TREE_CONFLICT',details:{currentTreeRevision:revision}});
+      if(parentId&&!db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(parentId))throw Object.assign(new Error('目标文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'});
+      const id=`folder-${randomUUID()}`;
+      const order=db.prepare('SELECT COALESCE(MAX(sort_order),-1)+1 n FROM space_nodes WHERE parent_id IS ?').get(parentId).n;
+      const now=new Date().toISOString();
+      db.prepare("INSERT INTO space_nodes VALUES(?,'folder',?,?,?,NULL,?,?)").run(id,parentId,order,folderName,now,now);
+      db.prepare("UPDATE space_tree_meta SET value=value+1 WHERE key='tree_revision'").run();
+      return{id,kind:'folder',parentId,name:folderName,treeRevision:revision+1};
+    }));
+  }
   moveNode({nodeId,parentId=null,beforeNodeId=null,baseTreeRevision}) { return this.#treeWrite(baseTreeRevision,db=>{const node=db.prepare('SELECT * FROM space_nodes WHERE id=?').get(nodeId);if(!node)throw Object.assign(new Error('目录节点不存在'),{code:'DOCUMENT_NOT_FOUND'});if(parentId&& !db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(parentId))throw Object.assign(new Error('目标必须是文件夹'),{code:'INVALID_INPUT'});let p=parentId;while(p){if(p===nodeId)throw Object.assign(new Error('不能移动到自身或子目录'),{code:'INVALID_INPUT'});p=db.prepare('SELECT parent_id FROM space_nodes WHERE id=?').get(p)?.parent_id??null;}const siblings=db.prepare('SELECT id FROM space_nodes WHERE parent_id IS ? AND id<>? ORDER BY sort_order,id').all(parentId,nodeId).map(x=>x.id);let at=beforeNodeId?siblings.indexOf(beforeNodeId):siblings.length;if(at<0)throw Object.assign(new Error('排序位置无效'),{code:'INVALID_INPUT'});siblings.splice(at,0,nodeId);siblings.forEach((id,index)=>db.prepare('UPDATE space_nodes SET parent_id=?,sort_order=?,updated_at=? WHERE id=?').run(parentId,index,new Date().toISOString(),id));return{nodeId,parentId};}); }
   deleteFolder({nodeId,baseTreeRevision}) { return this.#treeWrite(baseTreeRevision,db=>{const row=db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(nodeId);if(!row)throw Object.assign(new Error('文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'});if(db.prepare('SELECT 1 FROM space_nodes WHERE parent_id=? LIMIT 1').get(nodeId))throw Object.assign(new Error('请先移动或删除文件夹中的内容'),{code:'FOLDER_NOT_EMPTY'});db.prepare('DELETE FROM space_nodes WHERE id=?').run(nodeId);return{nodeId,deleted:true};}); }
   renameFolder({nodeId,name,baseTreeRevision}) { if(typeof name!=='string'||!name.trim()||[...name.trim()].length>100)throw Object.assign(new Error('文件夹名称无效'),{code:'INVALID_INPUT'});return this.#treeWrite(baseTreeRevision,db=>{const row=db.prepare("SELECT id FROM space_nodes WHERE id=? AND kind='folder'").get(nodeId);if(!row)throw Object.assign(new Error('文件夹不存在'),{code:'DOCUMENT_NOT_FOUND'});db.prepare('UPDATE space_nodes SET folder_name=?,updated_at=? WHERE id=?').run(name.trim(),new Date().toISOString(),nodeId);return{nodeId,name:name.trim()};}); }
