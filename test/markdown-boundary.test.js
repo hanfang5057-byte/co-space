@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {boundarySourceOffset} from '../packages/review-ui/src/markdown-dom.js';
+import {boundarySourceOffset, sourceRangeToDom} from '../packages/review-ui/src/markdown-dom.js';
 
 /**
  * Minimal DOM doubles: the mapping only compares node identity and asks whether
@@ -55,4 +55,20 @@ test('a text boundary still maps inside its own run',()=>{
 test('a nested inline element boundary uses the runs inside it',()=>{
   assert.equal(boundarySourceOffset(strong,1,spans,'end'),23);
   assert.equal(boundarySourceOffset(strong,0,spans,'start'),19);
+});
+
+test('source segments sharing one text node retain their actual DOM offsets',()=>{
+  const node=text('first second');
+  const segments=[
+    {textNode:node,from:0,to:5,textStart:0,textLength:5},
+    {textNode:node,from:8,to:14,textStart:6,textLength:6},
+  ];
+  const previous=globalThis.document;
+  globalThis.document={createRange:()=>({setStart(node,offset){this.start=[node,offset]},setEnd(node,offset){this.end=[node,offset]}})};
+  try {
+    const {range}=sourceRangeToDom(segments,8,14);
+    assert.deepEqual(range.start,[node,6]);
+    assert.deepEqual(range.end,[node,12]);
+    assert.equal(boundarySourceOffset(node,8,segments,'start'),10);
+  } finally { if(previous===undefined) delete globalThis.document; else globalThis.document=previous; }
 });
