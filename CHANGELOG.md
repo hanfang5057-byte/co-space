@@ -14,6 +14,7 @@ Coordinated `dsh-plugin-space` and `agent-co-space` release that hardens the sha
 - Label debug builds with the released version plus `-dev` and let them join the shared development profile with a recorded `service.skew` warning instead of replacing each other's daemon.
 - Reject an empty, relative, whitespace-padded or `~`-prefixed `COSPACE_WEB_HOME`/`COSPACE_DEV_HOME` (and the internal daemon paths) with `INVALID_INPUT` before anything is created on disk, instead of silently resolving another profile.
 - Show the active profile and data home in `cospace-local service status`, and include `profileId`, `mode`, `buildId` and `dataHomeIsDefault` in the diagnostics summary; DSH now records daemon start/reuse/skew events in its own diagnostics.
+- Report an unknown host method as `HOST_OUTDATED` with a "reload the CoSpace plugin" message instead of a bare `METHOD_NOT_FOUND`, and name the rejected method in the error details so a host running an older plugin build is diagnosable.
 
 ## 0.2.5
 

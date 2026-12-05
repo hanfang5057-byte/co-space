@@ -90,7 +90,10 @@ async function dispatchMcp(space, collaboration, method, args = {}) {
     case 'finishSend': return space.finishSend(args);
     case 'getDocumentRevision': return space.getDocumentRevision(args.id);
     case 'getChangesAfter': return space.getChangesAfter(args.cursor);
-    default: throw Object.assign(new Error('未知 MCP 操作'), { code: 'METHOD_NOT_FOUND' });
+    default: {
+      const requested = typeof method === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(method) ? method : null;
+      throw Object.assign(new Error('未知 MCP 操作'), { code: 'METHOD_NOT_FOUND', details: requested ? { method: requested } : undefined });
+    }
   }
 }
 

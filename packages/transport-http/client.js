@@ -9,7 +9,10 @@ let reconnectTask = null;
 let lastCursor = 0;
 let eventRuntimeId = null;
 let connectionState = 'idle';
-const changeChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('cospace-document-changes-v1') : null;
+// The cross-tab channel is only usable together with the Web Locks guard; not
+// creating it under Node keeps module import free of open handles.
+const canShareChannel = typeof window !== 'undefined' && typeof BroadcastChannel === 'function' && Boolean(navigator.locks?.request);
+const changeChannel = canShareChannel ? new BroadcastChannel('cospace-document-changes-v1') : null;
 const canShareConnection = () => Boolean(changeChannel && typeof navigator !== 'undefined' && navigator.locks?.request);
 const setConnectionState = (state, broadcast = true) => { if (connectionState === state) return; connectionState = state; browserDiagnostic('stream.state', { outcome: state }); for (const item of changeSubscribers) item.onStatus?.(state); if (broadcast && canShareConnection()) changeChannel.postMessage({ source: 'cospace', state }); };
 const publishChange = event => { for (const item of changeSubscribers) { try { item.listener(event); } catch {} } };
@@ -141,8 +144,15 @@ export async function api(method, args = {}, options = {}) {
   }
   if (!response.ok || body?.error) {
     const error = body?.error ?? { code: rejectionCode(response.status), message: text || `HTTP ${response.status}` };
-    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: safeErrorCode(error), outcome: 'failure', durationMs: Math.round(performance.now() - started) });
-    throw Object.assign(new Error(error.message || 'Request failed'), error, { requestId });
+    // This transport only ever talks to the CoSpace host route, whose method
+    // table ships with the plugin. "Unknown method" therefore means the host
+    // (or the daemon it forwards to) comes from a different build than this
+    // page — typically a workspace-linked plugin rebuilt but not reloaded.
+    // Surface an actionable reload instead of an operator-level code.
+    const hostCode = typeof error.code === 'string' ? error.code : null;
+    const code = hostCode === 'METHOD_NOT_FOUND' ? 'HOST_OUTDATED' : hostCode;
+    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: safeErrorCode({ code }), outcome: 'failure', durationMs: Math.round(performance.now() - started) });
+    throw Object.assign(new Error(error.message || 'Request failed'), error, { code, hostCode, requestId });
   }
   if (body === null) {
     browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', outcome: 'failure' });

@@ -37,6 +37,10 @@ test('HTTP route uses actual service and blocks unknown methods',async()=>{
    };
    assert.deepEqual((await invoke('POST',{method:'listDocuments'})).body.result,[]);
    const error=await invoke('POST',{method:'writeDocument'});assert.equal(error.status,400);assert.equal(error.body.error.code,'METHOD_NOT_FOUND');
+   // A stale host must be diagnosable: the rejected method is named, but only
+   // after re-validation, so arbitrary input never reaches the response.
+   assert.equal(error.body.error.details.method,'writeDocument');
+   const hostile=await invoke('POST',{method:'write document /etc/passwd'});assert.equal(hostile.body.error.code,'METHOD_NOT_FOUND');assert.equal(hostile.body.error.details,undefined);
    assert.equal((await invoke('GET',{})).status,405);
  } finally {host.close();rmSync(home,{recursive:true,force:true});}
 });
