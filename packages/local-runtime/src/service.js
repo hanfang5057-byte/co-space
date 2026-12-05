@@ -1,5 +1,6 @@
 import { acquireServiceOwnership } from './ownership.js';
 import { createDiagnostics, safeErrorCode, safeOperation, validRequestId } from '../../diagnostics/src/index.js';
+import { existsSync } from 'node:fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
@@ -98,7 +99,7 @@ async function dispatchMcp(space, collaboration, method, args = {}) {
   }
 }
 
-async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), diagnostics } = {}) {
+async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port = 0, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), releaseGraceMs = Number(process.env.COSPACE_DAEMON_RELEASE_GRACE_MS || 45_000), allowMigration = true, diagnostics } = {}) {
   if (!dataHome || !runtimeHome || !versionHome) throw new TypeError('dataHome, runtimeHome, and versionHome are required');
   await Promise.all([
     mkdir(dataHome, { recursive: true, mode: 0o700 }),
@@ -109,6 +110,10 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
   try {
     existingLayout = readDataLayout(dataHome);
     if (existingLayout > DATA_LAYOUT_VERSION) throw Object.assign(new Error('CoSpace data was created by an incompatible newer runtime'), { code: 'DATA_LAYOUT_MISMATCH' });
+    // A layout upgrade strands every older installed build, so it only happens
+    // when the host explicitly allows it (single-build deployment or an
+    // explicit `service upgrade`); the migration itself takes a backup.
+    if (existsSync(path.join(dataHome, 'review.sqlite')) && existingLayout < DATA_LAYOUT_VERSION && allowMigration === false) throw Object.assign(new Error('CoSpace data needs a layout upgrade before this runtime can open it'), { code: 'DATA_LAYOUT_MIGRATION_REQUIRED', details: { dataLayoutVersion: existingLayout } });
     databaseLog('database.open', { outcome: 'success', dataLayoutVersion: existingLayout });
   } catch (error) { databaseLog('database.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
   let space, collaboration, api, server, sessionTimer;
@@ -140,6 +145,8 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
   let stopping = false;
   let inFlight = 0;
   let idleTimer;
+  let releaseTimer;
+  let releaseIntent;
   let closeService = async () => {};
   const armIdleTimer = () => {
     clearTimeout(idleTimer);
@@ -161,6 +168,29 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
     for (const [id, touchedAt] of uiSessions) if (touchedAt < expiredUiBefore) { uiSessions.delete(id); eventHandler.closeSession(id); removed = true; }
     if (removed && !mcpSessions.size && !uiSessions.size && !inFlight) armIdleTimer();
   };
+  // A host that is going away (plugin unload, host shutdown) releases the
+  // service, so an otherwise idle daemon stops after a short grace instead of
+  // the full idle timeout. Attached clients always win: the grace fires only
+  // when the daemon is idle, and any session activity cancels it, so another
+  // host's work is never interrupted.
+  const armReleaseGrace = () => {
+    if (stopping || releaseGraceMs <= 0) return false;
+    if (releaseTimer) return true;
+    releaseTimer = setTimeout(() => {
+      releaseTimer = undefined;
+      pruneSessions();
+      if (!stopping && !inFlight && !mcpSessions.size && !uiSessions.size) {
+        const retiring = releaseIntent === 'retire';
+        releaseIntent = undefined;
+        stopping = true;
+        if (retiring) log('service.retire', { outcome: 'success', count: releaseGraceMs });
+        void closeService();
+      } else log('service.release', { level: 'warn', errorCode: 'ACTIVE_MCP_CLIENTS', outcome: 'rejected' });
+    }, releaseGraceMs);
+    releaseTimer.unref?.();
+    return true;
+  };
+  const cancelReleaseGrace = () => { if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = undefined; } releaseIntent = undefined; };
   sessionTimer = setInterval(pruneSessions, sessionSweepIntervalMs);
   sessionTimer.unref?.();
   let endpoint;
@@ -178,7 +208,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         pruneSessions();
         let logStatus = 'unknown';
         try { const value = diagnostics?.status?.(); if (['available', 'unavailable', 'pending'].includes(value)) logStatus = value; } catch {}
-        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, instanceId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
+        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, instanceId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, dataLayoutVersion: DATA_LAYOUT_VERSION, releasePending: Boolean(releaseIntent || releaseTimer), activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
         return;
       }
       if (stopping) { json(res, 503, { error: { code: 'SERVICE_STOPPING', message: 'Service is stopping' } }); return; }
@@ -195,8 +225,8 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
         const input = await readJsonBody(req);
         pruneSessions();
-        if (input.action === 'open' && typeof input.id === 'string' && input.id.length >= 16 && input.id.length <= 128) mcpSessions.set(input.id, Date.now());
-        else if (input.action === 'heartbeat' && mcpSessions.has(input.id)) mcpSessions.set(input.id, Date.now());
+        if (input.action === 'open' && typeof input.id === 'string' && input.id.length >= 16 && input.id.length <= 128) { mcpSessions.set(input.id, Date.now()); cancelReleaseGrace(); }
+        else if (input.action === 'heartbeat' && mcpSessions.has(input.id)) { mcpSessions.set(input.id, Date.now()); cancelReleaseGrace(); }
         else if (input.action === 'close') mcpSessions.delete(input.id);
         else { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid MCP session action' } }); return; }
         json(res, 200, { result: { activeMcpClients: mcpSessions.size } });
@@ -208,7 +238,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         const input = await readJsonBody(req);
         pruneSessions();
         if (!/^[0-9a-f-]{36}$/i.test(input.id || '')) { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session id' } }); return; }
-        if (input.action === 'open' || input.action === 'heartbeat') uiSessions.set(input.id, Date.now());
+        if (input.action === 'open' || input.action === 'heartbeat') { uiSessions.set(input.id, Date.now()); cancelReleaseGrace(); }
         else if (input.action === 'close') { uiSessions.delete(input.id); eventHandler.closeSession(input.id); }
         else { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session action' } }); return; }
         json(res, 200, { result: { activeUiSessions: uiSessions.size } });
@@ -248,6 +278,31 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         setImmediate(() => { void closeService(); });
         return;
       }
+      if (req.method === 'POST' && req.url === '/__cospace/control/release') {
+        if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid service authorization' } }); return; }
+        let intent = 'unload';
+        if (req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+          const input = await readJsonBody(req);
+          if (input?.intent === 'retire') intent = 'retire';
+        }
+        pruneSessions();
+        const busy = mcpSessions.size > 0 || uiSessions.size > 0 || inFlight > 1;
+        if (busy) {
+          // A retire request is remembered: the daemon exits once its last
+          // client leaves, so an upgrade never interrupts anyone. An unload
+          // request simply reports that it could not schedule a stop.
+          if (intent === 'retire') releaseIntent = 'retire';
+          log('service.release', { level: 'warn', errorCode: 'ACTIVE_MCP_CLIENTS', outcome: 'rejected' });
+          json(res, 200, { result: { released: false, pending: intent === 'retire', intent, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, inFlight: Math.max(0, inFlight - 1) } });
+          return;
+        }
+        releaseIntent = intent;
+        const released = armReleaseGrace();
+        if (released) log('service.release', { outcome: 'success', count: releaseGraceMs });
+        else log('service.release', { level: 'warn', outcome: 'rejected' });
+        json(res, 200, { result: { released, pending: false, intent, graceMs: releaseGraceMs, activeMcpClients: 0, activeUiSessions: 0, inFlight: 0 } });
+        return;
+      }
       if (req.method === 'GET' && new URL(req.url, `http://${expectedHost}`).pathname === '/') {
         let html = await readFile(path.join(webRoot, 'index.html'), 'utf8');
         const uiSessionId = randomBytes(18).toString('hex');
@@ -271,7 +326,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
       json(res, 400, { error: { code: error.code || 'INVALID_REQUEST', message: error.message || 'Request failed' } });
     } finally {
       if (counted) inFlight--;
-      if (!inFlight) armIdleTimer();
+      if (!inFlight) { armIdleTimer(); if (releaseIntent === 'retire' && !mcpSessions.size && !uiSessions.size) armReleaseGrace(); }
     }
   });
 
@@ -287,7 +342,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
   }
   await beforeAdvertise?.();
   const address = server.address();
-  endpoint = { pid: process.pid, runtimeId, instanceId, host, port: address.port, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode };
+  endpoint = { pid: process.pid, runtimeId, instanceId, host, port: address.port, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, dataLayoutVersion: DATA_LAYOUT_VERSION };
   const endpointPath = endpointFile(runtimeHome);
   const tempPath = `${endpointPath}.${process.pid}.tmp`;
   await writeFile(tempPath, `${JSON.stringify(endpoint)}\n`, { mode: 0o600 });
@@ -298,6 +353,8 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
     stopping = true;
     log('service.stop');
     clearTimeout(idleTimer);
+    clearTimeout(releaseTimer);
+    releaseIntent = undefined;
     clearInterval(sessionTimer);
     eventHandler.closeAll();
     await new Promise(resolve => {

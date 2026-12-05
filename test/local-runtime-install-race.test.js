@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureLocalDaemon, installRuntimeVersion, localServiceStatus, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, installedBuilds, installRuntimeVersion, localServiceStatus, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
 import { LOCAL_PROTOCOL_VERSION } from '../packages/local-runtime/src/paths.js';
 
 // The pretest build produces the runtime assets every cold start installs.
@@ -82,19 +82,27 @@ test('a damaged installed runtime is repaired once by concurrent installers', { 
   }
 });
 
-test('a changed build replaces an idle daemon even when the version is unchanged', { timeout: 60000 }, async () => {
+test('a same-version rebuilt runtime is installed but never replaces a running daemon', { timeout: 60000 }, async () => {
   await access(path.join(sourceVersionHome, 'daemon.cjs'));
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-build-switch-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'runtime');
   try {
-    const first = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: await fixture(root, 'build-a'), version: VERSION });
-    const second = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: await fixture(root, 'build-b', 'different build'), version: VERSION });
-    assert.notEqual(second.buildId, first.buildId, 'the build id must identify the bytes, not the version');
-    assert.notEqual(second.pid, first.pid, 'the stale daemon must be replaced, never reused');
+    const sourceA = await fixture(root, 'build-a');
+    const sourceB = await fixture(root, 'build-b', 'different build');
+    const first = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: sourceA, version: VERSION });
+    const second = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: sourceB, version: VERSION });
+    // Build ids cannot be ordered, so an equal version always keeps the daemon
+    // that is already serving; the page reports the drift and the rebuilt
+    // runtime stays installed for a later explicit switch.
+    assert.equal(second.buildId, first.buildId, 'the running build must not be replaced by another build of the same version');
+    assert.equal(second.pid, first.pid);
+    assert.equal(second.relation, 'build-drift');
     const status = await localServiceStatus({ dataHome, runtimeHome });
-    assert.equal(status.pid, second.pid);
-    assert.equal(status.buildId, second.buildId);
+    assert.equal(status.pid, first.pid);
+    assert.equal(status.buildId, first.buildId);
+    const installed = installedBuilds(runtimeHome).map(build => build.buildId);
+    assert.ok(installed.includes(first.buildId));
   } finally {
     await stopLocalDaemon({ dataHome, runtimeHome, allowActiveUiSessions: true }).catch(() => {});
     await rm(root, { recursive: true, force: true });

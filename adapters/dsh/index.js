@@ -54,6 +54,24 @@ export function activate(ctx, config, createServices) {
   catch (error) { lifecycleDiagnostics('service.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
   const { space, collaboration } = services;
   lifecycleDiagnostics('service.ready', { outcome: 'success' });
+  // Preflight the shared daemon: a plugin update that has not been followed by
+  // a service replacement shows up in host diagnostics before the first
+  // document request fails, instead of surfacing as an opaque error.
+  const preflight = services.service?.status?.();
+  if (preflight) void Promise.resolve(preflight).then(state => {
+    if (!state || typeof state !== 'object') return;
+    lifecycleDiagnostics('service.preflight', {
+      outcome: state.pluginBehind || state.migrationRequired ? 'rejected' : 'success',
+      ...(state.pluginBehind ? { errorCode: 'PLUGIN_UPGRADE_REQUIRED' }
+        : state.migrationRequired ? { errorCode: 'DATA_LAYOUT_MIGRATION_REQUIRED' }
+        : state.relation === 'host-ahead' ? { errorCode: 'LOCAL_SERVER_VERSION_MISMATCH' }
+        : {}),
+      ...(state.running ? { count: (state.activeMcpClients || 0) + (state.activeUiSessions || 0) } : {}),
+      ...(typeof state.protocolVersion === 'number' ? { protocolVersion: state.protocolVersion } : {}),
+      ...(state.buildId ? { buildId: state.buildId } : {}),
+      ...(state.mode === 'dev' || state.mode === 'prod' ? { mode: state.mode } : {}),
+    });
+  }).catch(() => {});
   ctx.effect(() => () => { services.close?.(); lifecycleDiagnostics('service.stop'); }, 'dsh-space: shared service client');
   // Agent tools register synchronously at activation: the review page can rely
   // on their availability without a readiness probe.
@@ -75,6 +93,7 @@ export function activate(ctx, config, createServices) {
   const api = createHostApi({
       space,
       collaboration,
+      service: services.service,
       markInterrupted: false,
       prompt: async request => {
         const controller = scope.get('sessionController');
