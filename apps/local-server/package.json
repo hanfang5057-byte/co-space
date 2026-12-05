@@ -1,6 +1,6 @@
 {
   "name": "agent-co-space",
-  "version": "0.2.6-rc.1",
+  "version": "0.2.6-rc.2",
   "description": "Local CoSpace MCP server and document review web app",
   "type": "module",
   "license": "MIT",

@@ -4,6 +4,16 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+## 0.2.6-rc.2
+
+Release candidate that makes the shared local service safe when DSH and the Local Server update at different times.
+
+- Never downgrade a running service: a host joins a newer compatible daemon and reports that its plugin is behind, and a same-version rebuild keeps the build that is already serving.
+- Make replacement monotonic: the newest compatible installed build is the target, a busy daemon is asked to retire and stops when its last client leaves, and restart/upgrade operations are serialized and idempotent per operation id.
+- Make data-layout upgrades explicit when more than one runtime build is installed (the existing migration backup is kept), and expose `dataLayoutVersion` in the endpoint and health payload.
+- Add `cospace-local service upgrade`, report the daemon relation and the next action in `service status`, and let the review page show plugin-behind, pending-upgrade and layout-migration states with a dismissible notice.
+- Advertise `runtime.localService.manage` and expose service status, restart and upgrade through the host API so the review page can act on those states.
+
 ## 0.2.6-rc.1
 
 Coordinated `dsh-plugin-space` and `agent-co-space` release candidate that hardens the shared daemon whenever both products run at once.
