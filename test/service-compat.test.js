@@ -20,8 +20,7 @@ import {
 } from '../packages/local-runtime/src/manager.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
 import { endpointFile, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
-import { createHostApi } from '../packages/host-api/src/index.js';
-import { createServices } from './support/node-services.js';
+import { createTestHostApi } from './support/node-host-api.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const exec = promisify(execFile);
@@ -211,9 +210,10 @@ test('a layout upgrade is refused without explicit permission and migrates with 
 
 test('host API exposes an upgrade method only when the host owns a service', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-api-'));
-  const services = createServices(root);
   let upgrades = 0;
-  const host = createHostApi({ ...services, service: { upgrade: async () => { upgrades++; return { migrated: true, dataLayoutVersion: 5 }; } } });
+  // The support helper closes the SQLite services; Windows keeps the file
+  // locked otherwise and the temp-directory cleanup fails.
+  const host = createTestHostApi({ home: root, service: { upgrade: async () => { upgrades++; return { migrated: true, dataLayoutVersion: 5 }; } } });
   try {
     assert.deepEqual(await host.dispatch('upgradeService'), { migrated: true, dataLayoutVersion: 5 });
     assert.equal(upgrades, 1);
@@ -293,10 +293,9 @@ test('a service operation is idempotent per operation id and rejects a concurren
 
 test('host API forwards the operation id to restart and upgrade', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-op-api-'));
-  const services = createServices(root);
   const calls = [];
-  const host = createHostApi({
-    ...services,
+  const host = createTestHostApi({
+    home: root,
     service: {
       restart: async operationId => { calls.push(['restart', operationId]); return { restarted: true }; },
       upgrade: async operationId => { calls.push(['upgrade', operationId]); return { dataLayoutVersion: 5 }; },
