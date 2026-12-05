@@ -96,11 +96,11 @@ test('HTTP diagnostic correlation accepts UUIDs only and excludes request payloa
 test('database migration and transaction failures emit safe categories while preserving rollback', async t => {
   const { SpaceService } = await import('../packages/review-core/src/space-service.js');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diagnostics-db-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  let space;
+  t.after(async () => { space?.close(); await rm(home, { recursive: true, force: true }); });
   const records = [];
   const log = createDiagnostics({ sink: x => records.push(x), host: 'local', component: 'database', runtimeId: randomUUID() });
-  const space = new SpaceService(home, { diagnostics: log });
-  t.after(() => space.close());
+  space = new SpaceService(home, { diagnostics: log });
   assert.ok(records.some(r => r.event === 'database.migration.complete'));
   space.createDocument({ id: 'doc', content: 'private document', operationId: 'create-op' });
   assert.throws(() => space.updateContent({ docId: 'doc', baseVersion: 99, content: 'private replacement', operationId: 'edit-op' }), { code: 'VERSION_CONFLICT' });
@@ -112,9 +112,9 @@ test('database migration and transaction failures emit safe categories while pre
 test('a throwing diagnostic consumer cannot change database behavior', async t => {
   const { SpaceService } = await import('../packages/review-core/src/space-service.js');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diagnostics-throw-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const space = new SpaceService(home, { diagnostics() { throw new Error('sink failure'); } });
-  t.after(() => space.close());
+  let space;
+  t.after(async () => { space?.close(); await rm(home, { recursive: true, force: true }); });
+  space = new SpaceService(home, { diagnostics() { throw new Error('sink failure'); } });
   space.createDocument({ id: 'doc', content: '# hello', operationId: 'create-op' });
   assert.equal(space.readDocument('doc').content, '# hello');
 });

@@ -89,12 +89,18 @@ async function publishRuntime(staging, versionHome, expected) {
     try {
       await rename(staging, versionHome);
     } catch (error) {
-      if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+      // Windows reports an existing directory as EPERM. Only classify it as
+      // a collision when the destination actually exists; otherwise preserve
+      // the original permission failure instead of deleting or masking it.
+      if (error.code === 'EPERM') {
+        const existing = await stat(versionHome).catch(statError => { if (statError.code === 'ENOENT') return null; throw statError; });
+        if (!existing?.isDirectory()) throw error;
+      } else if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
       // A peer published this exact build; its tree is complete because publish
-      // is a single rename, so the marker is enough to accept it.
-      if (await markerMatches(versionHome, expected)) return;
+      // is a single rename; verify both its marker and asset bytes.
+      if (await installedRuntimeIsCurrent(versionHome, expected)) return;
       await sleep(40 * 2 ** attempt + Math.floor(Math.random() * 40));
-      if (await markerMatches(versionHome, expected)) return;
+      if (await installedRuntimeIsCurrent(versionHome, expected)) return;
       // Only an unverifiable leftover of this build key is removed; a valid
       // install is never deleted.
       await rm(versionHome, { recursive: true, force: true }).catch(() => {});
@@ -116,7 +122,7 @@ async function publishRuntime(staging, versionHome, expected) {
  * against the build they are about to start. Concurrent installs of the same
  * build are safe: they stage identical trees and publish with one rename.
  */
-export async function installRuntimeVersion({ sourceVersionHome, runtimeHome, version }) {
+async function installRuntimeVersionUnlocked({ sourceVersionHome, runtimeHome, version }) {
   if (!sourceVersionHome || !runtimeHome || !version) throw new TypeError('sourceVersionHome, runtimeHome, and version are required');
   let hashes;
   try { hashes = await assetDigests(sourceVersionHome); }
@@ -141,6 +147,25 @@ export async function installRuntimeVersion({ sourceVersionHome, runtimeHome, ve
   } finally {
     await rm(staging, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+
+// Installers invoked outside the startup manager share the same process-owned
+// SQLite lock. Never unlink it: an active installer may still hold its inode.
+export async function installRuntimeVersion(options) {
+  if (!options?.sourceVersionHome || !options?.runtimeHome || !options?.version) throw new TypeError('sourceVersionHome, runtimeHome, and version are required');
+  const deadline = Date.now() + 20_000;
+  let release;
+  while (Date.now() < deadline) {
+    try { release = await acquireOwnership(options.runtimeHome, 'install-coordination.sqlite'); break; }
+    catch (error) {
+      if (error.code !== 'SERVICE_ALREADY_RUNNING') throw error;
+      await sleep(50);
+    }
+  }
+  if (!release) throw Object.assign(new Error('CoSpace runtime installation is still in progress.'), { code: 'RUNTIME_INSTALL_CONFLICT' });
+  try { return await installRuntimeVersionUnlocked(options); }
+  finally { release(); }
 }
 
 async function reachableEndpoint(runtimeHome) {
