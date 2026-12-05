@@ -166,6 +166,9 @@ function suggestionPlugin(surface, configRef, getParser, onReady) {
   let attempts = 0;
   const refresh = view => {
     const { markdown, suggestions } = configRef.current;
+    // Transactions and decoration updates can replace text nodes while the
+    // Markdown source stays the same. Never map against an earlier DOM tree.
+    delete surface.__spaceSourceSpans;
     const spans = readSourceSpans(surface, markdown);
     const next = [];
     for (const item of suggestions) {
@@ -216,6 +219,14 @@ function suggestionPlugin(surface, configRef, getParser, onReady) {
       const parsed = parse(item.replacement);
       const single = parsed && parsed.childCount === 1 ? parsed.firstChild : null;
       if (!single) {
+        if (parsed?.childCount > 1) {
+          const widget = suggestionWidget(item, 'block');
+          parsed.forEach(block => widget.append(serializeBlock(block, view.state.schema)));
+          highlightInsertedText(widget);
+          const position = blockBoundaryPosition(view.state.doc, to);
+          next.push(Decoration.widget(position, widget, { key, side: position === to ? 1 : -1 }));
+          continue;
+        }
         const widget = suggestionWidget(item, 'block');
         widget.textContent = item.replacement;
         next.push(Decoration.widget(to, widget, { key, side: 1 }));
@@ -295,6 +306,8 @@ function suggestionPlugin(surface, configRef, getParser, onReady) {
     decorations = DecorationSet.create(view.state.doc, next);
     view.dispatch(view.state.tr.setMeta('cospace-suggestion-decorations', true));
     delete surface.__spaceSourceSpans;
+    const paper = surface.closest('.space-paper');
+    if (paper) delete paper.__spaceSourceSpans;
     readSourceSpans(surface, markdown);
     onReady?.();
   };
@@ -388,15 +401,16 @@ export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsRea
             if (start !== null) {
               const end = currentDoc.content.findDiffEnd(nextDoc.content);
               if (end) {
-                view.dispatch(view.state.tr.replace(start, end.a, nextDoc.content.slice(start, end.b)));
+                view.dispatch(view.state.tr.replace(start, end.a, nextDoc.slice(start, end.b)));
                 suppressedMarkdownRef.current = builder.getMarkdown();
               }
             }
           }
-          rootRef.current?.__spaceSuggestionRefresh?.();
         } catch {
           // A parser failure leaves the current view intact; the next document
           // update can retry without destroying the editor instance.
+        } finally {
+          rootRef.current?.__spaceSuggestionRefresh?.();
         }
       };
       syncRef.current = syncDocument;
