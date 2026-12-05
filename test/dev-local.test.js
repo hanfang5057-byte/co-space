@@ -59,12 +59,18 @@ test('development service rebuilds, waits for MCP clients, and stops cleanly', {
     await writeFile(marker, '// development watcher test\n');
     await waitFor(() => output.includes('Restart deferred:'), 'restart deferred', child, () => output);
     assert.equal((await (await fetch(`${url}/__cospace/health`)).json()).version, endpoint.version);
+    assert.match(endpoint.buildId ?? '', /^[0-9a-f]{12}$/);
     assert.equal((await send('close')).status, 200);
+    // A rebuild keeps the released `-dev` version, and an unchanged source tree
+    // keeps its content-addressed build id; the restarted daemon is therefore
+    // identified by its process id, not by a fabricated timestamp version.
     await waitFor(async () => {
-      try { return JSON.parse(await readFile(path.join(runtimeHome, 'endpoint.json'), 'utf8')).version !== endpoint.version; } catch { return false; }
+      try { return JSON.parse(await readFile(path.join(runtimeHome, 'endpoint.json'), 'utf8')).pid !== endpoint.pid; } catch { return false; }
     }, 'rebuild after disconnect', child, () => output);
     const updated = JSON.parse(await readFile(path.join(runtimeHome, 'endpoint.json'), 'utf8'));
     assert.equal(updated.port, endpoint.port);
+    assert.equal(updated.version, endpoint.version);
+    assert.equal(updated.buildId, endpoint.buildId);
     assert.equal((await fetch(`${url}/`)).status, 200);
     const reopened = new Client({ name: 'dev-test', version: '1.0.0' });
     await reopened.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'scripts/dev-local.mjs'), 'mcp'], env: { ...process.env, COSPACE_DEV_HOME: home } }));

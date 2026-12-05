@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -8,6 +8,8 @@ import { createDshRemoteServices, resolveDshDataHome, resolveDshRuntimeVersion }
 import { startLocalService } from '../packages/local-runtime/src/service.js';
 import { localServiceStatus } from '../packages/local-runtime/src/manager.js';
 import { resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+
+const runtimeVersion = JSON.parse(readFileSync(new URL('../apps/local-server/package.json', import.meta.url), 'utf8')).version;
 
 test('workspace-linked DSH and Local Server debug scripts resolve the same data and runtime profiles', () => {
   const root=mkdtempSync(path.join(tmpdir(),'cospace-debug-profile-'));
@@ -17,8 +19,10 @@ test('workspace-linked DSH and Local Server debug scripts resolve the same data 
     assert.equal(resolveDshDataHome({workspaceDebug:true,env:{COSPACE_DEV_HOME:path.join(root,'custom')}}),path.join(root,'custom'));
     assert.equal(resolveDshDataHome({workspaceDebug:true,env:{COSPACE_WEB_HOME:path.join(root,'production-override')}}),resolveDevelopmentDataHome({}));
     assert.notEqual(resolveDshDataHome({workspaceDebug:false,env:{}}),resolveDevelopmentDataHome({}));
-    assert.equal(resolveDshRuntimeVersion(true),'0.0.0');
-    assert.equal(resolveDshRuntimeVersion(false),'0.2.5');
+    // A debug build keeps the released version and only adds the `-dev` label,
+    // so a stale plugin can never be mistaken for another release line.
+    assert.equal(resolveDshRuntimeVersion(true), `${runtimeVersion}-dev`);
+    assert.equal(resolveDshRuntimeVersion(false), runtimeVersion);
     assert.equal(resolveRuntimeHome({dataHome}),resolveRuntimeHome({dataHome:resolveDevelopmentDataHome({})}));
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
@@ -66,4 +70,16 @@ test('a rejected daemon startup is not cached and a later DSH request retries st
   await assert.rejects(services.space.listDocuments());
   await assert.rejects(services.space.listDocuments());
   assert.equal(attempts,2);
+});
+
+test('the DSH client forwards host diagnostics and the debug skew policy to daemon startup', async () => {
+  const calls=[];
+  const diagnostics=()=>{};
+  const services=createDshRemoteServices({dataHome:'/tmp/dsh-options-data',runtimeHome:'/tmp/dsh-options-runtime',sourceVersionHome:'/tmp/dsh-options-assets',diagnostics,ensure:async options=>{calls.push(options);return {host:'127.0.0.1',port:1,rpcToken:'invalid',uiToken:'invalid'};}});
+  await assert.rejects(services.space.listDocuments());
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].version,runtimeVersion);
+  assert.equal(calls[0].diagnostics,diagnostics,'daemon start, reuse and skew must reach the host logger');
+  // A released build is strict; only a workspace debug build tolerates skew.
+  assert.equal(calls[0].allowVersionSkew,false);
 });

@@ -11,6 +11,7 @@ import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from 
 const root = path.resolve(import.meta.dirname, '..');
 const dataHome = resolveDevelopmentDataHome();
 const runtimeHome = resolveRuntimeHome({ dataHome });
+const runtimeVersion = JSON.parse(await readFile(path.join(root, 'apps/local-server/package.json'), 'utf8')).version;
 const watched = ['packages', 'apps/local-server/src', 'apps/local-server/scripts', 'assets'];
 const ignored = new Set(['node_modules', 'dist', '.git']);
 export function shouldRebuild(name) {
@@ -88,7 +89,11 @@ async function main() {
       try {
         output = await build();
         if (stopping) break;
-        const version = `0.0.0-dev.${Date.now()}.${process.pid}`;
+        // The debug build shares the released version with a `-dev` suffix, the
+        // same label the review UI shows. The content-addressed install
+        // directory still separates rebuilds, so a stable label cannot mask a
+        // stale build.
+        const version = `${runtimeVersion}-dev`;
         const existing = await localServiceStatus({ dataHome, runtimeHome });
         if (existing.running) {
           port = existing.port;
@@ -99,8 +104,10 @@ async function main() {
             continue;
           }
         }
-        const versionHome = await installRuntimeVersion({ sourceVersionHome: output, runtimeHome, version });
-        const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome, version, devPort: port });
+        const { versionHome } = await installRuntimeVersion({ sourceVersionHome: output, runtimeHome, version });
+        // The watcher owns replacement of its own daemon: a reused debug profile
+        // must never make the DSH debug build and this watcher restart each other.
+        const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome, version, devPort: port, allowVersionSkew: true });
         port = endpoint.port;
         const url = `http://${endpoint.host}:${endpoint.port}/`;
         console.log(`[dev:local] ${url} | ${version} | data: ${dataHome}`);

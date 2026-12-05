@@ -1,5 +1,5 @@
 import { createDiagnostics, safeErrorCode, safeOperation, validRequestId } from '../../diagnostics/src/index.js';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -40,6 +40,21 @@ async function loadSecrets(runtimeHome) {
     await writeFile(file, `${JSON.stringify(secrets)}\n`, { mode: 0o600, flag: 'wx' });
     return secrets;
   }
+}
+
+/**
+ * Content identity of the installed runtime that is about to serve requests.
+ *
+ * It is derived from the marker written by the installer, so a daemon and a
+ * caller that installed the same bytes always agree, and a daemon whose assets
+ * were replaced under it can be told apart from the build it claims to be.
+ */
+async function readRuntimeBuildId(versionHome) {
+  try {
+    const marker = JSON.parse(await readFile(path.join(versionHome, 'runtime.json'), 'utf8'));
+    if (!marker?.hashes || typeof marker.hashes !== 'object') return null;
+    return createHash('sha256').update(JSON.stringify(marker.hashes)).digest('hex').slice(0, 12);
+  } catch { return null; }
 }
 
 async function dispatchMcp(space, collaboration, method, args = {}) {
@@ -111,6 +126,8 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
   const eventHandler = createChangeStreamHandler(space, { token: secrets.uiToken, runtimeId: randomUUID(), diagnostics: streamLog });
   const webRoot = path.join(versionHome, 'web');
   const runtimeId = path.basename(runtimeHome);
+  const buildId = await readRuntimeBuildId(versionHome);
+  const mode = version.endsWith('-dev') ? 'dev' : 'prod';
   const mcpSessions = new Map();
   const uiSessions = new Map();
   let stopping = false;
@@ -151,7 +168,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
         pruneSessions();
         let logStatus = 'unknown';
         try { const value = diagnostics?.status?.(); if (['available', 'unavailable', 'pending'].includes(value)) logStatus = value; } catch {}
-        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
+        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
         return;
       }
       if (stopping) { json(res, 503, { error: { code: 'SERVICE_STOPPING', message: 'Service is stopping' } }); return; }
@@ -266,7 +283,7 @@ export async function startLocalService({ dataHome, runtimeHome, versionHome, ve
     throw error;
   }
   const address = server.address();
-  endpoint = { pid: process.pid, runtimeId, host, port: address.port, version, protocolVersion: LOCAL_PROTOCOL_VERSION };
+  endpoint = { pid: process.pid, runtimeId, host, port: address.port, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode };
   const endpointPath = endpointFile(runtimeHome);
   const tempPath = `${endpointPath}.${process.pid}.tmp`;
   await writeFile(tempPath, `${JSON.stringify(endpoint)}\n`, { mode: 0o600 });

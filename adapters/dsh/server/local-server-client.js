@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { access } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { safeErrorCode } from '../../../packages/diagnostics/src/index.js';
@@ -8,13 +9,23 @@ import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from 
 
 const runtimeSource = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
 const workspaceDebugBuild = typeof __COSPACE_DSH_WORKSPACE_DEBUG__ !== 'undefined' && __COSPACE_DSH_WORKSPACE_DEBUG__ === true;
+// The build inlines the shared runtime version, so a released plugin can never
+// drift from the Local Server package it ships a daemon for. Reading the
+// workspace manifest is only the unbundled source/test fallback.
+const inlinedRuntimeVersion = typeof __COSPACE_RUNTIME_VERSION__ === 'undefined' ? null : __COSPACE_RUNTIME_VERSION__;
+function sourceRuntimeVersion() {
+  try { return JSON.parse(readFileSync(new URL('../../../apps/local-server/package.json', import.meta.url), 'utf8')).version; }
+  catch { return null; }
+}
 export function resolveDshDataHome({ env = process.env, workspaceDebug = workspaceDebugBuild } = {}) {
   return workspaceDebug ? resolveDevelopmentDataHome(env) : resolveDataHome(env);
 }
 export function resolveDshRuntimeVersion(workspaceDebug = workspaceDebugBuild) {
-  // A debug DSH build joins the daemon selected by the shared debug profile;
-  // the Local Server watcher gives each rebuild a unique version string.
-  return workspaceDebug ? '0.0.0' : '0.2.5';
+  const runtimeVersion = inlinedRuntimeVersion ?? sourceRuntimeVersion();
+  if (!runtimeVersion) throw Object.assign(new Error('The CoSpace runtime version is missing from the DSH plugin package.'), { code: 'LOCAL_SERVER_RUNTIME_MISSING' });
+  // A debug DSH build joins the daemon selected by the shared debug profile and
+  // is labelled with the same `-dev` suffix the review UI shows.
+  return workspaceDebug ? `${runtimeVersion}-dev` : runtimeVersion;
 }
 async function callWith(endpoint, method, args = {}, retry = true) {
   const target = await endpoint();
@@ -35,7 +46,7 @@ async function callWith(endpoint, method, args = {}, retry = true) {
 
 const listMethods = ['createDocument','getTreeSnapshot','createFolder','moveNode','deleteFolder','renameFolder','readDocument','propose','proposeWithComment','proposeBatch','listSuggestions','listComments','readInstructions','saveInstructions','listSpaces','listDocuments','getDocumentSummaries','readCollaboration','deleteDocument','decide','decideBatch','updateContent','createComment','deleteComment','completeCommentProcessing','linkCommentSuggestion','findSend','prepareSend','finishSend','getDocumentRevision','getChangesAfter'];
 
-export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome = runtimeSource, version = resolveDshRuntimeVersion(), ensure = ensureLocalDaemon } = {}) {
+export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome = runtimeSource, version = resolveDshRuntimeVersion(), ensure = ensureLocalDaemon, diagnostics = () => {} } = {}) {
   let endpointTask;
   const endpoint = () => {
     if (!endpointTask) {
@@ -44,7 +55,9 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
           try { await Promise.all(['daemon.cjs','package.json','web/index.html','web/app.js','web/app.css'].map(file=>access(path.join(sourceVersionHome,file)))); }
           catch { throw Object.assign(new Error('CoSpace runtime files are missing from the DSH plugin package.'),{code:'LOCAL_SERVER_RUNTIME_MISSING'}); }
         }
-        const target=await ensure({ dataHome, runtimeHome, sourceVersionHome, version });
+        // A debug build tolerates sharing the development profile with any build
+        // the watcher produced; a release build must match version and build id.
+        const target=await ensure({ dataHome, runtimeHome, sourceVersionHome, version, allowVersionSkew: workspaceDebugBuild, diagnostics });
         return {...target,url:target.url||`http://${target.host}:${target.port}/`};
       })();
       endpointTask=task.catch(error=>{endpointTask=null;throw Object.assign(new Error('CoSpace local service could not be started.'),{code:safeErrorCode(error)});});

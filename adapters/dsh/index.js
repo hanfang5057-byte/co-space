@@ -28,7 +28,9 @@ export const Config = z.object({
 });
 
 export function apply(ctx, config) {
-  return activate(ctx, config, () => createDshRemoteServices());
+  // The shared service client reuses the host lifecycle logger, so daemon start,
+  // reuse and version skew show up in DSH diagnostics instead of staying silent.
+  return activate(ctx, config, (home, database, lifecycle) => createDshRemoteServices({ diagnostics: lifecycle }));
 }
 
 // The service factory keeps host registration testable without duplicating
@@ -48,7 +50,7 @@ export function activate(ctx, config, createServices) {
   // host integration and reaches the daemon through its authenticated RPC.
   lifecycleDiagnostics('service.start');
   let services;
-  try { services = createServices(config?.home, databaseDiagnostics); }
+  try { services = createServices(config?.home, databaseDiagnostics, lifecycleDiagnostics); }
   catch (error) { lifecycleDiagnostics('service.failure', { level: 'error', outcome: 'failure', errorCode: safeErrorCode(error) }); throw error; }
   const { space, collaboration } = services;
   lifecycleDiagnostics('service.ready', { outcome: 'success' });

@@ -34,53 +34,111 @@ async function readSecrets(runtimeHome) {
   catch { return null; }
 }
 
-export async function installRuntimeVersion({ sourceVersionHome, runtimeHome, version }) {
-  if (!sourceVersionHome || !runtimeHome || !version) throw new TypeError('sourceVersionHome, runtimeHome, and version are required');
-  const assetFiles = ['daemon.cjs', 'web/index.html', 'web/app.js', 'web/app.css'];
-  const digests = async home => Object.fromEntries(await Promise.all(assetFiles.map(async name => {
-    const content = await readFile(path.join(home, name));
-    return [name, createHash('sha256').update(content).digest('hex')];
-  })));
-  const expectedHashes = await digests(sourceVersionHome);
-  const runtimeBuildId = createHash('sha256').update(JSON.stringify(expectedHashes)).digest('hex').slice(0, 12);
-  const versionHome = path.join(runtimeHome, 'versions', `${version}-p${LOCAL_PROTOCOL_VERSION}-${runtimeBuildId}`);
-  const sourceMetadata = await readFile(path.join(sourceVersionHome, 'package.json'), 'utf8').then(JSON.parse).catch(() => ({}));
-  const dataLayoutVersion = Number.isInteger(sourceMetadata.dataLayoutVersion) ? sourceMetadata.dataLayoutVersion : null;
+const RUNTIME_ASSETS = ['daemon.cjs', 'web/index.html', 'web/app.js', 'web/app.css'];
+
+async function assetDigests(home) {
+  const entries = await Promise.all(RUNTIME_ASSETS.map(async name => [name, createHash('sha256').update(await readFile(path.join(home, name))).digest('hex')]));
+  return Object.fromEntries(entries);
+}
+
+const buildIdOf = hashes => createHash('sha256').update(JSON.stringify(hashes)).digest('hex').slice(0, 12);
+
+/** Content identity of one runtime source tree, or null when its assets are missing. */
+export async function runtimeBuildId(sourceVersionHome) {
+  try { return buildIdOf(await assetDigests(sourceVersionHome)); }
+  catch { return null; }
+}
+
+/** Content identity recorded by an installed runtime directory, or null when unreadable. */
+export async function installedBuildId(versionHome) {
   try {
     const marker = JSON.parse(await readFile(path.join(versionHome, 'runtime.json'), 'utf8'));
-    if (marker.version === version && marker.protocolVersion === LOCAL_PROTOCOL_VERSION && JSON.stringify(marker.hashes) === JSON.stringify(expectedHashes)) {
-      const installedHashes = await digests(versionHome);
-      if (JSON.stringify(installedHashes) === JSON.stringify(expectedHashes)) return versionHome;
+    return marker?.hashes && typeof marker.hashes === 'object' ? buildIdOf(marker.hashes) : null;
+  } catch { return null; }
+}
+
+async function markerMatches(versionHome, { version, hashes }) {
+  try {
+    const marker = JSON.parse(await readFile(path.join(versionHome, 'runtime.json'), 'utf8'));
+    if (marker.version !== version || marker.protocolVersion !== LOCAL_PROTOCOL_VERSION) return false;
+    return JSON.stringify(marker.hashes) === JSON.stringify(hashes);
+  } catch { return false; }
+}
+
+async function installedRuntimeIsCurrent(versionHome, expected) {
+  if (!await markerMatches(versionHome, expected)) return false;
+  // A directory is trusted only while its bytes still match its own marker, so
+  // a tampered or partially written install cannot be reused as a valid runtime.
+  try { return JSON.stringify(await assetDigests(versionHome)) === JSON.stringify(expected.hashes); }
+  catch { return false; }
+}
+
+/**
+ * Publish one content-addressed runtime directory.
+ *
+ * The directory name already commits to the bytes, so every racing installer
+ * produces an identical tree: publishing is one atomic rename, and a peer that
+ * won the race is simply reused. We never delete a directory that verifies, and
+ * an unverifiable leftover is only removed after a backoff, because a blind
+ * recursive delete races a concurrent rename and fails with ENOTEMPTY.
+ */
+async function publishRuntime(staging, versionHome, expected) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await rename(staging, versionHome);
+    } catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+      // A peer published this exact build; its tree is complete because publish
+      // is a single rename, so the marker is enough to accept it.
+      if (await markerMatches(versionHome, expected)) return;
+      await sleep(40 * 2 ** attempt + Math.floor(Math.random() * 40));
+      if (await markerMatches(versionHome, expected)) return;
+      // Only an unverifiable leftover of this build key is removed; a valid
+      // install is never deleted.
+      await rm(versionHome, { recursive: true, force: true }).catch(() => {});
+      continue;
     }
-    throw Object.assign(new Error(`Installed CoSpace runtime ${version} is incomplete or incompatible`), { code: 'RUNTIME_ASSETS_INVALID' });
-  } catch (error) { if (!['ENOENT', 'ENOTDIR', 'RUNTIME_ASSETS_INVALID'].includes(error.code)) throw error; }
+    // The rename committed our own verified tree: prove the published bytes once.
+    if (!await installedRuntimeIsCurrent(versionHome, expected)) {
+      throw Object.assign(new Error('CoSpace runtime copy failed its integrity check'), { code: 'RUNTIME_INTEGRITY_FAILED' });
+    }
+    return;
+  }
+  throw Object.assign(new Error('Could not install the CoSpace runtime; another process kept replacing it.'), { code: 'RUNTIME_INSTALL_CONFLICT' });
+}
+
+/**
+ * Install one runtime build under a content-addressed directory.
+ *
+ * Returns `{ versionHome, buildId }` so callers can compare a running daemon
+ * against the build they are about to start. Concurrent installs of the same
+ * build are safe: they stage identical trees and publish with one rename.
+ */
+export async function installRuntimeVersion({ sourceVersionHome, runtimeHome, version }) {
+  if (!sourceVersionHome || !runtimeHome || !version) throw new TypeError('sourceVersionHome, runtimeHome, and version are required');
+  let hashes;
+  try { hashes = await assetDigests(sourceVersionHome); }
+  catch { throw Object.assign(new Error('CoSpace runtime assets are missing from the package'), { code: 'RUNTIME_ASSETS_INVALID' }); }
+  const buildId = buildIdOf(hashes);
+  const versionHome = path.join(runtimeHome, 'versions', `${version}-p${LOCAL_PROTOCOL_VERSION}-${buildId}`);
+  if (await installedRuntimeIsCurrent(versionHome, { version, hashes })) return { versionHome, buildId };
+  const sourceMetadata = await readFile(path.join(sourceVersionHome, 'package.json'), 'utf8').then(JSON.parse).catch(() => ({}));
+  const dataLayoutVersion = Number.isInteger(sourceMetadata.dataLayoutVersion) ? sourceMetadata.dataLayoutVersion : null;
   await mkdir(path.join(runtimeHome, 'versions'), { recursive: true, mode: 0o700 });
   const staging = `${versionHome}.staging-${process.pid}-${randomBytes(6).toString('hex')}`;
-  await rm(staging, { recursive: true, force: true });
-  await mkdir(path.join(staging, 'web'), { recursive: true, mode: 0o700 });
-  await copyFile(path.join(sourceVersionHome, 'daemon.cjs'), path.join(staging, 'daemon.cjs'));
-  for (const name of ['index.html', 'app.js', 'app.css']) await copyFile(path.join(sourceVersionHome, 'web', name), path.join(staging, 'web', name));
-  const installedHashes = await digests(staging);
-  if (JSON.stringify(installedHashes) !== JSON.stringify(expectedHashes)) {
-    await rm(staging, { recursive: true, force: true });
-    throw Object.assign(new Error('CoSpace runtime copy failed its integrity check'), { code: 'RUNTIME_INTEGRITY_FAILED' });
+  try {
+    await mkdir(path.join(staging, 'web'), { recursive: true, mode: 0o700 });
+    await copyFile(path.join(sourceVersionHome, 'daemon.cjs'), path.join(staging, 'daemon.cjs'));
+    for (const name of ['index.html', 'app.js', 'app.css']) await copyFile(path.join(sourceVersionHome, 'web', name), path.join(staging, 'web', name));
+    if (JSON.stringify(await assetDigests(staging)) !== JSON.stringify(hashes)) {
+      throw Object.assign(new Error('CoSpace runtime copy failed its integrity check'), { code: 'RUNTIME_INTEGRITY_FAILED' });
+    }
+    await writeFile(path.join(staging, 'runtime.json'), `${JSON.stringify({ version, protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion, hashes })}\n`, { mode: 0o600 });
+    await publishRuntime(staging, versionHome, { version, hashes });
+    return { versionHome, buildId };
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
   }
-  await writeFile(path.join(staging, 'runtime.json'), `${JSON.stringify({ version, protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion, hashes: installedHashes })}\n`, { mode: 0o600 });
-  // Versioned runtime directories are content-addressed so changing assets or
-  // the RPC protocol never mutates files under a daemon that may still have
-  // them open. Remove only an invalid directory for this exact build key.
-  await rm(versionHome, { recursive: true, force: true });
-  try { await rename(staging, versionHome); }
-  catch (error) {
-    await rm(staging, { recursive: true, force: true });
-    if (error.code !== 'EEXIST' && error.code !== 'ENOTEMPTY') throw error;
-    try {
-      const marker = JSON.parse(await readFile(path.join(versionHome, 'runtime.json'), 'utf8'));
-      if (marker.version === version && marker.protocolVersion === LOCAL_PROTOCOL_VERSION && JSON.stringify(marker.hashes) === JSON.stringify(expectedHashes) && JSON.stringify(await digests(versionHome)) === JSON.stringify(expectedHashes)) return versionHome;
-    } catch {}
-    throw Object.assign(new Error(`Could not install CoSpace runtime ${version}`), { code: 'RUNTIME_INSTALL_CONFLICT' });
-  }
-  return versionHome;
 }
 
 async function reachableEndpoint(runtimeHome) {
@@ -90,7 +148,17 @@ async function reachableEndpoint(runtimeHome) {
     const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/health`, { signal: AbortSignal.timeout(700) });
     const health = await response.json();
     if (!response.ok || health.ready !== true || health.runtimeId !== endpoint.runtimeId) return null;
-    return { ...endpoint, implementation: health.implementation, version: health.version, protocolVersion: health.protocolVersion, activeMcpClients: health.activeMcpClients || 0, activeUiSessions: health.activeUiSessions || 0, logStatus: ['available', 'unavailable', 'pending'].includes(health.logStatus) ? health.logStatus : 'unknown' };
+    return {
+      ...endpoint,
+      implementation: health.implementation,
+      version: health.version,
+      protocolVersion: health.protocolVersion,
+      buildId: /^[0-9a-f]{12}$/.test(health.buildId ?? '') ? health.buildId : null,
+      mode: health.mode === 'dev' || health.mode === 'prod' ? health.mode : null,
+      activeMcpClients: health.activeMcpClients || 0,
+      activeUiSessions: health.activeUiSessions || 0,
+      logStatus: ['available', 'unavailable', 'pending'].includes(health.logStatus) ? health.logStatus : 'unknown',
+    };
   } catch { return null; }
 }
 
@@ -100,10 +168,14 @@ function assertCompatible(endpoint) {
   }
 }
 
-export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, diagnostics = () => {} } = {}) {
+export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), versionHome, sourceVersionHome, version = '0.0.0', node = process.execPath, timeoutMs = 20000, devPort, allowVersionSkew = false, diagnostics = () => {} } = {}) {
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   await ensureSecrets(runtimeHome);
   const emit = (...args) => { try { diagnostics(...args); } catch {} };
+  const mode = version.endsWith('-dev') ? 'dev' : 'prod';
+  // The build this caller is about to run. A version directory answers for
+  // itself through its marker; a source tree answers by hashing its assets.
+  const wantedBuildId = sourceVersionHome ? await runtimeBuildId(sourceVersionHome) : versionHome ? await installedBuildId(versionHome) : null;
   const useEndpoint = async current => {
     emit('service.reused', { outcome: 'success' });
     const secrets = await readSecrets(runtimeHome);
@@ -119,25 +191,34 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
       return null;
     }
     assertCompatible(current);
-    if (current && version !== '0.0.0' && current.version !== version) {
-      if (current.activeMcpClients > 0 || current.activeUiSessions > 0) {
-        throw Object.assign(new Error(`CoSpace ${current.version} is still in use by ${current.activeMcpClients} Agent connection(s) and ${current.activeUiSessions} review page(s). Close them before starting ${version}.`), { code: 'LOCAL_SERVER_VERSION_MISMATCH' });
-      }
-      await stopLocalDaemon({ dataHome, runtimeHome });
-      return null;
+    if (!current) return current;
+    const sameVersion = current.version === version;
+    // A build id is only comparable when both sides publish one: a daemon from
+    // an older build reports none, and a caller that was given only a version
+    // directory cannot derive one.
+    const sameBuild = !wantedBuildId || !current.buildId || current.buildId === wantedBuildId;
+    if (sameVersion && sameBuild) return current;
+    if (allowVersionSkew) {
+      // Debug hosts deliberately share one development profile. Replacing each
+      // other's daemon would turn two watchers into a restart fight, so join and
+      // record the skew instead of refusing or restarting.
+      emit('service.skew', { level: 'warn', outcome: 'success', mode, ...(current.buildId ? { buildId: current.buildId } : {}) });
+      return current;
     }
-    return current;
+    const active = current.activeMcpClients > 0 || current.activeUiSessions > 0;
+    const errorCode = sameVersion ? 'LOCAL_SERVER_BUILD_MISMATCH' : 'LOCAL_SERVER_VERSION_MISMATCH';
+    const running = sameVersion ? `build ${current.buildId ?? 'unknown'}` : current.version;
+    if (active) {
+      throw Object.assign(new Error(`CoSpace ${running} is still in use by ${current.activeMcpClients} Agent connection(s) and ${current.activeUiSessions} review page(s). Close them before starting ${version}.`), { code: errorCode });
+    }
+    await stopLocalDaemon({ dataHome, runtimeHome });
+    return null;
   };
   let endpoint = await reachableEndpoint(runtimeHome);
   endpoint = await checkEndpoint(endpoint);
   if (endpoint) {
     return useEndpoint(endpoint);
   }
-
-  // Check for and safely drain an existing daemon before replacing assets in
-  // its version directory. This matters when a protocol bump reuses the same
-  // package version: active processes still execute the old in-memory code.
-  if (!versionHome) versionHome = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version });
 
   emit('service.start');
   const lockPath = path.join(runtimeHome, 'start.lock');
@@ -176,10 +257,15 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
 
   if (ownsLock) {
     try {
-          // A daemon may have become ready while this process acquired the lock.
-    endpoint = await reachableEndpoint(runtimeHome);
+      // A daemon may have become ready while this process acquired the lock.
+      endpoint = await reachableEndpoint(runtimeHome);
       endpoint = await checkEndpoint(endpoint);
       if (endpoint) { await rm(lockPath, { force: true }); return useEndpoint(endpoint); }
+      // Install while holding the start lock: one process per profile writes
+      // runtime assets, so concurrent cold starts cannot race the installer.
+      // Draining an existing daemon first matters when a protocol bump reuses
+      // the same package version: active processes still run the old code.
+      if (!versionHome) versionHome = (await installRuntimeVersion({ sourceVersionHome, runtimeHome, version })).versionHome;
       // Never create a second writer when a previous daemon is alive but its
       // health endpoint is temporarily unreachable.
       await clearDeadEndpoint(runtimeHome);

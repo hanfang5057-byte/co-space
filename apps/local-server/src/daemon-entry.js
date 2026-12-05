@@ -4,14 +4,16 @@ import { readFile } from 'node:fs/promises';
 import { createDiagnostics, safeErrorCode } from '../../../packages/diagnostics/src/index.js';
 import { createFileSink } from '../../../packages/local-runtime/src/diagnostics.js';
 import { startLocalService } from '../../../packages/local-runtime/src/service.js';
-import { LOCAL_PROTOCOL_VERSION, LOCAL_DATA_LAYOUT_VERSION, resolveDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
+import { LOCAL_PROTOCOL_VERSION, LOCAL_DATA_LAYOUT_VERSION, envAbsolutePath, resolveDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
 let sink;
 let log;
 async function run() {
-  const dataHome = path.resolve(process.env.COSPACE_DATA_HOME || resolveDataHome());
-  const runtimeHome = path.resolve(process.env.COSPACE_RUNTIME_HOME || resolveRuntimeHome({ dataHome }));
-  const versionHome = path.resolve(process.env.COSPACE_VERSION_HOME || path.dirname(process.argv[1]));
+  // The manager always passes absolute paths; validating them here keeps a
+  // stray relative or empty value from silently selecting another profile.
+  const dataHome = path.resolve(envAbsolutePath('COSPACE_DATA_HOME', process.env.COSPACE_DATA_HOME) ?? resolveDataHome());
+  const runtimeHome = path.resolve(envAbsolutePath('COSPACE_RUNTIME_HOME', process.env.COSPACE_RUNTIME_HOME) ?? resolveRuntimeHome({ dataHome }));
+  const versionHome = path.resolve(envAbsolutePath('COSPACE_VERSION_HOME', process.env.COSPACE_VERSION_HOME) ?? path.dirname(process.argv[1]));
   const version = process.env.COSPACE_PACKAGE_VERSION || '0.0.0';
   sink = createFileSink(runtimeHome);
   const runtimeId = randomUUID();

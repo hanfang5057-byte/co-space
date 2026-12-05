@@ -8,6 +8,23 @@ import { gunzipSync } from 'node:zlib';
 import { createDiagnostics, safeErrorCode } from '../packages/diagnostics/src/index.js';
 import { createFileSink, exportDiagnostics } from '../packages/local-runtime/src/diagnostics.js';
 
+test('version skew and profile identity stay a closed, path-free vocabulary', () => {
+  const records = [];
+  const log = createDiagnostics({ sink: x => records.push(x), host: 'dsh', component: 'manager', runtimeId: randomUUID(), appVersion: '0.2.6' });
+  log('service.skew', { level: 'warn', outcome: 'success', profileId: '0123456789abcdef', mode: 'dev', buildId: '0123456789ab' });
+  log('service.skew', { level: 'warn', profileId: '/home/user/.cospace', mode: 'preview', buildId: 'not-a-build' });
+  assert.equal(records.length, 2);
+  assert.equal(records[0].event, 'service.skew');
+  assert.equal(records[0].profileId, '0123456789abcdef');
+  assert.equal(records[0].mode, 'dev');
+  assert.equal(records[0].buildId, '0123456789ab');
+  // A path, an unknown mode and a malformed build id are dropped, not logged.
+  assert.equal(records[1].profileId, undefined);
+  assert.equal(records[1].mode, undefined);
+  assert.equal(records[1].buildId, undefined);
+  assert.doesNotMatch(JSON.stringify(records), /\/home\/user/);
+});
+
 test('diagnostics accepts only fixed safe fields and never serializes exceptions', () => {
   const records = [];
   const log = createDiagnostics({ sink: x => records.push(x), host: 'local', component: 'http', runtimeId: randomUUID(), appVersion: '0.2.5' });

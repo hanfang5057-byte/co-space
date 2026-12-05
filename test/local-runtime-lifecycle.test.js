@@ -61,7 +61,7 @@ test('a new package version replaces an idle daemon and refuses to interrupt act
   const dataHome = path.join(root, 'data');
   const runtimeHome = resolveRuntimeHome({ dataHome, env: { HOME: root, XDG_DATA_HOME: path.join(root, 'xdg') }, platform: process.platform });
   const sourceVersionHome = path.resolve('apps/local-server/dist');
-  const oldVersionHome = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.1' });
+  const { versionHome: oldVersionHome } = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.1' });
   let oldDaemon;
   try {
     oldDaemon = await startLocalService({ dataHome, runtimeHome, versionHome: oldVersionHome, version: '0.3.0-test.1', daemonIdleTimeoutMs: 0 });
@@ -77,7 +77,7 @@ test('a new package version replaces an idle daemon and refuses to interrupt act
     const token = html.match(/window\.__COSPACE_LOCAL_TOKEN__=("[^"]+")/);
     const uiSession = html.match(/window\.__COSPACE_UI_SESSION_ID__=("[^"]+")/);
     assert.ok(token && uiSession);
-    const newVersionHome = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.2' });
+    const { versionHome: newVersionHome } = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.2' });
     await assert.rejects(ensureLocalDaemon({ dataHome, runtimeHome, versionHome: newVersionHome, version: '0.3.0-test.2' }), error => error.code === 'LOCAL_SERVER_VERSION_MISMATCH');
     assert.equal((await fetch(`${oldDaemon.url}__cospace/health`)).status, 200);
     await session('close');
@@ -154,13 +154,13 @@ test('runtime installation replaces assets whose marker has an older protocol at
   await writeFile(path.join(sourceVersionHome, 'web', 'app.js'), 'new app');
   await writeFile(path.join(sourceVersionHome, 'web', 'app.css'), 'new css');
   try {
-    const versionHome = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.2.5' });
+    const { versionHome } = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.2.5' });
     const markerPath = path.join(versionHome, 'runtime.json');
     const marker = JSON.parse(await readFile(markerPath, 'utf8'));
     await writeFile(markerPath, JSON.stringify({ ...marker, protocolVersion: LOCAL_PROTOCOL_VERSION - 1 }));
     await writeFile(path.join(versionHome, 'daemon.cjs'), 'old daemon');
 
-    const reinstalled = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.2.5' });
+    const { versionHome: reinstalled } = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.2.5' });
     const refreshed = JSON.parse(await readFile(path.join(reinstalled, 'runtime.json'), 'utf8'));
     assert.equal(refreshed.protocolVersion, LOCAL_PROTOCOL_VERSION);
     assert.equal(await readFile(path.join(reinstalled, 'daemon.cjs'), 'utf8'), 'new daemon');

@@ -12,16 +12,36 @@ export const LOCAL_PROTOCOL_VERSION = 4;
 // Increment when a runtime changes the on-disk layout incompatibly.
 export const LOCAL_DATA_LAYOUT_VERSION = DATA_LAYOUT_VERSION;
 
+const invalidEnvPath = name => Object.assign(
+  new Error(`${name} must be an absolute path; shell expansion and relative paths are not accepted`),
+  { code: 'INVALID_INPUT' },
+);
+
+/**
+ * Resolve one path-valued environment variable.
+ *
+ * An unset variable means "use the product default", which is the ordinary
+ * npx/DSH launch. A variable that is set must be an absolute path: silently
+ * resolving `./data` against the current directory, or turning `~/x` into a
+ * literal `~` directory, makes two hosts disagree about the profile without any
+ * error. Failing closed here happens before anything is created on disk.
+ */
+export function envAbsolutePath(name, value, pathApi = path) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value === '' || value !== value.trim() || value.startsWith('~') || !pathApi.isAbsolute(value)) throw invalidEnvPath(name);
+  return value;
+}
+
 export function resolveDataHome(env = process.env) {
-  return path.resolve(env.COSPACE_WEB_HOME || path.join(homedir(), '.cospace', 'webapp'));
+  return path.resolve(envAbsolutePath('COSPACE_WEB_HOME', env.COSPACE_WEB_HOME) ?? path.join(homedir(), '.cospace', 'webapp'));
 }
 
 export function resolveDevelopmentDataHome(env = process.env) {
-  return path.resolve(env.COSPACE_DEV_HOME || path.join(tmpdir(), 'cospace-local-dev'));
+  return path.resolve(envAbsolutePath('COSPACE_DEV_HOME', env.COSPACE_DEV_HOME) ?? path.join(tmpdir(), 'cospace-local-dev'));
 }
 
 export function resolveLegacyDataHome(env = process.env) {
-  return path.resolve(env.COSPACE_WEB_HOME || path.join(homedir(), '.cospace', 'webapp'));
+  return path.resolve(envAbsolutePath('COSPACE_WEB_HOME', env.COSPACE_WEB_HOME) ?? path.join(homedir(), '.cospace', 'webapp'));
 }
 
 function pathApiFor(platform) {
@@ -52,6 +72,9 @@ function appDataRoot(env, platform, pathApi) {
 
 export function resolveRuntimeHome({ dataHome = resolveDataHome(), env = process.env, platform = process.platform } = {}) {
   const pathApi = pathApiFor(platform);
+  // The data home selects the profile directory; a relative value would make the
+  // profile depend on the caller's working directory.
+  if (typeof dataHome !== 'string' || !pathApi.isAbsolute(dataHome)) throw invalidEnvPath('The CoSpace data home');
   const canonicalHome = canonicalPathIncludingMissingSegments(dataHome, pathApi);
   const profile = createHash('sha256').update(canonicalHome).digest('hex').slice(0, 16);
   return pathApi.join(appDataRoot(env, platform, pathApi), 'CoSpace', 'local-server', 'profiles', profile);
