@@ -1,5 +1,5 @@
 /**
- * Keep every advertised `dsh plugin add` command pinned to the release version.
+ * Keep RC and package documentation pinned to the release version; Pages follows npm latest separately.
  *
  * Pinning is not cosmetic. pnpm 11 ships a default `minimumReleaseAge` supply
  * chain policy, and DSH installs plugins through pnpm. While the version behind
@@ -25,7 +25,7 @@ const COMMAND = /dsh plugin add dsh-plugin-space(?:@<version>|@[0-9A-Za-z.\-]+)?
 const FLOATING = /^dsh plugin add dsh-plugin-space@(?:rc|latest|next|beta|stable)$/;
 /** Process documentation may name the shape of the command without pinning a release. */
 const GENERIC = /^dsh plugin add dsh-plugin-space@<version>$/;
-export const SURFACES = ['apps/site/index.html', 'adapters/dsh/README.md', 'docs/16-release-process.md'];
+export const SURFACES = ['adapters/dsh/README.md', 'docs/16-release-process.md'];
 
 /** The command every install surface must advertise for one release. */
 export const commandFor = version => `dsh plugin add dsh-plugin-space@${version}`;

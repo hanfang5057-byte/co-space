@@ -2,6 +2,7 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
 import { fileURLToPath } from 'node:url';
+import { npmLatest, renderStableSite, validateStableSite } from './site-install-policy.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'dist/site');
@@ -17,7 +18,8 @@ await Promise.all([
 ]);
 
 const source = await readFile(path.join(root, 'apps/site/index.html'), 'utf8');
-const html = source;
+const html = process.argv.includes('--registry-latest') ? renderStableSite(source, npmLatest('dsh-plugin-space')) : source;
+validateStableSite(html);
 if (/\{\{[A-Z_]+\}\}/.test(html)) throw new Error('The site build left an unresolved placeholder in index.html');
 await writeFile(path.join(output, 'index.html'), html);
 
