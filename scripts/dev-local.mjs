@@ -196,7 +196,10 @@ async function main() {
     watchers.forEach(watcher => watcher.close());
     while (running) await new Promise(resolve => setTimeout(resolve, 100));
     await activation;
-    try { await stopLocalDaemon({ dataHome, runtimeHome }); }
+    // The development watcher owns this daemon. An open review page must not
+    // keep it alive after the watcher exits; stop still waits for in flight
+    // requests to drain in the daemon's control handler.
+    try { await stopLocalDaemon({ dataHome, runtimeHome, allowActiveUiSessions: true }); }
     catch (error) { console.error(`[dev:local] Could not stop daemon; save and close review pages, then stop it manually: ${error.message}`); process.exitCode = 1; }
     await rm(lockPath, { force: true });
     await Promise.all(dirs.map(dir => rm(dir, { recursive: true, force: true })));
