@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
-import { endpointFile, LOCAL_PROTOCOL_VERSION, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
+import { endpointFile, LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
 import { ensureLocalDaemon, installRuntimeVersion, restartLocalService, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -22,7 +22,7 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
   const sessionId = 'test-session-123456';
   const session = action => fetch(`${daemon.url}__cospace/mcp/session`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken },
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ action, id: sessionId }),
   });
   try {
@@ -69,7 +69,7 @@ test('a released daemon stops after a short grace, but never while a client is a
   const sessionId = 'release-session-123456';
   const session = action => fetch(`${daemon.url}__cospace/mcp/session`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken },
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ action, id: sessionId }),
   });
   const release = () => fetch(`${daemon.url}__cospace/control/release`, {
@@ -116,7 +116,7 @@ test('restart refuses to interrupt an attached client and leaves the daemon runn
   try {
     assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken },
+      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
       body: JSON.stringify({ action: 'open', id: sessionId }),
     })).status, 200);
     const result = await restartLocalService({ dataHome, runtimeHome, version: '0.0.0', sourceVersionHome: versionHome });
@@ -142,7 +142,7 @@ test('a newer package version defers replacement while clients are attached, the
     const sessionId = 'version-test-session-123456';
     const session = action => fetch(`${oldDaemon.url}__cospace/mcp/session`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': oldDaemon.rpcToken },
+      headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': oldDaemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
       body: JSON.stringify({ action, id: sessionId }),
     });
     await session('open');

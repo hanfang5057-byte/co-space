@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { createDshRemoteServices, resolveDshDataHome, resolveDshRuntimeVersion } from '../adapters/dsh/server/local-server-client.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
 import { localServiceStatus } from '../packages/local-runtime/src/manager.js';
-import { resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
+import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
 
 const runtimeVersion = JSON.parse(readFileSync(new URL('../apps/local-server/package.json', import.meta.url), 'utf8')).version;
 
@@ -126,7 +126,7 @@ test('actual DSH client and Local Server simultaneously cold-start one shared da
     assert.equal((await localServiceStatus({ dataHome, runtimeHome })).pid, daemon.pid);
     const doc = await services.space.createDocument({ id: 'dual-start-test', content: '# Shared', operationId: 'dual-start-test' });
     assert.match(doc.id, /^doc-[0-9a-f-]{36}$/);
-    const headers = { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken };
+    const headers = { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) };
     const response = await fetch(`http://${daemon.host}:${daemon.port}/__cospace/mcp/rpc`, { method: 'POST', headers, body: JSON.stringify({ method: 'readDocument', args: { id: doc.id } }) });
     assert.equal((await response.json()).result.content, '# Shared');
   } finally {

@@ -50,6 +50,8 @@ Applications and host adapters depend inward on shared packages. Shared packages
 
 ## Host boundaries
 
+The local protocol is one explicit, monotonically increasing version. Increment it for every incompatible RPC, session, lifecycle, or data-layout change; `npm run verify:protocol-version` compares it with the change base and rejects a layout bump without a protocol bump or any version decrease. Every MCP session open/heartbeat/close and every agent RPC carries the expected protocol version, which the daemon checks before accepting the operation. Package SemVer may advance without changing the protocol when the contract remains compatible.
+
 DSH owns plugin registration, host route admission, peer identity lookup, session/workspace integration, and plugin lifecycle. Browser-facing DSH routes use `ctx.webServer.register` with `auth: 'required'`; host admission occurs before route dispatch. The plugin forwards the admitted peer to host identity lookup and closes its SSE streams during unload.
 
 Local Server owns its profile lock, service lifecycle, credentials, local HTTP routes, and browser session handling. It binds to loopback, validates request host/origin and tokens, and sends document changes over authenticated SSE. WorkBuddy launches the stdio process with npx; its `runtime` declaration supplies a managed Node runtime on supported WorkBuddy versions. MCP process and daemon idle timers do not terminate live tools or pages with possible drafts.

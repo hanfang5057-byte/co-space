@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { safeErrorCode } from '../../../packages/diagnostics/src/index.js';
 import { ensureLocalDaemon, probeLocalService, releaseLocalDaemon, restartLocalService, upgradeLocalService } from '../../../packages/local-runtime/src/manager.js';
-import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
+import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
 const runtimeSource = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
 const workspaceDebugBuild = typeof __COSPACE_DSH_WORKSPACE_DEBUG__ !== 'undefined' && __COSPACE_DSH_WORKSPACE_DEBUG__ === true;
@@ -32,7 +32,7 @@ async function callWith(endpoint, invalidate, method, args = {}, retry = true) {
   let response;
   try { response = await fetch(`${target.url.replace(/\/$/, '')}/__cospace/mcp/rpc`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': target.rpcToken, 'x-cospace-request-id': randomUUID() },
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': target.rpcToken, 'x-cospace-request-id': randomUUID(), [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ method, args }),
     signal: AbortSignal.timeout(15000),
   }); } catch (error) {

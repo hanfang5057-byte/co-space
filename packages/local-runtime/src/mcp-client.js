@@ -4,6 +4,7 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { createMcpServer } from '../../transport-mcp/server.js';
 import { syncWorkBuddySkill } from './workbuddy-skill-sync.js';
+import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER } from './paths.js';
 
 const embeddedSkill = typeof __COSPACE_REVIEW_SKILL__ === 'undefined' ? '' : __COSPACE_REVIEW_SKILL__;
 
@@ -11,7 +12,7 @@ function remoteCall({ url, rpcToken }, method, args, log = () => {}) {
   const requestId = randomUUID(); const started = performance.now(); const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
   return fetch(`${url.replace(/\/$/, '')}/__cospace/mcp/rpc`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': rpcToken, 'x-cospace-request-id': requestId },
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': rpcToken, 'x-cospace-request-id': requestId, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ method, args }),
     signal: AbortSignal.timeout(15000),
   }).then(async response => {
@@ -25,11 +26,11 @@ function remoteCall({ url, rpcToken }, method, args, log = () => {}) {
 async function sessionRequest(endpoint, action, id) {
   const response = await fetch(`${endpoint.url.replace(/\/$/, '')}/__cospace/mcp/session`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': endpoint.rpcToken },
+    headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': endpoint.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ action, id }),
     signal: AbortSignal.timeout(3000),
   });
-  if (response.status === 404) {
+  if (response.status === 404 || response.status === 409) {
     throw Object.assign(new Error('The running CoSpace service does not support the required MCP session protocol.'), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
   }
   const body = await response.json();

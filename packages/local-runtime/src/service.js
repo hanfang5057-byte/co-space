@@ -10,7 +10,7 @@ import { SpaceService } from '../../review-core/src/space-service.js';
 import { createHostApi } from '../../host-api/src/index.js';
 import { createHttpHandler } from '../../transport-http/http-handler.js';
 import { createChangeStreamHandler } from '../../transport-http/change-stream.js';
-import { endpointFile, LOCAL_PROTOCOL_VERSION, secretFile } from './paths.js';
+import { endpointFile, LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, secretFile } from './paths.js';
 import { readDataLayout, DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 
 const MAX_RPC_BODY = 1024 * 1024;
@@ -20,6 +20,8 @@ const json = (res, status, body) => {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(body));
 };
+const protocolMatches = req => req.headers[LOCAL_PROTOCOL_VERSION_HEADER] === String(LOCAL_PROTOCOL_VERSION);
+const rejectProtocolMismatch = res => json(res, 409, { error: { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH', message: `Client protocol is incompatible with Local Server protocol ${LOCAL_PROTOCOL_VERSION}. Update or restart the client.` } });
 
 async function readJsonBody(req) {
   let size = 0;
@@ -222,6 +224,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
       counted = true;
       if (req.method === 'POST' && req.url === '/__cospace/mcp/session') {
         if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local RPC authorization' } }); return; }
+        if (!protocolMatches(req)) { rejectProtocolMismatch(res); return; }
         if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
         const input = await readJsonBody(req);
         pruneSessions();
@@ -251,6 +254,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
           json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local RPC authorization' } });
           return;
         }
+        if (!protocolMatches(req)) { rejectProtocolMismatch(res); return; }
         if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
         const input = await readJsonBody(req);
         const started = performance.now(); const requestId = validRequestId(req.headers['x-cospace-request-id']) ? req.headers['x-cospace-request-id'] : randomUUID(); const operation = safeOperation(input.method); const operationId = validRequestId(input.args?.operationId) ? input.args.operationId : undefined;
