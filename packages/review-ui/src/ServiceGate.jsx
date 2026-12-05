@@ -19,7 +19,8 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
   const controller = useRef(null);
   const [status, setStatus] = useState({ phase: 'loading', error: null });
   const [hasOpened, setHasOpened] = useState(false);
-  const [upgrade, setUpgrade] = useState(null);
+  const [serviceStatus, setServiceStatus] = useState(null);
+  const [notice, setNotice] = useState({ busy: false, error: null, copied: false });
   const request = adapter.core.request;
   const service = adapter.service;
   useEffect(() => {
@@ -32,28 +33,47 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
     void state.retry();
     return () => { controller.current = null; state.dispose(); };
   }, [request]);
-  // Preflight the host-owned daemon once the workspace is ready: a plugin
-  // update can leave a version or build drift that still answers requests,
-  // and the page offers an explicit restart instead of failing later.
+  // Preflight the host-owned daemon once the workspace is ready. The status
+  // separates "this plugin is behind the service" from "the service is behind
+  // this plugin"; only the latter may replace the daemon.
   useEffect(() => {
     if (!service || typeof service.status !== 'function' || status.phase !== 'ready') return;
     let cancelled = false;
     void service.status().then(next => {
-      if (!cancelled && next && typeof next === 'object' && next.upgradeRequired) setUpgrade({ state: next, busy: false, error: null });
+      if (!cancelled && next && typeof next === 'object') setServiceStatus(next);
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [service, status.phase]);
-  const restartService = async () => {
-    if (typeof service?.restart !== 'function') return;
-    setUpgrade(current => current && { ...current, busy: true, error: null });
+  const runAction = async (action, success) => {
+    if (typeof action !== 'function') return;
+    setNotice(current => ({ ...current, busy: true, error: null }));
     try {
-      const result = await service.restart();
-      // A restarted daemon ends this page's UI session; reloading re-admits
-      // the page against the replacement instead of leaving stale handles.
-      if (result?.restarted) { window.location.reload(); return; }
-      setUpgrade(current => current && { ...current, busy: false, state: { ...current.state, ...result } });
+      const result = await action();
+      if (success(result)) {
+        // A replaced or migrated daemon ends this page's UI session; reloading
+        // re-admits the page against the replacement.
+        window.location.reload();
+        return;
+      }
+      setServiceStatus(current => current && { ...current, ...result });
+      setNotice(current => ({ ...current, busy: false }));
     } catch (error) {
-      setUpgrade(current => current && { ...current, busy: false, error });
+      setNotice(current => ({ ...current, busy: false, error }));
+    }
+  };
+  const restartService = () => runAction(() => service?.restart?.(), result => result?.restarted === true);
+  const upgradeService = () => runAction(() => service?.upgrade?.(), result => result?.dataLayoutVersion != null && result?.restarted !== false);
+  // The host owns how it is upgraded; the page only offers to copy that text.
+  const upgradeCommand = typeof service?.upgradeCommand === 'function'
+    ? service.upgradeCommand(serviceStatus?.version || serviceStatus?.targetVersion)
+    : null;
+  const copyUpgrade = async () => {
+    if (!upgradeCommand) return;
+    try {
+      await navigator.clipboard.writeText(upgradeCommand);
+      setNotice(current => ({ ...current, copied: true }));
+    } catch {
+      setNotice(current => ({ ...current, copied: false }));
     }
   };
   const guardedRequest = useCallback((...args) => {
@@ -63,17 +83,36 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
   const guardedAdapter = useMemo(() => ({ ...adapter, core: { ...adapter.core, request: guardedRequest } }), [adapter, guardedRequest]);
   useEffect(() => { if (status.phase === 'failed') retryRef.current?.focus(); }, [status.phase]);
   const blocked = status.phase !== 'ready';
-  const upgradeBusy = Boolean(upgrade?.state?.activeMcpClients || upgrade?.state?.activeUiSessions);
+  const busyConnections = Boolean(notice.busy);
+  const migrationRequired = Boolean(serviceStatus?.migrationRequired && !blocked);
+  const pluginBehind = Boolean(serviceStatus?.pluginBehind && !blocked);
+  const serviceBehind = Boolean(serviceStatus?.upgradeRequired && !blocked);
+  const showNotice = hasOpened && !blocked && (migrationRequired || pluginBehind || serviceBehind);
+  const activeLine = serviceStatus && (serviceStatus.activeMcpClients || serviceStatus.activeUiSessions)
+    ? t('service.upgradeBusy', { agents: serviceStatus.activeMcpClients || 0, pages: serviceStatus.activeUiSessions || 0 })
+    : null;
   return <div {...themeRootProps(surface, { className: 'space-service-gate', tokens: (theme ?? adapter?.theme)?.tokens })}>
     {hasOpened && <div className="space-service-content" hidden={blocked} inert={blocked}><ServiceBlockedContext.Provider value={blocked}>{children(guardedAdapter)}</ServiceBlockedContext.Provider></div>}
-    {hasOpened && upgrade && !blocked && <div className="space-service-upgrade" role="region" aria-label={t('service.upgradeTitle')}>
+    {showNotice && <div className="space-service-upgrade" role="region" aria-label={migrationRequired ? t('service.migrationTitle') : pluginBehind ? t('service.pluginBehindTitle') : t('service.upgradeTitle')}>
       <div>
-        <strong>{t('service.upgradeTitle')}</strong>
-        <p role="status" aria-live="polite">{t('service.upgradeDescription', { running: upgrade.state.version || '—', expected: upgrade.state.expectedVersion || '—' })}</p>
-        {upgradeBusy && <p>{t('service.upgradeBusy', { agents: upgrade.state.activeMcpClients || 0, pages: upgrade.state.activeUiSessions || 0 })}</p>}
-        {upgrade.error && <p role="alert">{errorText(upgrade.error, t)}</p>}
+        {migrationRequired ? <>
+          <strong>{t('service.migrationTitle')}</strong>
+          <p role="status" aria-live="polite">{t('service.migrationDescription', { layout: serviceStatus.dataLayoutVersion ?? '—' })}</p>
+        </> : pluginBehind ? <>
+          <strong>{t('service.pluginBehindTitle')}</strong>
+          <p role="status" aria-live="polite">{t('service.pluginBehindDescription', { running: serviceStatus.version || '—', expected: serviceStatus.expectedVersion || '—' })}</p>
+        </> : <>
+          <strong>{t('service.upgradeTitle')}</strong>
+          <p role="status" aria-live="polite">{t('service.upgradeDescription', { running: serviceStatus.version || '—', expected: serviceStatus.expectedVersion || '—' })}</p>
+          {activeLine && <p>{activeLine}</p>}
+        </>}
+        {notice.error && <p role="alert">{errorText(notice.error, t)}</p>}
       </div>
-      <button type="button" disabled={upgrade.busy} onClick={() => void restartService()}>{upgrade.busy ? t('service.upgradeRestarting') : t('service.upgradeRestart')}</button>
+      {migrationRequired
+        ? <button type="button" disabled={busyConnections} onClick={() => void upgradeService()}>{busyConnections ? t('service.migrationUpgrading') : t('service.migrationUpgrade')}</button>
+        : pluginBehind
+          ? upgradeCommand ? <button type="button" onClick={() => void copyUpgrade()}>{notice.copied ? t('service.copied') : t('service.copyUpgrade')}</button> : null
+          : <button type="button" disabled={busyConnections} onClick={() => void restartService()}>{busyConnections ? t('service.upgradeRestarting') : t('service.upgradeRestart')}</button>}
     </div>}
     {blocked && <div className="space-service-unavailable">
       {status.error ? <section role="alert" aria-labelledby={titleId}>

@@ -61,10 +61,10 @@ export function activate(ctx, config, createServices) {
   if (preflight) void Promise.resolve(preflight).then(state => {
     if (!state || typeof state !== 'object') return;
     lifecycleDiagnostics('service.preflight', {
-      outcome: state.upgradeRequired ? 'rejected' : 'success',
-      ...(state.upgradeReason === 'protocol' ? { errorCode: 'LOCAL_SERVER_PROTOCOL_MISMATCH' }
-        : state.upgradeReason === 'build' ? { errorCode: 'LOCAL_SERVER_BUILD_MISMATCH' }
-        : state.upgradeReason === 'version' ? { errorCode: 'LOCAL_SERVER_VERSION_MISMATCH' }
+      outcome: state.pluginBehind || state.migrationRequired ? 'rejected' : 'success',
+      ...(state.pluginBehind ? { errorCode: 'PLUGIN_UPGRADE_REQUIRED' }
+        : state.migrationRequired ? { errorCode: 'DATA_LAYOUT_MIGRATION_REQUIRED' }
+        : state.relation === 'host-ahead' ? { errorCode: 'LOCAL_SERVER_VERSION_MISMATCH' }
         : {}),
       ...(state.running ? { count: (state.activeMcpClients || 0) + (state.activeUiSessions || 0) } : {}),
       ...(typeof state.protocolVersion === 'number' ? { protocolVersion: state.protocolVersion } : {}),

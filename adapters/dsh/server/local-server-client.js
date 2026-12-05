@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { safeErrorCode } from '../../../packages/diagnostics/src/index.js';
-import { ensureLocalDaemon, probeLocalService, releaseLocalDaemon, restartLocalService } from '../../../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, probeLocalService, releaseLocalDaemon, restartLocalService, upgradeLocalService } from '../../../packages/local-runtime/src/manager.js';
 import { resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
 const runtimeSource = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
@@ -132,6 +132,12 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
     restart: async () => {
       await closeOwnedUiSessions();
       return restartLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
+    },
+    // An explicit data-layout upgrade: the same routine the CLI runs, so both
+    // entries cannot disagree about backups or ordering.
+    upgrade: async () => {
+      await closeOwnedUiSessions();
+      return upgradeLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
     },
   };
   // Releasing on disposal shortens an otherwise idle daemon's tail from the

@@ -155,7 +155,7 @@ test('DSH remote services report daemon drift and release an idle daemon on clos
     // The test daemon reports the default 0.0.0 build, so the adapter's shipped
     // runtime version differs: the preflight must surface that drift.
     assert.equal(status.upgradeRequired, true);
-    assert.equal(status.upgradeReason, 'version');
+    assert.equal(status.relation, 'host-ahead');
     const released = await services.close();
     assert.equal(released.released, true);
     for (let i = 0; i < 100; i++) {

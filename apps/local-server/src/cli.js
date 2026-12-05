@@ -5,17 +5,17 @@ import { readDataLayout, DATA_LAYOUT_VERSION } from '../../../packages/review-co
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ensureLocalDaemon, localServiceStatus, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, localServiceStatus, migrateLocalService, stopLocalDaemon } from '../../../packages/local-runtime/src/manager.js';
 import { exportDiagnostics } from '../../../packages/local-runtime/src/diagnostics.js';
 import { resolveDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
 
 const distRoot = path.dirname(fileURLToPath(import.meta.url));
 const metadata = JSON.parse(await readFile(path.join(distRoot, 'package.json'), 'utf8'));
 const managerLog = createDiagnostics({ host: 'local', component: 'manager', runtimeId: randomUUID(), appVersion: metadata.version, sink: record => process.stderr.write(`${JSON.stringify(record)}\n`) });
-async function ensureService() {
+async function ensureService({ allowDowngrade = false } = {}) {
   const dataHome = resolveDataHome();
   const runtimeHome = resolveRuntimeHome({ dataHome });
-  return ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: distRoot, version: metadata.version, diagnostics: managerLog });
+  return ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: distRoot, version: metadata.version, allowDowngrade, diagnostics: managerLog });
 }
 function openBrowser(url) {
   const [command, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : ['xdg-open', [url]];
@@ -84,9 +84,14 @@ try {
       : 'CoSpace Local Server is not running.\n');
   } else if (mode === 'service' && action === 'stop') {
     await stopLocalDaemon(); process.stdout.write('CoSpace Local Server stopped. Data was preserved.\n');
+  } else if (mode === 'service' && action === 'upgrade') {
+    const status = await localServiceStatus().catch(() => null);
+    if (status?.running) await stopLocalDaemon({ allowIncompatible: true });
+    const result = await migrateLocalService();
+    process.stdout.write(`CoSpace data layout: ${result.dataLayoutVersion}.${result.backupPath ? ` Backup: ${result.backupPath}.` : ''}\n`);
   } else if (mode === 'service' && ['start', 'open', 'restart'].includes(action)) {
     if (action === 'restart') await stopLocalDaemon();
-    const endpoint = await ensureService(); const url = `http://${endpoint.host}:${endpoint.port}/`;
+    const endpoint = await ensureService({ allowDowngrade: process.argv.includes('--allow-downgrade') }); const url = `http://${endpoint.host}:${endpoint.port}/`;
     if (action === 'open') openBrowser(url);
     process.stdout.write(`CoSpace Local Server: ${url}\n`);
   } else throw new Error(`Unknown command: ${[mode, action].filter(Boolean).join(' ')}`);

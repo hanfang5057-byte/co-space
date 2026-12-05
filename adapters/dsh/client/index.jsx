@@ -164,6 +164,9 @@ export function apply(ctx) {
     service:capabilities.available.includes('runtime.localService.manage')?{
       status:()=>api('getServiceStatus'),
       restart:()=>api('restartService'),
+      upgrade:()=>api('upgradeService'),
+      // Host-specific: the review UI only copies this text.
+      upgradeCommand:version=>`dsh plugin add dsh-plugin-space@${version||'latest'}`,
     }:undefined,
     clipboard:{writeText:text=>navigator.clipboard.writeText(text)},
     navigation:{

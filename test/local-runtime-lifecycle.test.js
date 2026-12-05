@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
@@ -129,7 +130,7 @@ test('restart refuses to interrupt an attached client and leaves the daemon runn
   }
 });
 
-test('a new package version replaces an idle daemon and refuses to interrupt active MCP sessions', async () => {
+test('a newer package version defers replacement while clients are attached, then replaces on idle', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-version-switch-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = resolveRuntimeHome({ dataHome, env: { HOME: root, XDG_DATA_HOME: path.join(root, 'xdg') }, platform: process.platform });
@@ -137,7 +138,7 @@ test('a new package version replaces an idle daemon and refuses to interrupt act
   const { versionHome: oldVersionHome } = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.1' });
   let oldDaemon;
   try {
-    oldDaemon = await startLocalService({ dataHome, runtimeHome, versionHome: oldVersionHome, version: '0.3.0-test.1', daemonIdleTimeoutMs: 0 });
+    oldDaemon = await startLocalService({ dataHome, runtimeHome, versionHome: oldVersionHome, version: '0.3.0-test.1', daemonIdleTimeoutMs: 0, releaseGraceMs: 100 });
     const sessionId = 'version-test-session-123456';
     const session = action => fetch(`${oldDaemon.url}__cospace/mcp/session`, {
       method: 'POST',
@@ -151,15 +152,23 @@ test('a new package version replaces an idle daemon and refuses to interrupt act
     const uiSession = html.match(/window\.__COSPACE_UI_SESSION_ID__=("[^"]+")/);
     assert.ok(token && uiSession);
     const { versionHome: newVersionHome } = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.2' });
-    await assert.rejects(ensureLocalDaemon({ dataHome, runtimeHome, versionHome: newVersionHome, version: '0.3.0-test.2' }), error => error.code === 'LOCAL_SERVER_VERSION_MISMATCH');
+    // A busy daemon is not interrupted: the host joins it and defers the swap.
+    const deferred = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome: newVersionHome, version: '0.3.0-test.2' });
+    assert.equal(deferred.version, '0.3.0-test.1');
+    assert.equal(deferred.deferredUpgrade, true);
+    assert.equal(deferred.relation, 'host-ahead');
     assert.equal((await fetch(`${oldDaemon.url}__cospace/health`)).status, 200);
     await session('close');
-    await assert.rejects(ensureLocalDaemon({ dataHome, runtimeHome, versionHome: newVersionHome, version: '0.3.0-test.2' }), error => error.code === 'LOCAL_SERVER_VERSION_MISMATCH');
     await fetch(`${oldDaemon.url}__cospace/ui/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-cospace-token': JSON.parse(token[1]) },
       body: JSON.stringify({ id: JSON.parse(uiSession[1]), action: 'close' }),
     });
+    for (let i = 0; i < 150; i++) {
+      if (!existsSync(endpointFile(runtimeHome))) break;
+      await wait(20);
+    }
+    assert.equal(existsSync(endpointFile(runtimeHome)), false, 'the retired daemon must exit once its last client left');
     const upgraded = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome: newVersionHome, version: '0.3.0-test.2' });
     assert.equal(upgraded.version, '0.3.0-test.2');
     assert.equal((await fetch(`http://${upgraded.host}:${upgraded.port}/__cospace/health`)).status, 200);
