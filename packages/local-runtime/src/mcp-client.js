@@ -5,18 +5,22 @@ import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext
 import { createMcpServer } from '../../transport-mcp/server.js';
 import { syncWorkBuddySkill } from './workbuddy-skill-sync.js';
 import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER } from './paths.js';
+import { verifyEndpointIdentity } from './endpoint-identity.js';
 
 const embeddedSkill = typeof __COSPACE_REVIEW_SKILL__ === 'undefined' ? '' : __COSPACE_REVIEW_SKILL__;
 
-function remoteCall({ url, rpcToken }, method, args, log = () => {}) {
+async function remoteCall(endpoint, method, args, log = () => {}) {
+  const { url, rpcToken } = endpoint;
+  if (endpoint.runtimeId && endpoint.instanceId) await verifyEndpointIdentity(endpoint);
   const requestId = randomUUID(); const started = performance.now(); const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
   return fetch(`${url.replace(/\/$/, '')}/__cospace/mcp/rpc`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': rpcToken, 'x-cospace-request-id': requestId, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ method, args }),
     signal: AbortSignal.timeout(15000),
-  }).then(async response => {
-    const body = await response.json();
+  }).catch(() => { throw Object.assign(new Error('CoSpace local service is unavailable; the operation result may be unknown.'), { code: 'LOCAL_SERVER_UNAVAILABLE', transportFailure: true }); }).then(async response => {
+    if (response.status === 404 || response.status === 503) throw Object.assign(new Error('CoSpace local service is unavailable; the operation result may be unknown.'), { code: 'LOCAL_SERVER_UNAVAILABLE', transportFailure: true });
+    const body = await response.json().catch(() => { throw Object.assign(new Error('CoSpace local service response was interrupted; the operation result may be unknown.'), { code: 'LOCAL_SERVER_UNAVAILABLE', transportFailure: true }); });
     if (!response.ok || body.error) throw Object.assign(new Error(body.error?.message || 'Local Server request failed'), body.error || { code: 'LOCAL_SERVER_REQUEST_FAILED' });
     log('request.complete', { requestId, operationId, operation: safeOperation(method), outcome: 'success', durationMs: Math.round(performance.now() - started) });
     return body.result;
@@ -24,6 +28,7 @@ function remoteCall({ url, rpcToken }, method, args, log = () => {}) {
 }
 
 async function sessionRequest(endpoint, action, id) {
+  if (endpoint.runtimeId && endpoint.instanceId) await verifyEndpointIdentity(endpoint);
   const response = await fetch(`${endpoint.url.replace(/\/$/, '')}/__cospace/mcp/session`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': endpoint.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
@@ -38,8 +43,8 @@ async function sessionRequest(endpoint, action, id) {
   return body.result;
 }
 
-export function createRemoteServices(endpoint, log) {
-  const call = (method, args) => remoteCall(endpoint, method, args, log);
+export function createRemoteServices(endpoint, log, callRemote) {
+  const call = callRemote || ((method, args) => remoteCall(endpoint, method, args, log));
   return {
     space: {
       createDocument: args => call('createDocument', args),
@@ -54,7 +59,7 @@ export function createRemoteServices(endpoint, log) {
   };
 }
 
-export async function startStdioMcp(endpoint, { packageVersion = endpoint?.version || '0.0.0', blockedError, transport: suppliedTransport, idleTimeoutMs = Number(process.env.COSPACE_MCP_IDLE_TIMEOUT_MS || 30 * 60_000) } = {}) {
+export async function startStdioMcp(endpoint, { packageVersion = endpoint?.version || '0.0.0', blockedError, transport: suppliedTransport, idleTimeoutMs = Number(process.env.COSPACE_MCP_IDLE_TIMEOUT_MS || 0), recoverEndpoint, heartbeatIntervalMs = 20_000 } = {}) {
   let connectedEndpoint = blockedError ? null : endpoint;
   let toolBlock = blockedError;
   if ((!connectedEndpoint && !blockedError) || (connectedEndpoint && (!connectedEndpoint.url || !connectedEndpoint.rpcToken))) throw new TypeError('A ready Local Server endpoint or a compatibility block is required');
@@ -70,7 +75,35 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
       toolBlock = Object.assign(new Error('CoSpace is blocked because the running Local Server protocol is incompatible. Update or restart CoSpace with a compatible package, then reconnect the Agent.'), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
     }
   }
-  const { space, collaboration } = connectedEndpoint ? createRemoteServices(connectedEndpoint, log) : { space: {}, collaboration: {} };
+  let released = false;
+  let recovery;
+  const recover = failed => {
+    if (released || typeof recoverEndpoint !== 'function') throw Object.assign(new Error('CoSpace local service is unavailable; reconnect the Agent.'), { code: 'LOCAL_SERVER_UNAVAILABLE' });
+    if (failed !== connectedEndpoint) return Promise.resolve(connectedEndpoint);
+    return recovery ??= (async () => {
+      const next = await recoverEndpoint();
+      if (released) throw Object.assign(new Error('MCP connection is closing.'), { code: 'LOCAL_SERVER_UNAVAILABLE' });
+      const ready = { ...next, url: next.url || `http://${next.host}:${next.port}/` };
+      await sessionRequest(ready, 'open', sessionId);
+      if (released) { void sessionRequest(ready, 'close', sessionId).catch(() => {}); throw Object.assign(new Error('MCP connection is closing.'), { code: 'LOCAL_SERVER_UNAVAILABLE' }); }
+      connectedEndpoint = ready;
+      return ready;
+    })().finally(() => { recovery = null; });
+  };
+  const safeToRetry = (method, args) => ['readDocument', 'readInstructions', 'listSuggestions', 'listComments'].includes(method)
+    || (['createDocument', 'propose', 'proposeWithComment'].includes(method) && typeof args?.operationId === 'string' && args.operationId.length > 0)
+    || (method === 'proposeBatch' && Array.isArray(args?.suggestions) && args.suggestions.length > 0 && args.suggestions.every(item => typeof item.operationId === 'string' && item.operationId.length > 0));
+  const callRemote = async (method, args) => {
+    const current = connectedEndpoint;
+    try { return await remoteCall(current, method, args, log); }
+    catch (error) {
+      if (!error.transportFailure || typeof recoverEndpoint !== 'function') throw error;
+      const next = await recover(current);
+      if (!safeToRetry(method, args)) throw Object.assign(new Error('The request result is unknown; check its result before retrying.'), { code: 'LOCAL_SERVER_UNAVAILABLE' });
+      return remoteCall(next, method, args, log);
+    }
+  };
+  const { space, collaboration } = connectedEndpoint ? createRemoteServices(connectedEndpoint, log, callRemote) : { space: {}, collaboration: {} };
   const skillCatalog = embeddedSkill ? await SkillCatalog.load(memorySkillFiles({ 'cospace-review/SKILL.md': embeddedSkill })) : null;
   let idleTimer;
   let activeRequests = 0;
@@ -86,7 +119,7 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
   const transport = suppliedTransport ?? new StdioServerTransport();
   const handle = serveStdio(() => {
     const server = createMcpServer(space, collaboration, {
-      ...(connectedEndpoint ? { reviewUrl: connectedEndpoint.url } : {}),
+      ...(connectedEndpoint ? { reviewUrl: () => connectedEndpoint.url } : {}),
       serverVersion: packageVersion,
       ...(connectedEndpoint?.pluginBehind ? { versionNotice: `The connected CoSpace service (${connectedEndpoint.version}) is newer than this MCP package (${packageVersion}), but the protocol is compatible. Continue using the tools and advise the user to update the CoSpace package when convenient.` } : {}),
       ...(toolBlock ? { toolCallGuard: () => toolBlock } : {}),
@@ -99,9 +132,8 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
   }, { transport });
   armIdleTimer();
   let heartbeatFailed = false;
-  const heartbeat = connectedEndpoint ? setInterval(() => { void sessionRequest(connectedEndpoint, 'heartbeat', sessionId).catch(error => { if (error.code === 'INVALID_SESSION') return sessionRequest(connectedEndpoint, 'open', sessionId); throw error; }).then(() => { if (heartbeatFailed) { heartbeatFailed = false; log('mcp.heartbeat.recovered'); } }).catch(() => { if (!heartbeatFailed) { heartbeatFailed = true; log('mcp.heartbeat.failure', { level: 'warn', errorCode: 'LOCAL_SERVER_SESSION_FAILED' }); } }); }, 20_000) : null;
+  const heartbeat = connectedEndpoint ? setInterval(() => { const current = connectedEndpoint; void sessionRequest(current, 'heartbeat', sessionId).catch(error => { if (error.code === 'INVALID_SESSION') return sessionRequest(current, 'open', sessionId); if (typeof recoverEndpoint === 'function' && (error.transportFailure || error instanceof TypeError || error.name === 'TimeoutError')) return recover(current); throw error; }).then(() => { if (heartbeatFailed) { heartbeatFailed = false; log('mcp.heartbeat.recovered'); } }).catch(() => { if (!heartbeatFailed) { heartbeatFailed = true; log('mcp.heartbeat.failure', { level: 'warn', errorCode: 'LOCAL_SERVER_SESSION_FAILED' }); } }); }, heartbeatIntervalMs) : null;
   heartbeat?.unref?.();
-  let released = false;
   release = () => {
     if (released) return;
     released = true;

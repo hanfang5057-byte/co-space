@@ -4,10 +4,10 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 
-// Version 7 requires clients to declare their protocol on every MCP request.
+// Version 8 retires the separate release/retire lifecycle.
 // Increment for every incompatible RPC/lifecycle contract or data layout
 // change. scripts/verify-protocol-version.mjs enforces the layout coupling.
-export const LOCAL_PROTOCOL_VERSION = 7;
+export const LOCAL_PROTOCOL_VERSION = 8;
 export const LOCAL_DATA_LAYOUT_VERSION = DATA_LAYOUT_VERSION;
 export const LOCAL_PROTOCOL_VERSION_HEADER = 'x-cospace-protocol-version';
 

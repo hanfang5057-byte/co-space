@@ -6,7 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createDshRemoteServices, resolveDshDataHome, resolveDshRuntimeVersion } from '../adapters/dsh/server/local-server-client.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
-import { localServiceStatus } from '../packages/local-runtime/src/manager.js';
+import { localServiceStatus, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
 import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveDevelopmentDataHome, resolveRuntimeHome } from '../packages/local-runtime/src/paths.js';
 
 const runtimeVersion = JSON.parse(readFileSync(new URL('../apps/local-server/package.json', import.meta.url), 'utf8')).version;
@@ -168,7 +168,7 @@ test('DSH event stream refreshes a stale cached endpoint on reconnect', async ()
   } finally { await daemon?.close(); rmSync(root, {recursive:true,force:true}); }
 });
 
-test('DSH remote services report daemon drift and release an idle daemon on close', async () => {
+test('DSH remote services report daemon drift without stopping the shared daemon on close', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-dsh-release-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'run');
@@ -182,12 +182,54 @@ test('DSH remote services report daemon drift and release an idle daemon on clos
     // runtime version differs: the preflight must surface that drift.
     assert.equal(status.upgradeRequired, true);
     assert.equal(status.relation, 'host-ahead');
-    const released = await services.close();
-    assert.equal(released.released, true);
-    for (let i = 0; i < 100; i++) {
-      if (!existsSync(path.join(runtimeHome, 'endpoint.json'))) return;
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    throw new Error('released daemon did not stop');
+    await services.close();
+    assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200);
   } finally { await daemon?.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('DSH page leases remain independent of streams and of other pages', async () => {
+  const { createServer } = await import('node:http');
+  const { randomUUID } = await import('node:crypto');
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-dsh-page-session-'));
+  const dataHome = path.join(root, 'data'), runtimeHome = path.join(root, 'run');
+  let daemon, server, services;
+  try {
+    daemon = await startLocalService({ dataHome, runtimeHome, versionHome: root, daemonIdleTimeoutMs: 0 });
+    services = createDshRemoteServices({ dataHome, runtimeHome, sourceVersionHome: path.resolve('apps/local-server/dist'), version: runtimeVersion, ensure: async () => daemon });
+    server = createServer((req, res) => req.url.startsWith('/cospace-events') ? services.forwardEvents(req, res).catch(() => res.destroy()) : services.forwardPageSession(req, res));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const send = (id, action, secret) => fetch(`http://127.0.0.1:${server.address().port}/cospace-session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, action, secret }) });
+    const health = async () => (await (await fetch(`${daemon.url}__cospace/health`)).json()).activeUiSessions;
+    const first = randomUUID(), second = randomUUID(), firstSecret = randomUUID() + randomUUID(), secondSecret = randomUUID() + randomUUID();
+    assert.equal((await send(first, 'open', firstSecret)).status, 200);
+    assert.equal((await send(second, 'open', secondSecret)).status, 200);
+    assert.equal(await health(), 2);
+    const stream = await fetch(`http://127.0.0.1:${server.address().port}/cospace-events?sessionId=${first}`);
+    assert.equal(stream.status, 200);
+    assert.equal(await health(), 3);
+    assert.equal((await send(second, 'close', firstSecret)).status, 503);
+    assert.equal(await health(), 3);
+    assert.equal((await send(first, 'close', firstSecret)).status, 200);
+    assert.equal(await health(), 1);
+    await stream.body.cancel().catch(() => {});
+    const refused = await services.service.restart(randomUUID());
+    assert.equal(refused.restarted, false, 'another page must block a restart');
+    assert.equal((await send(second, 'close', secondSecret)).status, 200);
+    const restarted = await services.service.restart(randomUUID());
+    assert.equal(restarted.restarted, true);
+    await services.close();
+  } finally { if (server) await new Promise(resolve => server.close(resolve)); await services?.close().catch(() => {}); await daemon?.close().catch(() => {}); await stopLocalDaemon({ dataHome, runtimeHome }).catch(() => {}); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('DSH does not replay an uncertain write after the daemon drops its response', async () => {
+  const { createServer } = await import('node:http');
+  let calls = 0, discoveries = 0;
+  const server = createServer((_req, res) => { calls++; res.destroy(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const services = createDshRemoteServices({ dataHome: '/tmp/cospace-write-retry-test', runtimeHome: '/tmp/cospace-write-retry-runtime', ensure: async () => { discoveries++; return { host: '127.0.0.1', port: server.address().port, rpcToken: 'test' }; } });
+  try {
+    await assert.rejects(services.space.createDocument({ content: '# Test', operationId: 'uncertain-write' }), error => error.code === 'LOCAL_SERVER_UNAVAILABLE' && /result is unknown/.test(error.message));
+    assert.equal(calls, 1);
+    assert.equal(discoveries, 1);
+  } finally { await services.close(); await new Promise(resolve => server.close(resolve)); }
 });

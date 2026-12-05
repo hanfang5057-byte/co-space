@@ -1,6 +1,7 @@
 import { ServiceGate } from './ServiceGate.jsx';
 import { browserDiagnosticsSnapshot } from '../../diagnostics/src/browser.js';
-import { Fragment, createElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, createElement, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { DraftGuardContext } from './service-context.js';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import { Trash2, Check, X, MessageSquare, Plus, ArrowLeft, MoreHorizontal, CircleAlert, LoaderCircle, Lock, Pencil, Send, Folder, FileText, Library, ChevronRight, ChevronDown, Home, Clock3, StickyNote, Sparkles, Activity, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.js';
@@ -374,7 +375,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
     } finally { await reload(docId);setActiveComment(null); }
   });
   const deleteComment=id=>perform(async()=>{await call('deleteComment',{docId,commentId:id});setActiveComment(null);await reload(docId);});
-  return {doc,setDoc,comments,active,setActive,activeComment,setActiveComment,draft,setDraft,selection,setSelection,zoom,setZoom,busy,message,setMessage,error,setError,dismissError:()=>setError(''),surface,cardRefs,commentRefs,modeScrollPositions,reload,revisionRef,suggestions,statusText,chooseCard,chooseFromText,decide,addComment,deleteComment,send,canCopy,canSend,canCreate,canEdit,editing,autoFocus:doc?.id===autoEditDocId,editSaveError,editDirty,remoteVersion,keepEditDraft,editSaveState,editInitialContent,dismissEditSaveError,discardEditDraftAndReload,editorRef,startEditing,switchToReview,markEditDirty};
+  return {doc,setDoc,comments,active,setActive,activeComment,setActiveComment,draft,setDraft,selection,setSelection,zoom,setZoom,busy,message,setMessage,error,setError,dismissError:()=>setError(''),surface,cardRefs,commentRefs,modeScrollPositions,reload,revisionRef,suggestions,statusText,chooseCard,chooseFromText,decide,addComment,deleteComment,send,canCopy,canSend,canCreate,canEdit,editing,autoFocus:doc?.id===autoEditDocId,editSaveError,editDirty,remoteVersion,keepEditDraft,editSaveState,editInitialContent,dismissEditSaveError,discardEditDraftAndReload,editorRef,startEditing,switchToReview,markEditDirty,persistEdit};
 }
 
 export function ReviewZoomControls({ review, t = defaultT }) {
@@ -1139,6 +1140,28 @@ export function SpaceReviewSurface({ review, user = null, t = defaultT, dockEdit
 export function SpaceDocumentView({ review, docId, user, adapter, sessionId, t = defaultT, surface = 'page', leading = null, busy = false }) {
   const { exporting, exportDocument } = useDocumentExport({ docId, adapter });
   const preferences = useDocumentPreferences({ docId, adapter, t });
+  const registerDraftGuard = useContext(DraftGuardContext)?.register;
+  const draftState = useRef(null);
+  draftState.current = { review, preferences };
+  const hasDraft = Boolean(review.editDirty || review.draft.trim() || (preferences.open && (preferences.busy || preferences.text !== (preferences.saved?.content || ''))));
+  useEffect(() => {
+    if (!hasDraft) return;
+    const beforeUnload = event => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
+  }, [hasDraft]);
+  useEffect(() => registerDraftGuard?.({
+    isDirty: () => {
+      const { review: current, preferences: prefs } = draftState.current;
+      return Boolean(current.editDirty || current.draft.trim() || (prefs.open && (prefs.busy || prefs.text !== (prefs.saved?.content || ''))));
+    },
+    prepare: async () => {
+      const { review: current, preferences: prefs } = draftState.current;
+      if (current.draft.trim() || (prefs.open && (prefs.busy || prefs.text !== (prefs.saved?.content || '')))) return false;
+      if (current.editDirty) { try { await current.persistEdit({ showError: true }); } catch { return false; } }
+      return true;
+    },
+  }), [registerDraftGuard]);
   const [promptTask, setPromptTask] = useState(null);
   const [exportError, setExportError] = useState('');
   const visibleComments = review.comments.filter(comment => !['sent', 'processed'].includes(comment.status));
@@ -1185,6 +1208,7 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
   const treeDialogTitleId=useId(), treeDialogNameId=useId();
   const user=useCurrentUser(adapter.identity?.getCurrentUser);
   const review=useSpaceReview(api,docId,sessionId,t,adapter,autoEditDocId);
+  const draftGuards=useContext(DraftGuardContext);
   const translateNow=useRef(t); translateNow.current=t;
   const call=useCallback((method,args={})=>api(method,args),[api]);
   useEffect(()=>{
@@ -1201,19 +1225,21 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
     observer.observe(element);
     return()=>observer.disconnect();
   },[]);
-  const selectDocument=useCallback((next,{replace=false}={})=>{
+  const selectDocument=useCallback(async (next,{replace=false}={})=>{
+    if (next !== docId && draftGuards && !await draftGuards.prepare()) { setError(t('service.unsavedChanges')); return false; }
     adapter.navigation?.setDocumentId?.(next,{replace});
     setDocId(next || null);
     if(next)setSidebarOpen(false);
     else if(!narrowWorkbench)setSidebarOpen(true);
-  },[adapter.navigation,narrowWorkbench]);
+    return true;
+  },[adapter.navigation,narrowWorkbench,docId,draftGuards,t]);
   useEffect(()=>{
     if(!adapter.navigation?.getDocumentId)return;
-    const onPopState=()=>{const next=adapter.navigation.getDocumentId() || null;setDocId(next);if(next)setSidebarOpen(false);};
+    const onPopState=()=>{void (async()=>{const next=adapter.navigation.getDocumentId() || null;if(next!==docIdRef.current && draftGuards && !await draftGuards.prepare()){adapter.navigation?.setDocumentId?.(docIdRef.current,{replace:true});setError(t('service.unsavedChanges'));return;}setDocId(next);if(next)setSidebarOpen(false);})();};
     window.addEventListener('popstate',onPopState);
     const unsubscribe=adapter.navigation.subscribeDocumentId?.(onPopState);
     return()=>{window.removeEventListener('popstate',onPopState);unsubscribe?.();};
-  },[adapter.navigation]);
+  },[adapter.navigation,draftGuards,t]);
   const documentsSnapshot=useRef(null);
   const reloadDocs=useCallback(async()=>{const snapshot=await call('getTreeSnapshot');const list=snapshot.documents||[];const signature=JSON.stringify(list);if(signature!==documentsSnapshot.current){documentsSnapshot.current=signature;setDocuments(list)}setTree({treeRevision:snapshot.treeRevision||0,nodes:snapshot.nodes||[]});return list;},[call]);
   useEffect(()=>{
@@ -1231,14 +1257,15 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
     revisionRef: review.revisionRef,
     reload: review.reload,
     onListRefresh: reloadDocs,
-    onDeleted: () => { adapter.navigation?.setDocumentId?.(null); setDocId(null); },
+    onDeleted: () => { void selectDocument(null); },
   });
   const createDocumentAt=async(parentId)=>{
+    if (draftGuards && !await draftGuards.prepare()) { setError(t('service.unsavedChanges')); return; }
     setBusy(true);setError('');
     try {
       const created=await call('createDocument',{title:t('document.untitled'),parentId,baseTreeRevision:tree.treeRevision,operationId:requestId()});
       if(parentId)setExpanded(current=>({...current,[parentId]:true}));
-      await reloadDocs();setAutoEditDocId(created.id);selectDocument(created.id);
+      await reloadDocs();setAutoEditDocId(created.id);await selectDocument(created.id);
     } catch (e) { setError(errorText(e,t)); }
     finally { setBusy(false); }
   };
@@ -1269,19 +1296,19 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
   const deleteFolder=async node=>{if(!window.confirm(`删除空文件夹“${node.name}”？`))return;setBusy(true);try{await call('deleteFolder',{nodeId:node.id,baseTreeRevision:tree.treeRevision});if(folderId===node.id)setFolderId(node.parentId||null);await reloadDocs();}catch(e){setError(errorText(e,t));}finally{setBusy(false)}};
   const deleteDocument=async()=>{
     if(!deleteTarget) return;
+    if (docId === deleteTarget.id && draftGuards && !await draftGuards.prepare()) { setError(t('service.unsavedChanges')); return; }
     setBusy(true);setError('');
     try {
       await call('deleteDocument',{docId:deleteTarget.id});
       await reloadDocs();
       setDeleteTarget(null);
-      if(docId===deleteTarget.id) selectDocument(null);
+      if(docId===deleteTarget.id) await selectDocument(null);
     } catch (e) { setError(errorText(e,translateNow.current)); }
     finally { setBusy(false); }
   };
   const backToHome=async()=>{
     if(review.editing){const saved=await review.switchToReview();if(!saved)return false;}
-    selectDocument(null);
-    return true;
+    return selectDocument(null);
   };
   const goToSection=async(section,nextFilter='all',nextSort=sort)=>{if(docId&&!(await backToHome()))return;setWorkbenchSection(section);setFolderId(null);setFilter(nextFilter);setSort(nextSort);if(narrowWorkbench)setSidebarOpen(false);};
   const selectedDocument=documents.find(item=>item.id===docId);

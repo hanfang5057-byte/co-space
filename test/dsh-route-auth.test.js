@@ -91,6 +91,15 @@ test('the document event stream uses the same required Host admission', () => {
   }
 });
 
+test('the page session route also requires Host admission', () => {
+  const { routes, dispose } = createHarness();
+  try {
+    const route = routes.find(value => value.path === '/cospace-session');
+    assert.equal(route.kind, 'exact');
+    assert.equal(route.auth, 'required');
+  } finally { dispose(); }
+});
+
 test('an admitted request reaches the CoSpace API without the connection service', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-route-auth-allow-'));
   const previous = process.env.DSH_SPACE_HOME;

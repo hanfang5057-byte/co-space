@@ -29,11 +29,11 @@ In DSH, the same review looks like this:
 
 CoSpace stores documents as Markdown. Agents propose versioned text replacements to existing documents; you review and accept or reject each one. Users can create a blank document, and agents can create documents with initial content. Comments are user-authored context and are sent to an agent only after the user explicitly asks it to handle them.
 
-Documents and review records are stored in local SQLite. DSH and Local Server use separate data directories. MCP tools operate on explicitly named documents.
+Documents and review records are stored in local SQLite. In the 0.2.5 stable release, DSH and Local Server use separate data directories. The 0.2.6 preview shares `~/.cospace/webapp` by default, managed by the Local Server daemon. Back up legacy DSH data and use the [dedicated migration script](apps/local-server/README.md) before importing it. MCP tools operate on explicitly named documents.
 
 ## Architecture
 
-DSH and Local Server share one Node.js review core and keep separate data homes.
+In the 0.2.6 preview, DSH and Local Server share one Node.js review core and daemon. DSH connects through an authenticated local interface rather than opening the shared database directly.
 
 See [system architecture](docs/09-host-adapters-architecture.md), the [adapter integration guide](docs/14-adapter-integration.md), and the [review core notes](docs/07-review-core.md) for detailed boundaries, integration steps, and review semantics.
 

@@ -24,7 +24,7 @@ function serviceAdvice(status) {
   else if (status.dataLayoutBlocked) lines.push('the service uses a newer data layout; update this package to a build that supports the data before using it.');
   else if (status.pluginBehind) lines.push(`the service is newer than this package; upgrade the package to ${status.version}.`);
   else if (status.relation === 'incompatible-protocol' || status.relation === 'incompatible-data') lines.push('close review pages and Agent connections, then run `cospace-local service restart`.');
-  else if (status.relation === 'host-ahead') lines.push('run `cospace-local service restart` to replace the older service (it closes review pages first).');
+  else if (status.relation === 'host-ahead') lines.push('close review pages and Agent connections, then run `cospace-local service restart` to replace the older service.');
   else if (status.relation === 'build-drift') lines.push('the service has the same version but a different build; stop and start it to run this package\'s build.');
   if (lines.length === 0) lines.push('the service and this package agree.');
   return lines;
@@ -102,7 +102,7 @@ try {
       if (!blockedError) throw error;
     }
     const { startStdioMcp } = await import(pathToFileURL(path.join(distRoot, 'mcp.cjs')).href);
-    await startStdioMcp(endpoint ? { ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` } : null, { packageVersion: metadata.version, blockedError });
+    await startStdioMcp(endpoint ? { ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` } : null, { packageVersion: metadata.version, blockedError, recoverEndpoint: ensureService });
   } else if (mode === 'service' && action === 'status') {
     const dataHome = resolveDataHome();
     const runtimeHome = resolveRuntimeHome({ dataHome });

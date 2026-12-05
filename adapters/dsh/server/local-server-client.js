@@ -2,10 +2,11 @@ import path from 'node:path';
 import { access } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { safeErrorCode } from '../../../packages/diagnostics/src/index.js';
-import { ensureLocalDaemon, probeLocalService, releaseLocalDaemon, restartLocalService, upgradeLocalService } from '../../../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, probeLocalService, restartLocalService, upgradeLocalService } from '../../../packages/local-runtime/src/manager.js';
 import { LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveDataHome, resolveDevelopmentDataHome, resolveRuntimeHome } from '../../../packages/local-runtime/src/paths.js';
+import { verifyEndpointIdentity } from '../../../packages/local-runtime/src/endpoint-identity.js';
 
 const runtimeSource = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
 const workspaceDebugBuild = typeof __COSPACE_DSH_WORKSPACE_DEBUG__ !== 'undefined' && __COSPACE_DSH_WORKSPACE_DEBUG__ === true;
@@ -27,19 +28,25 @@ export function resolveDshRuntimeVersion(workspaceDebug = workspaceDebugBuild) {
   // is labelled with the same `-dev` suffix the review UI shows.
   return workspaceDebug ? `${runtimeVersion}-dev` : runtimeVersion;
 }
+const READ_ONLY_RPC = new Set(['readDocument', 'listSuggestions', 'listComments', 'getDocumentRevision', 'readInstructions', 'readCollaboration', 'listSpaces', 'listDocuments', 'getDocumentSummaries', 'getTreeSnapshot', 'getChangesAfter', 'findSend']);
 async function callWith(endpoint, invalidate, method, args = {}, retry = true) {
   const target = await endpoint();
+  const lostResponse = async () => {
+    invalidate(target);
+    if (retry && READ_ONLY_RPC.has(method)) return callWith(endpoint, invalidate, method, args, false);
+    throw Object.assign(new Error(READ_ONLY_RPC.has(method) ? 'CoSpace local service is unavailable' : 'CoSpace service disconnected; the operation result is unknown. Check its result before retrying.'), { code: 'LOCAL_SERVER_UNAVAILABLE' });
+  };
   let response;
-  try { response = await fetch(`${target.url.replace(/\/$/, '')}/__cospace/mcp/rpc`, {
+  try { if (target.runtimeId && target.instanceId) await verifyEndpointIdentity(target); response = await fetch(`${target.url.replace(/\/$/, '')}/__cospace/mcp/rpc`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': target.rpcToken, 'x-cospace-request-id': randomUUID(), [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) },
     body: JSON.stringify({ method, args }),
     signal: AbortSignal.timeout(15000),
   }); } catch (error) {
-    if (retry) { invalidate(target); return callWith(endpoint, invalidate, method, args, false); }
-    throw Object.assign(new Error('CoSpace local service is unavailable'), { code: 'LOCAL_SERVER_UNAVAILABLE', cause: error });
+    return lostResponse();
   }
-  const body = await response.json();
+  let body;
+  try { body = await response.json(); } catch { return lostResponse(); }
   if (!response.ok || body.error) throw Object.assign(new Error(body.error?.message || 'CoSpace local service is unavailable'), body.error || { code: 'LOCAL_SERVER_REQUEST_FAILED' });
   return body.result;
 }
@@ -90,13 +97,41 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
   // daemon must not be blocked by the very page that asked for the restart, so
   // the host closes its own sessions first; other hosts' sessions still count
   // and still block the replacement.
-  const ownedUiSessions = new Set();
+  const ownedUiSessions = new Map();
+  const pageSessions = new Map();
+  const forwardPageSession = async (req, res) => {
+    if (req.method !== 'POST' || !req.headers['content-type']?.toLowerCase().startsWith('application/json')) { res.writeHead(405); res.end(); return; }
+    let target;
+    try {
+      const chunks = []; let size = 0;
+      for await (const chunk of req) { size += chunk.length; if (size > 1024) throw new Error('Invalid session'); chunks.push(chunk); }
+      const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.id || '') || !/^(?:[0-9a-f-]{36}){2}$/i.test(input.secret || '') || !['open', 'heartbeat', 'close'].includes(input.action)) throw new Error('Invalid session');
+      for (const [id, session] of pageSessions) if (Date.now() - session.touched > 120_000) pageSessions.delete(id);
+      const secretHash = createHash('sha256').update(input.secret).digest();
+      const prior = pageSessions.get(input.id);
+      if (prior && !timingSafeEqual(prior.secretHash, secretHash)) throw new Error('Invalid session');
+      if (input.action === 'close' && !prior) throw new Error('Invalid session');
+      if (input.action !== 'close' && !pageSessions.has(input.id) && pageSessions.size >= 1024) throw new Error('Too many sessions');
+      target = await endpoint();
+      if (target.runtimeId && target.instanceId) await verifyEndpointIdentity(target);
+      const send = id => fetch(`${target.url.replace(/\/$/,'')}/__cospace/ui/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-token': target.uiToken }, body: JSON.stringify({ id, action: input.action }), signal: AbortSignal.timeout(3000) });
+      if (input.action === 'close') {
+        for (const [id, stream] of ownedUiSessions) if (stream.pageId === input.id) { stream.controller.abort(); await send(id).catch(() => {}); }
+      }
+      const response = await send(input.id);
+      if (!response.ok) throw new Error('Session unavailable');
+      if (input.action === 'close') pageSessions.delete(input.id); else pageSessions.set(input.id, { touched: Date.now(), secretHash });
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end('{}');
+    } catch { if (target) invalidate(target); res.writeHead(503); res.end(); }
+  };
   const forwardEvents = async (req,res) => {
     let target=await endpoint(); const sessionId=randomUUID();
     let base;
     for (let attempt=0; attempt<2; attempt++) {
       base=target.url.replace(/\/$/,'');
       try {
+        if (target.runtimeId && target.instanceId) await verifyEndpointIdentity(target);
         const session=await fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'open'}),signal:AbortSignal.timeout(3000)});
         if (!session.ok) throw new Error('Event session rejected');
         break;
@@ -106,22 +141,25 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
         target=await endpoint();
       }
     }
-    ownedUiSessions.add(sessionId);
     const incoming=new URL(req.url||'/cospace-events','http://localhost');
     const upstreamUrl=new URL(`${base}/cospace-events`); for(const [key,val] of incoming.searchParams)if(key!=='sessionId')upstreamUrl.searchParams.set(key,val);
     upstreamUrl.searchParams.set('sessionId',sessionId);
-    const controller=new AbortController(); const close=()=>controller.abort(); res.once('close',close);
-    const heartbeat=setInterval(()=>{void fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'heartbeat'})}).catch(()=>{});},20_000);
+    const controller=new AbortController(); ownedUiSessions.set(sessionId, { controller, pageId: incoming.searchParams.get('sessionId') }); const close=()=>controller.abort(); res.once('close',close);
+    const heartbeat=setInterval(()=>{void (async()=>{if(target.runtimeId&&target.instanceId)await verifyEndpointIdentity(target);await fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'heartbeat'})});})().catch(()=>{});},20_000);
     try { const upstream=await fetch(upstreamUrl,{headers:{'x-cospace-token':target.uiToken},signal:controller.signal}); if(!upstream.ok||!upstream.body) throw Object.assign(new Error('CoSpace event stream is unavailable'),{code:'LOCAL_SERVER_UNAVAILABLE'}); res.writeHead(upstream.status,Object.fromEntries(upstream.headers)); for await(const chunk of upstream.body) if(!res.write(chunk)) await new Promise(resolve=>res.once('drain',resolve)); }
-    finally {clearInterval(heartbeat);res.off('close',close);controller.abort();ownedUiSessions.delete(sessionId);void fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'close'})}).catch(()=>{});}
+    finally {clearInterval(heartbeat);res.off('close',close);controller.abort();await (async()=>{if(target.runtimeId&&target.instanceId)await verifyEndpointIdentity(target);await fetch(`${base}/__cospace/ui/session`,{method:'POST',headers:{'content-type':'application/json','x-cospace-token':target.uiToken},body:JSON.stringify({id:sessionId,action:'close'}),signal:AbortSignal.timeout(3000)});})().catch(()=>{});ownedUiSessions.delete(sessionId);}
   };
   const closeOwnedUiSessions = async () => {
-    if (!ownedUiSessions.size) return;
+    if (!ownedUiSessions.size && !pageSessions.size) return;
     const target = currentTarget;
-    const ids = [...ownedUiSessions];
+    const ids = [...ownedUiSessions.keys()];
+    for (const stream of ownedUiSessions.values()) stream.controller.abort();
     ownedUiSessions.clear();
+    ids.push(...pageSessions.keys());
+    pageSessions.clear();
     if (!target) return;
     const base = target.url.replace(/\/$/, '');
+    if (target.runtimeId && target.instanceId) { try { await verifyEndpointIdentity(target); } catch { return; } }
     await Promise.all(ids.map(id => fetch(`${base}/__cospace/ui/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-cospace-token': target.uiToken },
@@ -134,20 +172,14 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
   // client (including other hosts) is attached.
   const service = {
     status: () => probeLocalService({ dataHome, runtimeHome, version, sourceVersionHome }),
-    restart: async () => {
-      await closeOwnedUiSessions();
-      return restartLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
-    },
+    // A host can forward streams for several pages; a request from one page
+    // cannot authorize dropping the other pages' sessions.
+    restart: operationId => restartLocalService({ dataHome, runtimeHome, version, sourceVersionHome, operationId }),
     // An explicit data-layout upgrade: the same routine the CLI runs, so both
     // entries cannot disagree about backups or ordering.
-    upgrade: async () => {
-      await closeOwnedUiSessions();
-      return upgradeLocalService({ dataHome, runtimeHome, version, sourceVersionHome });
-    },
+    upgrade: operationId => upgradeLocalService({ dataHome, runtimeHome, version, sourceVersionHome, operationId }),
   };
-  // Releasing on disposal shortens an otherwise idle daemon's tail from the
-  // full idle timeout to a short grace. The daemon refuses while any client is
-  // attached, so unloading this plugin never interrupts another host.
-  const close = () => releaseLocalDaemon({ dataHome, runtimeHome }).catch(() => ({ released: false }));
-  return { space, collaboration, forwardEvents, service, close };
+  // Dispose only this host's sessions; the shared daemon owns its idle timer.
+  const close = () => closeOwnedUiSessions();
+  return { space, collaboration, forwardEvents, forwardPageSession, service, close };
 }

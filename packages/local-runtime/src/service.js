@@ -1,4 +1,5 @@
 import { acquireServiceOwnership } from './ownership.js';
+import { identityProof } from './endpoint-identity.js';
 import { createDiagnostics, safeErrorCode, safeOperation, validRequestId } from '../../diagnostics/src/index.js';
 import { existsSync } from 'node:fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -102,7 +103,7 @@ async function dispatchMcp(space, collaboration, method, args = {}) {
   }
 }
 
-async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), releaseGraceMs = Number(process.env.COSPACE_DAEMON_RELEASE_GRACE_MS || 45_000), allowMigration = true, diagnostics } = {}) {
+async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, version = '0.0.0', beforeAdvertise, host = '127.0.0.1', port, fallbackPort = false, mcpSessionTtlMs = MCP_SESSION_TTL_MS, uiSessionTtlMs = UI_SESSION_TTL_MS, sessionSweepIntervalMs = 20_000, daemonIdleTimeoutMs = Number(process.env.COSPACE_DAEMON_IDLE_TIMEOUT_MS || 5 * 60_000), allowMigration = true, diagnostics } = {}) {
   if (!dataHome || !runtimeHome || !versionHome) throw new TypeError('dataHome, runtimeHome, and versionHome are required');
   await Promise.all([
     mkdir(dataHome, { recursive: true, mode: 0o700 }),
@@ -148,8 +149,6 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
   let stopping = false;
   let inFlight = 0;
   let idleTimer;
-  let releaseTimer;
-  let releaseIntent;
   let closeService = async () => {};
   const armIdleTimer = () => {
     clearTimeout(idleTimer);
@@ -171,29 +170,6 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
     for (const [id, touchedAt] of uiSessions) if (touchedAt < expiredUiBefore) { uiSessions.delete(id); eventHandler.closeSession(id); removed = true; }
     if (removed && !mcpSessions.size && !uiSessions.size && !inFlight) armIdleTimer();
   };
-  // A host that is going away (plugin unload, host shutdown) releases the
-  // service, so an otherwise idle daemon stops after a short grace instead of
-  // the full idle timeout. Attached clients always win: the grace fires only
-  // when the daemon is idle, and any session activity cancels it, so another
-  // host's work is never interrupted.
-  const armReleaseGrace = () => {
-    if (stopping || releaseGraceMs <= 0) return false;
-    if (releaseTimer) return true;
-    releaseTimer = setTimeout(() => {
-      releaseTimer = undefined;
-      pruneSessions();
-      if (!stopping && !inFlight && !mcpSessions.size && !uiSessions.size) {
-        const retiring = releaseIntent === 'retire';
-        releaseIntent = undefined;
-        stopping = true;
-        if (retiring) log('service.retire', { outcome: 'success', count: releaseGraceMs });
-        void closeService();
-      } else log('service.release', { level: 'warn', errorCode: 'ACTIVE_MCP_CLIENTS', outcome: 'rejected' });
-    }, releaseGraceMs);
-    releaseTimer.unref?.();
-    return true;
-  };
-  const cancelReleaseGrace = () => { if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = undefined; } releaseIntent = undefined; };
   sessionTimer = setInterval(pruneSessions, sessionSweepIntervalMs);
   sessionTimer.unref?.();
   let endpoint;
@@ -204,6 +180,8 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
       const expectedHost = endpoint ? `${host}:${endpoint.port}` : null;
       if (!expectedHost || req.headers.host !== expectedHost) { rejectedAuth(); res.writeHead(403); res.end(); return; }
       if (req.method === 'GET' && req.url === '/__cospace/identity') {
+        const challenge = req.headers['x-cospace-challenge'];
+        if (validRequestId(challenge)) { json(res, 200, { runtimeId, instanceId, proof: identityProof(secrets.rpcToken, challenge, runtimeId, instanceId) }); return; }
         if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN' } }); return; }
         json(res, 200, { runtimeId, instanceId }); return;
       }
@@ -211,7 +189,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         pruneSessions();
         let logStatus = 'unknown';
         try { const value = diagnostics?.status?.(); if (['available', 'unavailable', 'pending'].includes(value)) logStatus = value; } catch {}
-        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, instanceId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, dataLayoutVersion: DATA_LAYOUT_VERSION, releasePending: Boolean(releaseIntent || releaseTimer), activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
+        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, instanceId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, dataLayoutVersion: DATA_LAYOUT_VERSION, releasePending: false, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, logStatus });
         return;
       }
       if (stopping) { json(res, 503, { error: { code: 'SERVICE_STOPPING', message: 'Service is stopping' } }); return; }
@@ -229,8 +207,8 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) { json(res, 415, { error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'JSON required' } }); return; }
         const input = await readJsonBody(req);
         pruneSessions();
-        if (input.action === 'open' && typeof input.id === 'string' && input.id.length >= 16 && input.id.length <= 128) { mcpSessions.set(input.id, Date.now()); cancelReleaseGrace(); }
-        else if (input.action === 'heartbeat' && mcpSessions.has(input.id)) { mcpSessions.set(input.id, Date.now()); cancelReleaseGrace(); }
+        if (input.action === 'open' && typeof input.id === 'string' && input.id.length >= 16 && input.id.length <= 128) { mcpSessions.set(input.id, Date.now()); }
+        else if (input.action === 'heartbeat' && mcpSessions.has(input.id)) { mcpSessions.set(input.id, Date.now()); }
         else if (input.action === 'close') mcpSessions.delete(input.id);
         else { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid MCP session action' } }); return; }
         json(res, 200, { result: { activeMcpClients: mcpSessions.size } });
@@ -242,7 +220,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         const input = await readJsonBody(req);
         pruneSessions();
         if (!/^[0-9a-f-]{36}$/i.test(input.id || '')) { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session id' } }); return; }
-        if (input.action === 'open' || input.action === 'heartbeat') { uiSessions.set(input.id, Date.now()); cancelReleaseGrace(); }
+        if (input.action === 'open' || input.action === 'heartbeat') { uiSessions.set(input.id, Date.now()); }
         else if (input.action === 'close') { uiSessions.delete(input.id); eventHandler.closeSession(input.id); }
         else { json(res, 400, { error: { code: 'INVALID_SESSION', message: 'Invalid UI session action' } }); return; }
         json(res, 200, { result: { activeUiSessions: uiSessions.size } });
@@ -285,34 +263,15 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
       }
       if (req.method === 'POST' && req.url === '/__cospace/control/release') {
         if (req.headers['x-cospace-rpc-token'] !== secrets.rpcToken) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid service authorization' } }); return; }
-        let intent = 'unload';
-        if (req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
-          const input = await readJsonBody(req);
-          if (input?.intent === 'retire') intent = 'retire';
-        }
         pruneSessions();
-        const busy = mcpSessions.size > 0 || uiSessions.size > 0 || inFlight > 1;
-        if (busy) {
-          // A retire request is remembered: the daemon exits once its last
-          // client leaves, so an upgrade never interrupts anyone. An unload
-          // request simply reports that it could not schedule a stop.
-          if (intent === 'retire') releaseIntent = 'retire';
-          log('service.release', { level: 'warn', errorCode: 'ACTIVE_MCP_CLIENTS', outcome: 'rejected' });
-          json(res, 200, { result: { released: false, pending: intent === 'retire', intent, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, inFlight: Math.max(0, inFlight - 1) } });
-          return;
-        }
-        releaseIntent = intent;
-        const released = armReleaseGrace();
-        if (released) log('service.release', { outcome: 'success', count: releaseGraceMs });
-        else log('service.release', { level: 'warn', outcome: 'rejected' });
-        json(res, 200, { result: { released, pending: false, intent, graceMs: releaseGraceMs, activeMcpClients: 0, activeUiSessions: 0, inFlight: 0 } });
+        json(res, 200, { result: { released: false, pending: false, activeMcpClients: mcpSessions.size, activeUiSessions: uiSessions.size, inFlight: Math.max(0, inFlight - 1) } });
         return;
       }
       if (req.method === 'GET' && new URL(req.url, `http://${expectedHost}`).pathname === '/') {
         let html = await readFile(path.join(webRoot, 'index.html'), 'utf8');
         const uiSessionId = randomBytes(18).toString('hex');
         uiSessions.set(uiSessionId, Date.now());
-        html = html.replace('<!--COSPACE_TOKEN-->', `<script>window.__COSPACE_LOCAL_TOKEN__=${JSON.stringify(secrets.uiToken)};window.__COSPACE_UI_SESSION_ID__=${JSON.stringify(uiSessionId)};(()=>{const id=${JSON.stringify(uiSessionId)},token=${JSON.stringify(secrets.uiToken)},base='http://${host}:'+location.port;const send=action=>fetch(base+'/__cospace/ui/session',{method:'POST',headers:{'content-type':'application/json','x-cospace-token':token},body:JSON.stringify({id,action}),keepalive:action==='close'}).catch(()=>{});let timer;const start=()=>{clearInterval(timer);send('open');timer=setInterval(()=>send('heartbeat'),20000)};start();addEventListener('pagehide',()=>{clearInterval(timer);send('close')});addEventListener('pageshow',event=>{if(event.persisted)start()})})()</script>`);
+        html = html.replace('<!--COSPACE_TOKEN-->', `<script>window.__COSPACE_LOCAL_TOKEN__=${JSON.stringify(secrets.uiToken)};window.__COSPACE_UI_SESSION_ID__=${JSON.stringify(uiSessionId)};(()=>{const id=${JSON.stringify(uiSessionId)},token=${JSON.stringify(secrets.uiToken)},base='http://${host}:'+location.port;const send=action=>fetch(base+'/__cospace/ui/session',{method:'POST',headers:{'content-type':'application/json','x-cospace-token':token},body:JSON.stringify({id,action}),keepalive:action==='close'}).catch(()=>{});let timer;const start=()=>{clearInterval(timer);send('open');timer=setInterval(()=>send('heartbeat'),20000)};start();addEventListener('pagehide',()=>{clearInterval(timer);send('close')});addEventListener('pageshow',event=>{if(event.persisted)start()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')start()})})()</script>`);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(html);
         return;
@@ -331,7 +290,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
       json(res, 400, { error: { code: error.code || 'INVALID_REQUEST', message: error.message || 'Request failed' } });
     } finally {
       if (counted) inFlight--;
-      if (!inFlight) { armIdleTimer(); if (releaseIntent === 'retire' && !mcpSessions.size && !uiSessions.size) armReleaseGrace(); }
+      if (!inFlight) armIdleTimer();
     }
   });
 
@@ -362,8 +321,6 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
     stopping = true;
     log('service.stop');
     clearTimeout(idleTimer);
-    clearTimeout(releaseTimer);
-    releaseIntent = undefined;
     clearInterval(sessionTimer);
     eventHandler.closeAll();
     await new Promise(resolve => {

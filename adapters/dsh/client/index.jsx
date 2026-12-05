@@ -3,7 +3,7 @@ import { SpaceApp } from '../../../packages/review-ui/src/SpaceApp.jsx';
 import './theme.css';
 import { SpaceDocumentReference } from '../../../packages/review-ui/src/SpaceReference.jsx';
 import { SpaceSidebarDocument, SpaceSidebarTitle } from '../../../packages/review-ui/src/SpaceSidebar.jsx';
-import { api as request, subscribeDocumentChanges } from '../../../packages/transport-http/client.js';
+import { api as request, subscribeDocumentChanges, pauseDocumentChanges, resumeDocumentChanges } from '../../../packages/transport-http/client.js';
 import { NS, en, zh } from '../../../packages/review-ui/src/locale.js';
 import { documentIdFromReference, matchSpaceReference } from '../../../packages/review-ui/src/space-reference.js';
 import { documentTitle } from '../../../packages/review-ui/src/document-titles.js';
@@ -167,8 +167,8 @@ export function apply(ctx) {
     // host reports and asks for an explicit restart when the daemon is idle.
     service:capabilities.available.includes('runtime.localService.manage')?{
       status:()=>api('getServiceStatus'),
-      restart:operationId=>api('restartService',operationId?{operationId}:{}),
-      upgrade:operationId=>api('upgradeService',operationId?{operationId}:{}),
+      restart:async operationId=>{await pauseDocumentChanges();try{return await api('restartService',operationId?{operationId}:{})}finally{resumeDocumentChanges()}},
+      upgrade:async operationId=>{await pauseDocumentChanges();try{return await api('upgradeService',operationId?{operationId}:{})}finally{resumeDocumentChanges()}},
       // Host-specific: the review UI only copies this text.
       upgradeCommand:version=>`dsh plugin add dsh-plugin-space@${version||'latest'}`,
     }:undefined,

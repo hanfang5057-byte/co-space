@@ -85,9 +85,10 @@ export function createToolSpecs(service, collaboration = null, { reviewUrl, docu
     const docId = typeof documentReference === 'string' ? resolveSpaceRef(documentReference) : documentReference;
     if (typeof docId !== 'string' || docId.length === 0) return result;
     const enriched = { ...result, reference: result.reference || referenceFor(docId) };
-    if (reviewUrl) {
+    const currentReviewUrl = typeof reviewUrl === 'function' ? reviewUrl() : reviewUrl;
+    if (currentReviewUrl) {
       try {
-        const url = new URL(reviewUrl);
+        const url = new URL(currentReviewUrl);
         url.searchParams.set('document', docId);
         enriched.reviewUrl = url.toString();
       } catch { /* Preserve the tool result when the host URL is invalid. */ }

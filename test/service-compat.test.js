@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { compareSemver } from '../packages/local-runtime/src/semver.js';
+import { identityProof } from '../packages/local-runtime/src/endpoint-identity.js';
 import {
   decideServiceAction,
   ensureLocalDaemon,
@@ -47,6 +48,7 @@ async function fakeDaemon({ runtimeHome, version, protocolVersion = LOCAL_PROTOC
       return json(res, 200, { ready: true, implementation: 'node', runtimeId, instanceId: state.instanceId, version, protocolVersion, buildId: 'abcdef123456', mode: 'prod', dataLayoutVersion, activeMcpClients, activeUiSessions, logStatus: 'unknown' });
     }
     if (req.method === 'GET' && url === '/__cospace/identity') {
+      if (req.headers['x-cospace-challenge']) return json(res, 200, { runtimeId, instanceId: state.instanceId, proof: identityProof(secrets.rpcToken, req.headers['x-cospace-challenge'], runtimeId, state.instanceId) });
       const ok = req.headers['x-cospace-rpc-token'] === secrets.rpcToken;
       return json(res, ok ? 200 : 403, ok ? { runtimeId, instanceId: state.instanceId } : { error: { code: 'FORBIDDEN' } });
     }
@@ -83,7 +85,7 @@ test('installed builds are read from version directories and the newest compatib
   try {
     writeRuntime(runtimeHome, '0.2.3-p5-aaaaaaaaaaaa', { version: '0.2.3', protocolVersion: 5, dataLayoutVersion: 5, buildId: 'aaaaaaaaaaaa' });
     writeRuntime(runtimeHome, '0.2.6-p7-bbbbbbbbbbbb', { version: '0.2.6', protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion: 5, buildId: 'bbbbbbbbbbbb' });
-    writeRuntime(runtimeHome, '0.3.0-p8-cccccccccccc', { version: '0.3.0', protocolVersion: 8, dataLayoutVersion: 5, buildId: 'cccccccccccc' });
+    writeRuntime(runtimeHome, '0.3.0-p9-cccccccccccc', { version: '0.3.0', protocolVersion: LOCAL_PROTOCOL_VERSION + 1, dataLayoutVersion: 5, buildId: 'cccccccccccc' });
     const builds = installedBuilds(runtimeHome);
     assert.equal(builds.length, 3);
     const target = selectTargetBuild({ builds, ownVersion: '0.2.4', ownBuildId: 'dddddddddddd' });
@@ -176,15 +178,15 @@ test('ensure blocks a newer daemon whose protocol is incompatible with a protoco
   } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a busy older daemon is asked to retire and the host keeps working until it is idle', async () => {
+test('a busy older daemon stays available until its ordinary idle timeout', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-retire-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'run');
-  const daemon = await startLocalService({ dataHome, runtimeHome, versionHome: root, version: '0.2.3', daemonIdleTimeoutMs: 60_000, releaseGraceMs: 100 });
+  const daemon = await startLocalService({ dataHome, runtimeHome, versionHome: root, version: '0.2.3', daemonIdleTimeoutMs: 300 });
   const sessionId = 'compat-retire-session';
   try {
     assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'open', id: sessionId }) })).status, 200);
-    const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, version: '0.2.6', timeoutMs: 1000 });
+    const endpoint = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome: path.resolve('apps/local-server/dist'), version: '0.2.6', timeoutMs: 5000 });
     assert.equal(endpoint.deferredUpgrade, true);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'the busy daemon keeps serving');
     assert.equal((await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'close', id: sessionId }) })).status, 200);
@@ -192,11 +194,11 @@ test('a busy older daemon is asked to retire and the host keeps working until it
       if (!existsSync(endpointFile(runtimeHome))) return;
       await wait(20);
     }
-    throw new Error('the retired daemon did not stop after its last client left');
+    throw new Error('the idle daemon did not stop after its last client left');
   } finally { await daemon.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('release with retire intent exits only after the last client leaves', async () => {
+test('legacy retire requests do not schedule a separate shutdown', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-release-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'run');
@@ -206,15 +208,12 @@ test('release with retire intent exits only after the last client leaves', async
     await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'open', id: sessionId }) });
     const released = await releaseLocalDaemon({ runtimeHome, dataHome, intent: 'retire' });
     assert.equal(released.released, false);
-    assert.equal(released.pending, true);
+    assert.equal(released.pending, false);
     await wait(200);
     assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200, 'a retire request cannot stop a busy daemon');
     await fetch(`${daemon.url}__cospace/mcp/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cospace-rpc-token': daemon.rpcToken, [LOCAL_PROTOCOL_VERSION_HEADER]: String(LOCAL_PROTOCOL_VERSION) }, body: JSON.stringify({ action: 'close', id: sessionId }) });
-    for (let i = 0; i < 100; i++) {
-      if (!existsSync(endpointFile(runtimeHome))) return;
-      await wait(20);
-    }
-    throw new Error('retire intent did not stop the daemon after its last client left');
+    await wait(200);
+    assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200);
   } finally { await daemon.close().catch(() => {}); rmSync(root, { recursive: true, force: true }); }
 });
 

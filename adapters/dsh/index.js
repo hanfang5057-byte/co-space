@@ -122,7 +122,8 @@ export function activate(ctx, config, createServices) {
     scope.effect(() => {
       const dispose = scope.webServer.register({ kind: 'exact', path: COSPACE_API_PATH, auth: 'required', handler });
       const disposeEvents = scope.webServer.register({ kind: 'exact', path: '/cospace-events', auth: 'required', handler: (req, res) => services.forwardEvents(req, res) });
-      return () => { disposeEvents(); dispose(); api.close(); };
+      const disposeSession = scope.webServer.register({ kind: 'exact', path: '/cospace-session', auth: 'required', handler: (req, res, peer) => services.forwardPageSession(req, res, peer) });
+      return () => { disposeSession(); disposeEvents(); dispose(); api.close(); };
     }, 'dsh-space: UI API');
   });
   registerReviewCard(ctx, { space });

@@ -43,7 +43,7 @@ Both workflows require `id-token: write` and use npm CLI 12.2.3 for Trusted Publ
 
 1. Keep `apps/local-server/package.json` private as a workspace source. Update its version and the root lockfile with `npm version <version> --workspace apps/local-server --no-git-tag-version`; write the same version to `release/local-server-version.json` to authorize publication. The package workflow stages only the declared files and removes `private` from the staged public manifest before packing.
 2. Run `npm run check`, `npm run build:local`, and `npm run verify-package --workspace apps/local-server`. Install the tarball in an isolated directory/profile and exercise its CLI and stdio MCP under Node.js 22.22.2 or later.
-3. Verify the WorkBuddy `runtime` configuration and managed Node path. Check fresh npx resolution with `--prefer-online`, MCP idle exit/relaunch behavior, SSE reconnect, data persistence, and version-conflict handling. Validate Linux/UOS on the actual supported target before claiming compatibility.
+3. Verify the WorkBuddy `runtime` configuration and managed Node path. Check fresh npx resolution with `--prefer-online`, MCP connection shutdown and explicit host reconnect, SSE reconnect, data persistence, and version-conflict handling. Validate each supported target before claiming compatibility.
 4. Configure the npm Trusted Publisher for `dsh-plugin-space` as well as `agent-co-space`, using each package's exact workflow filename. Release only after the workflow passes and the requested target host/platform checks are recorded.
 
 ## Site and external listings

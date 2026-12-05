@@ -1,4 +1,5 @@
 import { acquireOwnership, acquireServiceOwnership } from './ownership.js';
+import { verifyEndpointIdentity } from './endpoint-identity.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { open, mkdir, readFile, rm, stat, writeFile, copyFile, rename, chmod } from 'node:fs/promises';
@@ -117,6 +118,20 @@ async function installedRuntimeIsCurrent(versionHome, expected) {
   catch { return false; }
 }
 
+async function verifyInstalledTarget(build, dataHome) {
+  const marker = await readFile(path.join(build.versionHome, 'runtime.json'), 'utf8').then(JSON.parse).catch(() => null);
+  const recordedBuildId = /-([0-9a-f]{12})$/.exec(path.basename(build.versionHome))?.[1];
+  if (!marker || marker.version !== build.version || marker.protocolVersion !== LOCAL_PROTOCOL_VERSION || !marker.hashes ||
+      !recordedBuildId || buildIdOf(marker.hashes) !== recordedBuildId ||
+      !await installedRuntimeIsCurrent(build.versionHome, { version: build.version, hashes: marker.hashes })) {
+    throw Object.assign(new Error('The installed CoSpace runtime failed its integrity check.'), { code: 'RUNTIME_INTEGRITY_FAILED' });
+  }
+  const existingLayout = readDataLayout(dataHome);
+  if (!Number.isInteger(marker.dataLayoutVersion) || marker.dataLayoutVersion < existingLayout || marker.dataLayoutVersion > DATA_LAYOUT_VERSION) {
+    throw Object.assign(new Error('The installed CoSpace runtime is incompatible with this data layout.'), { code: 'DATA_LAYOUT_MISMATCH' });
+  }
+}
+
 /**
  * Publish one content-addressed runtime directory.
  *
@@ -216,14 +231,17 @@ async function reachableEndpoint(runtimeHome) {
   try {
     const response = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/health`, { signal: AbortSignal.timeout(700) });
     const health = await response.json();
-    if (!response.ok || health.ready !== true || health.runtimeId !== endpoint.runtimeId) return null;
+    if (!response.ok || health.ready !== true || health.runtimeId !== endpoint.runtimeId || health.protocolVersion !== endpoint.protocolVersion) return null;
     if (health.protocolVersion >= 5) {
       if (!endpoint.instanceId || health.instanceId !== endpoint.instanceId) return null;
       const secrets = await readSecrets(runtimeHome);
       if (!secrets?.rpcToken) return null;
-      const identityResponse = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/identity`, { headers: { 'x-cospace-rpc-token': secrets.rpcToken }, signal: AbortSignal.timeout(700) });
-      const identity = await identityResponse.json();
-      if (!identityResponse.ok || identity.runtimeId !== endpoint.runtimeId || identity.instanceId !== endpoint.instanceId) return null;
+      if (health.protocolVersion >= 8) await verifyEndpointIdentity({ ...endpoint, rpcToken: secrets.rpcToken }, 700);
+      else {
+        const identityResponse = await fetch(`http://${endpoint.host}:${endpoint.port}/__cospace/identity`, { headers: { 'x-cospace-rpc-token': secrets.rpcToken }, signal: AbortSignal.timeout(700) });
+        const identity = await identityResponse.json();
+        if (!identityResponse.ok || identity.runtimeId !== endpoint.runtimeId || identity.instanceId !== endpoint.instanceId) return null;
+      }
     }
     return {
       ...endpoint,
@@ -309,13 +327,11 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   const emit = (...args) => { try { diagnostics(...args); } catch {} };
   const mode = version.endsWith('-dev') ? 'dev' : 'prod';
-  const builds = installedBuilds(runtimeHome);
+  let builds;
   const wantedBuildId = sourceVersionHome ? await runtimeBuildId(sourceVersionHome) : versionHome ? await installedBuildId(versionHome) : null;
   // A pinned version home answers for itself; otherwise the newest compatible
   // installed build wins, and the caller's own build is the fallback target.
-  const target = versionHome
-    ? { version, buildId: wantedBuildId, versionHome, own: false }
-    : selectTargetBuild({ builds, ownVersion: version, ownBuildId: wantedBuildId });
+  let target;
   // The installed target may come from a newer compatible runtime already in
   // this profile. User-facing skew is always measured against the package the
   // host actually launched, not that cache selection.
@@ -348,11 +364,21 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
   }
   try {
     await ensureSecrets(runtimeHome);
+    builds = installedBuilds(runtimeHome);
+    target = versionHome
+      ? { version, buildId: wantedBuildId, versionHome, own: false }
+      : selectTargetBuild({ builds, ownVersion: version, ownBuildId: wantedBuildId });
+    const prepareTarget = async () => {
+      if (!target.versionHome) target.versionHome = (await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: target.version })).versionHome;
+      await verifyInstalledTarget(target, dataHome);
+      return target.versionHome;
+    };
     // All version decisions and launches are serialized, including replacement.
     let endpoint = await reachableEndpoint(runtimeHome);
     if (endpoint && (endpoint.implementation !== 'node' || endpoint.protocolVersion !== LOCAL_PROTOCOL_VERSION)) {
       const busy = endpoint.activeMcpClients > 0 || endpoint.activeUiSessions > 0;
       if (compareSemver(endpoint.version, target.version) > 0 || busy) {
+        if (busy && target.own && sourceVersionHome && compareSemver(target.version, endpoint.version) > 0) await prepareTarget();
         emit('service.skew', { level: 'warn', outcome: 'rejected', mode, errorCode: 'LOCAL_SERVER_PROTOCOL_MISMATCH', protocolVersion: endpoint.protocolVersion });
         const guidance = compareSemver(endpoint.version, target.version) > 0
           ? 'Update the CoSpace package to a build that supports the running service protocol, then reconnect the Agent.'
@@ -382,21 +408,20 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
         emit('service.skew', { level: 'warn', outcome: 'success', mode, ...(endpoint.buildId ? { buildId: endpoint.buildId } : {}) });
         return await useEndpoint(endpoint, { relation: 'daemon-ahead', pluginBehind: true });
       }
+      await prepareTarget();
       const busy = endpoint.activeMcpClients > 0 || endpoint.activeUiSessions > 0;
       if (busy) {
         if (action === 'downgrade') throw Object.assign(new Error('A busy CoSpace service cannot be downgraded; close review pages and Agent connections first.'), { code: 'ACTIVE_MCP_CLIENTS' });
-        // Defer the replacement: ask the daemon to retire once its last client
-        // leaves, and keep serving from it until then.
-        const released = await releaseLocalDaemon({ dataHome, runtimeHome, intent: 'retire' }).catch(() => null);
+        // Stage the caller's build before returning: this host may disappear
+        // before another host starts the service again.
         emit('service.upgrade.deferred', { level: 'warn', outcome: 'success', count: endpoint.activeMcpClients + endpoint.activeUiSessions });
-        return await useEndpoint(endpoint, { relation: 'host-ahead', deferredUpgrade: true, releasePending: Boolean(released && (released.pending || released.released)) });
+        return await useEndpoint(endpoint, { relation: 'host-ahead', deferredUpgrade: true, releasePending: false });
       }
       if (action === 'downgrade') emit('service.downgrade', { level: 'warn', outcome: 'success', ...(endpoint.buildId ? { buildId: endpoint.buildId } : {}) });
       await stopLocalDaemon({ dataHome, runtimeHome });
       endpoint = null;
     }
-    let targetVersionHome = target.versionHome;
-    if (!targetVersionHome) targetVersionHome = (await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: target.version })).versionHome;
+    const targetVersionHome = await prepareTarget();
     const databasePresent = existsSync(path.join(dataHome, 'review.sqlite'));
     const existingLayout = readDataLayout(dataHome);
     if (existingLayout > DATA_LAYOUT_VERSION) {

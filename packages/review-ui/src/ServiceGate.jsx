@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createServiceState } from './service-state.js';
-import { ServiceBlockedContext } from './service-context.js';
+import { DraftGuardContext, ServiceBlockedContext } from './service-context.js';
 import { errorText } from './locale.js';
 import { dismissPluginBehind, isPluginBehindDismissed } from './service-notice.js';
 import { serviceCompatibilityState } from './service-compatibility.js';
@@ -9,6 +9,9 @@ import { themeRootProps } from './theme/index.js';
 const newOperationId = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
   ? crypto.randomUUID()
   : `op-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+// A host can mount both a page and sidebar in one window. A restart from one
+// surface must first prepare drafts owned by the other mounted surfaces too.
+const windowDraftGuards = new Set();
 
 const probeService = async request => {
   const snapshot = await request('getTreeSnapshot', {});
@@ -28,6 +31,16 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
   const [serviceStatus, setServiceStatus] = useState(null);
   const [notice, setNotice] = useState({ busy: false, error: null, copied: false });
   const [pluginBehindDismissed, setPluginBehindDismissed] = useState(false);
+  const draftGuards = useRef(windowDraftGuards);
+  const registerDraftGuard = useCallback(guard => {
+    draftGuards.current.add(guard);
+    return () => draftGuards.current.delete(guard);
+  }, []);
+  const prepareDrafts = useCallback(async () => {
+    for (const guard of draftGuards.current) if (!await guard.prepare()) return false;
+    return true;
+  }, []);
+  const drafts = useMemo(() => ({ register: registerDraftGuard, prepare: prepareDrafts }), [registerDraftGuard, prepareDrafts]);
   const request = adapter.core.request;
   const service = adapter.service;
   useEffect(() => {
@@ -55,8 +68,10 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
     if (typeof action !== 'function') return;
     setNotice(current => ({ ...current, busy: true, error: null }));
     try {
+      if (!await prepareDrafts()) throw Object.assign(new Error('Unsaved changes'), { code: 'UNSAVED_CHANGES' });
       const result = await action();
       if (success(result)) {
+        if ([...draftGuards.current].some(guard => guard.isDirty())) throw Object.assign(new Error('Unsaved changes'), { code: 'UNSAVED_CHANGES' });
         // A replaced or migrated daemon ends this page's UI session; reloading
         // re-admits the page against the replacement.
         window.location.reload();
@@ -111,7 +126,7 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
     ? t('service.upgradeBusy', { agents: serviceStatus.activeMcpClients || 0, pages: serviceStatus.activeUiSessions || 0 })
     : null;
   return <div {...themeRootProps(surface, { className: 'space-service-gate', tokens: (theme ?? adapter?.theme)?.tokens })}>
-    {hasOpened && <div className="space-service-content" hidden={blocked} inert={blocked}><ServiceBlockedContext.Provider value={blocked}>{children(guardedAdapter)}</ServiceBlockedContext.Provider></div>}
+    {hasOpened && <div className="space-service-content"><DraftGuardContext.Provider value={drafts}><ServiceBlockedContext.Provider value={blocked}>{children(guardedAdapter)}</ServiceBlockedContext.Provider></DraftGuardContext.Provider></div>}
     {showNotice && <div className="space-service-upgrade" role="region" aria-label={protocolBlocked ? t('service.protocolBlockedTitle') : dataLayoutBlocked ? t('service.dataBlockedTitle') : migrationRequired ? t('service.migrationTitle') : pluginBehind ? t('service.pluginBehindTitle') : t('service.upgradeTitle')}>
       <div>
         {protocolBlocked ? <>
@@ -131,7 +146,7 @@ export function ServiceGate({ adapter, t, theme, surface = 'page', children }) {
           <p role="status" aria-live="polite">{t('service.upgradeDescription', { running: serviceStatus.version || '—', expected: serviceStatus.expectedVersion || '—' })}</p>
           {activeLine && <p>{activeLine}</p>}
         </>}
-        {notice.error && <p role="alert">{errorText(notice.error, t)}</p>}
+        {notice.error && <p role="alert">{notice.error.code === 'UNSAVED_CHANGES' ? t('service.unsavedChanges') : errorText(notice.error, t)}</p>}
       </div>
       {protocolBlocked || dataLayoutBlocked ? null : migrationRequired
         ? <button type="button" disabled={busyConnections} onClick={() => void upgradeService()}>{busyConnections ? t('service.migrationUpgrading') : t('service.migrationUpgrade')}</button>

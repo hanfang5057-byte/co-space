@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
 import { endpointFile, LOCAL_PROTOCOL_VERSION, LOCAL_PROTOCOL_VERSION_HEADER, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
-import { ensureLocalDaemon, installRuntimeVersion, restartLocalService, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
+import { ensureLocalDaemon, installRuntimeVersion, installedBuilds, restartLocalService, stopLocalDaemon } from '../packages/local-runtime/src/manager.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -57,7 +57,7 @@ test('Local Server daemon idle lifecycle preserves active MCP sessions and close
   }
 });
 
-test('a released daemon stops after a short grace, but never while a client is attached', async () => {
+test('legacy release does not schedule an additional shutdown', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-daemon-release-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'runtime');
@@ -90,14 +90,10 @@ test('a released daemon stops after a short grace, but never while a client is a
     const idle = await release();
     assert.equal(idle.status, 200);
     const idleBody = await idle.json();
-    assert.equal(idleBody.result.released, true);
-    assert.equal(idleBody.result.graceMs, 250);
-    for (let i = 0; i < 100; i++) {
-      try { await readFile(endpointFile(runtimeHome)); }
-      catch (error) { if (error.code === 'ENOENT') return; throw error; }
-      await wait(20);
-    }
-    throw new Error('released daemon did not stop within the grace');
+    assert.equal(idleBody.result.released, false);
+    assert.equal(idleBody.result.pending, false);
+    await wait(300);
+    assert.equal((await fetch(`${daemon.url}__cospace/health`)).status, 200);
   } finally {
     await daemon.close().catch(() => {});
     await rm(root, { recursive: true, force: true });
@@ -138,7 +134,7 @@ test('a newer package version defers replacement while clients are attached, the
   const { versionHome: oldVersionHome } = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.1' });
   let oldDaemon;
   try {
-    oldDaemon = await startLocalService({ dataHome, runtimeHome, versionHome: oldVersionHome, version: '0.3.0-test.1', daemonIdleTimeoutMs: 0, releaseGraceMs: 100 });
+    oldDaemon = await startLocalService({ dataHome, runtimeHome, versionHome: oldVersionHome, version: '0.3.0-test.1', daemonIdleTimeoutMs: 300 });
     const sessionId = 'version-test-session-123456';
     const session = action => fetch(`${oldDaemon.url}__cospace/mcp/session`, {
       method: 'POST',
@@ -151,12 +147,12 @@ test('a newer package version defers replacement while clients are attached, the
     const token = html.match(/window\.__COSPACE_LOCAL_TOKEN__=("[^"]+")/);
     const uiSession = html.match(/window\.__COSPACE_UI_SESSION_ID__=("[^"]+")/);
     assert.ok(token && uiSession);
-    const { versionHome: newVersionHome } = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.2' });
     // A busy daemon is not interrupted: the host joins it and defers the swap.
-    const deferred = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome: newVersionHome, version: '0.3.0-test.2' });
+    const deferred = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.3.0-test.2' });
     assert.equal(deferred.version, '0.3.0-test.1');
     assert.equal(deferred.deferredUpgrade, true);
     assert.equal(deferred.relation, 'host-ahead');
+    assert.ok(installedBuilds(runtimeHome).some(build => build.version === '0.3.0-test.2'), 'the newer build is staged before the new host leaves');
     assert.equal((await fetch(`${oldDaemon.url}__cospace/health`)).status, 200);
     await session('close');
     await fetch(`${oldDaemon.url}__cospace/ui/session`, {
@@ -168,8 +164,8 @@ test('a newer package version defers replacement while clients are attached, the
       if (!existsSync(endpointFile(runtimeHome))) break;
       await wait(20);
     }
-    assert.equal(existsSync(endpointFile(runtimeHome)), false, 'the retired daemon must exit once its last client left');
-    const upgraded = await ensureLocalDaemon({ dataHome, runtimeHome, versionHome: newVersionHome, version: '0.3.0-test.2' });
+    assert.equal(existsSync(endpointFile(runtimeHome)), false, 'the idle daemon must exit once its last client left');
+    const upgraded = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.3.0-test.1' });
     assert.equal(upgraded.version, '0.3.0-test.2');
     assert.equal((await fetch(`http://${upgraded.host}:${upgraded.port}/__cospace/health`)).status, 200);
   } finally {
@@ -255,4 +251,20 @@ test('runtime installation replaces assets whose marker has an older protocol at
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('a corrupted staged target is rejected before stopping the running daemon', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-corrupt-target-'));
+  const dataHome = path.join(root, 'data');
+  const runtimeHome = path.join(root, 'run');
+  const sourceVersionHome = path.resolve('apps/local-server/dist');
+  let daemon;
+  try {
+    const old = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.1' });
+    const next = await installRuntimeVersion({ sourceVersionHome, runtimeHome, version: '0.3.0-test.2' });
+    daemon = await startLocalService({ dataHome, runtimeHome, versionHome: old.versionHome, version: '0.3.0-test.1', daemonIdleTimeoutMs: 0 });
+    await writeFile(path.join(next.versionHome, 'web', 'app.js'), 'invalid');
+    await assert.rejects(ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.3.0-test.1' }), { code: 'RUNTIME_INTEGRITY_FAILED' });
+    assert.equal((await (await fetch(`${daemon.url}__cospace/health`)).json()).version, '0.3.0-test.1');
+  } finally { await daemon?.close().catch(() => {}); await rm(root, { recursive: true, force: true }); }
 });
