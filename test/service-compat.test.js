@@ -19,7 +19,7 @@ import {
   selectTargetBuild,
 } from '../packages/local-runtime/src/manager.js';
 import { startLocalService } from '../packages/local-runtime/src/service.js';
-import { endpointFile, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
+import { endpointFile, LOCAL_PROTOCOL_VERSION, resolveRuntimeHome, secretFile } from '../packages/local-runtime/src/paths.js';
 import { createTestHostApi } from './support/node-host-api.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -35,7 +35,7 @@ function writeRuntime(runtimeHome, name, meta) {
   return versionHome;
 }
 
-async function fakeDaemon({ runtimeHome, version, protocolVersion = 5, dataLayoutVersion = 5, activeMcpClients = 0, activeUiSessions = 0 }) {
+async function fakeDaemon({ runtimeHome, version, protocolVersion = LOCAL_PROTOCOL_VERSION, dataLayoutVersion = 5, activeMcpClients = 0, activeUiSessions = 0 }) {
   const runtimeId = path.basename(runtimeHome);
   mkdirSync(runtimeHome, { recursive: true });
   const secrets = { uiToken: 'ui-token', rpcToken: 'rpc-token' };
@@ -82,8 +82,8 @@ test('installed builds are read from version directories and the newest compatib
   const runtimeHome = path.join(root, 'run');
   try {
     writeRuntime(runtimeHome, '0.2.3-p5-aaaaaaaaaaaa', { version: '0.2.3', protocolVersion: 5, dataLayoutVersion: 5, buildId: 'aaaaaaaaaaaa' });
-    writeRuntime(runtimeHome, '0.2.6-p5-bbbbbbbbbbbb', { version: '0.2.6', protocolVersion: 5, dataLayoutVersion: 5, buildId: 'bbbbbbbbbbbb' });
-    writeRuntime(runtimeHome, '0.3.0-p6-cccccccccccc', { version: '0.3.0', protocolVersion: 6, dataLayoutVersion: 6, buildId: 'cccccccccccc' });
+    writeRuntime(runtimeHome, '0.2.6-p6-bbbbbbbbbbbb', { version: '0.2.6', protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion: 5, buildId: 'bbbbbbbbbbbb' });
+    writeRuntime(runtimeHome, '0.3.0-p7-cccccccccccc', { version: '0.3.0', protocolVersion: 7, dataLayoutVersion: 5, buildId: 'cccccccccccc' });
     const builds = installedBuilds(runtimeHome);
     assert.equal(builds.length, 3);
     const target = selectTargetBuild({ builds, ownVersion: '0.2.4', ownBuildId: 'dddddddddddd' });

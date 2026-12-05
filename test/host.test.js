@@ -96,7 +96,21 @@ test('UI creates an untitled document with an empty body and replays its operati
    assert.equal(again.id,first.id);assert.equal((await host.dispatch('listDocuments')).length,1);
    const second=await host.dispatch('createDocument',{title:'未命名文档',operationId:'ui-create-2'});
    assert.notEqual(second.id,first.id);assert.equal((await host.dispatch('listDocuments')).length,2);
-   await assert.rejects(host.dispatch('createDocument',{title:'  ',operationId:'ui-create-empty'}),/Title required/);
+   await assert.rejects(host.dispatch('createDocument',{title:'  ',operationId:'ui-create-empty'}),{code:'INVALID_INPUT'});
+ } finally {host.close();rmSync(home,{recursive:true,force:true});}
+});
+
+test('host folder creation ignores caller IDs and replays by operation ID',async()=>{
+ const home=mkdtempSync(path.join(tmpdir(),'space-folder-host-'));
+ const host=createHostApi({home,prompt:async()=>({accepted:true})});
+ try {
+   const first=await host.dispatch('createFolder',{id:'caller-chosen-folder',name:'Plans',parentId:null,baseTreeRevision:0,operationId:'folder-host-create'});
+   assert.match(first.id,/^folder-[0-9a-f-]{36}$/);
+   assert.notEqual(first.id,'caller-chosen-folder');
+   const replay=await host.dispatch('createFolder',{id:'different-caller-id',name:'Plans',parentId:null,baseTreeRevision:0,operationId:'folder-host-create'});
+   assert.equal(replay.id,first.id);
+   assert.equal((await host.dispatch('getTreeSnapshot')).nodes.filter(node=>node.kind==='folder').length,1);
+   await assert.rejects(host.dispatch('createFolder',{name:'Other',parentId:null,baseTreeRevision:0,operationId:'folder-host-create'}),{code:'OPERATION_ID_CONFLICT'});
  } finally {host.close();rmSync(home,{recursive:true,force:true});}
 });
 

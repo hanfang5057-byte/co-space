@@ -36,6 +36,11 @@ test('DSH remote services share daemon writes and receive daemon SSE changes', a
     const response=new EventEmitter();let payload='',resolveChanged;response.writeHead=()=>{};response.write=chunk=>{payload+=Buffer.from(chunk).toString();resolveChanged?.();return true;};response.end=()=>{};
     const changed=new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('SSE change did not arrive')),3000);resolveChanged=()=>{if(payload.includes('event: document.changed')){clearTimeout(timeout);resolve();}};});
     const forwarding=services.forwardEvents({url:'/cospace-events?after=0',method:'GET'},response);
+    const folder=await services.space.createFolder({id:'caller-folder-id',name:'Shared folder',baseTreeRevision:0,operationId:'shared-folder-create'});
+    assert.match(folder.id,/^folder-[0-9a-f-]{36}$/);
+    assert.equal((await services.space.createFolder({id:'another-caller-id',name:'Shared folder',baseTreeRevision:0,operationId:'shared-folder-create'})).id,folder.id);
+    const titled=await services.space.createDocument({title:'Daemon formats titles',operationId:'shared-title-create'});
+    assert.equal(titled.content,'# Daemon formats titles\n\n\n');
     const created=await services.space.createDocument({id:'shared-doc',content:'# Shared',operationId:'shared-op'});
     assert.match(created.id,/^doc-[0-9a-f-]{36}$/);
     assert.equal((await services.space.readDocument(created.id)).content,'# Shared');

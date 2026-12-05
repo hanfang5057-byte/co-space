@@ -6,6 +6,8 @@ CoSpace has two active entry points: the DSH plugin and the standalone Node.js L
 
 The Local Server daemon is the sole owner of the shared production data home used by Local Server and DSH. DSH connects through authenticated loopback RPC and forwards daemon change events through its authenticated host route; it never opens the database or starts a second writer. Its UI/API authentication, admitted-peer identity lookup, native agent registration, and comment delivery remain DSH-host responsibilities. `node scripts/migrate-data.mjs --from dsh` imports legacy DSH data offline with verified backups and all-or-nothing ID conflict handling. Desktop product code and the Rust production core were removed from this branch; already published releases and their user data are preserved.
 
+The daemon/shared review core assigns IDs to persisted resources such as documents, folders, and comments. Callers provide an operation ID when a write must be retryable; the daemon commits the operation result and new resource in the same transaction so a replay returns the original ID. Host and UI layers may create operation IDs, but must not choose resource IDs.
+
 ## Dependency direction
 
 ```mermaid

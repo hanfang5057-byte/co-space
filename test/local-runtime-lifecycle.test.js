@@ -184,6 +184,7 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'runtime');
   const runtimeId = path.basename(runtimeHome);
+  const instanceId = 'legacy-protocol-instance';
   const rpcToken = 'test-rpc-token';
   const uiToken = 'test-ui-token';
   let activeMcpClients = 1;
@@ -193,7 +194,12 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
   const server = createServer((req, res) => {
     if (req.url === '/__cospace/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ready: true, implementation: 'node', runtimeId, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1, activeMcpClients, activeUiSessions }));
+      res.end(JSON.stringify({ ready: true, implementation: 'node', runtimeId, instanceId, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1, activeMcpClients, activeUiSessions }));
+      return;
+    }
+    if (req.url === '/__cospace/identity' && req.headers['x-cospace-rpc-token'] === rpcToken) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ runtimeId, instanceId }));
       return;
     }
     if (req.url === '/__cospace/control/stop' && req.headers['x-cospace-rpc-token'] === rpcToken) {
@@ -208,7 +214,7 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  await writeFile(endpointFile(runtimeHome), JSON.stringify({ pid: process.pid, runtimeId, host: '127.0.0.1', port, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1 }));
+  await writeFile(endpointFile(runtimeHome), JSON.stringify({ pid: process.pid, runtimeId, instanceId, host: '127.0.0.1', port, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1 }));
   const sourceVersionHome = path.resolve('apps/local-server/dist');
   try {
     await assert.rejects(ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.2.5' }), error => error.code === 'LOCAL_SERVER_PROTOCOL_MISMATCH');

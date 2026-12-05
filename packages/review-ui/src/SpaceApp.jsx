@@ -1216,7 +1216,7 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
     finally { setBusy(false); }
   };
   const newDocument=()=>createDocumentAt(folderId||null);
-  const createFolder=()=>setTreeDialog({kind:'createFolder',name:'',parentId:null});
+  const createFolder=()=>setTreeDialog({kind:'createFolder',name:'',parentId:null,operationId:requestId()});
   const renameFolder=node=>setTreeDialog({kind:'renameFolder',node,name:node.name});
   const renameDocument=doc=>setTreeDialog({kind:'renameDocument',doc,name:doc.title||''});
   const saveTreeDialog=async()=>{
@@ -1225,7 +1225,7 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
     if(['createFolder','renameFolder','renameDocument'].includes(treeDialog.kind)&&!name)return;
     setBusy(true);
     try {
-      if(treeDialog.kind==='createFolder') await call('createFolder',{id:`folder:${requestId()}`,parentId:treeDialog.parentId,name,baseTreeRevision:tree.treeRevision});
+      if(treeDialog.kind==='createFolder') await call('createFolder',{parentId:treeDialog.parentId,name,baseTreeRevision:tree.treeRevision,operationId:treeDialog.operationId});
       else if(treeDialog.kind==='renameFolder') await call('renameFolder',{nodeId:treeDialog.node.id,name,baseTreeRevision:tree.treeRevision});
       else if(treeDialog.kind==='renameDocument') {
         const current=await call('readDocument',{docId:treeDialog.doc.id});
@@ -1233,7 +1233,10 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
         await call('updateDocument',{docId:treeDialog.doc.id,baseVersion:current.version,content:renameMarkdownTitle(current.content,name),operationId:requestId()});
       }
       setTreeDialog(null);await reloadDocs();
-    } catch(e) { setError(errorText(e,t)); }
+    } catch(e) {
+      if(treeDialog.kind==='createFolder'&&e?.code==='TREE_CONFLICT')await reloadDocs().catch(()=>{});
+      setError(errorText(e,t));
+    }
     finally { setBusy(false); }
   };
   const deleteFolder=async node=>{if(!window.confirm(`删除空文件夹“${node.name}”？`))return;setBusy(true);try{await call('deleteFolder',{nodeId:node.id,baseTreeRevision:tree.treeRevision});if(folderId===node.id)setFolderId(node.parentId||null);await reloadDocs();}catch(e){setError(errorText(e,t));}finally{setBusy(false)}};
@@ -1383,7 +1386,7 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
     </SpaceDialog>
     <SpaceAgentPromptDialog task={promptTask} adapter={adapter} t={t} onClose={()=>setPromptTask(null)}/>
     <SpaceDialog open={Boolean(treeDialog)} onClose={()=>setTreeDialog(null)} labelledBy={treeDialogTitleId} title={treeDialog?.kind==='createFolder'?'新建文件夹':treeDialog?.kind==='renameFolder'?'重命名文件夹':'重命名文档'} closeLabel={t('dialog.close')} closeOnBackdrop className="space-tree-dialog" actions={<><button type="button" disabled={busy} onClick={()=>setTreeDialog(null)}>取消</button><button type="button" className="is-primary" disabled={busy||!treeDialog?.name?.trim()} onClick={()=>void saveTreeDialog()}>{busy?'处理中…':'保存'}</button></>}>
-      <label className="space-tree-dialog-field" htmlFor={treeDialogNameId}><span>{treeDialog?.kind==='renameDocument'?'文档名称':'文件夹名称'}</span><input id={treeDialogNameId} autoFocus maxLength={120} value={treeDialog?.name||''} onChange={event=>setTreeDialog(current=>({...current,name:event.target.value}))} onKeyDown={event=>{if(event.key==='Enter'&&treeDialog?.name?.trim()){event.preventDefault();void saveTreeDialog()}}}/></label>
+      <label className="space-tree-dialog-field" htmlFor={treeDialogNameId}><span>{treeDialog?.kind==='renameDocument'?'文档名称':'文件夹名称'}</span><input id={treeDialogNameId} autoFocus maxLength={120} value={treeDialog?.name||''} onChange={event=>setTreeDialog(current=>({...current,name:event.target.value,...(current.kind==='createFolder'&&current.name!==event.target.value?{operationId:requestId()}:{} )}))} onKeyDown={event=>{if(event.key==='Enter'&&treeDialog?.name?.trim()){event.preventDefault();void saveTreeDialog()}}}/></label>
       {treeDialog?.kind==='createFolder'&&<p className="space-tree-dialog-help">创建位置：{treeDialog.parentId?pathFor(treeDialog.parentId):'空间根目录'}</p>}
     </SpaceDialog>
     <SpaceDialog open={Boolean(deleteTarget)} onClose={()=>setDeleteTarget(null)} labelledBy={deleteTitleId} title={t('document.deleteTitle')} closeLabel={t('dialog.close')} className="space-delete-dialog" actions={<><button type="button" autoFocus disabled={busy} onClick={()=>setDeleteTarget(null)}>{t('document.deleteCancel')}</button><button type="button" className="is-danger" disabled={busy} onClick={deleteDocument}>{t('document.deleteConfirm')}</button></>}>

@@ -9,7 +9,8 @@ import { DATA_LAYOUT_VERSION } from '../../review-core/src/data-layout.js';
 // adapter. Version-only checks are insufficient because both builds can have
 // the same package version while a daemon from an earlier build is running.
 // Version 5 requires daemon-owned lifecycle exclusion.
-export const LOCAL_PROTOCOL_VERSION = 5;
+// Version 6 makes the daemon own folder IDs and idempotent create results.
+export const LOCAL_PROTOCOL_VERSION = 6;
 // Increment when a runtime changes the on-disk layout incompatibly.
 export const LOCAL_DATA_LAYOUT_VERSION = DATA_LAYOUT_VERSION;
 
