@@ -1,20 +1,20 @@
 # CoSpace Local Server
 
-This development branch restores a Node.js stdio MCP server and local browser review service. It has not been released. WorkBuddy 5.0.0 and later can prepare the required Node runtime when the MCP entry includes `runtime: { "type": "node", "version": ">=22.22.2" }`; users do not need a separate system Node/npm installation for that path. Running the Local Server CLI directly from a terminal still requires a compatible Node.js installation.
+CoSpace Local Server provides a Node.js stdio MCP server and a local browser review app. The stable release is available on npm as `agent-co-space` under the `latest` tag. WorkBuddy 5.0.0 and later can prepare the required Node runtime when the MCP entry includes `runtime: { "type": "node", "version": ">=22.22.2" }`; users do not need a separate system Node/npm installation for that path. Running the Local Server CLI directly from a terminal still requires a compatible Node.js installation.
 
 The stdio MCP server embeds the `cospace-review` Skill and serves it through the MCP Skills extension (SEP-2640). MCP clients that implement this extension can discover and read the Skill from the server. CoSpace document operations remain MCP tools; the extension does not expose user documents as resources. The WorkBuddy installer also installs a local copy of the Skill. On each fresh MCP launch, Local Server quietly updates that copy only when it still matches the hash recorded by the installer; edited, untracked, or linked files are left untouched. WorkBuddy may need to restart or open a new session to reload a Skill it has already read.
 
-From the workspace, run `npm install` and `npm run build:local`, then use `node apps/local-server/bin/cospace-local.js mcp` as the Agent command. This direct terminal path requires Node.js 22.22.2 or later. For manual WorkBuddy setup, configure:
+## Install for WorkBuddy
 
-To install the WorkBuddy MCP entry and `cospace-review` Skill from a published package, send WorkBuddy this instruction:
+To install the WorkBuddy MCP entry and `cospace-review` Skill from the stable release, send WorkBuddy this instruction:
 
 ```text
 Run `npx -y --prefer-online agent-co-space@latest install --agent workbuddy` to install CoSpace for WorkBuddy. Preserve unrelated MCP configuration. If an existing CoSpace entry or Skill was customized, stop and report the conflict. After installation, tell me to restart WorkBuddy and verify that both the CoSpace MCP tools and `cospace-review` Skill are available in a new session.
-
-To preview a release candidate, run `npx -y --prefer-online agent-co-space@rc install --agent workbuddy`, then edit `~/.workbuddy/mcp.json` and change the `mcpServers.cospace.args` package selector from `agent-co-space@latest` to `agent-co-space@rc`. Restart WorkBuddy after changing the MCP configuration. Stable installs use `latest`.
 ```
 
-The installer backs up an existing MCP configuration before changing it, preserves other MCP entries, and refuses to replace an unrecognized CoSpace entry or a user-edited Skill. Installation confirms configuration and Skill files were written; it does not verify MCP connectivity. This development branch is not published yet, so the command becomes usable after a release containing it.
+The installer backs up an existing MCP configuration before changing it, preserves other MCP entries, and refuses to replace an unrecognized CoSpace entry or a user-edited Skill. Installation confirms configuration and Skill files were written; it does not verify MCP connectivity.
+
+### Manual WorkBuddy setup
 
 ```json
 {
@@ -28,7 +28,13 @@ The installer backs up an existing MCP configuration before changing it, preserv
 }
 ```
 
-WorkBuddy 5.0+ prepares the Node runtime for this stdio MCP, so users do not need to install system Node.js or npm. `--prefer-online` must precede the package name; it checks registry metadata when npx starts and does not update an already running process. This branch is not published, so the configuration becomes usable after a release containing this implementation.
+WorkBuddy 5.0+ prepares the Node runtime for this stdio MCP, so users do not need to install system Node.js or npm. `--prefer-online` must precede the package name; it checks registry metadata when npx starts and does not update an already running process.
+
+### Preview a release candidate
+
+To preview a release candidate, run `npx -y --prefer-online agent-co-space@rc install --agent workbuddy`, then edit `~/.workbuddy/mcp.json` and change the `mcpServers.cospace.args` package selector from `agent-co-space@latest` to `agent-co-space@rc`. Restart WorkBuddy after changing the MCP configuration. Stable installs use `latest`.
+
+## Runtime and data
 
 An MCP process exits after 30 minutes without a tool request. The daemon exits after five minutes without MCP sessions, review pages, or in-flight requests. Set `COSPACE_MCP_IDLE_TIMEOUT_MS=0` or `COSPACE_DAEMON_IDLE_TIMEOUT_MS=0` to disable the respective timeout. These timers do not treat MCP pings or page heartbeats as tool activity, and a live review page keeps the daemon open to protect drafts. A host that unloads its plugin, or shuts down, releases the daemon: once no client is attached the daemon exits after a short grace instead of the full idle timeout. Set `COSPACE_DAEMON_RELEASE_GRACE_MS=0` to disable that early exit. WorkBuddy 5.11.3 was found locally, but automatic MCP relaunch after idle exit has not yet been verified; the next tool call only uses a new package if WorkBuddy starts a fresh MCP process.
 
@@ -39,6 +45,8 @@ Hosts share one data home, so service upgrades are monotonic: a host joins a new
 Data defaults to `~/.cospace/webapp`; `COSPACE_WEB_HOME` selects the shared profile used by Local Server and DSH. The daemon is the sole database writer; DSH connects through authenticated loopback RPC. Before first use with legacy DSH data, stop both products and run `node scripts/migrate-data.mjs --from dsh`; source data is preserved and ID conflicts abort the import.
 
 ## Development
+
+From the workspace, run `npm install` and `npm run build:local`, then use `node apps/local-server/bin/cospace-local.js mcp` as the Agent command. This direct terminal path requires Node.js 22.22.2 or later.
 
 Run `npm run dev:local` from the repository root. It builds the server, opens the local review page, watches source changes and restarts after a successful rebuild. Refresh the browser after a rebuild; save any unsaved edits first. A connected MCP Agent delays restart until it disconnects. The process reports the review URL and daemon log; Ctrl-C stops watching and attempts to stop the daemon.
 
