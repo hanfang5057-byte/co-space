@@ -4,9 +4,9 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
-## 0.2.6
+## 0.2.6-rc.1
 
-Coordinated `dsh-plugin-space` and `agent-co-space` release that hardens the shared daemon whenever both products run at once.
+Coordinated `dsh-plugin-space` and `agent-co-space` release candidate that hardens the shared daemon whenever both products run at once.
 
 - Make runtime installation idempotent and publish it with one atomic rename, so concurrent cold starts of DSH and Local Server no longer fail with `ENOTEMPTY` or `RUNTIME_INSTALL_CONFLICT`. Installation now runs inside the profile start lock.
 - Inline the runtime version into the DSH plugin at build time and gate the release on the plugin, adapter, Local Server and release-marker versions agreeing, so the plugin can never request a daemon version it does not ship.
