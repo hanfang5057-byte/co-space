@@ -145,7 +145,9 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
   const mode = version.endsWith('-dev') ? 'dev' : 'prod';
   const uiSessions = new Map();
   let stopping = false;
-  let inFlight = 0;
+  // Open pages are not work in progress. Only calls that may be interrupted
+  // mid-operation hold a replacement until they finish.
+  let activeOperations = 0;
   let closeService = async () => {};
   const pruneSessions = () => {
     const expiredUiBefore = Date.now() - uiSessionTtlMs;
@@ -156,7 +158,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
   let endpoint;
 
   server = createServer(async (req, res) => {
-    let counted = false;
+    let countedOperation = false;
     try {
       const expectedHost = endpoint ? `${host}:${endpoint.port}` : null;
       if (!expectedHost || req.headers.host !== expectedHost) { rejectedAuth(); res.writeHead(403); res.end(); return; }
@@ -170,7 +172,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         pruneSessions();
         let logStatus = 'unknown';
         try { const value = diagnostics?.status?.(); if (['available', 'unavailable', 'pending'].includes(value)) logStatus = value; } catch {}
-        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, instanceId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, dataLayoutVersion: DATA_LAYOUT_VERSION, releasePending: false, activeMcpClients: 0, activeUiSessions: uiSessions.size, logStatus });
+        json(res, 200, { ready: !stopping, implementation: 'node', runtimeId, instanceId, version, protocolVersion: LOCAL_PROTOCOL_VERSION, buildId, mode, dataLayoutVersion: DATA_LAYOUT_VERSION, releasePending: false, activeMcpClients: 0, activeOperations, activeUiSessions: uiSessions.size, logStatus });
         return;
       }
       if (stopping) { json(res, 503, { error: { code: 'SERVICE_STOPPING', message: 'Service is stopping' } }); return; }
@@ -180,8 +182,10 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
         if (!sessionId || !uiSessions.has(sessionId)) { rejectedAuth(); res.writeHead(403); res.end(); return; }
         eventHandler(req, res); return;
       }
-      inFlight++;
-      counted = true;
+      if (req.url === '/__cospace/mcp/rpc' || req.url === '/cospace-api') {
+        activeOperations++;
+        countedOperation = true;
+      }
       if (req.method === 'POST' && req.url === '/__cospace/ui/session') {
         if (req.headers['x-cospace-token'] !== secrets.uiToken || !req.headers['content-type']?.toLowerCase().startsWith('application/json')) { rejectedAuth(); json(res, 403, { error: { code: 'FORBIDDEN', message: 'Invalid local UI session authorization' } }); return; }
         const input = await readJsonBody(req);
@@ -221,7 +225,12 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
           allowActiveUiSessions = input.allowActiveUiSessions === true;
         }
         pruneSessions();
-        if ((!allowActiveUiSessions && uiSessions.size > 0) || inFlight > 1) { log('service.stop.rejected', { level: 'warn', errorCode: 'ACTIVE_MCP_CLIENTS', outcome: 'rejected' }); json(res, 409, { error: { code: 'ACTIVE_MCP_CLIENTS', message: `Cannot stop CoSpace while ${allowActiveUiSessions ? 0 : uiSessions.size} review page(s) or ${Math.max(0, inFlight - 1)} request(s) are active.`, details: { activeUiSessions: allowActiveUiSessions ? 0 : uiSessions.size, inFlight: Math.max(0, inFlight - 1) } } }); return; }
+        if ((!allowActiveUiSessions && uiSessions.size > 0) || activeOperations > 0) {
+          const reportedUiSessions = allowActiveUiSessions ? 0 : uiSessions.size;
+          log('service.stop.rejected', { level: 'warn', errorCode: 'ACTIVE_MCP_CLIENTS', outcome: 'rejected' });
+          json(res, 409, { error: { code: 'ACTIVE_MCP_CLIENTS', message: `Cannot stop CoSpace while ${reportedUiSessions} review page(s) or ${activeOperations} operation(s) are active.`, details: { activeUiSessions: reportedUiSessions, activeOperations } } });
+          return;
+        }
         stopping = true;
         json(res, 200, { result: { stopping: true } });
         setImmediate(() => { void closeService(); });
@@ -249,7 +258,7 @@ async function startOwnedLocalService({ dataHome, runtimeHome, versionHome, vers
       if (res.headersSent) { res.destroy(error); return; }
       json(res, 400, { error: { code: error.code || 'INVALID_REQUEST', message: error.message || 'Request failed' } });
     } finally {
-      if (counted) inFlight--;
+      if (countedOperation) activeOperations--;
     }
   });
 

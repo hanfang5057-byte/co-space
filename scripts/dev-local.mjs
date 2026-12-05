@@ -157,10 +157,7 @@ async function main() {
     try {
       const endpoint = await ensureDevelopmentService();
       if (stopping) return;
-      if (endpoint.deferredUpgrade) {
-        console.log('[dev:local] Review page is open; save and close it to apply the staged build.');
-        retry = setTimeout(() => void activate(), 2000);
-      } else console.log(`[dev:local] daemon ready: http://${endpoint.host}:${endpoint.port}/`);
+      console.log(`[dev:local] daemon ready: http://${endpoint.host}:${endpoint.port}/`);
     } catch (error) {
       console.error(`[dev:local] Could not start or replace the daemon: ${error.message}`);
       if (!stopping) retry = setTimeout(() => void activate(), 2000);

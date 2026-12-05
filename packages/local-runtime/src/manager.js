@@ -376,16 +376,14 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     // All version decisions and launches are serialized, including replacement.
     let endpoint = await reachableEndpoint(runtimeHome);
     if (endpoint && (endpoint.implementation !== 'node' || endpoint.protocolVersion !== LOCAL_PROTOCOL_VERSION)) {
-      const busy = endpoint.activeMcpClients > 0 || endpoint.activeUiSessions > 0;
-      if (compareSemver(endpoint.version, target.version) > 0 || busy) {
-        if (busy && target.own && sourceVersionHome && compareSemver(target.version, endpoint.version) > 0) await prepareTarget();
+      if (compareSemver(endpoint.version, target.version) > 0) {
         emit('service.skew', { level: 'warn', outcome: 'rejected', mode, errorCode: 'LOCAL_SERVER_PROTOCOL_MISMATCH', protocolVersion: endpoint.protocolVersion });
         const guidance = compareSemver(endpoint.version, target.version) > 0
           ? 'Update the CoSpace package to a build that supports the running service protocol, then reconnect the Agent.'
           : 'Close other CoSpace sessions, restart the Local Server with a compatible package, then reconnect the Agent.';
         throw Object.assign(new Error(`CoSpace protocol ${endpoint.protocolVersion} is incompatible with this client. ${guidance}`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
       }
-      await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
+      await stopLocalDaemon({ dataHome, runtimeHome, allowActiveUiSessions: true, allowIncompatible: true });
       endpoint = null;
     }
     if (endpoint && Number.isInteger(endpoint.dataLayoutVersion) && endpoint.dataLayoutVersion > DATA_LAYOUT_VERSION) {
@@ -397,14 +395,6 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
       const buildDrift = action === 'join' && compareSemver(endpoint.version, version) === 0 && target.buildId && endpoint.buildId && target.buildId !== endpoint.buildId;
       if (action === 'join' && !buildDrift) return await useEndpoint(endpoint);
       if (buildDrift && !replaceBuildDrift) return await useEndpoint(endpoint, { relation: 'build-drift' });
-      if (buildDrift) {
-        await prepareTarget();
-        const busy = endpoint.activeUiSessions > 0;
-        if (busy) {
-          emit('service.upgrade.deferred', { level: 'warn', outcome: 'success', count: endpoint.activeMcpClients + endpoint.activeUiSessions });
-          return await useEndpoint(endpoint, { relation: 'build-drift', deferredUpgrade: true, releasePending: false });
-        }
-      }
       if (action === 'refuse') {
         // The daemon is ahead of this plugin. Never replace it: join it and let
         // the host tell the person to upgrade the plugin.
@@ -412,16 +402,9 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
         return await useEndpoint(endpoint, { relation: 'daemon-ahead', pluginBehind: true });
       }
       await prepareTarget();
-      const busy = endpoint.activeUiSessions > 0;
-      if (busy) {
-        if (action === 'downgrade') throw Object.assign(new Error('A busy CoSpace service cannot be downgraded; close review pages and Agent connections first.'), { code: 'ACTIVE_MCP_CLIENTS' });
-        // Stage the caller's build before returning: this host may disappear
-        // before another host starts the service again.
-        emit('service.upgrade.deferred', { level: 'warn', outcome: 'success', count: endpoint.activeMcpClients + endpoint.activeUiSessions });
-        return await useEndpoint(endpoint, { relation: 'host-ahead', deferredUpgrade: true, releasePending: false });
-      }
+      if (action === 'downgrade' && endpoint.activeUiSessions > 0) throw Object.assign(new Error('A busy CoSpace service cannot be downgraded; close review pages first.'), { code: 'ACTIVE_MCP_CLIENTS' });
       if (action === 'downgrade') emit('service.downgrade', { level: 'warn', outcome: 'success', ...(endpoint.buildId ? { buildId: endpoint.buildId } : {}) });
-      await stopLocalDaemon({ dataHome, runtimeHome });
+      await stopLocalDaemon({ dataHome, runtimeHome, allowActiveUiSessions: true });
       endpoint = null;
     }
     const targetVersionHome = await prepareTarget();
@@ -604,7 +587,8 @@ export async function stopLocalDaemon({ dataHome = resolveDataHome(), runtimeHom
     });
     if (response.ok) break;
     const body = await response.json().catch(() => ({}));
-    if (body.error?.code !== 'ACTIVE_MCP_CLIENTS' || body.error?.details?.activeUiSessions !== 0 || !body.error?.details?.inFlight || Date.now() >= deadline) {
+    const activeOperations = body.error?.details?.activeOperations ?? body.error?.details?.inFlight;
+    if (body.error?.code !== 'ACTIVE_MCP_CLIENTS' || body.error?.details?.activeUiSessions !== 0 || !activeOperations || Date.now() >= deadline) {
       throw Object.assign(new Error(body.error?.message || `CoSpace service refused to stop (${response.status})`), { code: body.error?.code || 'LOCAL_SERVER_STOP_REJECTED', details: body.error?.details });
     }
     await sleep(100);

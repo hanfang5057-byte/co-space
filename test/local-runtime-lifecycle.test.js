@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { appendFile, cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { identityProof } from '../packages/local-runtime/src/endpoint-identity.js';
@@ -31,7 +30,7 @@ test('stop waits for an in-flight write before releasing the profile', async () 
     let busy = false;
     for (let i = 0; i < 100 && !busy; i++) {
       const res = await fetch(`${daemon.url}__cospace/control/stop`, { method: 'POST', headers: { 'x-cospace-rpc-token': daemon.rpcToken } });
-      if (res.status === 409) busy = (await res.json()).error.details.inFlight === 1;
+      if (res.status === 409) busy = (await res.json()).error.details.activeOperations === 1;
       else assert.fail('daemon stopped before the write was registered');
       if (!busy) await wait(10);
     }
@@ -133,7 +132,7 @@ test('development MCP startup replaces a same-version build', async () => {
   }
 });
 
-test('a newer package version defers replacement while clients are attached, then replaces on idle', async () => {
+test('a newer package replaces the daemon with an open page', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-version-switch-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = resolveRuntimeHome({ dataHome, env: { HOME: root, XDG_DATA_HOME: path.join(root, 'xdg') }, platform: process.platform });
@@ -147,21 +146,10 @@ test('a newer package version defers replacement while clients are attached, the
     const token = html.match(/window\.__COSPACE_LOCAL_TOKEN__=("[^"]+")/);
     const uiSession = html.match(/window\.__COSPACE_UI_SESSION_ID__=("[^"]+")/);
     assert.ok(token && uiSession);
-    // A busy daemon is not interrupted: the host joins it and defers the swap.
-    const deferred = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.3.0-test.2' });
-    assert.equal(deferred.version, '0.3.0-test.1');
-    assert.equal(deferred.deferredUpgrade, true);
-    assert.equal(deferred.relation, 'host-ahead');
-    assert.ok(installedBuilds(runtimeHome).some(build => build.version === '0.3.0-test.2'), 'the newer build is staged before the new host leaves');
-    assert.equal((await fetch(`${oldDaemon.url}__cospace/health`)).status, 200);
-    await fetch(`${oldDaemon.url}__cospace/ui/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-cospace-token': JSON.parse(token[1]) },
-      body: JSON.stringify({ id: JSON.parse(uiSession[1]), action: 'close' }),
-    });
-    assert.equal(existsSync(endpointFile(runtimeHome)), true, 'the daemon stays available until replacement is requested');
-    const upgraded = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.3.0-test.1' });
+    const upgraded = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.3.0-test.2' });
     assert.equal(upgraded.version, '0.3.0-test.2');
+    assert.notEqual(upgraded.pid, oldDaemon.pid);
+    assert.ok(installedBuilds(runtimeHome).some(build => build.version === '0.3.0-test.2'), 'the newer build is staged before the new host leaves');
     assert.equal((await fetch(`http://${upgraded.host}:${upgraded.port}/__cospace/health`)).status, 200);
   } finally {
     await stopLocalDaemon({ dataHome, runtimeHome }).catch(() => {});
@@ -170,7 +158,7 @@ test('a newer package version defers replacement while clients are attached, the
   }
 });
 
-test('a same-version daemon with an older RPC protocol is upgraded only after active sessions close', async () => {
+test('a same-version daemon with an older RPC protocol is upgraded with an open page', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-protocol-switch-'));
   const dataHome = path.join(root, 'data');
   const runtimeHome = path.join(root, 'runtime');
@@ -178,7 +166,7 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
   const instanceId = 'legacy-protocol-instance';
   const rpcToken = 'test-rpc-token';
   const uiToken = 'test-ui-token';
-  let activeMcpClients = 1;
+  let activeMcpClients = 0;
   let activeUiSessions = 1;
   await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   await writeFile(secretFile(runtimeHome), JSON.stringify({ rpcToken, uiToken }), { mode: 0o600 });
@@ -208,10 +196,6 @@ test('a same-version daemon with an older RPC protocol is upgraded only after ac
   await writeFile(endpointFile(runtimeHome), JSON.stringify({ pid: process.pid, runtimeId, instanceId, host: '127.0.0.1', port, version: '0.2.5', protocolVersion: LOCAL_PROTOCOL_VERSION - 1 }));
   const sourceVersionHome = path.resolve('apps/local-server/dist');
   try {
-    await assert.rejects(ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.2.5' }), error => error.code === 'LOCAL_SERVER_PROTOCOL_MISMATCH');
-    assert.equal((await fetch(`http://127.0.0.1:${port}/__cospace/health`)).status, 200, 'the active older daemon remains available');
-    activeMcpClients = 0;
-    activeUiSessions = 0;
     const upgraded = await ensureLocalDaemon({ dataHome, runtimeHome, sourceVersionHome, version: '0.2.5' });
     assert.equal(upgraded.protocolVersion, LOCAL_PROTOCOL_VERSION);
     assert.equal((await fetch(`http://${upgraded.host}:${upgraded.port}/__cospace/health`)).status, 200);

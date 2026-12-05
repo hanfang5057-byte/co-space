@@ -79,6 +79,6 @@ test('open editor updates replacement decorations and clears them on decisions',
   } finally {
     socket?.close();
     if (process && process.exitCode === null) { process.kill(); await new Promise(resolve => process.once('exit', resolve)); }
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
