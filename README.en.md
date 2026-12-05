@@ -17,7 +17,7 @@ CoSpace has two product entry points. Check the [website](https://hanfang5057-by
 | Entry point | Use case | Installation and status |
 | --- | --- | --- |
 | DSH plugin | Reference documents and review suggestions in DSH conversations | npm package `dsh-plugin-space`; the target host is DSH `0.2.3-alpha.3`; the restored Node core still requires real-host validation. |
-| Local Server | Local browser review for agents supporting stdio MCP | The Node version is being restored and is not yet released; WorkBuddy 5.0+ can manage its Node runtime, while direct terminal use requires Node.js. |
+| Local Server | Local browser review for agents supporting stdio MCP | The stable release is available on npm as `agent-co-space`. To install for WorkBuddy, ask WorkBuddy to run `npx -y --prefer-online agent-co-space@latest install --agent workbuddy`. [Installation guide](apps/local-server/README.md) |
 
 To discover the DSH plugin in its market, add the [market index](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json) to DSH's Custom plugin indexes.
 

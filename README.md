@@ -17,7 +17,7 @@ CoSpace 提供两个产品入口，当前可用状态和安装方式见[官网](
 | 入口 | 适用场景 | 安装与状态 |
 | --- | --- | --- |
 | DSH 插件 | 在 DSH 对话中引用文档并审阅建议 | npm 包 `dsh-plugin-space`；目标宿主为 DSH `0.2.3-alpha.3`；Node 核心恢复版尚待真实宿主验收。 |
-| Local Server | 为支持 stdio MCP 的 Agent 提供浏览器审阅工作台 | Node 版正在恢复，尚未发布；WorkBuddy 5.0+ 可托管所需 Node 运行时，终端手动启动需自行安装 Node.js。 |
+| Local Server | 为支持 stdio MCP 的 Agent 提供浏览器审阅工作台 | 稳定版已在 npm 发布（`agent-co-space`）。WorkBuddy 安装：`npx -y --prefer-online agent-co-space@latest install --agent workbuddy`（可让 WorkBuddy 执行）。[安装指南](apps/local-server/README.md) |
 
 如需从插件市场发现 DSH 插件，可将[市场索引](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json)添加到 DSH 的 Custom plugin indexes。
 
