@@ -49,5 +49,5 @@ curl -fsSL https://hanfang5057-byte.github.io/co-space/install.sh | bash
 - 用临时 HOME 测试首次安装、重复安装、升级、卸载、保留其他 MCP、无效 JSON、名称冲突、用户修改、写入失败、下载失败和中途失败恢复；不得操作测试者真实配置。
 - 校验安装包文件、版本和完整性；在无系统 Node/npm 的干净 macOS 用户环境测试完整安装和冷启动，并验证 WorkBuddy 启动进程与审阅服务使用兼容运行时。
 - 在真实 WorkBuddy 中记录版本和安装方式，确认连接状态、工具发现、Skill 被加载、创建测试文档及提出建议、浏览器打开审阅页、重连与重启；用合成内容，不读取用户文档。
-- 同时验证 WorkBuddy 已有其他 MCP 和 Skill 保持可用；测试新安装、旧 CoSpace 配置冲突、升级 WorkBuddy 和重复执行。确认 Local Server 与 DSH 数据隔离。
+- 同时验证 WorkBuddy 已有其他 MCP 和 Skill 保持可用；测试新安装、旧 CoSpace 配置冲突、升级 WorkBuddy 和重复执行。Local Server 与 DSH 连接同一 daemon 和数据目录。
 - 完成上述验证并按 [发布流程](16-release-process.md) 发布必要 npm 包及安装资产之后，才在网站提供复制指令。发布说明写明验证过的 WorkBuddy、macOS 和运行时范围。

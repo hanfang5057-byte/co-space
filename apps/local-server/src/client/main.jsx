@@ -29,6 +29,7 @@ if (typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function') a
 if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') available.push('clipboard.write');
 
 const adapter = {
+  diagnostics: { host: 'local', version: __COSPACE_BUILD_VERSION__ },
   core: { request: api },
   changes: { subscribe: subscribeDocumentChanges },
   prompts: { mcpReady: true },

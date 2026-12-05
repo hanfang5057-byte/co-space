@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { browserDiagnostic } from '../../diagnostics/src/browser.js';
 import { CrepeBuilder } from '@milkdown/crepe/builder';
 import { Plugin, Selection } from '@milkdown/kit/prose/state';
 import { editorViewCtx, parserCtx } from '@milkdown/kit/core';
@@ -371,7 +372,7 @@ export function MarkdownEditor({ markdown, editorRef, onChange, onDecorationsRea
 
     initialize().catch(error => {
       if (!cancelled) {
-        console.error('Milkdown editor initialization failed', error);
+        browserDiagnostic('ui.editor.failure', { level: 'error', errorCode: 'INTERNAL_ERROR', outcome: 'failure' });
       }
     });
 

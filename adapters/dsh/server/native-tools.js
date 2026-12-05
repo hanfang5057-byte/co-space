@@ -7,6 +7,8 @@
  * @module
  */
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { safeErrorCode, safeOperation, validRequestId } from '../../../packages/diagnostics/src/index.js';
 import { publicErrorMessage } from '../../../packages/transport-mcp/handlers.js';
 
 /**
@@ -15,7 +17,8 @@ import { publicErrorMessage } from '../../../packages/transport-mcp/handlers.js'
  * @param {object} spec - entry from `createToolSpecs`.
  * @returns {object} ToolDefinition for `ctx.tools.register`.
  */
-export function toToolDefinition(name, spec) {
+export function toToolDefinition(name, spec, diagnostics = () => {}) {
+  const emit = (...args) => { try { diagnostics(...args); } catch {} };
   return {
     name,
     description: spec.description,
@@ -28,9 +31,13 @@ export function toToolDefinition(name, spec) {
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args) {
+      const requestId = randomUUID(); const started = performance.now(); const operation = safeOperation(name); const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
       try {
-        return await spec.execute(args ?? {});
+        const result = await spec.execute(args ?? {});
+        emit('request.complete', { requestId, operationId, operation, outcome: 'success', durationMs: Math.round(performance.now() - started) });
+        return result;
       } catch (error) {
+        emit('request.failure', { level: 'warn', requestId, operationId, operation, outcome: 'failure', errorCode: safeErrorCode(error), durationMs: Math.round(performance.now() - started) });
         throw new Error(publicErrorMessage(error));
       }
     },

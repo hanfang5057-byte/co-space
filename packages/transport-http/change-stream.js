@@ -1,8 +1,9 @@
 import { COSPACE_EVENTS_PATH } from './http-handler.js';
 
 /** Small SSE adapter shared by the local daemon and an admitted host route. */
-export function createChangeStreamHandler(space, { token, runtimeId = 'host' } = {}) {
+export function createChangeStreamHandler(space, { token, runtimeId = 'host', diagnostics = () => {} } = {}) {
   const streams = new Set();
+  const emit = (...args) => { try { diagnostics(...args); } catch {} };
   const handler = (req, res) => {
     if (token && req.headers?.['x-cospace-token'] !== token) { res.writeHead(403); res.end(); return; }
     const url = new URL(req.url || COSPACE_EVENTS_PATH, 'http://localhost');
@@ -15,6 +16,7 @@ export function createChangeStreamHandler(space, { token, runtimeId = 'host' } =
     res.flushHeaders?.();
     const stream = { res, sessionId: url.searchParams.get('sessionId'), closed: false, pending: [] };
     streams.add(stream);
+    emit('stream.open', { level: 'debug' });
     const send = (name, data, id) => {
       if (stream.closed) return;
       const frame = `${id === undefined ? '' : `id: ${id}\n`}event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -26,7 +28,7 @@ export function createChangeStreamHandler(space, { token, runtimeId = 'host' } =
         stream.pending.push(`event: reset\ndata: ${JSON.stringify({ runtimeId, cursor })}\n\n`);
       }
     };
-    const close = () => { if (stream.closed) return; stream.closed = true; streams.delete(stream); clearInterval(heartbeat); unsubscribe(); };
+    const close = () => { if (stream.closed) return; stream.closed = true; streams.delete(stream); emit('stream.close', { level: 'debug' }); clearInterval(heartbeat); unsubscribe(); };
     stream.close = close;
     const flush = () => { while (stream.pending.length && !stream.closed) { const item = stream.pending.shift(); if (item && !res.write(item)) break; } };
     res.on('drain', flush);
@@ -39,6 +41,7 @@ export function createChangeStreamHandler(space, { token, runtimeId = 'host' } =
     // cursor while it is still resumable, otherwise the current one that the
     // following `reset` hands the client as its new baseline.
     send('ready', { runtimeId, cursor: snapshot.reset ? snapshot.cursor : after });
+    if (snapshot.reset) emit('stream.reset', { outcome: 'reset' });
     if (snapshot.reset) send('reset', { runtimeId, cursor: snapshot.cursor });
     else for (const event of snapshot.events) emitChange(event);
     const heartbeat = setInterval(() => { if (!stream.closed && !res.write(': keep-alive\n\n')) stream.pending.push(''); }, 25000);

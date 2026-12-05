@@ -11,6 +11,7 @@ import { createServices } from './support/node-services.js';
  * harness only records the registration and never supplies `connection`.
  */
 function createHarness({ get = () => undefined } = {}) {
+  const home = mkdtempSync(path.join(tmpdir(), 'dsh-route-auth-'));
   const routes = [];
   const disposers = [];
   const ctx = {
@@ -29,8 +30,8 @@ function createHarness({ get = () => undefined } = {}) {
       },
     },
   };
-  activate(ctx, {}, home => createServices(home));
-  return { routes, route: routes.find(value => value.path === '/cospace-api'), dispose: () => disposers.reverse().forEach(dispose => dispose?.()) };
+  activate(ctx, {}, () => createServices(home));
+  return { routes, route: routes.find(value => value.path === '/cospace-api'), dispose: () => { disposers.reverse().forEach(dispose => dispose?.()); rmSync(home, { recursive: true, force: true }); } };
 }
 
 function request(body, headers = {}) {

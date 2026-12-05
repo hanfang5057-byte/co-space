@@ -1,10 +1,34 @@
+import { safeErrorCode } from '../../diagnostics/src/index.js';
 /** Client locale namespace shared by the Space panel and its composer surfaces. */
 import { BRAND } from '../../brand/brand.js';
 
 export const NS = 'space';
 
 export const zh = {
+  'service.unavailableTitle':'工作台暂不可用',
+  'service.unavailableDescription':'服务发生错误，操作已暂停。请重试，服务恢复后才能继续使用。',
+  'service.checking':'正在检查服务…',
+  'service.upgradeTitle':'本地服务需要升级',
+  'service.upgradeDescription':'运行中的服务为 {running}，插件期望 {expected}。关闭其他审阅页面和 Agent 连接后可重启服务。',
+  'service.upgradeBusy':'仍有 {agents} 个 Agent 连接、{pages} 个审阅页面在使用服务。',
+  'service.upgradeRestart':'重启服务升级',
+  'service.upgradeRestarting':'正在重启…',
+  'service.pluginBehindTitle':'插件版本较旧',
+  'service.pluginBehindDescription':'本地服务已是 {running}，本插件为 {expected}。升级插件后即可使用新功能；当前页面仍可继续使用。',
+  'service.copyUpgrade':'复制升级命令',
+  'service.dismiss':'关闭提示',
+  'service.copied':'已复制',
+  'service.migrationTitle':'需要升级数据布局',
+  'service.migrationDescription':'当前数据布局为 {layout}，与运行中的服务不一致。关闭其他审阅页面和 Agent 连接后可执行升级（会自动备份）。',
+  'service.migrationUpgrade':'升级数据并重启',
+  'service.migrationUpgrading':'正在升级…',
+  'error.serviceBusy':'已有一次服务重启或升级在进行中，请稍候再试。',
   'dialog.close':'关闭弹窗',
+  'diagnostics.title':'排障信息',
+  'diagnostics.description':'仅包含本页面的安全诊断事件，不含宿主日志或其他进程的信息。复制前请检查内容；不会自动发送。',
+  'diagnostics.copy':'复制排障信息',
+  'diagnostics.copied':'已复制',
+  'diagnostics.failed':'复制失败，请手动选择并复制。',
   'dialog.errorTitle':'操作失败',
   'dialog.dismiss':'知道了',
   'collab.open':'风格偏好', 'collab.globalOpen':'全局风格偏好', 'collab.title':'风格偏好', 'collab.globalTitle':'全局风格偏好', 'collab.documentTitle':'本文档风格偏好', 'collab.close':'关闭风格偏好', 'collab.placeholder':'例如：面向谁写作、语气、术语、格式和表达习惯', 'collab.save':'保存', 'collab.saving':'正在保存…', 'collab.saved':'已保存', 'collab.saveError':'保存失败', 'collab.loading':'正在读取风格偏好…', 'collab.backendOutdated':'协作服务尚未加载。请在宿主应用中重新加载 CoSpace 插件后重试。',
@@ -108,7 +132,7 @@ export const zh = {
   'review.toggleHide': '修改建议 收起',
   'review.refresh': '刷新文档',
   'export.button': '导出',
-  'build.versionTitle': '本地构建版本；发布版本不变',
+  'build.versionTitle': '本地调试构建（-dev）；发布版本不变',
   'export.busy': '准备中…',
   'export.note': '仅导出已接受正文，不含待处理建议和评论。',
   'export.failed': '导出失败，请重试。',
@@ -206,6 +230,7 @@ export const zh = {
   'error.requestFailed': '请求失败',
   'error.limitExceeded': '请求内容过大。',
   'error.methodNotFound': '该操作不受支持。',
+  'error.hostOutdated': '宿主中的 CoSpace 插件与当前页面版本不一致，请重新加载 CoSpace 插件后刷新页面。',
   'error.sessionUnavailable': '当前对话发送能力不可用。',
   'error.unauthorized': '登录状态已失效，请刷新页面后重试。',
   'error.forbidden': '请求未通过访问检查。',
@@ -268,7 +293,30 @@ export const zh = {
 };
 
 export const en = {
+  'service.unavailableTitle':'Workspace unavailable',
+  'service.unavailableDescription':'The service encountered an error. Actions are paused until the service recovers.',
+  'service.checking':'Checking service…',
+  'service.upgradeTitle':'Local service needs an update',
+  'service.upgradeDescription':'The running service is {running}; this plugin expects {expected}. Close other review pages and Agent connections, then restart the service.',
+  'service.upgradeBusy':'{agents} Agent connection(s) and {pages} review page(s) are still using the service.',
+  'service.upgradeRestart':'Restart service',
+  'service.upgradeRestarting':'Restarting…',
+  'service.pluginBehindTitle':'Plugin is behind the service',
+  'service.pluginBehindDescription':'The local service is {running}; this plugin is {expected}. Upgrade the plugin to use newer features; this page keeps working meanwhile.',
+  'service.copyUpgrade':'Copy upgrade command',
+  'service.dismiss':'Dismiss',
+  'service.copied':'Copied',
+  'service.migrationTitle':'Data layout needs an upgrade',
+  'service.migrationDescription':'The data layout is {layout} and does not match the running service. Close other review pages and Agent connections, then upgrade; a backup is taken automatically.',
+  'service.migrationUpgrade':'Upgrade data and restart',
+  'service.migrationUpgrading':'Upgrading…',
+  'error.serviceBusy':'A service restart or upgrade is already in progress. Try again shortly.',
   'dialog.close':'Close dialog',
+  'diagnostics.title':'Diagnostics',
+  'diagnostics.description':'Includes safe events from this page only. Host logs and other processes are not included. Review before copying; nothing is sent automatically.',
+  'diagnostics.copy':'Copy diagnostics',
+  'diagnostics.copied':'Copied',
+  'diagnostics.failed':'Copy failed; select and copy the text manually.',
   'dialog.errorTitle':'Something went wrong',
   'dialog.dismiss':'Got it',
   'collab.open':'Style preferences', 'collab.globalOpen':'Global style preferences', 'collab.title':'Style preferences', 'collab.globalTitle':'Global style preferences', 'collab.documentTitle':'Document style preferences', 'collab.close':'Close style preferences', 'collab.placeholder':'For example: audience, tone, terminology, formatting, and expression preferences', 'collab.save':'Save', 'collab.saving':'Saving…', 'collab.saved':'Saved', 'collab.saveError':'Could not save', 'collab.loading':'Loading style preferences…', 'collab.backendOutdated':'The collaboration service is not loaded. Reload the CoSpace plugin in the host app and try again.',
@@ -372,7 +420,7 @@ export const en = {
   'review.toggleHide': 'Suggested changes — collapse',
   'review.refresh': 'Refresh document',
   'export.button': 'Export',
-  'build.versionTitle': 'Local build version; the release version is unchanged',
+  'build.versionTitle': 'Local debug build (-dev); the release version is unchanged',
   'export.busy': 'Preparing…',
   'export.note': 'Exports accepted content only; pending suggestions and comments are excluded.',
   'export.failed': 'Export failed. Please try again.',
@@ -470,6 +518,7 @@ export const en = {
   'error.requestFailed': 'Request failed',
   'error.limitExceeded': 'The request is too large.',
   'error.methodNotFound': 'This operation is not supported.',
+  'error.hostOutdated': 'The CoSpace plugin in this host is older than this page. Reload the CoSpace plugin, then refresh the page.',
   'error.sessionUnavailable': 'Sending to the conversation is unavailable.',
   'error.unauthorized': 'Your sign-in is no longer valid. Refresh the page and try again.',
   'error.forbidden': 'The request did not pass the access check.',
@@ -536,10 +585,12 @@ const ERROR_KEYS = {
   REQUEST_FAILED: 'error.requestFailed',
   LIMIT_EXCEEDED: 'error.limitExceeded',
   METHOD_NOT_FOUND: 'error.methodNotFound',
+  HOST_OUTDATED: 'error.hostOutdated',
   SESSION_UNAVAILABLE: 'error.sessionUnavailable',
   UNAUTHORIZED: 'error.unauthorized',
   FORBIDDEN: 'error.forbidden',
   UNAVAILABLE: 'error.unavailable',
+  SERVICE_RESTART_CONFLICT: 'error.serviceBusy',
   SEND_TARGET_UNAVAILABLE: 'send.createUnavailable',
   EDIT_REQUIRES_UNANNOTATED_DOCUMENT: 'edit.unavailable',
   VERSION_CONFLICT: 'edit.versionConflict',
@@ -570,6 +621,8 @@ export function translate(dict, key, vars) {
 export function errorText(error, t) {
   const code = error?.code;
   const key = typeof code === 'string' ? ERROR_KEYS[code] : undefined;
-  if (key !== undefined) return t(key);
-  return t('error.generic', { message: error?.message || t('error.genericAction') });
+  const message = key !== undefined ? t(key) : t('error.generic', { message: t('error.genericAction') });
+  const safeCode = code ? safeErrorCode({ code }) : null;
+  const requestId = typeof error?.requestId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(error.requestId) ? error.requestId : null;
+  return `${message}${safeCode ? ` (${safeCode})` : ''}${requestId ? ` · ${requestId}` : ''}`;
 }

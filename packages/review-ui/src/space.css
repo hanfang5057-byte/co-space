@@ -1100,3 +1100,18 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-workbench-shell.is-collapsed .space-workbench-primary button span, .space-workbench-shell.is-collapsed .space-workbench-primary button i { display:none; }
 .space-workbench-shell.is-collapsed .space-workbench-primary button svg { inline-size:18px; block-size:18px; }
 .space-app .space-workbench-shell.has-document .space-workbench-collapse { display:grid; place-items:center; inline-size:38px; block-size:38px; min-block-size:38px; padding:0; border:0; border-radius:8px; background:transparent; color:var(--cospace-text-secondary); }
+
+.space-service-gate { position: relative; width: 100%; height: 100%; }
+.space-service-content[hidden] { display: none; }
+.space-service-content { display: contents; }
+.space-service-upgrade { position: absolute; inset-block-start: 12px; inset-inline-start: 50%; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px; inline-size: max-content; max-inline-size: min(720px, calc(100% - 24px)); padding: 10px 14px; border: 1px solid var(--cospace-border); border-radius: var(--cospace-radius-control); background: var(--cospace-surface-raised); color: var(--cospace-text-primary); box-shadow: 0 8px 24px color-mix(in srgb, var(--cospace-shadow) 18%, transparent); font: 500 12px/1.4 var(--cospace-font-ui); }
+.space-service-upgrade strong { display: block; font-size: 12px; }
+.space-service-upgrade p { margin: 2px 0 0; color: var(--cospace-text-secondary); font-weight: 400; overflow-wrap: anywhere; }
+.space-service-upgrade button { flex: none; min-block-size: 30px; padding: 4px 12px; border: 0; border-radius: var(--cospace-radius-control); background: var(--cospace-accent); color: var(--cospace-text-on-accent); cursor: pointer; }
+.space-service-upgrade button:disabled { opacity: .6; cursor: default; }
+.space-service-upgrade .space-service-dismiss { min-block-size: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--cospace-text-secondary); font-size: 14px; line-height: 1; }
+.space-service-unavailable { box-sizing: border-box; min-height: 100%; padding: 32px; background: var(--cospace-surface-canvas); color: var(--cospace-text-primary); font-family: var(--cospace-font-ui); }
+.space-service-unavailable section { max-width: 42rem; }
+.space-service-unavailable h2 { font-size: 1.2rem; }
+.space-service-unavailable p { color: var(--cospace-text-secondary); line-height: 1.6; }
+.space-service-unavailable button { min-height: 36px; padding: 6px 16px; color: var(--cospace-text-on-accent); background: var(--cospace-accent); border: 0; border-radius: var(--cospace-radius-control); cursor: pointer; }

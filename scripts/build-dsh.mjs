@@ -1,11 +1,18 @@
 import { build } from 'esbuild';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
 
 const root = path.resolve(import.meta.dirname, '..');
+execFileSync(process.execPath, ['scripts/build.mjs'], { cwd: path.join(root, 'apps/local-server'), stdio: 'inherit' });
 const adapter = path.join(root, 'adapters/dsh');
 const output = path.join(root, 'dist/dsh-plugin');
+// The plugin ships the Local Server runtime, so the daemon version it requests
+// must be the Local Server package version, inlined here instead of restated in
+// source. A release can then never advertise 0.2.6 while asking for 0.2.5.
+const runtimeVersion = JSON.parse(await readFile(path.join(root, 'apps/local-server/package.json'), 'utf8')).version;
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(runtimeVersion)) throw new Error(`Invalid Local Server runtime version: ${runtimeVersion}`);
 await rm(output, { recursive: true, force: true });
 await Promise.all([
   mkdir(path.join(output, 'locale'), { recursive: true }),
@@ -24,6 +31,10 @@ await build({
   platform: 'node',
   target: 'node22',
   packages: 'bundle',
+  define: {
+    __COSPACE_DSH_WORKSPACE_DEBUG__: process.env.COSPACE_DSH_WORKSPACE_DEBUG === '1' ? 'true' : 'false',
+    __COSPACE_RUNTIME_VERSION__: JSON.stringify(runtimeVersion),
+  },
   external: ['zod', '@deepseek-ai/schemastery'],
   sourcemap: false,
   logLevel: 'info',
@@ -56,4 +67,5 @@ await Promise.all([
   }),
   cp(path.join(adapter, 'client.js'), path.join(output, 'client.js')),
   cp(path.join(adapter, 'adapter.json'), path.join(output, 'adapter.json')),
+  cp(path.join(root, 'apps/local-server/dist'), path.join(output, 'runtime'), { recursive: true }),
 ]);

@@ -14,7 +14,7 @@
 :where(.cospace-theme) {
   /* surface */
   --cospace-surface-canvas: #f1eee7;
-  --cospace-surface-paper: #fffdf8;
+  --cospace-surface-paper: #fffefb;
   --cospace-surface-raised: #fffdf9;
   --cospace-surface-rail: #f8f5ef;
   --cospace-scrim: rgba(24,24,27,.38);

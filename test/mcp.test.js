@@ -7,6 +7,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { createServices, SpaceService } from './support/node-services.js';
 import { createMcpServer } from '../packages/transport-mcp/server.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { publicError } from '../packages/transport-mcp/handlers.js';
+
+test('local service startup and RPC failures retain actionable public error codes', () => {
+  for (const code of ['LOCAL_SERVER_UNAVAILABLE','LOCAL_SERVER_START_TIMEOUT','LOCAL_SERVER_PROTOCOL_MISMATCH','LOCAL_SERVER_VERSION_MISMATCH','SERVICE_STATE_UNCERTAIN','LOCAL_SERVER_REQUEST_FAILED']) {
+    assert.equal(publicError(Object.assign(new Error('safe detail'),{code})).code,code);
+  }
+});
 
 const payload = result => {
   const block = result?.content?.find(item => item.type === 'text');
@@ -84,8 +91,10 @@ test('the Space MCP server scopes tools to named documents and processes comment
     }
     assert.equal(names.includes('space_list'), false);
     assert.equal(names.includes('space_documents'), false);
+    assert.equal(Object.hasOwn(tools.tools.find(tool => tool.name === 'space_document_create').inputSchema.properties, 'id'), false);
 
     const created = await call(client, 'space_document_create', {
+      id: 'semantic-document-name',
       text: '# Agent document\n\nHello world',
       operationId: 'agent-create-1',
     });
@@ -94,7 +103,7 @@ test('the Space MCP server scopes tools to named documents and processes comment
     assert.equal(created.documentLink, `dsh-resource://space/${encodeURIComponent(created.id)}`);
     assert.equal(created.title, 'Agent document');
 
-    // Omitting the document id is deterministic: a retry replays the same one.
+    // A supplied ID is ignored; retrying the operation replays the same document.
     const replayed = await call(client, 'space_document_create', {
       text: '# Agent document\n\nHello world',
       operationId: 'agent-create-1',

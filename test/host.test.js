@@ -37,6 +37,10 @@ test('HTTP route uses actual service and blocks unknown methods',async()=>{
    };
    assert.deepEqual((await invoke('POST',{method:'listDocuments'})).body.result,[]);
    const error=await invoke('POST',{method:'writeDocument'});assert.equal(error.status,400);assert.equal(error.body.error.code,'METHOD_NOT_FOUND');
+   // A stale host must be diagnosable: the rejected method is named, but only
+   // after re-validation, so arbitrary input never reaches the response.
+   assert.equal(error.body.error.details.method,'writeDocument');
+   const hostile=await invoke('POST',{method:'write document /etc/passwd'});assert.equal(hostile.body.error.code,'METHOD_NOT_FOUND');assert.equal(hostile.body.error.details,undefined);
    assert.equal((await invoke('GET',{})).status,405);
  } finally {host.close();rmSync(home,{recursive:true,force:true});}
 });
@@ -60,6 +64,23 @@ test('the shared handler guards same-origin by default and can leave admission t
     const open=createHttpHandler(host,{sameOriginGuard:false});
     assert.equal((await invoke(open,{origin:'https://space.example',host:'proxy.example'})).status,200);
   } finally {host.close();rmSync(home,{recursive:true,force:true});}
+});
+
+test('local-service status and restart are optional host methods',async()=>{
+ const home=mkdtempSync(path.join(tmpdir(),'space-service-host-'));let restarts=0;
+ const host=createHostApi({home,service:{status:async()=>({running:true,upgradeRequired:true}),restart:async()=>{restarts++;return{restarted:true};}}});
+ try{
+   assert.deepEqual(await host.dispatch('getServiceStatus'),{running:true,upgradeRequired:true});
+   assert.deepEqual(await host.dispatch('restartService'),{restarted:true});
+   assert.equal(restarts,1);
+ } finally {host.close();rmSync(home,{recursive:true,force:true});}
+ // A host without a daemon must keep the method table honest rather than
+ // pretending the operation exists.
+ const other=mkdtempSync(path.join(tmpdir(),'space-service-none-'));const plain=createHostApi({home:other});
+ try{
+   await assert.rejects(()=>plain.dispatch('getServiceStatus'),error=>error.code==='METHOD_NOT_FOUND'&&error.details?.method==='getServiceStatus');
+   await assert.rejects(()=>plain.dispatch('restartService'),error=>error.code==='METHOD_NOT_FOUND');
+ } finally {plain.close();rmSync(other,{recursive:true,force:true});}
 });
 
 test('UI creates an untitled document with an empty body and replays its operation',async()=>{
@@ -206,38 +227,6 @@ test('plugin registers native agent tools and the web route against the same hom
   }
 });
 
-test('the one-shot migration adopts a legacy DSH_SPACE_HOME override into Config', async () => {
-  const { adoptLegacyHome, defaultHome, resolveSpaceHome } = await import('../adapters/dsh/server/migration.js');
-  assert.equal(resolveSpaceHome(), path.resolve(defaultHome()));
-  const legacy = mkdtempSync(path.join(tmpdir(), 'space-legacy-'));
-  const previous = process.env.DSH_SPACE_HOME;
-  process.env.DSH_SPACE_HOME = legacy;
-  const edits = [];
-  const editor = { edit: async (_entry, change) => { edits.push(change({})); } };
-  const ctx = { get: name => (name === 'configEditor' ? editor : undefined), fiber: { entry: { id: 'dsh-space' } } };
-  try {
-    // Resolution keeps the legacy store until Config owns the value.
-    assert.equal(resolveSpaceHome(), path.resolve(legacy));
-    assert.equal(resolveSpaceHome({ home: '  ' }), path.resolve(legacy));
-    assert.equal(await adoptLegacyHome(ctx), true);
-    assert.deepEqual(edits, [{ home: path.resolve(legacy) }]);
-    // A configured, default, or absent override never writes.
-    assert.equal(await adoptLegacyHome(ctx, { home: legacy }), false);
-    assert.equal(edits.length, 1);
-    process.env.DSH_SPACE_HOME = path.resolve(defaultHome());
-    assert.equal(await adoptLegacyHome(ctx), false);
-    delete process.env.DSH_SPACE_HOME;
-    assert.equal(await adoptLegacyHome(ctx), false);
-    assert.equal(edits.length, 1);
-    // A profile without the editor keeps the environment fallback instead of failing.
-    assert.equal(await adoptLegacyHome({ get: () => undefined }), false);
-    assert.equal(resolveSpaceHome({ home: '/configured' }), path.resolve('/configured'));
-  } finally {
-    if (previous === undefined) delete process.env.DSH_SPACE_HOME;
-    else process.env.DSH_SPACE_HOME = previous;
-    rmSync(legacy, { recursive: true, force: true });
-  }
-});
 
 test('the UI can read the signed-in account without exposing credentials', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-user-'));

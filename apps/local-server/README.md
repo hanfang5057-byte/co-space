@@ -36,11 +36,13 @@ To preview a release candidate, run `npx -y --prefer-online agent-co-space@rc in
 
 ## Runtime and data
 
-An MCP process exits after 30 minutes without a tool request. The daemon exits after five minutes without MCP sessions, review pages, or in-flight requests. Set `COSPACE_MCP_IDLE_TIMEOUT_MS=0` or `COSPACE_DAEMON_IDLE_TIMEOUT_MS=0` to disable the respective timeout. These timers do not treat MCP pings or page heartbeats as tool activity, and a live review page keeps the daemon open to protect drafts. WorkBuddy 5.11.3 was found locally, but automatic MCP relaunch after idle exit has not yet been verified; the next tool call only uses a new package if WorkBuddy starts a fresh MCP process.
+An MCP process exits after 30 minutes without a tool request. The daemon exits after five minutes without MCP sessions, review pages, or in-flight requests. Set `COSPACE_MCP_IDLE_TIMEOUT_MS=0` or `COSPACE_DAEMON_IDLE_TIMEOUT_MS=0` to disable the respective timeout. These timers do not treat MCP pings or page heartbeats as tool activity, and a live review page keeps the daemon open to protect drafts. A host that unloads its plugin, or shuts down, releases the daemon: once no client is attached the daemon exits after a short grace instead of the full idle timeout. Set `COSPACE_DAEMON_RELEASE_GRACE_MS=0` to disable that early exit. WorkBuddy 5.11.3 was found locally, but automatic MCP relaunch after idle exit has not yet been verified; the next tool call only uses a new package if WorkBuddy starts a fresh MCP process.
 
-`service start`, `service open`, `service status`, `service stop`, and `service restart` manage the background server. Stopping preserves data.
+`service start`, `service open`, `service status`, `service stop`, `service restart`, and `service upgrade` manage the background server. Stopping preserves data. `service upgrade` stops the service, migrates the data layout with a `VACUUM INTO` backup next to the database, and reports the backup path.
 
-Data defaults to `~/.cospace/webapp`; `COSPACE_WEB_HOME` selects a different profile. DSH uses an independent data home. Do not open the same profile concurrently with another runtime. Back up existing data before testing a migration.
+Hosts share one data home, so service upgrades are monotonic: a host joins a newer compatible service and reports that its plugin is behind (upgrade the plugin, never downgrade the service); a host whose shipped build is newer replaces an idle service, or asks a busy one to retire and waits for its last client. A build with the same version never replaces a running service, and a data-layout upgrade is explicit whenever more than one runtime build is installed, because it would strand the older ones. `COSPACE_DAEMON_ALLOW_DOWNGRADE=1` or `service start --allow-downgrade` permits an explicit downgrade for troubleshooting or CI only.
+
+Data defaults to `~/.cospace/webapp`; `COSPACE_WEB_HOME` selects the shared profile used by Local Server and DSH. The daemon is the sole database writer; DSH connects through authenticated loopback RPC. Before first use with legacy DSH data, stop both products and run `node scripts/migrate-data.mjs --from dsh`; source data is preserved and ID conflicts abort the import.
 
 ## Development
 
@@ -48,6 +50,23 @@ From the workspace, run `npm install` and `npm run build:local`, then use `node 
 
 Run `npm run dev:local` from the repository root. It builds the server, opens the local review page, watches source changes and restarts after a successful rebuild. Refresh the browser after a rebuild; save any unsaved edits first. A connected MCP Agent delays restart until it disconnects. The process reports the review URL and daemon log; Ctrl-C stops watching and attempts to stop the daemon.
 
-Development documents default to `cospace-local-dev` in the system temporary directory, separate from the production Local Server and DSH profiles. Set `COSPACE_DEV_HOME` to select a different development directory; it must not be a Local Server or DSH data directory (including a custom DSH `home`). Documents remain after the watcher stops. `COSPACE_DEV_NO_OPEN=1` disables opening a browser.
+Development documents default to `cospace-local-dev` in the system temporary directory. The version label shows a `-dev` suffix. A DSH plugin linked from this workspace's `dist/dsh-plugin` uses the same development data and runtime profiles by default; set `COSPACE_DEV_HOME` to the same custom path in both processes when needed. Production Local Server and DSH profiles remain separate from this debug profile. A debug path may not resolve to a production profile (including a custom DSH `home`). Documents remain after the watcher stops. `COSPACE_DEV_NO_OPEN=1` disables opening a browser.
 
 To connect an Agent to the running development server, configure its MCP command as `node` with the absolute path to `scripts/dev-local.mjs` and argument `mcp`. When using `COSPACE_DEV_HOME`, set the same environment variable in the Agent's MCP configuration. The watcher must already be running. After stopping the watcher and disconnecting Agents, run `node scripts/dev-local.mjs clean` to remove saved development runtime builds without deleting documents; use the same `COSPACE_DEV_HOME` when customized.
+
+### Local diagnostics
+
+`cospace-local diagnostics` prints a local, read-only service summary. Run
+`cospace-local diagnostics export /path/to/report.json.gz` to create a gzip
+JSON report from the current profile's structured daemon logs. The destination
+must not already exist. The summary reports `logFilePresent` separately from
+`logStatus`: a file may exist while the active writer is unavailable, and an
+offline or older service reports the writer status as unknown. Inspect the report before sharing it; it is never sent
+automatically. Legacy `daemon.log`, browser diagnostics and DSH host logs are
+not included. Logs are best effort and cannot prove whether a write committed.
+
+To enable additional stream lifecycle events for a short investigation, run
+`cospace-local diagnostics debug 5` (1–30 minutes) and reproduce the problem.
+The setting expires automatically; `cospace-local diagnostics debug off` disables
+it. The same privacy rules apply. The daemon picks up a change within five
+seconds. A missing or unreachable daemon is reported without starting it.

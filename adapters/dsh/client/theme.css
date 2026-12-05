@@ -12,7 +12,7 @@
 .cospace-theme {
   /* surface */
   --cospace-surface-canvas: var(--dsw-alias-bg-base, #f1eee7);
-  --cospace-surface-paper: var(--dsw-alias-bg-layer-1, #fffdf8);
+  --cospace-surface-paper: var(--dsw-alias-bg-layer-1, #fffefb);
   --cospace-surface-raised: var(--dsw-alias-bg-layer-1, #fffdf9);
   --cospace-surface-rail: var(--dsw-alias-bg-layer-2, #f8f5ef);
   --cospace-scrim: rgba(0, 0, 0, 0.42);
@@ -46,7 +46,7 @@
    flush with the DSH pane instead of painting a separate desk under the paper. */
 .cospace-theme[data-cospace-surface='sidebar'] {
   --cospace-surface-canvas: var(--dsw-alias-bg-base, #f1eee7);
-  --cospace-surface-paper: var(--dsw-alias-bg-layer-1, #fffdf8);
+  --cospace-surface-paper: var(--dsw-alias-bg-layer-1, #fffefb);
 }
 
 /* A sent document reference reads as one more card in the message bubble. */
