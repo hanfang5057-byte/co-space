@@ -22,7 +22,7 @@ async function waitFor(predicate, message, child, output, failure, attempts = 15
   throw new Error(`Timed out: ${message}: ${output()}`);
 }
 
-test('watcher starts, replaces and stops the development daemon while MCP remains host-owned', { timeout: 70000 }, async () => {
+test('MCP starts and recovers the development daemon while watcher builds and stops it', { timeout: 70000 }, async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-test-'));
   const runtimeHome = resolveRuntimeHome({ dataHome: home });
   const marker = path.join(root, 'assets', `.dev-test-${process.pid}.js`);
@@ -40,7 +40,7 @@ test('watcher starts, replaces and stops the development daemon while MCP remain
     process.kill(first.pid, 'SIGKILL');
     await waitFor(async () => !(await localServiceStatus({ dataHome: home, runtimeHome })).running, 'daemon crash', child, () => output);
     const recovered = await client.callTool({ name: 'space_document_read', arguments: { id: document.reference } });
-    assert.equal(JSON.parse(recovered.content[0].text).content, '# Development', 'MCP waits for watcher recovery');
+    assert.equal(JSON.parse(recovered.content[0].text).content, '# Development', 'MCP recovers the daemon directly');
     const staged = (output.match(/\[dev:local\] staged /g) || []).length;
     await writeFile(marker, '// development watcher test\n');
     await waitFor(() => (output.match(/\[dev:local\] staged /g) || []).length > staged, 'rebuild', child, () => output);

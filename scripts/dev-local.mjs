@@ -87,23 +87,10 @@ function assertIsolatedDataHome() {
 
 async function mcp() {
   assertIsolatedDataHome();
-  const connect = async (timeoutMs = 0) => {
-    const deadline = Date.now() + timeoutMs;
-    do {
-      const status = await localServiceStatus({ dataHome, runtimeHome });
-      if (status.running && status.compatible) {
-        const secrets = JSON.parse(await readFile(path.join(runtimeHome, 'secrets.json'), 'utf8'));
-        return { ...status, ...secrets };
-      }
-      if (Date.now() >= deadline) break;
-      await new Promise(resolve => setTimeout(resolve, 150));
-    } while (true);
-    throw Object.assign(new Error('Development daemon is unavailable. Start the watcher and wait for it to be ready.'), { code: 'LOCAL_SERVER_UNAVAILABLE' });
-  };
-  const endpoint = await connect();
+  const endpoint = await ensureDevelopmentService();
   await startStdioMcp({ ...endpoint, url: `http://${endpoint.host}:${endpoint.port}/` }, {
     packageVersion: `${runtimeVersion}-dev`,
-    recoverEndpoint: () => connect(8000),
+    recoverEndpoint: ensureDevelopmentService,
   });
 }
 
@@ -184,15 +171,11 @@ async function main() {
     if (activationAgain && !stopping) void activate();
   });
   };
-  const monitor = setInterval(() => {
-    if (!stopping && !running && !activation) void localServiceStatus({ dataHome, runtimeHome }).then(status => { if (!status.running) void activate(); }).catch(() => {});
-  }, 2000);
-  monitor.unref?.();
   const stop = () => { void shutdown(); };
   async function shutdown() {
     if (stopping) return;
     stopping = true;
-    clearTimeout(timer); clearTimeout(retry); clearInterval(monitor);
+    clearTimeout(timer); clearTimeout(retry);
     watchers.forEach(watcher => watcher.close());
     while (running) await new Promise(resolve => setTimeout(resolve, 100));
     await activation;
