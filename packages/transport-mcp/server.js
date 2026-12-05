@@ -4,7 +4,7 @@ import { createToolSpecs, publicError, TOOL_GUIDANCE } from './handlers.js';
 
 const text = result => ({ content: [{ type: 'text', text: JSON.stringify(result) }], ...(result && typeof result === 'object' && !Array.isArray(result) ? { structuredContent: result } : {}) });
 
-export function createMcpServer(service, collaboration = null, { reviewUrl, documentLinkFor, serverVersion = '0.1.0', versionNotice, onRequestStart, onRequestEnd, skillCatalog } = {}) {
+export function createMcpServer(service, collaboration = null, { reviewUrl, documentLinkFor, serverVersion = '0.1.0', versionNotice, toolCallGuard, onRequestStart, onRequestEnd, skillCatalog } = {}) {
   const instructions = [
     `CoSpace document operations are exposed as tools, not document resources. ${TOOL_GUIDANCE}`,
     skillCatalog ? 'This server also provides the cospace-review Skill through the MCP Skills extension.' : '',
@@ -19,6 +19,8 @@ export function createMcpServer(service, collaboration = null, { reviewUrl, docu
     server.registerTool(name, registration, async args => {
       onRequestStart?.();
       try {
+        const gateError = await toolCallGuard?.(name, args);
+        if (gateError) throw gateError;
         return text(await spec.execute(args));
       } catch (error) {
         return { isError: true, ...text({ error: publicError(error) }) };

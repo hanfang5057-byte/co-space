@@ -111,6 +111,33 @@ test('probe reports the daemon relation instead of a bare boolean', async () => 
   } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a newer daemon with an incompatible protocol is blocked regardless of SemVer', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-incompatible-probe-'));
+  const runtimeHome = path.join(root, 'run');
+  const fake = await fakeDaemon({ runtimeHome, version: '0.3.0', protocolVersion: LOCAL_PROTOCOL_VERSION + 1, dataLayoutVersion: 5 });
+  try {
+    const status = await probeLocalService({ dataHome: path.join(root, 'data'), runtimeHome, version: '0.2.6' });
+    assert.equal(status.relation, 'incompatible-protocol');
+    assert.equal(status.compatible, false);
+    assert.equal(status.protocolBlocked, true);
+    assert.equal(status.pluginBehind, false, 'protocol mismatch must not be downgraded to a non-blocking version notice');
+  } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a compatible protocol does not bypass a newer incompatible data layout', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-incompatible-layout-'));
+  const runtimeHome = path.join(root, 'run');
+  const fake = await fakeDaemon({ runtimeHome, version: '0.2.4', protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion: 99 });
+  try {
+    const status = await probeLocalService({ dataHome: path.join(root, 'data'), runtimeHome, version: '0.2.6' });
+    assert.equal(status.compatible, true, 'the protocol itself is compatible');
+    assert.equal(status.dataLayoutBlocked, true);
+    assert.equal(status.relation, 'incompatible-data');
+    assert.equal(status.pluginBehind, false);
+    assert.equal(status.upgradeRequired, false);
+  } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('ensure joins a newer compatible daemon instead of replacing it', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-join-'));
   const runtimeHome = path.join(root, 'run');
@@ -123,14 +150,27 @@ test('ensure joins a newer compatible daemon instead of replacing it', async () 
   } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('ensure refuses a newer daemon whose protocol is incompatible and asks for a plugin upgrade', async () => {
+test('a cached newer runtime does not hide that the running daemon is newer than the MCP package', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-cached-plugin-behind-'));
+  const runtimeHome = path.join(root, 'run');
+  writeRuntime(runtimeHome, '0.2.6-p5-bbbbbbbbbbbb', { version: '0.2.6', protocolVersion: LOCAL_PROTOCOL_VERSION, dataLayoutVersion: 5, buildId: 'bbbbbbbbbbbb' });
+  const fake = await fakeDaemon({ runtimeHome, version: '0.2.6' });
+  try {
+    const endpoint = await ensureLocalDaemon({ dataHome: path.join(root, 'data'), runtimeHome, version: '0.2.6-rc.2', timeoutMs: 1000 });
+    assert.equal(endpoint.targetVersion, '0.2.6', 'the compatible cached runtime may serve the request');
+    assert.equal(endpoint.relation, 'daemon-ahead', 'compare the daemon with the requested MCP package version');
+    assert.equal(endpoint.pluginBehind, true);
+  } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ensure blocks a newer daemon whose protocol is incompatible with a protocol-specific error', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cospace-compat-protocol-'));
   const runtimeHome = path.join(root, 'run');
-  const fake = await fakeDaemon({ runtimeHome, version: '0.3.0', protocolVersion: 6, dataLayoutVersion: 6 });
+  const fake = await fakeDaemon({ runtimeHome, version: '0.3.0', protocolVersion: LOCAL_PROTOCOL_VERSION + 1, dataLayoutVersion: 5 });
   try {
     await assert.rejects(
       () => ensureLocalDaemon({ dataHome: path.join(root, 'data'), runtimeHome, version: '0.2.3', timeoutMs: 1000 }),
-      error => error.code === 'PLUGIN_UPGRADE_REQUIRED',
+      error => error.code === 'LOCAL_SERVER_PROTOCOL_MISMATCH',
     );
     assert.equal(fake.state.stopped, 0);
   } finally { await fake.close(); rmSync(root, { recursive: true, force: true }); }

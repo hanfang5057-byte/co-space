@@ -61,8 +61,10 @@ export function activate(ctx, config, createServices) {
   if (preflight) void Promise.resolve(preflight).then(state => {
     if (!state || typeof state !== 'object') return;
     lifecycleDiagnostics('service.preflight', {
-      outcome: state.pluginBehind || state.migrationRequired ? 'rejected' : 'success',
-      ...(state.pluginBehind ? { errorCode: 'PLUGIN_UPGRADE_REQUIRED' }
+      outcome: state.protocolBlocked || state.dataLayoutBlocked || state.pluginBehind || state.migrationRequired ? 'rejected' : 'success',
+      ...(state.protocolBlocked ? { errorCode: 'LOCAL_SERVER_PROTOCOL_MISMATCH' }
+        : state.dataLayoutBlocked ? { errorCode: 'DATA_LAYOUT_MISMATCH' }
+        : state.pluginBehind ? { errorCode: 'PLUGIN_UPGRADE_REQUIRED' }
         : state.migrationRequired ? { errorCode: 'DATA_LAYOUT_MIGRATION_REQUIRED' }
         : state.relation === 'host-ahead' ? { errorCode: 'LOCAL_SERVER_VERSION_MISMATCH' }
         : {}),

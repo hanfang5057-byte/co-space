@@ -30,7 +30,7 @@ async function sessionRequest(endpoint, action, id) {
     signal: AbortSignal.timeout(3000),
   });
   if (response.status === 404) {
-    throw Object.assign(new Error('The running CoSpace service does not support MCP sessions. Restart the local service and reconnect the Agent.'), { code: 'LOCAL_SERVER_UPGRADE_REQUIRED' });
+    throw Object.assign(new Error('The running CoSpace service does not support the required MCP session protocol.'), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
   }
   const body = await response.json();
   if (!response.ok || body.error) throw Object.assign(new Error(body.error?.message || 'Local Server session failed'), body.error || { code: 'LOCAL_SERVER_SESSION_FAILED' });
@@ -53,13 +53,23 @@ export function createRemoteServices(endpoint, log) {
   };
 }
 
-export async function startStdioMcp(endpoint, { packageVersion = endpoint?.version || '0.0.0', idleTimeoutMs = Number(process.env.COSPACE_MCP_IDLE_TIMEOUT_MS || 30 * 60_000) } = {}) {
-  if (!endpoint?.url || !endpoint?.rpcToken) throw new TypeError('A ready Local Server endpoint is required');
+export async function startStdioMcp(endpoint, { packageVersion = endpoint?.version || '0.0.0', blockedError, transport: suppliedTransport, idleTimeoutMs = Number(process.env.COSPACE_MCP_IDLE_TIMEOUT_MS || 30 * 60_000) } = {}) {
+  let connectedEndpoint = blockedError ? null : endpoint;
+  let toolBlock = blockedError;
+  if ((!connectedEndpoint && !blockedError) || (connectedEndpoint && (!connectedEndpoint.url || !connectedEndpoint.rpcToken))) throw new TypeError('A ready Local Server endpoint or a compatibility block is required');
   const log = createDiagnostics({ host: 'local', component: 'mcp', runtimeId: randomUUID(), appVersion: packageVersion, sink: record => process.stderr.write(`${JSON.stringify(record)}\n`) });
   if (embeddedSkill) await syncWorkBuddySkill(embeddedSkill).catch(() => log('mcp.skill.failure', { level: 'warn', errorCode: 'INTERNAL_ERROR' }));
-  const sessionId = randomUUID();
-  await sessionRequest(endpoint, 'open', sessionId);
-  const { space, collaboration } = createRemoteServices(endpoint, log);
+  let sessionId = connectedEndpoint ? randomUUID() : null;
+  if (connectedEndpoint) {
+    try { await sessionRequest(connectedEndpoint, 'open', sessionId); }
+    catch (error) {
+      if (error.code !== 'LOCAL_SERVER_PROTOCOL_MISMATCH') throw error;
+      connectedEndpoint = null;
+      sessionId = null;
+      toolBlock = Object.assign(new Error('CoSpace is blocked because the running Local Server protocol is incompatible. Update or restart CoSpace with a compatible package, then reconnect the Agent.'), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
+    }
+  }
+  const { space, collaboration } = connectedEndpoint ? createRemoteServices(connectedEndpoint, log) : { space: {}, collaboration: {} };
   const skillCatalog = embeddedSkill ? await SkillCatalog.load(memorySkillFiles({ 'cospace-review/SKILL.md': embeddedSkill })) : null;
   let idleTimer;
   let activeRequests = 0;
@@ -72,11 +82,13 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
       idleTimer.unref?.();
     }
   };
-  const transport = new StdioServerTransport();
+  const transport = suppliedTransport ?? new StdioServerTransport();
   const handle = serveStdio(() => {
     const server = createMcpServer(space, collaboration, {
-      reviewUrl: endpoint.url,
+      ...(connectedEndpoint ? { reviewUrl: connectedEndpoint.url } : {}),
       serverVersion: packageVersion,
+      ...(connectedEndpoint?.pluginBehind ? { versionNotice: `The connected CoSpace service (${connectedEndpoint.version}) is newer than this MCP package (${packageVersion}), but the protocol is compatible. Continue using the tools and advise the user to update the CoSpace package when convenient.` } : {}),
+      ...(toolBlock ? { toolCallGuard: () => toolBlock } : {}),
       skillCatalog,
       onRequestStart: () => { activeRequests++; clearTimeout(idleTimer); },
       onRequestEnd: () => { activeRequests = Math.max(0, activeRequests - 1); if (activeRequests === 0) armIdleTimer(); },
@@ -86,8 +98,8 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
   }, { transport });
   armIdleTimer();
   let heartbeatFailed = false;
-  const heartbeat = setInterval(() => { void sessionRequest(endpoint, 'heartbeat', sessionId).catch(error => { if (error.code === 'INVALID_SESSION') return sessionRequest(endpoint, 'open', sessionId); throw error; }).then(() => { if (heartbeatFailed) { heartbeatFailed = false; log('mcp.heartbeat.recovered'); } }).catch(() => { if (!heartbeatFailed) { heartbeatFailed = true; log('mcp.heartbeat.failure', { level: 'warn', errorCode: 'LOCAL_SERVER_SESSION_FAILED' }); } }); }, 20_000);
-  heartbeat.unref?.();
+  const heartbeat = connectedEndpoint ? setInterval(() => { void sessionRequest(connectedEndpoint, 'heartbeat', sessionId).catch(error => { if (error.code === 'INVALID_SESSION') return sessionRequest(connectedEndpoint, 'open', sessionId); throw error; }).then(() => { if (heartbeatFailed) { heartbeatFailed = false; log('mcp.heartbeat.recovered'); } }).catch(() => { if (!heartbeatFailed) { heartbeatFailed = true; log('mcp.heartbeat.failure', { level: 'warn', errorCode: 'LOCAL_SERVER_SESSION_FAILED' }); } }); }, 20_000) : null;
+  heartbeat?.unref?.();
   let released = false;
   release = () => {
     if (released) return;
@@ -95,7 +107,7 @@ export async function startStdioMcp(endpoint, { packageVersion = endpoint?.versi
     clearInterval(heartbeat);
     clearTimeout(idleTimer);
     process.stdin.off('end', close);
-    void sessionRequest(endpoint, 'close', sessionId).catch(() => {});
+    if (connectedEndpoint) void sessionRequest(connectedEndpoint, 'close', sessionId).catch(() => {});
   };
   const close = () => closing ??= handle.close().catch(() => {}).finally(release);
   process.stdin.once('end', close);

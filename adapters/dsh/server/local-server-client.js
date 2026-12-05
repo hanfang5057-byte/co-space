@@ -45,6 +45,11 @@ async function callWith(endpoint, invalidate, method, args = {}, retry = true) {
 }
 
 const listMethods = ['createDocument','getTreeSnapshot','createFolder','moveNode','deleteFolder','renameFolder','readDocument','propose','proposeWithComment','proposeBatch','listSuggestions','listComments','readInstructions','saveInstructions','listSpaces','listDocuments','getDocumentSummaries','readCollaboration','deleteDocument','decide','decideBatch','updateContent','createComment','deleteComment','completeCommentProcessing','linkCommentSuggestion','findSend','prepareSend','finishSend','getDocumentRevision','getChangesAfter'];
+const startFailureMessages = {
+  LOCAL_SERVER_PROTOCOL_MISMATCH: 'CoSpace is blocked because the Local Server protocol is incompatible. Update or restart CoSpace with a compatible package, then reconnect the Agent.',
+  DATA_LAYOUT_MISMATCH: 'CoSpace is blocked because the data layout is newer than this plugin supports. Update the plugin before reconnecting; do not alter the data directory.',
+  DATA_LAYOUT_MIGRATION_REQUIRED: 'CoSpace is blocked until its data layout is upgraded. Close other CoSpace sessions, run the Local Server service upgrade, then reconnect the Agent.',
+};
 
 export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runtimeHome = resolveRuntimeHome({ dataHome }), sourceVersionHome = runtimeSource, version = resolveDshRuntimeVersion(), ensure = ensureLocalDaemon, diagnostics = () => {} } = {}) {
   let endpointTask;
@@ -62,7 +67,7 @@ export function createDshRemoteServices({ dataHome = resolveDshDataHome(), runti
         currentTarget = {...target,url:target.url||`http://${target.host}:${target.port}/`};
         return currentTarget;
       })();
-      endpointTask=task.catch(error=>{endpointTask=null;throw Object.assign(new Error('CoSpace local service could not be started.'),{code:safeErrorCode(error)});});
+      endpointTask=task.catch(error=>{endpointTask=null;const code=safeErrorCode(error);throw Object.assign(new Error(startFailureMessages[code]||'CoSpace local service could not be started.'),{code});});
     }
     return endpointTask;
   };

@@ -315,14 +315,18 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
   const target = versionHome
     ? { version, buildId: wantedBuildId, versionHome, own: false }
     : selectTargetBuild({ builds, ownVersion: version, ownBuildId: wantedBuildId });
-  const relationFor = current => compareSemver(current.version, target.version) === 0
-    ? (current.buildId && target.buildId && current.buildId !== target.buildId ? 'build-drift' : 'match')
-    : compareSemver(current.version, target.version) > 0 ? 'daemon-ahead' : 'host-ahead';
+  // The installed target may come from a newer compatible runtime already in
+  // this profile. User-facing skew is always measured against the package the
+  // host actually launched, not that cache selection.
+  const relationFor = current => compareSemver(current.version, version) === 0
+    ? (current.buildId && wantedBuildId && current.buildId !== wantedBuildId ? 'build-drift' : 'match')
+    : compareSemver(current.version, version) > 0 ? 'daemon-ahead' : 'host-ahead';
   const useEndpoint = async (current, extra = {}) => {
     emit('service.reused', { outcome: 'success' });
     const secrets = await readSecrets(runtimeHome);
     if (!secrets?.rpcToken || !secrets?.uiToken) throw new Error('CoSpace service credentials are missing; stop and restart the service to recover.');
-    return { ...current, dataHome, runtimeHome, rpcToken: secrets.rpcToken, uiToken: secrets.uiToken, targetVersion: target.version, relation: relationFor(current), ...extra };
+    const relation = relationFor(current);
+    return { ...current, dataHome, runtimeHome, rpcToken: secrets.rpcToken, uiToken: secrets.uiToken, targetVersion: target.version, relation, pluginBehind: relation === 'daemon-ahead', upgradeRequired: relation === 'host-ahead', protocolCompatible: current.protocolVersion === LOCAL_PROTOCOL_VERSION, ...extra };
   };
   emit('service.start');
   const deadline = Date.now() + timeoutMs;
@@ -343,21 +347,20 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     // All version decisions and launches are serialized, including replacement.
     let endpoint = await reachableEndpoint(runtimeHome);
     if (endpoint && (endpoint.implementation !== 'node' || endpoint.protocolVersion !== LOCAL_PROTOCOL_VERSION)) {
-      const order = compareSemver(endpoint.version, target.version);
       const busy = endpoint.activeMcpClients > 0 || endpoint.activeUiSessions > 0;
-      if (order > 0) {
-        emit('service.skew', { level: 'warn', outcome: 'success', mode, errorCode: 'PLUGIN_UPGRADE_REQUIRED' });
-        throw Object.assign(new Error(`CoSpace service ${endpoint.version} is newer than this plugin (${target.version}); upgrade the plugin to keep using the shared data.`), { code: 'PLUGIN_UPGRADE_REQUIRED' });
-      }
-      if (busy) {
-        throw Object.assign(new Error(`CoSpace protocol ${endpoint.protocolVersion} is in use by ${endpoint.activeMcpClients} Agent connection(s) and ${endpoint.activeUiSessions} review page(s). Close them before upgrading the local service.`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
+      if (compareSemver(endpoint.version, target.version) > 0 || busy) {
+        emit('service.skew', { level: 'warn', outcome: 'rejected', mode, errorCode: 'LOCAL_SERVER_PROTOCOL_MISMATCH', protocolVersion: endpoint.protocolVersion });
+        const guidance = compareSemver(endpoint.version, target.version) > 0
+          ? 'Update the CoSpace package to a build that supports the running service protocol, then reconnect the Agent.'
+          : 'Close other CoSpace sessions, restart the Local Server with a compatible package, then reconnect the Agent.';
+        throw Object.assign(new Error(`CoSpace protocol ${endpoint.protocolVersion} is incompatible with this client. ${guidance}`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
       }
       await stopLocalDaemon({ dataHome, runtimeHome, allowIncompatible: true });
       endpoint = null;
     }
     if (endpoint && Number.isInteger(endpoint.dataLayoutVersion) && endpoint.dataLayoutVersion > DATA_LAYOUT_VERSION) {
-      emit('service.skew', { level: 'warn', outcome: 'success', mode, errorCode: 'PLUGIN_UPGRADE_REQUIRED' });
-      throw Object.assign(new Error(`CoSpace data was upgraded by service ${endpoint.version}; upgrade this plugin before using it.`), { code: 'PLUGIN_UPGRADE_REQUIRED' });
+      emit('service.skew', { level: 'warn', outcome: 'rejected', mode, errorCode: 'DATA_LAYOUT_MISMATCH', dataLayoutVersion: endpoint.dataLayoutVersion });
+      throw Object.assign(new Error(`CoSpace data layout ${endpoint.dataLayoutVersion} is newer than this package supports. Update the Local Server package before using this data.`), { code: 'DATA_LAYOUT_MISMATCH' });
     }
     if (endpoint) {
       const action = decideServiceAction({ runningVersion: endpoint.version, targetVersion: target.version, allowDowngrade });
@@ -414,9 +417,15 @@ export async function ensureLocalDaemon({ dataHome = resolveDataHome(), runtimeH
     while (Date.now() < deadline) {
       endpoint = await reachableEndpoint(runtimeHome);
       if (endpoint) {
+        if (Number.isInteger(endpoint.dataLayoutVersion) && endpoint.dataLayoutVersion > DATA_LAYOUT_VERSION) {
+          throw Object.assign(new Error(`CoSpace data layout ${endpoint.dataLayoutVersion} is newer than this package supports. Update the Local Server package before using this data.`), { code: 'DATA_LAYOUT_MISMATCH' });
+        }
         if (endpoint.implementation === 'node' && endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION) return await useEndpoint(endpoint);
-        if (compareSemver(endpoint.version, target.version) > 0) {
-          throw Object.assign(new Error(`CoSpace service ${endpoint.version} is newer than this plugin (${target.version}); upgrade the plugin to keep using the shared data.`), { code: 'PLUGIN_UPGRADE_REQUIRED' });
+        if (endpoint.protocolVersion !== LOCAL_PROTOCOL_VERSION || endpoint.implementation !== 'node') {
+          throw Object.assign(new Error(`CoSpace service protocol ${endpoint.protocolVersion} is incompatible with this client. Update or restart the Local Server, then reconnect the Agent.`), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
+        }
+        if (compareSemver(endpoint.version, version) > 0) {
+          return await useEndpoint(endpoint, { relation: 'daemon-ahead', pluginBehind: true });
         }
       }
       if (exited && Date.now() >= retryAt) {
@@ -486,20 +495,27 @@ export async function probeLocalService({ dataHome = resolveDataHome(), runtimeH
   const migrationRequired = databasePresent && Number.isInteger(dataLayout) && dataLayout < DATA_LAYOUT_VERSION;
   const endpoint = await reachableEndpoint(runtimeHome);
   if (!endpoint) {
-    return { running: false, relation: 'absent', compatible: false, upgradeRequired: false, pluginBehind: false, migrationRequired, dataLayoutVersion: dataLayout, targetVersion: target.version, expectedVersion: version ?? null, dataHome, runtimeHome };
+    const dataLayoutBlocked = Number.isInteger(dataLayout) && dataLayout > DATA_LAYOUT_VERSION;
+    return { running: false, relation: 'absent', compatible: false, protocolBlocked: false, dataLayoutBlocked, supportedProtocolVersion: LOCAL_PROTOCOL_VERSION, supportedDataLayoutVersion: DATA_LAYOUT_VERSION, upgradeRequired: false, pluginBehind: false, migrationRequired, dataLayoutVersion: dataLayout, targetVersion: target.version, expectedVersion: version ?? null, dataHome, runtimeHome };
   }
   const protocolCompatible = endpoint.implementation === 'node' && endpoint.protocolVersion === LOCAL_PROTOCOL_VERSION;
   const order = typeof version === 'string' ? compareSemver(endpoint.version, version) : 0;
-  const relation = !protocolCompatible
-    ? (Number.isInteger(endpoint.dataLayoutVersion) && endpoint.dataLayoutVersion > DATA_LAYOUT_VERSION ? 'incompatible-data' : 'incompatible-protocol')
-    : order > 0 ? 'daemon-ahead'
-      : order < 0 ? 'host-ahead'
-        : (endpoint.buildId && target.buildId && endpoint.buildId !== target.buildId ? 'build-drift' : 'match');
-  const pluginBehind = relation === 'daemon-ahead' || relation === 'incompatible-data' || (relation === 'incompatible-protocol' && order > 0);
-  const upgradeRequired = relation === 'host-ahead' || (relation === 'incompatible-protocol' && order <= 0);
+  const dataLayoutBlocked = (Number.isInteger(endpoint.dataLayoutVersion) && endpoint.dataLayoutVersion > DATA_LAYOUT_VERSION)
+    || (Number.isInteger(dataLayout) && dataLayout > DATA_LAYOUT_VERSION);
+  const relation = !protocolCompatible ? 'incompatible-protocol'
+    : dataLayoutBlocked ? 'incompatible-data'
+      : order > 0 ? 'daemon-ahead'
+        : order < 0 ? 'host-ahead'
+          : (endpoint.buildId && wantedBuildId && endpoint.buildId !== wantedBuildId ? 'build-drift' : 'match');
+  const pluginBehind = protocolCompatible && !dataLayoutBlocked && relation === 'daemon-ahead';
+  const upgradeRequired = protocolCompatible && !dataLayoutBlocked && relation === 'host-ahead';
   return {
     running: true,
     compatible: protocolCompatible,
+    protocolBlocked: !protocolCompatible,
+    dataLayoutBlocked,
+    supportedProtocolVersion: LOCAL_PROTOCOL_VERSION,
+    supportedDataLayoutVersion: DATA_LAYOUT_VERSION,
     relation,
     pluginBehind,
     upgradeRequired,

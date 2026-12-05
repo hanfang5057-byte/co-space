@@ -77,6 +77,27 @@ test('a rejected daemon startup is not cached and a later DSH request retries st
   assert.equal(attempts,3); // The second request refreshes its unreachable endpoint once.
 });
 
+test('DSH Agent calls receive local protocol guidance without making an RPC request', async () => {
+  let starts = 0;
+  const services = createDshRemoteServices({
+    dataHome: '/tmp/dsh-protocol-data',
+    runtimeHome: '/tmp/dsh-protocol-runtime',
+    sourceVersionHome: '/tmp/dsh-protocol-assets',
+    ensure: async () => {
+      starts++;
+      throw Object.assign(new Error('internal protocol details'), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
+    },
+  });
+  await assert.rejects(services.space.listDocuments(), error => {
+    assert.equal(error.code, 'LOCAL_SERVER_PROTOCOL_MISMATCH');
+    assert.match(error.message, /protocol is incompatible/);
+    assert.match(error.message, /reconnect the Agent/);
+    assert.doesNotMatch(error.message, /internal protocol details/);
+    return true;
+  });
+  assert.equal(starts, 1);
+});
+
 test('the DSH client forwards host diagnostics and the debug skew policy to daemon startup', async () => {
   const calls=[];
   const diagnostics=()=>{};
