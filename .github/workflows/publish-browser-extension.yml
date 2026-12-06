@@ -17,8 +17,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A workflow-file change also triggers this workflow. Without a release intent
+  # in main there is nothing to publish, so the preflight keeps the run neutral
+  # instead of failing on missing version surfaces.
+  preflight:
+    name: Check release intent
+    runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.marker.outputs.present }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - id: marker
+        shell: bash
+        run: echo "present=$([ -f release/browser-extension-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
   publish:
     name: Build and publish browser extension release
+    needs: preflight
+    if: needs.preflight.outputs.present == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write

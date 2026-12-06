@@ -65,10 +65,24 @@ jobs:
       - run: npm audit --audit-level=low
       - run: npm run check
       - run: npm run verify:dsh-package
+      # A product without a release intent in main is not released yet, so its
+      # version surface and packaged artifact checks cannot run. Presence alone
+      # opts the product in; adding the marker file is the release intent.
+      - name: Detect product release intents
+        id: intents
+        shell: bash
+        run: |
+          echo "extension=$([ -f release/browser-extension-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "companion=$([ -f release/agent-co-space-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - run: npm run check:browser-extension-version
+        if: steps.intents.outputs.extension == 'true'
       - run: npm run check:browser-companion-version
+        if: steps.intents.outputs.companion == 'true'
       - run: npm run build:browser-extension
+        if: steps.intents.outputs.extension == 'true'
       - run: npm run pack:check --prefix apps/agent-co-space
+        if: steps.intents.outputs.companion == 'true'
       - run: npm run smoke:browser-companion
+        if: steps.intents.outputs.companion == 'true'
       - run: node scripts/sync-market.mjs --check
       - run: npm run build:site

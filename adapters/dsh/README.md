@@ -7,7 +7,7 @@ Review agent-proposed Markdown edits in DeepSeek Harness: the agent proposes cha
 ## Install
 
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
-- **CLI**: `dsh plugin add dsh-plugin-space@0.3.0`
+- **CLI**: `dsh plugin add dsh-plugin-space@0.2.6-rc.4`
 
 Verified with DSH `0.2.3-alpha.4` and Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Other DSH versions require compatibility verification first. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
 
