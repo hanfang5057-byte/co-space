@@ -9,8 +9,8 @@ import { build } from 'esbuild';
 
 const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(file => file && existsSync(file));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn, message) {
-  for (let i = 0; i < 100; i++) {
+async function until(fn, message, attempts = 100) {
+  for (let i = 0; i < attempts; i++) {
     try { const result = await fn(); if (result) return result; } catch { /* browser still starting */ }
     await pause(50);
   }
@@ -34,8 +34,10 @@ test('open editor updates replacement decorations and clears them on decisions',
     `, resolveDir: globalThis.process.cwd(), loader: 'jsx' }, bundle: true, format: 'iife', jsx: 'automatic', outfile: path.join(dir, 'app.js'), loader: { '.svg': 'dataurl', '.png': 'dataurl' }, logLevel: 'silent' });
     await writeFile(path.join(dir, 'index.html'), '<div id="root"></div><script src="app.js"></script>');
     const profile = path.join(dir, 'profile');
-    process = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`, `file://${path.join(dir, 'index.html')}`], { stdio: 'ignore' });
-    const port = await until(async () => (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0], 'Chrome did not start');
+    process = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-port=0', `--user-data-dir=${profile}`, `file://${path.join(dir, 'index.html')}`], { stdio: 'ignore' });
+    // A cold GitHub runner can take well over five seconds to publish the port;
+    // a short wait turned this check into a flaky failure on ubuntu-24.
+    const port = await until(async () => (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0], 'Chrome did not start', 400);
     const tab = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(item => item.url.startsWith('file:')), 'Editor page did not open');
     socket = new WebSocket(tab.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
