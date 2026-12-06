@@ -16,7 +16,7 @@ CoSpace has two product entry points. Check the [website](https://hanfang5057-by
 
 | Entry point | Use case | Installation and status |
 | --- | --- | --- |
-| DSH plugin | Reference documents and review suggestions in DSH conversations | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; target host DSH `0.2.3-alpha.4` (supported from `0.2.6-rc.4`; stable `0.2.5` supports `0.2.3-alpha.3` only). Install the stable release with `dsh plugin add dsh-plugin-space@0.2.5`; the RC is `0.2.6-rc.4` (npm `rc` tag). |
+| DSH plugin | Reference documents and review suggestions in DSH conversations | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; target host DSH `0.2.3-alpha.4` (supported from `0.3.0-rc.1`; stable `0.2.5` supports `0.2.3-alpha.3` only). Install the stable release with `dsh plugin add dsh-plugin-space@0.2.5`; the RC is `0.3.0-rc.1` (npm `rc` tag). |
 | Browser extension | Manage documents and review suggestions locally in a browser | Uses an independent IndexedDB profile, separate from DSH data. |
 
 To discover the DSH plugin in its market, add the [market index](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json) to DSH's Custom plugin indexes.

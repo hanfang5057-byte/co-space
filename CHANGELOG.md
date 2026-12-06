@@ -2,9 +2,9 @@
 
 Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product releases are recorded here. DSH package versions follow Semantic Versioning.
 
-## 0.2.6-rc.4
+## 0.3.0-rc.1
 
-DSH-only release candidate published under the `rc` dist-tag; `latest` stays on `0.2.5`. It consolidates the review kernel and removes the Local Server path from the plugin.
+Release candidate for `0.3.0`, published under the `rc` dist-tag; `latest` stays on `0.2.5` until the stable release. The kernel and runtime boundary changes are breaking, which is why this line is `0.3.0` rather than `0.2.6`; the 0.2.6 release candidates are superseded.
 
 - Compose the review kernel in-process: the DSH plugin registers MCP tools and authenticated HTTP/SSE routes and opens its SQLite profile directly. The Local Server daemon client, runtime manager, install/upgrade lifecycle, and their release surfaces are gone.
 - Move shared rules and use cases into `review-core`, with SQLite and IndexedDB as peer storage adapters behind one port; the DSH plugin and browser extension consume the same review API.
