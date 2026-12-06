@@ -3,6 +3,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdir, chmod, rm } from 'node:fs/promises';
+import { AGENT_CO_SPACE_VERSION } from '../../agent-co-space/version.js';
+import { BRIDGE_PROTOCOL_VERSION } from '../../agent-co-space/native-host-config.js';
 
 const extensionOrigin = process.argv[2];
 if (!/^chrome-extension:\/\/[a-p]{32}\/$/.test(extensionOrigin || '')) process.exit(2);
@@ -78,7 +80,14 @@ process.stdin.on('data', chunk => {
     buffer = buffer.subarray(4 + length);
     try {
       const request = JSON.parse(raw.toString('utf8'));
-      if (request.method === 'ping') { nativeReady = true; write({ id: request.id, result: { hostVersion: '0.3.0', extensionOrigin } }); }
+      if (request.method === 'ping') {
+        if (request.payload?.protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
+          write({ id: request.id, error: { code: 'BRIDGE_PROTOCOL_MISMATCH', message: 'The CoSpace extension and MCP Companion use incompatible bridge protocols. Update both components.' } });
+          continue;
+        }
+        nativeReady = true;
+        write({ id: request.id, result: { companionVersion: AGENT_CO_SPACE_VERSION, protocolVersion: BRIDGE_PROTOCOL_VERSION, extensionOrigin } });
+      }
       else if (requestIdPattern.test(request.id || '') && requests.has(request.id)) {
         const client = requests.get(request.id); requests.delete(request.id);
         client.write(`${JSON.stringify({ id: request.id, result: request.result, error: request.error })}\n`);

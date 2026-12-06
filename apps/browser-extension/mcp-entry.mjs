@@ -5,6 +5,7 @@ import { mkdir, chmod } from 'node:fs/promises';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { createMcpServer } from '../../packages/transport-mcp/server.js';
 import { packKernelArguments } from '../../packages/transport-mcp/kernel-bridge.js';
+import { AGENT_CO_SPACE_VERSION } from '../agent-co-space/version.js';
 
 const profile = (process.env.COSPACE_BROWSER_PROFILE || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
 const bridgeDir = path.join(os.homedir(), '.cospace-browser-bridge', profile);
@@ -46,7 +47,7 @@ function proxyCall(method, args) {
 }
 const service = new Proxy({}, { get: (_target, method) => (...args) => proxyCall(method, args) });
 const collaboration = { readInstructions: docId => call('readCollaboration', { docId }) };
-const handle = serveStdio(() => createMcpServer(service, collaboration, { serverVersion: '0.3.0' }), { transport: new StdioServerTransport() });
+const handle = serveStdio(() => createMcpServer(service, collaboration, { serverVersion: AGENT_CO_SPACE_VERSION }), { transport: new StdioServerTransport() });
 let closing;
 async function close() {
   if (closing) return closing;

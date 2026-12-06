@@ -1,5 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { BROWSER_EXTENSION_VERSION } from './version.js';
 import { SpaceApp } from '../../packages/review-ui/src/SpaceApp.jsx';
 import { ADAPTER_CONTRACT_VERSION, createReviewApi, resolveAdapterCapabilities } from '../../packages/adapter-contract/src/index.js';
 import { safeErrorCode, safeOperation } from '../../packages/diagnostics/src/index.js';
@@ -43,7 +44,7 @@ const adapter = {
     chrome.runtime.onMessage.addListener(receive);
     return () => chrome.runtime.onMessage.removeListener(receive);
   } }),
-  diagnostics: { host: 'browser-extension', version: '0.3.0' },
+  diagnostics: { host: 'browser-extension', version: BROWSER_EXTENSION_VERSION },
   files: { saveExport: ({ name, type, bytes }) => {
     const url = URL.createObjectURL(new Blob([bytes], { type }));
     const link = document.createElement('a'); link.href = url; link.download = name; link.click();
@@ -57,6 +58,6 @@ const adapter = {
       history[replace ? 'replaceState' : 'pushState']({}, '', url);
     },
   },
-  capabilities: resolveAdapterCapabilities({ id: 'cospace-browser-extension', version: '0.3.0', contractVersion: ADAPTER_CONTRACT_VERSION, capabilities: ['files.export.save', 'clipboard.write'] }, supports),
+  capabilities: resolveAdapterCapabilities({ id: 'cospace-browser-extension', version: BROWSER_EXTENSION_VERSION, contractVersion: ADAPTER_CONTRACT_VERSION, capabilities: ['files.export.save', 'clipboard.write'] }, supports),
 };
 createRoot(document.getElementById('root')).render(<SpaceApp adapter={adapter}/>);

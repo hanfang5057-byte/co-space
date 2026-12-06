@@ -33,7 +33,23 @@ are not changed.
 
 Create the installable extension archive with `npm run build:browser-extension`
 from the repository root. This build uses the system `zip` command. The package
-is a Chrome extension ZIP, not a Web Store submission or published release.
+is a Chrome extension ZIP, not a Web Store submission. It uses normalized ZIP
+timestamps so the same source produces the same archive bytes on release reruns.
+Merging a version change to `main` creates an extension-specific GitHub Release
+with the extension ZIP and its SHA-256 sidecar through
+`.github/workflows/publish-browser-extension.yml`. The MCP Companion has its
+own npm version and publishing workflow.
+
+The extension has its own version intent, independent from both DSH and the
+MCP Companion: `release/browser-extension-version.json`. Run
+`npm run bump:browser-extension` to advance its patch version, or
+`npm run version:browser-extension -- <version>` to set it explicitly. The
+stable numeric version is synchronized to the extension manifest, private
+package metadata and generated runtime module. Check it with
+`npm run check:browser-extension-version`. The Companion has a separate marker
+at `release/agent-co-space-version.json` and a separate npm workflow. Extension
+releases do not publish or version-bump the Companion, and do not submit to
+Chrome Web Store or Edge Add-ons.
 
 ## Debug the unpacked extension
 

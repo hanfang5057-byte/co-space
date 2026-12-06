@@ -1,4 +1,4 @@
-const HOST = 'com.cospace.review_bridge';
+import { BRIDGE_PROTOCOL_VERSION, NATIVE_HOST_NAME } from '../agent-co-space/native-host-config.js';
 import { ReviewKernel, dispatchReviewApi } from '../../packages/review-core/index.js';
 import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.js';
 import { assertReviewApiMethod, createReviewApi } from '../../packages/adapter-contract/src/index.js';
@@ -15,7 +15,7 @@ const pending = new Map();
 
 function connectHost() {
   if (port) return port;
-  port = chrome.runtime.connectNative(HOST);
+  port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
   port.onMessage.addListener(message => {
     if (message.kind === 'mcp-request') {
       void (async () => {
@@ -32,7 +32,7 @@ function connectHost() {
     const waiter = pending.get(message.id);
     if (!waiter) return;
     pending.delete(message.id);
-    message.error ? waiter.reject(new Error(message.error)) : waiter.resolve(message.result);
+    message.error ? waiter.reject(Object.assign(new Error(message.error.message), { code: message.error.code })) : waiter.resolve(message.result);
   });
   port.onDisconnect.addListener(() => {
     port = null;
@@ -70,7 +70,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       else if (message.type === 'read-document') result = await reviewKernel.readReviewDocument(message.id);
       else if (message.type === 'decide') { const decision = await reviewKernel.decide({ docId: message.id, revision: message.revision, operationId: message.operationId, suggestionId: message.suggestionId, decision: message.decision }); result = { ...decision, document: await reviewKernel.readReviewDocument(message.id) }; }
       else if (message.type === 'comment') result = await reviewKernel.createComment({ docId: message.id, revision: message.revision, operationId: message.operationId || crypto.randomUUID(), quote: message.quote, body: message.text, anchor: message.anchor });
-      else if (message.type === 'bridge-ping') result = await hostRequest('ping');
+      else if (message.type === 'bridge-ping') result = await hostRequest('ping', { protocolVersion: BRIDGE_PROTOCOL_VERSION });
       else if (message.type === 'bridge-state-query') result = { connected: Boolean(port) };
       else throw new Error('Unknown extension request');
       sendResponse({ ok: true, result });

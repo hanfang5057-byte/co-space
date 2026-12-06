@@ -6,11 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { BRIDGE_PROTOCOL_VERSION } from '../../agent-co-space/native-host-config.js';
 
 const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const companionDist = path.resolve(app, '../agent-co-space/dist');
 const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-extension-mcp-'));
 const env = { ...process.env, HOME: home };
-const host = spawn(process.execPath, [path.join(app, 'native-host/host.mjs'), 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+const host = spawn(process.execPath, [path.join(companionDist, 'native-host/host.mjs'), 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
 let frames = Buffer.alloc(0), pingResolve, readyCleanup;
 let client;
 host.stdout.on('data', chunk => {
@@ -20,13 +22,14 @@ host.stdout.on('data', chunk => {
     if (frames.length < length + 4) return;
     const message = JSON.parse(frames.subarray(4, length + 4).toString('utf8'));
     frames = frames.subarray(length + 4);
-    if (message.id === 'ping' && message.result?.hostVersion) { pingResolve?.(); continue; }
+    if (message.id === 'ping' && message.result?.companionVersion && message.result?.protocolVersion === BRIDGE_PROTOCOL_VERSION) { pingResolve?.(); continue; }
     if (message.kind !== 'mcp-request') continue;
     let result;
-    if (message.method === 'readDocument') result = { id: message.args.id, version: 1, revision: 1, content: '# Smoke', suggestions: [], comments: [], editable: true };
-    else if (message.method === 'readCollaboration') result = { global: { content: 'Global style', version: 1 }, document: { content: 'Document style', version: 2 } };
-    else if (message.method === 'listSuggestions') result = { id: message.args.id, version: 1, suggestions: [{ id: 'suggestion-smoke', status: 'pending' }] };
-    else result = { id: 'doc-smoke', version: 0, content: message.args.content };
+    const args = message.args?.kernelArguments || [];
+    if (message.method === 'readReviewDocument' || message.method === 'readDocument') result = { id: args[0], version: 1, revision: 1, content: '# Smoke', suggestions: [], comments: [], editable: true };
+    else if (message.method === 'readInstructions') result = { content: args[0] === 'global' ? 'Global style' : 'Document style', version: 1 };
+    else if (message.method === 'listSuggestions') result = { id: args[0], version: 1, suggestions: [{ id: 'suggestion-smoke', status: 'pending' }] };
+    else result = { id: 'doc-smoke', version: 0, content: args[0]?.content };
     const response = Buffer.from(JSON.stringify({ id: message.id, result }));
     const output = Buffer.alloc(response.length + 4); output.writeUInt32LE(response.length); response.copy(output, 4); host.stdin.write(output);
   }
@@ -38,16 +41,16 @@ try {
     host.once('exit', () => { clearTimeout(timer); reject(new Error('Native host exited before ping')); });
     readyCleanup = () => clearTimeout(timer);
   });
-  const ping = Buffer.from(JSON.stringify({ id: 'ping', method: 'ping' }));
+  const ping = Buffer.from(JSON.stringify({ id: 'ping', method: 'ping', payload: { protocolVersion: BRIDGE_PROTOCOL_VERSION } }));
   const frame = Buffer.alloc(ping.length + 4); frame.writeUInt32LE(ping.length); ping.copy(frame, 4); host.stdin.write(frame);
   await ready; readyCleanup?.();
   client = new Client({ name: 'cospace-browser-bridge-smoke', version: '1' });
-  const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(app, 'mcp-entry.mjs')], cwd: path.resolve(app, '../..'), env, stderr: 'inherit' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(companionDist, 'mcp-entry.mjs')], cwd: path.resolve(app, '../..'), env, stderr: 'inherit' });
   await client.connect(transport);
   const listed = await client.listTools();
   assert.ok(listed.tools.some(tool => tool.name === 'space_document_read'));
   const read = await client.callTool({ name: 'space_document_read', arguments: { id: 'sample-doc' } });
-  assert.equal(read.isError, undefined);
+  assert.equal(read.isError, undefined, JSON.stringify(read));
   assert.match(read.content[0].text, /Smoke/);
   assert.match(read.content[0].text, /Global style/);
   const suggestion = await client.callTool({ name: 'space_suggestion_get', arguments: { docId: 'sample-doc', suggestionId: 'suggestion-smoke' } });

@@ -1,0 +1,149 @@
+name: Publish CoSpace Browser Extension
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'release/browser-extension-version.json'
+      - '.github/workflows/publish-browser-extension.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-browser-extension
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish browser extension release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - name: Require main release ref
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Browser extension releases are only allowed from main (received $GITHUB_REF)."
+            exit 1
+          fi
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run check
+      - run: npm run check:browser-extension-version
+      - run: npm run build:browser-extension
+      - run: npm run smoke:browser-companion
+      - name: Prepare and verify extension asset
+        id: release
+        shell: bash
+        run: |
+          version="$(node -p "require('./release/browser-extension-version.json').version")"
+          tag="browser-extension-v$version"
+          archive="dist/cospace-browser-extension.zip"
+          if [ ! -s "$archive" ]; then
+            echo "::error::The extension archive is missing or empty: $archive"
+            exit 1
+          fi
+          unzip -t "$archive"
+          unzip -p "$archive" manifest.json > "$RUNNER_TEMP/browser-extension-manifest.json"
+          manifest_version="$(node -p "require(process.env.RUNNER_TEMP + '/browser-extension-manifest.json').version")"
+          if [ "$version" != "$manifest_version" ]; then
+            echo "::error::Release intent $version does not match packaged manifest $manifest_version."
+            exit 1
+          fi
+
+          asset_name="cospace-browser-extension-v$version.zip"
+          cp "$archive" "$RUNNER_TEMP/$asset_name"
+          (cd "$RUNNER_TEMP" && sha256sum "$asset_name" > "$asset_name.sha256")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "asset_name=$asset_name" >> "$GITHUB_OUTPUT"
+      - name: Create immutable release tag
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+        shell: bash
+        run: |
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            tag_commit="$(git rev-parse "$TAG^{commit}")"
+            if [ "$tag_commit" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag $TAG already points to $tag_commit, not this workflow commit $GITHUB_SHA. Refusing to move or reuse it. Re-run the original workflow run to resume that release."
+              exit 1
+            fi
+            echo "Tag $TAG already points to this workflow commit."
+          else
+            git tag -a "$TAG" -m "CoSpace Browser Extension $VERSION" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+      - name: Create or converge GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          ASSET_NAME: ${{ steps.release.outputs.asset_name }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          zip_asset="$RUNNER_TEMP/$ASSET_NAME"
+          checksum_asset="$zip_asset.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; verifying it without replacing published assets."
+          else
+            gh release create "$TAG" \
+              --draft \
+              --verify-tag \
+              --title "CoSpace Browser Extension $VERSION" \
+              --generate-notes
+          fi
+
+          release_json="$(gh release view "$TAG" --json databaseId,isDraft,assets)"
+          release_id="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.databaseId))" "$release_json")"
+          is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release_json")"
+          asset_names="$(node -e "const r=JSON.parse(process.argv[1]); for (const a of r.assets) console.log(a.name)" "$release_json")"
+          verify_dir="$RUNNER_TEMP/release-assets"
+          mkdir -p "$verify_dir"
+
+          for asset in "$ASSET_NAME" "$ASSET_NAME.sha256"; do
+            if printf '%s\n' "$asset_names" | grep -Fxq "$asset"; then
+              gh release download "$TAG" --pattern "$asset" --dir "$verify_dir" --clobber
+              source_asset="$checksum_asset"
+              if [ "$asset" = "$ASSET_NAME" ]; then
+                source_asset="$zip_asset"
+              fi
+              expected="$(sha256sum "$source_asset" | awk '{print $1}')"
+              actual="$(sha256sum "$verify_dir/$asset" | awk '{print $1}')"
+              if [ "$expected" != "$actual" ]; then
+                echo "::error::Existing release asset $asset has different contents. Refusing to replace it."
+                exit 1
+              fi
+            elif [ "$is_draft" = "true" ]; then
+              source_asset="$checksum_asset"
+              if [ "$asset" = "$ASSET_NAME" ]; then
+                source_asset="$zip_asset"
+              fi
+              gh release upload "$TAG" "$source_asset"
+            else
+              echo "::error::Published release $TAG is missing asset $asset; refusing to mutate a published release."
+              exit 1
+            fi
+          done
+
+          if [ "$is_draft" = "true" ]; then
+            gh api "repos/$REPOSITORY/releases/$release_id" -X PATCH -F draft=false >/dev/null
+          fi
+
+          final_draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+          if [ "$final_draft" != "false" ]; then
+            echo "::error::GitHub Release $TAG did not become public."
+            exit 1
+          fi
+          echo "Published https://github.com/$REPOSITORY/releases/tag/$TAG"

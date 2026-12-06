@@ -1,0 +1,97 @@
+name: Publish MCP Companion
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'release/agent-co-space-version.json'
+      - '.github/workflows/publish-agent-co-space.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-agent-co-space
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish MCP Companion to npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require main release ref
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::MCP Companion publication is only allowed from main (received $GITHUB_REF)."
+            exit 1
+          fi
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install --global npm@12.2.3
+      - run: npm ci
+      - run: npm run check
+      - run: npm run check:browser-companion-version
+      - run: npm run pack:check --prefix apps/agent-co-space
+      - run: npm run smoke:browser-companion
+      - name: Pack MCP Companion
+        id: package
+        shell: bash
+        run: |
+          version="$(node -p "require('./release/agent-co-space-version.json').version")"
+          package_version="$(node -p "require('./apps/agent-co-space/package.json').version")"
+          package_name="$(node -p "require('./apps/agent-co-space/package.json').name")"
+          if [ "$version" != "$package_version" ]; then
+            echo "::error::Release intent $version does not match package version $package_version."
+            exit 1
+          fi
+          mkdir -p dist/npm-packages
+          npm pack ./apps/agent-co-space --pack-destination dist/npm-packages --json > "$RUNNER_TEMP/companion-pack.json"
+          tarball_name="$(node -e "const p=JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); process.stdout.write(p[0].filename)" "$RUNNER_TEMP/companion-pack.json")"
+          tarball="dist/npm-packages/$tarball_name"
+          if [ ! -s "$tarball" ]; then
+            echo "::error::npm pack did not create $tarball"
+            exit 1
+          fi
+          tar -xOf "$tarball" package/package.json > "$RUNNER_TEMP/companion-package.json"
+          tar_version="$(node -p "require(process.env.RUNNER_TEMP + '/companion-package.json').version")"
+          tar_name="$(node -p "require(process.env.RUNNER_TEMP + '/companion-package.json').name")"
+          if [ "$version" != "$tar_version" ] || [ "$package_name" != "$tar_name" ]; then
+            echo "::error::Packed package identity $tar_name@$tar_version does not match $package_name@$version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "package_name=$package_name" >> "$GITHUB_OUTPUT"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      - name: Check npm registry state
+        id: registry
+        env:
+          NPM_PACKAGE: ${{ steps.package.outputs.package_name }}
+          NPM_VERSION: ${{ steps.package.outputs.version }}
+          NPM_TARBALL: ${{ steps.package.outputs.tarball }}
+        run: node scripts/npm-release.mjs prepare
+      - name: Publish with npm Trusted Publishing
+        if: steps.registry.outputs.publish == 'true'
+        env:
+          NPM_DIST_TAG: ${{ steps.registry.outputs.tag }}
+          NPM_TARBALL: ${{ steps.package.outputs.tarball }}
+        run: npm publish "$NPM_TARBALL" --provenance --access public --tag "$NPM_DIST_TAG"
+      - name: Verify the published version
+        env:
+          NPM_PACKAGE: ${{ steps.package.outputs.package_name }}
+          NPM_VERSION: ${{ steps.package.outputs.version }}
+          NPM_TAG: ${{ steps.registry.outputs.tag }}
+        run: node scripts/npm-release.mjs verify

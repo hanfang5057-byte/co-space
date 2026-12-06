@@ -30,7 +30,14 @@ The Native Messaging Host is copied to `~/.cospace-browser-bridge/native-host` (
 - `cospace-agent-space uninstall-host`: remove the matching registration and installed runtime without changing browser data.
 - `cospace-agent-space doctor`: report local registration/runtime presence (does not prove Chrome is connected).
 
-The package is not published yet; this branch verifies its artifacts locally. No registry publication or release workflow change was made.
+This package has an independent release intent at
+`release/agent-co-space-version.json`. Use
+`npm run bump:browser-companion` to advance its patch version, or
+`npm run version:browser-companion -- <version>` to set one explicitly. Merging
+that marker to `main` triggers `.github/workflows/publish-agent-co-space.yml`,
+which publishes this package to npm with Trusted Publishing and verifies the
+registry result. Check npm before sharing an install command; a version marker
+alone does not mean publication completed.
 
 ## Build and verify locally
 

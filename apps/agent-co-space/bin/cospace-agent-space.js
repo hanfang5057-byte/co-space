@@ -4,10 +4,10 @@ import { copyFile, mkdir, chmod, readFile, writeFile, rm, access } from 'node:fs
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NATIVE_HOST_NAME } from '../native-host-config.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const command = process.argv[2] || 'help';
-const HOST_NAME = 'com.cospace.review_bridge';
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
 const registration = () => {
   if (process.platform === 'linux') return path.join(os.homedir(), '.config/google-chrome/NativeMessagingHosts');
@@ -29,19 +29,19 @@ async function installHost(extensionId) {
   const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
   await writeFile(launcher, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(hostFile)} "$@"\n`, { mode: 0o700 });
   await chmod(launcher, 0o700);
-  const manifest = { name: HOST_NAME, description: 'CoSpace browser review bridge', path: launcher, type: 'stdio', allowed_origins: [`chrome-extension://${extensionId}/`] };
-  const manifestPath = path.join(manifestDir, `${HOST_NAME}.json`);
+  const manifest = { name: NATIVE_HOST_NAME, description: 'CoSpace browser review bridge', path: launcher, type: 'stdio', allowed_origins: [`chrome-extension://${extensionId}/`] };
+  const manifestPath = path.join(manifestDir, `${NATIVE_HOST_NAME}.json`);
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
   await chmod(manifestPath, 0o600);
   console.log(`Installed Native Messaging Host for ${extensionId}. Reload CoSpace in chrome://extensions and check the bridge in extension settings.`);
 }
 
 async function uninstallHost() {
-  const manifestPath = path.join(registration(), `${HOST_NAME}.json`);
+  const manifestPath = path.join(registration(), `${NATIVE_HOST_NAME}.json`);
   let owned = false;
   try {
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-    if (manifest.name === HOST_NAME && manifest.path?.startsWith(hostHome)) owned = true;
+    if (manifest.name === NATIVE_HOST_NAME && manifest.path?.startsWith(hostHome)) owned = true;
   } catch {}
   if (owned) await rm(manifestPath, { force: true });
   await rm(hostHome, { recursive: true, force: true });
@@ -52,8 +52,8 @@ async function doctor() {
   let installed = false;
   let origin = 'unknown';
   try {
-    const manifest = JSON.parse(await readFile(path.join(registration(), `${HOST_NAME}.json`), 'utf8'));
-    installed = manifest.name === HOST_NAME && manifest.path === path.join(hostHome, 'host');
+    const manifest = JSON.parse(await readFile(path.join(registration(), `${NATIVE_HOST_NAME}.json`), 'utf8'));
+    installed = manifest.name === NATIVE_HOST_NAME && manifest.path === path.join(hostHome, 'host');
     origin = manifest.allowed_origins?.[0] || origin;
   } catch {}
   const runtimeExists = await access(path.join(hostHome, 'host.mjs')).then(() => true, () => false);
