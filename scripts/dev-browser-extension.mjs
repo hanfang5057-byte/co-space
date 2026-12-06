@@ -9,7 +9,7 @@ const root = path.resolve(import.meta.dirname, '..');
 const extension = path.join(root, 'apps/browser-extension');
 const command = process.argv[2] || 'watch';
 const ignoredParts = new Set(['node_modules', 'dist', '.git']);
-const generated = new Set(['review.bundle.js', 'review.bundle.js.map', 'review.bundle.css', 'review.bundle.css.map']);
+const generated = new Set(['background.bundle.js', 'review.bundle.js', 'review.bundle.js.map', 'review.bundle.css', 'review.bundle.css.map']);
 const watched = [
   'packages/review-ui/src',
   'packages/diagnostics/src',
@@ -75,6 +75,7 @@ async function watchAndBuild() {
   let stopping = false;
   let running = false;
   let queued = false;
+  let warnedAboutUnnamedEvent = false;
   let debounce;
   async function pump() {
     if (running || stopping) return;
@@ -87,10 +88,20 @@ async function watchAndBuild() {
     running = false;
   }
   function changed(relative) {
-    if (stopping || relative && !shouldRebuild(relative)) return;
+    if (stopping) return;
+    // Rebuilding on an unnamed event can loop forever: builds write generated
+    // files under watched roots, and some platforms report those with no name.
+    if (!relative) {
+      if (!warnedAboutUnnamedEvent) {
+        warnedAboutUnnamedEvent = true;
+        console.warn('[dev:browser-extension] ignoring a file change without a filename; run `node scripts/dev-browser-extension.mjs build` if a source edit was missed.');
+      }
+      return;
+    }
+    if (!shouldRebuild(relative)) return;
     clearTimeout(debounce);
     debounce = setTimeout(() => {
-      if (relative) console.log(`[dev:browser-extension] changed ${relative}`);
+      console.log(`[dev:browser-extension] changed ${relative}`);
       queued = true;
       void pump();
     }, 180);
