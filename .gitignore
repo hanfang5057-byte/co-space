@@ -20,3 +20,5 @@ apps/browser-extension/dist/
 apps/agent-co-space/dist/
 apps/agent-co-space/*.tgz
 /target/
+/.agents/
+/skills-lock.json
