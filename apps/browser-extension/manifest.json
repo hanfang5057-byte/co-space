@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "CoSpace Review",
+  "version": "0.3.0",
+  "description": "Review CoSpace documents and collaborate with connected agents.",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "background.bundle.js" },
+  "action": { "default_title": "Open CoSpace review", "default_popup": "popup.html" },
+  "options_page": "settings.html"
+}

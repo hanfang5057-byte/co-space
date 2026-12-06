@@ -14,38 +14,41 @@
     "packages/transport-http",
     "adapters/dsh",
     "packages/review-core",
-    "packages/local-runtime",
-    "apps/local-server"
+    "packages/storage-sqlite",
+    "packages/storage-indexeddb",
+    "packages/profile"
   ],
   "engines": {
     "node": ">=22.22.2"
   },
   "scripts": {
-    "pretest": "npm run build:client && npm run build:local",
     "test": "node --test test/*.test.js",
-    "pretest:fast": "npm run build:client && npm run build:local",
     "test:fast": "node scripts/test-fast.mjs",
-    "precheck": "node scripts/build-agent-skill.mjs --check && node scripts/verify-protocol-version.mjs && npm run build:client && npm run verify:architecture && npm run build:local",
-    "check": "node --test test/*.test.js",
+    "precheck": "npm run build:client && npm run verify:architecture",
+    "check": "npm run check:kernel && node --test test/*.test.js",
+    "check:kernel": "npm run test --workspace @cospace/review-core",
     "build:client": "node scripts/build-client.mjs",
     "build:market": "node scripts/build-market.mjs",
     "build:dsh": "npm run build:client && node scripts/build-dsh.mjs && node scripts/build-market.mjs",
     "dev:dsh": "node scripts/dev-dsh.mjs",
     "build:site": "node scripts/build-site.mjs",
+    "build:browser-extension": "npm run package --prefix apps/browser-extension",
+    "dev:browser-extension": "node scripts/dev-browser-extension.mjs watch",
+    "check:browser-extension": "node scripts/dev-browser-extension.mjs check",
+    "build:browser-companion": "npm run build --prefix apps/agent-co-space",
     "verify:architecture": "node scripts/verify-adapter-boundaries.mjs",
+    "migrate:review-kernel-state": "node scripts/migrate-review-kernel-state.mjs",
     "sync:install-commands": "node scripts/sync-install-commands.mjs",
     "pack:dsh": "node scripts/pack-dsh.mjs",
     "bump:dsh": "node scripts/bump-dsh-version.mjs",
     "verify:dsh-package": "npm run build:dsh && npm run verify:architecture && node scripts/verify-dsh-package.mjs && npm pack ./dist/dsh-plugin --dry-run",
-    "check:theme": "node scripts/check-theme.mjs",
-    "build:local": "npm run build --workspace apps/local-server",
-    "dev:local": "node scripts/dev-local.mjs",
-    "dev:local:workbuddy": "node scripts/dev-local.mjs --workbuddy",
-    "dev:local:web": "node scripts/dev-local.mjs web"
+    "check:theme": "node scripts/check-theme.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
-    "markdown-it": "^15.0.3"
+    "fake-indexeddb": "^6.2.9",
+    "markdown-it": "^15.0.3",
+    "react-dom": "^19.3.1"
   },
   "allowScripts": {
     "esbuild@0.28.2": true

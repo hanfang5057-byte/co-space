@@ -4,8 +4,8 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { SpaceService } from '../packages/review-core/src/space-service.js';
-import { acquireServiceOwnership } from '../packages/local-runtime/src/ownership.js';
+import { SpaceService } from '../packages/storage-sqlite/src/space-service.js';
+import { acquireProfileOwnership } from '../packages/profile/index.js';
 
 test('DSH import preserves source, merges non-conflicting rows, and rolls back ID collisions', () => {
   const root=mkdtempSync(path.join(tmpdir(),'cospace-dsh-migration-test-'));
@@ -36,7 +36,7 @@ test('shared-store import requires a target and refuses a live target profile', 
     const sourceDb=new SpaceService(source); sourceDb.createDocument({id:'doc',content:'# Source',operationId:'source-create'}); sourceDb.close();
     const noTarget=spawnSync(process.execPath,['scripts/migrate-data.mjs','--from','shared','--source',source],{encoding:'utf8'});
     assert.equal(noTarget.status,2);
-    release=await acquireServiceOwnership(target);
+    release=acquireProfileOwnership(target);
     const busy=spawnSync(process.execPath,['scripts/migrate-data.mjs','--from','shared','--source',source,'--target',target],{encoding:'utf8'});
     assert.equal(busy.status,1);
     assert.match(busy.stderr,/owns this data profile/);

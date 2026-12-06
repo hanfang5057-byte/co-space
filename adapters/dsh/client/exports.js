@@ -10,7 +10,7 @@ import { createDocx, exportFileName } from '../../../packages/review-ui/src/expo
  */
 export async function exportSpaceDocument(adapter, docId, format) {
   if (format !== 'md' && format !== 'docx') throw new Error('Unsupported export format');
-  const snapshot = await adapter?.core?.request?.('readDocument', { docId });
+  const snapshot = await adapter?.reviewApi?.request?.('readDocument', { docId });
   if (!snapshot || typeof snapshot.content !== 'string') throw new Error('Document unavailable');
   const name = exportFileName(snapshot.title, format);
   const file = format === 'md'

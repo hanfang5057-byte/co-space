@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-space",
-  "version": "0.2.6-rc.3",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -41,7 +41,6 @@
     "cordis.patch.yml",
     "locale/*.json",
     "native/**/*.node",
-    "runtime/**",
     "icon.svg",
     "assets/preview.png",
     "docs",

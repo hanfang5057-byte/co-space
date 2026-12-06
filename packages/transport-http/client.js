@@ -1,58 +1,9 @@
 /** Browser transport to the CoSpace Host HTTP route; every surface shares it. */
 import { COSPACE_API_PATH, COSPACE_EVENTS_PATH } from './http-handler.js';
-import { safeErrorCode, safeOperation, validRequestId } from '../diagnostics/src/index.js';
+import { safeErrorCode, safeFaultDomain, safeOperation, validRequestId } from '../diagnostics/src/index.js';
 import { browserDiagnostic, newRequestId } from '../diagnostics/src/browser.js';
 
 const changeSubscribers = new Set();
-// A host route maintains one page lease independently of the SSE stream,
-// which is intentionally suspended while the page is hidden.
-let pageSessionId = null;
-let pageSessionSecret = null;
-let pageLifecycleInstalled = false;
-let pageSessionTimer = null;
-let pageSessionOpen = Promise.resolve();
-let pageSessionClosing = null;
-let pageShown = true;
-let changesPaused = false;
-let pauseDepth = 0;
-const changeResumers = new Set();
-let pageSessionRequests = Promise.resolve();
-const pageSession = action => {
-  if (!pageSessionId) return Promise.resolve();
-  const send = () => fetch('/cospace-session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: pageSessionId, secret: pageSessionSecret, action }), keepalive: action === 'close', signal: AbortSignal.timeout(3000) }).catch(() => {});
-  pageSessionRequests = pageSessionRequests.then(send, send);
-  return pageSessionRequests;
-};
-const randomSessionId = () => {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  if (!globalThis.crypto?.getRandomValues) return null;
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-};
-const startPageSession = () => {
-  if (typeof window === 'undefined' || window.__COSPACE_LOCAL_TOKEN__ || pageSessionTimer || pageSessionClosing || !pageShown || changesPaused) return;
-  pageSessionId ??= randomSessionId();
-  if (!pageSessionSecret) { const a = randomSessionId(), b = randomSessionId(); if (!a || !b) return; pageSessionSecret = a + b; }
-  if (!pageSessionId) return;
-  if (!pageLifecycleInstalled) {
-    window.addEventListener('pagehide', () => { pageShown = false; void stopPageSession(); });
-    window.addEventListener('pageshow', () => { pageShown = true; if (changeSubscribers.size) startPageSession(); });
-    pageLifecycleInstalled = true;
-  }
-  pageSessionOpen = Promise.resolve(pageSession('open')); pageSessionTimer = setInterval(() => { void pageSession('heartbeat'); }, 20_000);
-};
-const stopPageSession = () => {
-  if (pageSessionClosing) return pageSessionClosing;
-  if (!pageSessionTimer) return Promise.resolve();
-  clearInterval(pageSessionTimer); pageSessionTimer = null;
-  pageSessionClosing = (async () => { await pageSessionOpen; await pageSession('close'); })().finally(() => {
-    pageSessionClosing = null;
-    if (changeSubscribers.size && pageShown && !changesPaused) startPageSession();
-  });
-  return pageSessionClosing;
-};
 let changeController = null;
 let reconnectTask = null;
 let lastCursor = 0;
@@ -77,12 +28,10 @@ if (changeChannel) changeChannel.onmessage = ({ data }) => {
 };
 
 async function consumeEvents(signal) {
-  const token = window.__COSPACE_LOCAL_TOKEN__;
-  while (!signal.aborted && !changesPaused && changeSubscribers.size && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+  while (!signal.aborted && changeSubscribers.size && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
     setConnectionState('connecting');
     try {
-      const sessionId = window.__COSPACE_UI_SESSION_ID__ || pageSessionId;
-      const response = await fetch(`${COSPACE_EVENTS_PATH}?after=${lastCursor}&runtimeId=${encodeURIComponent(eventRuntimeId || '')}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''}`, { headers: token ? { 'x-cospace-token': token } : {}, signal, cache: 'no-store' });
+      const response = await fetch(`${COSPACE_EVENTS_PATH}?after=${lastCursor}&runtimeId=${encodeURIComponent(eventRuntimeId || '')}`, { signal, cache: 'no-store' });
       if (!response.ok || !response.body) throw new Error(`Event stream failed: ${response.status}`);
       setConnectionState('connected');
       const reader = response.body.getReader();
@@ -134,10 +83,9 @@ async function consumeEvents(signal) {
 export function subscribeDocumentChanges(listener, onStatus) {
   const subscription = { listener, onStatus };
   changeSubscribers.add(subscription);
-  startPageSession();
   onStatus?.(connectionState);
   const start = () => {
-    if (changesPaused || reconnectTask || !changeSubscribers.size || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    if (reconnectTask || !changeSubscribers.size || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
     changeController = new AbortController();
     const signal = changeController.signal;
     const run = async () => {
@@ -152,27 +100,11 @@ export function subscribeDocumentChanges(listener, onStatus) {
   };
   const onVisibility = () => {
     if (document.visibilityState === 'hidden') { changeController?.abort(); setConnectionState('idle', false); }
-    else { if (!changesPaused) void pageSession('heartbeat'); start(); }
+    else start();
   };
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
-  changeResumers.add(start);
   start();
-  return () => { if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility); changeResumers.delete(start); changeSubscribers.delete(subscription); if (!changeSubscribers.size) { changeController?.abort(); void stopPageSession(); } };
-}
-
-/** Suspend only this window's page lease and stream during an explicit restart. */
-export async function pauseDocumentChanges() {
-  pauseDepth++;
-  changesPaused = true;
-  changeController?.abort();
-  await reconnectTask?.catch(() => {});
-  await stopPageSession();
-}
-export function resumeDocumentChanges() {
-  pauseDepth = Math.max(0, pauseDepth - 1);
-  if (pauseDepth) return;
-  changesPaused = false;
-  if (changeSubscribers.size) { startPageSession(); for (const resume of changeResumers) resume(); }
+  return () => { if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility); changeSubscribers.delete(subscription); if (!changeSubscribers.size) changeController?.abort(); };
 }
 
 /** Map a non-JSON Host rejection to the code the UI localizes. */
@@ -184,18 +116,17 @@ function rejectionCode(status) {
 }
 
 export async function api(method, args = {}, options = {}) {
-  const token = window.__COSPACE_LOCAL_TOKEN__;
   const requestId = newRequestId();
   const started = performance.now();
   const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
   let response;
   try { response = await fetch(COSPACE_API_PATH, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...(token ? { 'x-cospace-token': token } : {}), ...(requestId ? { 'x-cospace-request-id': requestId } : {}) },
+    headers: { 'content-type': 'application/json', ...(requestId ? { 'x-cospace-request-id': requestId } : {}) },
     body: JSON.stringify({ method, args }),
     ...(options.signal ? { signal: options.signal } : {}),
   }); } catch (error) {
-    if (!options.signal?.aborted) browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', outcome: 'failure', durationMs: Math.round(performance.now() - started) });
+    if (!options.signal?.aborted) browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', faultDomain: 'external', outcome: 'failure', durationMs: Math.round(performance.now() - started) });
     if (error && typeof error === 'object') { try { error.requestId = requestId; error.code = 'REQUEST_FAILED'; } catch {} }
     throw error;
   }
@@ -212,17 +143,18 @@ export async function api(method, args = {}, options = {}) {
     const error = body?.error ?? { code: rejectionCode(response.status), message: text || `HTTP ${response.status}` };
     // This transport only ever talks to the CoSpace host route, whose method
     // table ships with the plugin. "Unknown method" therefore means the host
-    // (or the daemon it forwards to) comes from a different build than this
+    // (or a service it forwards to) comes from a different build than this
     // page — typically a workspace-linked plugin rebuilt but not reloaded.
     // Surface an actionable reload instead of an operator-level code.
     const hostCode = typeof error.code === 'string' ? error.code : null;
     const code = hostCode === 'METHOD_NOT_FOUND' ? 'HOST_OUTDATED' : hostCode;
-    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: safeErrorCode({ code }), outcome: 'failure', durationMs: Math.round(performance.now() - started) });
+    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: safeErrorCode({ code }), faultDomain: safeFaultDomain(error), outcome: 'failure', durationMs: Math.round(performance.now() - started) });
     throw Object.assign(new Error(error.message || 'Request failed'), error, { code, hostCode, requestId });
   }
   if (body === null) {
-    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', outcome: 'failure' });
+    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', faultDomain: 'edge', outcome: 'failure' });
     throw Object.assign(new Error('Request failed'), { code: 'REQUEST_FAILED', requestId });
   }
+  if (body.result?.status === 'conflicted' || body.result?.status === 'already_decided') browserDiagnostic('request.complete', { level: 'info', requestId, operationId, operation: safeOperation(method), outcome: 'rejected', errorCode: 'DECISION_CONFLICT', faultDomain: 'core' });
   return body.result;
 }

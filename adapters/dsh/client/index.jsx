@@ -3,13 +3,13 @@ import { SpaceApp } from '../../../packages/review-ui/src/SpaceApp.jsx';
 import './theme.css';
 import { SpaceDocumentReference } from '../../../packages/review-ui/src/SpaceReference.jsx';
 import { SpaceSidebarDocument, SpaceSidebarTitle } from '../../../packages/review-ui/src/SpaceSidebar.jsx';
-import { api as request, subscribeDocumentChanges, pauseDocumentChanges, resumeDocumentChanges } from '../../../packages/transport-http/client.js';
+import { api as request, subscribeDocumentChanges } from '../../../packages/transport-http/client.js';
 import { NS, en, zh } from '../../../packages/review-ui/src/locale.js';
 import { documentIdFromReference, matchSpaceReference } from '../../../packages/review-ui/src/space-reference.js';
 import { documentTitle } from '../../../packages/review-ui/src/document-titles.js';
 import { documentIdFromDshResource, dshSpaceResourceFor } from './resource-reference.js';
 import { workspaceNameForSession } from './workspace-name.js';
-import { ADAPTER_CONTRACT_VERSION, resolveAdapterCapabilities } from '../../../packages/adapter-contract/src/index.js';
+import { ADAPTER_CONTRACT_VERSION, createReviewApi, resolveAdapterCapabilities } from '../../../packages/adapter-contract/src/index.js';
 import adapterDeclaration from '../adapter.json' with { type: 'json' };
 import { REFERENCE_SOURCE, createDocumentCache, documentCandidate, filterDocuments, referenceInsertFor } from './documents.js';
 import { createDocumentPicker } from './picker-store.js';
@@ -98,10 +98,6 @@ function resolveDshCapabilities(ctx, conversation) {
   if (typeof services('sidebarRight')?.openResource === 'function') available.push('navigation.document.open');
   if (typeof services('sidebarRightTabs')?.register === 'function') available.push('navigation.deepLink.register');
   if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') available.push('files.export.save');
-  // The DSH host registers getServiceStatus/restartService/upgradeService for
-  // this adapter, so the page may manage the shared daemon whenever the plugin
-  // is installed; the server still enforces idle-only replacement.
-  available.push('runtime.localService.manage');
   if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') available.push('clipboard.write');
   // DSH server registers this endpoint; the account plugin may still be absent,
   // in which case the API safely resolves to an anonymous user.
@@ -153,8 +149,7 @@ export function apply(ctx) {
   const mainDocument=createMainDocumentStore();
   const adapter={
     diagnostics:{host:'dsh',version:adapterDeclaration.version},
-    core:{request:api},
-    changes:{subscribe:subscribeDocumentChanges},
+    reviewApi:createReviewApi({request:api,subscribeChanges:subscribeDocumentChanges}),
     capabilities,
     conversation:sendBridge,
     // The review page gates its "let the Agent draft/review" actions on this
@@ -163,15 +158,6 @@ export function apply(ctx) {
     prompts:{mcpReady:true},
     identity:{getCurrentUser:()=>api('getUser',{locale:ctx.locale.getSnapshot().active})},
     files:{saveExport},
-    // Service lifecycle is host-owned: the page only renders the state the
-    // host reports and asks for an explicit restart when the daemon is idle.
-    service:capabilities.available.includes('runtime.localService.manage')?{
-      status:()=>api('getServiceStatus'),
-      restart:async operationId=>{await pauseDocumentChanges();try{return await api('restartService',operationId?{operationId}:{})}finally{resumeDocumentChanges()}},
-      upgrade:async operationId=>{await pauseDocumentChanges();try{return await api('upgradeService',operationId?{operationId}:{})}finally{resumeDocumentChanges()}},
-      // Host-specific: the review UI only copies this text.
-      upgradeCommand:version=>`dsh plugin add dsh-plugin-space@${version||'latest'}`,
-    }:undefined,
     clipboard:{writeText:text=>navigator.clipboard.writeText(text)},
     navigation:{
       openDocument:docId=>openSpaceDocument(ctx,docId),

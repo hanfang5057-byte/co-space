@@ -11,7 +11,6 @@ const html = await readFile(path.join(root, sitePath), 'utf8');
 const pinned = validateStableSite(html);
 if (waitForRegistry) {
   const latestDsh = npmLatest('dsh-plugin-space');
-  const latestLocal = npmLatest('agent-co-space');
   if (pinned !== latestDsh) throw new Error(`Pages DSH pin ${pinned} differs from latest ${latestDsh}; rebuild before deploying.`);
-  console.log(`Verified DSH latest ${latestDsh} and Local Server latest ${latestLocal}.`);
+  console.log(`Verified DSH latest ${latestDsh}.`);
 } else console.log(`Verified stable Pages install commands; DSH pin ${pinned}.`);

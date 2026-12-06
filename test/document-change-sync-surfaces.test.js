@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createDocumentChangeSync } from '../packages/review-ui/src/document-change-sync.js';
-import { SpaceService } from '../packages/review-core/src/space-service.js';
+import { SpaceService } from '../packages/storage-sqlite/src/space-service.js';
 
 const settle = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 

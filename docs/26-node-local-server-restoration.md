@@ -1,5 +1,9 @@
 # Node Local Server restoration
 
+> **已退役的历史记录：** Node Local Server 已从当前 workspace、CI、构建和发布流程移除。本文中的 daemon、CLI、WorkBuddy 安装、日志和验收步骤均不适用于当前版本。已发布 npm 包和用户数据不会因本仓库移除源码而被删除。当前入口和架构见 [09](09-host-adapters-architecture.md) 与 [32](32-dsh-plugin-in-process-architecture.md)。
+
+> 下方所有段落均为历史记录，不能作为当前架构、命令或平台支持证据。
+
 Protocol 9 removes MCP session registration and heartbeat. MCP clients discover the daemon when a request needs it; an open review page still has a lease to protect unsaved work during replacement. Agent profiles isolate data, daemon ownership, credentials and logs. Migrate former shared data only with the dedicated offline import script.
 
 ## Agent isolation acceptance

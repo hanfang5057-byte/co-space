@@ -4,7 +4,7 @@ import { createToolSpecs, publicError, TOOL_GUIDANCE } from './handlers.js';
 
 const text = result => ({ content: [{ type: 'text', text: JSON.stringify(result) }], ...(result && typeof result === 'object' && !Array.isArray(result) ? { structuredContent: result } : {}) });
 
-export function createMcpServer(service, collaboration = null, { reviewUrl, documentLinkFor, serverVersion = '0.1.0', versionNotice, toolCallGuard, onRequestStart, onRequestEnd, skillCatalog } = {}) {
+export function createMcpServer(service, collaboration = null, { reviewUrl, documentLinkFor, serverVersion = '0.3.0', versionNotice, toolCallGuard, onRequestStart, onRequestEnd, skillCatalog } = {}) {
   const initialReviewUrl = typeof reviewUrl === 'function' ? reviewUrl() : reviewUrl;
   const instructions = [
     `CoSpace document operations are exposed as tools, not document resources. ${TOOL_GUIDANCE}`,

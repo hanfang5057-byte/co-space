@@ -4,9 +4,9 @@ import { ServiceBlockedContext } from './service-context.js';
 import { X } from 'lucide-react';
 
 /** Shared accessible modal surface for all workbench dialogs. */
-export function SpaceDialog({ open, onClose, labelledBy, title, closeLabel, className = '', closeOnBackdrop = false, actions, initialFocusRef = null, children }) {
+export function SpaceDialog({ open, onClose, labelledBy, title, closeLabel, className = '', closeOnBackdrop = false, actions, initialFocusRef = null, allowWhenBlocked = false, children }) {
   const blocked=useContext(ServiceBlockedContext);
-  const visible=open&&!blocked;
+  const visible=open&&(!blocked||allowWhenBlocked);
   const dialogRef=useRef(null);
   const onCloseRef=useRef(onClose);
   onCloseRef.current=onClose;

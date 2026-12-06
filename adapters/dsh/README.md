@@ -7,7 +7,7 @@ Review agent-proposed Markdown edits in DeepSeek Harness: the agent proposes cha
 ## Install
 
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
-- **CLI**: `dsh plugin add dsh-plugin-space@0.2.6-rc.3`
+- **CLI**: `dsh plugin add dsh-plugin-space@0.3.0`
 
 Verified with DSH `0.2.3-alpha.3` and Node.js `24.22.3+` in the 24.x line or `26.3.0+` in the 26.x line. This includes DSH's bundled Node.js `26.3.0`. Other DSH versions require compatibility verification first. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
 
@@ -26,7 +26,7 @@ Run `npm run dev:dsh` at the workspace root to watch and rebuild `dist/dsh-plugi
 
 ## Data
 
-Documents, suggestions, comments, and comment-handling results are stored by the DSH daemon in `~/.cospace/agents/dsh/review.sqlite` (or under `COSPACE_WEB_HOME/dsh`). Import old DSH data with `node scripts/migrate-data.mjs --from dsh --agent dsh`; the source is preserved and conflicts abort the import. Agent-proposed edits require user acceptance. Comments are sent for processing only after an explicit user action.
+Documents, suggestions, comments, and comment-handling results are stored by the DSH plugin in its profile (`~/.cospace/agents/dsh/review.sqlite`, or `COSPACE_WEB_HOME`). MCP tools, authenticated HTTP/SSE routes and SQLite storage are composed in the DSH plugin process; there is no daemon hop. For a profile containing the former normalized SQLite schema, stop DSH and run `npm run migrate:review-kernel-state -- --home /absolute/path/to/profile`; this creates and verifies a backup before importing state. Agent-proposed edits require user acceptance. Comments are sent for processing only after an explicit user action.
 
 ## Links
 

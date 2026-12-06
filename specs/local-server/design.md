@@ -1,6 +1,6 @@
 # CoSpace Local Server Design
 
-> Historical planning record: the independent Local Server product has been retired. See the current desktop architecture and release documentation.
+> Archived design for the retired Local Server product. No current workspace code, build, or release flow implements this design. See [current architecture](../../docs/09-host-adapters-architecture.md).
 
 ## Summary
 

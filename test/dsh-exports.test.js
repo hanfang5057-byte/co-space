@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { exportSpaceDocument } from '../adapters/dsh/client/exports.js';
 
 const adapterWith = save => ({
-  core: { request: async () => ({ title: '周报', content: '# 周报\n\n正文' }) },
+  reviewApi: { request: async () => ({ title: '周报', content: '# 周报\n\n正文' }) },
   files: { saveExport: async file => { save(file); return true; } },
 });
 
@@ -24,8 +24,8 @@ test('word export sends a docx document', async () => {
 });
 
 test('an unwritable host or unknown format fails instead of reporting success', async () => {
-  await assert.rejects(exportSpaceDocument({ core: { request: async () => null }, files: { saveExport: async () => true } }, 'doc-1', 'md'));
+  await assert.rejects(exportSpaceDocument({ reviewApi: { request: async () => null }, files: { saveExport: async () => true } }, 'doc-1', 'md'));
   await assert.rejects(exportSpaceDocument(adapterWith(() => {}), 'doc-1', 'pdf'));
-  const refusing = { core: { request: async () => ({ title: 'a', content: 'b' }) }, files: { saveExport: async () => false } };
+  const refusing = { reviewApi: { request: async () => ({ title: 'a', content: 'b' }) }, files: { saveExport: async () => false } };
   await assert.rejects(exportSpaceDocument(refusing, 'doc-1', 'md'));
 });

@@ -47,7 +47,7 @@
 
 ## 本地开发安装
 
-本地联调时，DSH profile 的依赖用 `link:` 指向本仓库的 `dist/dsh-plugin`，不指向仓库根目录：根目录是私有 workspace，没有可直接加载的包入口。因此改完 `adapters/dsh/` 或 `packages/` 后必须先 `npm run build:dsh`（持续开发用 `npm run dev:dsh` 监听重建），再在 DSH 中重新加载插件；只运行 `npm run build:client` 仅重写 `adapters/dsh/client.js`，不会更新 `dist/dsh-plugin/`。工作区链接的 DSH 插件与 `npm run dev:local` 默认使用各自隔离的调试数据目录和 daemon profile；`COSPACE_DEV_HOME` 可为单个进程指定自定义调试目录。正式安装包仍使用正式 profile。验证干净安装时使用 `npm run pack:dsh` 暂存的 tarball，而不是链接目录。
+本地联调时，DSH profile 的依赖用 `link:` 指向本仓库的 `dist/dsh-plugin`，不指向仓库根目录：根目录是私有 workspace，没有可直接加载的包入口。因此改完 `adapters/dsh/` 或 `packages/` 后必须先 `npm run build:dsh`（持续开发用 `npm run dev:dsh` 监听重建），再在 DSH 中重新加载插件；只运行 `npm run build:client` 仅重写 `adapters/dsh/client.js`，不会更新 `dist/dsh-plugin/`。DSH 插件在宿主进程中懒打开 SQLite profile，默认使用 DSH 专属目录；`COSPACE_DEV_HOME` 可指定独立调试目录。正式安装仍使用正式 profile。验证干净安装时使用 `npm run pack:dsh` 暂存的 tarball，而不是链接目录。
 
 ## 仍需端到端验收
 

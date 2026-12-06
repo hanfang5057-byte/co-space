@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { SpaceService } from '../packages/review-core/src/space-service.js';
+import { SpaceService } from '../packages/storage-sqlite/src/space-service.js';
 
 test('folders contain documents, reject cycles and non-empty deletion, and publish tree revisions',()=>{
   const home=mkdtempSync(path.join(tmpdir(),'cospace-tree-'));const space=new SpaceService(home);const events=[];space.subscribeChanges(event=>events.push(event));

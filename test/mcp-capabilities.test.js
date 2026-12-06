@@ -1,36 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { fileURLToPath } from 'node:url';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../packages/transport-mcp/server.js';
-import { SpaceService } from '../packages/review-core/src/space-service.js';
-import { CollaborationStore } from '../packages/review-core/src/collaboration-store.js';
-import { startLocalService } from '../packages/local-runtime/src/service.js';
-import { createRemoteServices } from '../packages/local-runtime/src/mcp-client.js';
-import { TOOL_NAMES, cospaceReviewSkill } from '../packages/agent-contract/src/index.js';
+import { SpaceService } from '../packages/storage-sqlite/src/space-service.js';
+import { CollaborationStore } from '../packages/storage-sqlite/src/collaboration-store.js';
+import { TOOL_NAMES } from '../packages/agent-contract/src/index.js';
 
-for (const target of ['direct', 'local', 'dsh']) {
+for (const target of ['direct']) {
   test(`${target}: scoped reading, batch replay, and feedback`, async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-capabilities-'));
-    let service, collaboration, daemon, server, client;
+    let service, collaboration, server, client;
     try {
       const home = path.join(root, 'data');
-      if (target === 'local') {
-        daemon = await startLocalService({ dataHome: home, runtimeHome: path.join(root, 'run'), versionHome: root });
-        ({ space: service, collaboration } = createRemoteServices(daemon));
-      } else if (target === 'direct') {
+      if (target === 'direct') {
         service = new SpaceService(home);
         collaboration = new CollaborationStore(home);
       }
       client = new Client({ name: 'capabilities-test', version: '1' });
-      if (target === 'dsh') {
-        await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../test/fixtures/mcp-stdio-entry.js', import.meta.url))], env: { ...process.env, DSH_SPACE_HOME: home } }));
-      } else {
+      {
         server = createMcpServer(service, collaboration, { reviewUrl: 'http://127.0.0.1:1234/' });
         const [a, b] = InMemoryTransport.createLinkedPair();
         await Promise.all([server.connect(a), client.connect(b)]);
@@ -89,25 +80,19 @@ for (const target of ['direct', 'local', 'dsh']) {
       assert.equal(raw.structuredContent.suggestion.id, batch.results[0].suggestion.id);
       const one = await invoke('space_suggestion_get', { docId, suggestionId: batch.results[0].suggestion.id });
       assert.equal(one.suggestion.status, 'pending');
-      if (target === 'dsh') assert.match(one.documentLink, /^dsh-resource:\/\/space\//);
-      else assert.equal(new URL(one.reviewUrl).searchParams.get('document'), created.id);
+      assert.equal(new URL(one.reviewUrl).searchParams.get('document'), created.id);
       const human = new SpaceService(home);
       human.decide({ docId: created.id, suggestionId: batch.results[0].suggestion.id, decision: 'accept', operationId: 'accept' });
       human.close();
       assert.equal((await invoke('space_document_read_range', { docId, version: 0, from, to: from + 5 })).error.code, 'VERSION_CONFLICT');
       assert.equal((await invoke('space_suggestion_get', { docId, suggestionId: batch.results[0].suggestion.id })).suggestion.status, 'accepted');
     } finally {
-      await client?.close(); await server?.close(); await daemon?.close();
+      await client?.close(); await server?.close();
       if (target === 'direct') { service?.close(); collaboration?.close(); }
       await rm(root, { recursive: true, force: true });
     }
   });
 }
-
-test('packaged Local Server skill matches its contract source', async () => {
-  const actual = (await readFile(new URL('../apps/local-server/skills/cospace-review/SKILL.md', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
-  assert.equal(actual, cospaceReviewSkill());
-});
 
 test('comment link failure rolls back the suggestion and a retry commits both', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-link-failure-'));

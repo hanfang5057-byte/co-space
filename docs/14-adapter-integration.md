@@ -1,4 +1,4 @@
-> **历史记录：** 本分支正在恢复 Node.js 核心和 Local Server，Desktop 和 Rust 产品实现已移除。本文中的现状与发布步骤不适用于本分支；发布前须重新制定并验证。
+> **历史记录：** 本文的 Desktop、Local Server 和双产品能力模型已被 [09](09-host-adapters-architecture.md) 与 [32](32-dsh-plugin-in-process-architecture.md) 取代。当前只有 DSH 插件和浏览器扩展入口。
 
 # 14 · Adapter Integration Contract
 
@@ -51,8 +51,8 @@ Each product integration declaration owns an `adapter.json` beside its implement
 ```json
 {
   "id": "dsh",
-  "version": "0.1.0",
-  "contractVersion": 1,
+  "version": "0.3.0",
+  "contractVersion": 2,
   "capabilities": [
     "conversation.current.read",
     "conversation.send",
@@ -76,8 +76,11 @@ The contract surface is intentionally capability-oriented and composed of option
 ```js
 {
   capabilities: resolvedCapabilities,
-  core: { request(method, args, options) },
-  changes: { subscribe(listener, onStatus) },
+  reviewApi: {
+    version: 1,
+    request(method, args, options),
+    subscribeChanges(listener, onStatus),
+  },
   conversation: {
     current, getCurrent(), create(options), open(id), send(request), insertReferences(items),
   },
@@ -92,7 +95,7 @@ The contract surface is intentionally capability-oriented and composed of option
 }
 ```
 
-Groups and methods are optional. Their presence must agree with the negotiated capability set. `core.request` is the only required operation for the shared review UI; adapters can expose it through HTTP, an in-process transport, or another transport without changing UI domain behavior. `changes.subscribe` is the optional neutral document-change feed (`documents.changes.subscribe`); the shared transport owns SSE parsing, reconnection, cursor recovery, and same-origin connection sharing. The host adapter registers and authenticates only its route. If unavailable, shared UI uses summary polling. Host methods are called only after checking the matching capability. Do not pass raw host contexts, filesystem handles, arbitrary command execution, credentials, or unrestricted service locators into shared UI.
+`reviewApi.request` is required and accepts only methods in `REVIEW_API_METHODS`; its method names and change event schema are defined in `packages/adapter-contract/src/review-api.js`. `reviewApi.subscribeChanges` is optional and covered by the `documents.changes.subscribe` capability. Hosts can implement the transport through HTTP/SSE, extension messaging, or an in-process call without changing shared UI. The host adapter authenticates/adapts that transport; the UI sync controller handles reconnect, cursor recovery, and summary polling fallback. Host-specific functions such as identity lookup and comment delivery remain separate adapter bridges. Do not pass raw host contexts, database handles, credentials, or unrestricted service locators into shared UI.
 
 The capability registry is versioned and uses stable names. A new optional capability can be added compatibly. Renaming/removing a capability or changing its semantics requires a new contract version and an adapter migration note. Capability names identify user-visible host functions, not low-level SDK method names.
 

@@ -5,10 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:f
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { SpaceService } from '../packages/review-core/src/space-service.js';
-import { readDataLayout, DATA_LAYOUT_VERSION } from '../packages/review-core/src/data-layout.js';
-import { resolveDataHome } from '../packages/local-runtime/src/paths.js';
-import { acquireServiceOwnership } from '../packages/local-runtime/src/ownership.js';
+import { SpaceService } from '../packages/storage-sqlite/src/space-service.js';
+import { readDataLayout, DATA_LAYOUT_VERSION } from '../packages/storage-sqlite/src/data-layout.js';
+import { resolveAgentDataHome, acquireProfileOwnership } from '../packages/profile/index.js';
 
 const args = process.argv.slice(2);
 const value = name => { const i=args.indexOf(name); return i<0 ? null : args[i+1] || null; };
@@ -17,7 +16,7 @@ if(!['dsh','shared'].includes(sourceType)) { console.error(`Unsupported migratio
 const agent=value('--agent') || (sourceType === 'dsh' ? 'dsh' : null);
 if (!agent && !value('--target')) { console.error('Choose a target with --agent <agent> or --target <absolute-path>.'); process.exit(2); }
 const sourceHome = path.resolve(value('--source') || (sourceType === 'shared' ? path.join(homedir(),'.cospace','webapp') : process.env.DSH_SPACE_HOME || path.join(process.env.DSH_HOME || path.join(homedir(),'.dsh'),'space')));
-const targetHome = path.resolve(value('--target') || resolveDataHome({ ...process.env, COSPACE_AGENT: agent }));
+const targetHome = path.resolve(value('--target') || resolveAgentDataHome(agent));
 const sourceDb = path.join(sourceHome,'review.sqlite'), targetDb = path.join(targetHome,'review.sqlite');
 const fail = message => { throw new Error(message); };
 const sqlPath = file => `'${file.replaceAll("'", "''")}'`;
@@ -39,7 +38,7 @@ try {
   if (realpathSync(sourceHome) === realpathSync(targetHome)) fail('Source and target data homes are identical.');
   // Import owns the target for its entire lifetime, just like the daemon.
   // A live source is snapshotted by SQLite's VACUUM INTO without altering it.
-  releaseTarget = await acquireServiceOwnership(targetHome);
+  releaseTarget = acquireProfileOwnership(targetHome);
   sourceBackup=backup(sourceDb,'pre-cospace-import');
   const stagedHome=path.join(temporary,'source'); mkdirSync(stagedHome);
   const stagedDb=path.join(stagedHome,'review.sqlite');

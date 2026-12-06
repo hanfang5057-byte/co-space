@@ -8,7 +8,6 @@ on:
     paths:
       - '.github/workflows/ci.yml'
       - 'adapters/**'
-      - 'apps/local-server/**'
       - 'apps/site/**'
       - 'assets/**'
       - 'packages/**'
@@ -62,7 +61,6 @@ jobs:
       - run: npm audit --audit-level=low
       - run: npm run check
       - run: npm run verify:dsh-package
-      - run: npm run build:local
-      - run: npm run verify-package --workspace apps/local-server
+      - run: npm run build:browser-extension
       - run: node scripts/sync-market.mjs --check
       - run: npm run build:site

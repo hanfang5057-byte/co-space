@@ -11,7 +11,7 @@ import { createDocumentChangeSync } from './document-change-sync.js';
 
 /**
  * Subscribe one surface to Space document changes.
- * @param {object} adapter - host adapter exposing `core.request` and optional `changes.subscribe`.
+ * @param {object} adapter - host adapter exposing the shared `reviewApi` contract.
  * @param {object} options - surface-owned callbacks and active document.
  * @param {string|null} [options.docId] - document this surface currently shows.
  * @param {number|null} [options.revision] - UI revision the surface already has.
@@ -31,15 +31,14 @@ export function useDocumentChangeSync(adapter, options = {}) {
   const latest = useRef(options);
   latest.current = options;
   const capabilities = adapter?.capabilities;
-  const changes = adapter?.changes;
-  const core = adapter?.core;
+  const reviewApi = adapter?.reviewApi;
   useEffect(() => {
-    if (typeof adapter?.core?.request !== 'function') return undefined;
+    if (typeof adapter?.reviewApi?.request !== 'function') return undefined;
     const subscribe = supportsCapability(adapter.capabilities, 'documents.changes.subscribe')
-      ? adapter.changes?.subscribe
+      ? reviewApi?.subscribeChanges
       : undefined;
     const sync = createDocumentChangeSync({
-      request: (method, args) => adapter.core.request(method, args ?? {}),
+      request: (method, args) => reviewApi.request(method, args ?? {}),
       subscribe,
       getTarget: () => target.current,
       onListRefresh: () => latest.current.onListRefresh?.(),
@@ -47,5 +46,5 @@ export function useDocumentChangeSync(adapter, options = {}) {
     });
     sync.start();
     return () => sync.stop();
-  }, [capabilities, changes, core]);
+  }, [capabilities, reviewApi]);
 }

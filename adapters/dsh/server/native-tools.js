@@ -8,7 +8,7 @@
  */
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { safeErrorCode, safeOperation, validRequestId } from '../../../packages/diagnostics/src/index.js';
+import { safeErrorCode, safeFaultDomain, safeOperation, validRequestId } from '../../../packages/diagnostics/src/index.js';
 import { publicErrorMessage } from '../../../packages/transport-mcp/handlers.js';
 
 /**
@@ -37,7 +37,7 @@ export function toToolDefinition(name, spec, diagnostics = () => {}) {
         emit('request.complete', { requestId, operationId, operation, outcome: 'success', durationMs: Math.round(performance.now() - started) });
         return result;
       } catch (error) {
-        emit('request.failure', { level: 'warn', requestId, operationId, operation, outcome: 'failure', errorCode: safeErrorCode(error), durationMs: Math.round(performance.now() - started) });
+        emit('request.failure', { level: 'warn', requestId, operationId, operation, outcome: 'failure', errorCode: safeErrorCode(error), faultDomain: safeFaultDomain(error), durationMs: Math.round(performance.now() - started) });
         throw new Error(publicErrorMessage(error));
       }
     },

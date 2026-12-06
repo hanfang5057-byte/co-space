@@ -59,11 +59,9 @@ test('the CLI reports whether a tag move is forwards', () => {
   assert.equal(run('not-a-version', '0.2.3'), 2);
 });
 
-test('both publish workflows share registry and SemVer release checks', () => {
-  for (const workflow of ['publish-dsh.yml', 'publish-local-server.yml']) {
-    const text = readFileSync(path.join(root, '.github/workflows', workflow), 'utf8');
-    assert.doesNotMatch(text, /sort -V/, `${workflow} must not rely on version sort`);
-    assert.match(text, /scripts\/npm-release\.mjs prepare/, `${workflow} must use the shared registry preflight`);
-    assert.match(text, /scripts\/npm-release\.mjs verify/, `${workflow} must use the shared registry verification`);
-  }
+test('the DSH publish workflow uses the shared registry and SemVer checks', () => {
+  const text = readFileSync(path.join(root, '.github/workflows', 'publish-dsh.yml'), 'utf8');
+  assert.doesNotMatch(text, /sort -V/);
+  assert.match(text, /scripts\/npm-release\.mjs prepare/);
+  assert.match(text, /scripts\/npm-release\.mjs verify/);
 });

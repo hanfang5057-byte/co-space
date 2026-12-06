@@ -1,6 +1,6 @@
 # CoSpace Local Server Requirements
 
-> Historical planning record: the independent Local Server product has been retired. See the current desktop architecture and release documentation.
+> Archived requirements for the retired Local Server product. No current workspace code, build, or release flow implements these requirements. See [current architecture](../../docs/09-host-adapters-architecture.md).
 
 ## Problem and goal
 

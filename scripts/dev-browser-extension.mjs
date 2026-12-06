@@ -1,0 +1,132 @@
+import { spawn } from 'node:child_process';
+import { watch } from 'node:fs';
+import { mkdir, open, readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dirname, '..');
+const extension = path.join(root, 'apps/browser-extension');
+const command = process.argv[2] || 'watch';
+const ignoredParts = new Set(['node_modules', 'dist', '.git']);
+const generated = new Set(['review.bundle.js', 'review.bundle.js.map', 'review.bundle.css', 'review.bundle.css.map']);
+const watched = [
+  'packages/review-ui/src',
+  'packages/diagnostics/src',
+  'packages/adapter-contract/src',
+  'apps/browser-extension',
+];
+
+function shouldRebuild(filename) {
+  const normalized = filename.replaceAll('\\', '/');
+  const parts = normalized.split('/');
+  return !parts.some(part => ignoredParts.has(part) || generated.has(part))
+    && /\.(js|jsx|mjs|css|html|json|svg|png|webp)$/i.test(normalized);
+}
+
+async function runNode(script, args = []) {
+  const child = spawn(process.execPath, [script, ...args], { cwd: root, stdio: 'inherit', env: process.env });
+  await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error(`${path.relative(root, script)} exited with ${code}`)));
+  });
+}
+
+async function build() {
+  await runNode(path.join(extension, 'scripts/build.mjs'));
+  await runNode(path.join(extension, 'scripts/package.mjs'));
+  console.log('[dev:browser-extension] build ready. Reload CoSpace at chrome://extensions/ to use it.');
+}
+
+async function check() {
+  const child = spawn(process.execPath, ['--test', 'test/browser-diagnostics-surface.test.js', 'test/document-change-sync-surfaces.test.js', 'test/markdown-review.test.js', 'test/service-state.test.js'], { cwd: root, stdio: 'inherit', env: process.env });
+  await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error(`targeted tests exited with ${code}`)));
+  });
+  await build();
+}
+
+async function watchAndBuild() {
+  const lockId = createHash('sha256').update(root).digest('hex').slice(0, 16);
+  const lockPath = path.join(os.tmpdir(), `cospace-browser-extension-dev-${lockId}.lock`);
+  await mkdir(os.tmpdir(), { recursive: true });
+  let lock;
+  try { lock = await open(lockPath, 'wx', 0o600); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const pid = Number((await readFile(lockPath, 'utf8')).trim());
+    if (!Number.isInteger(pid) || pid <= 0) throw new Error(`Invalid extension dev lock: ${lockPath}`);
+    try { process.kill(pid, 0); throw new Error(`Browser extension watcher is already running (PID ${pid}).`); }
+    catch (checkError) { if (checkError.code !== 'ESRCH') throw checkError; }
+    await rm(lockPath, { force: true });
+    lock = await open(lockPath, 'wx', 0o600);
+  }
+  await lock.writeFile(`${process.pid}\n`);
+  await lock.close();
+
+  const watchers = [];
+  let stopping = false;
+  let running = false;
+  let queued = false;
+  let debounce;
+  async function pump() {
+    if (running || stopping) return;
+    running = true;
+    while (queued && !stopping) {
+      queued = false;
+      try { await build(); }
+      catch (error) { console.error(`[dev:browser-extension] ${error.message}; waiting for another change.`); }
+    }
+    running = false;
+  }
+  function changed(relative) {
+    if (stopping || relative && !shouldRebuild(relative)) return;
+    clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      if (relative) console.log(`[dev:browser-extension] changed ${relative}`);
+      queued = true;
+      void pump();
+    }, 180);
+  }
+  async function shutdown() {
+    if (stopping) return;
+    stopping = true;
+    clearTimeout(debounce);
+    watchers.forEach(item => item.close());
+    while (running) await new Promise(resolve => setTimeout(resolve, 50));
+    await rm(lockPath, { force: true });
+    console.log('[dev:browser-extension] watcher stopped.');
+  }
+  process.once('SIGINT', () => { void shutdown(); });
+  process.once('SIGTERM', () => { void shutdown(); });
+
+  for (const relative of watched) {
+    const watcher = watch(path.join(root, relative), { recursive: true }, (_event, filename) => {
+      changed(filename ? path.posix.join(relative, filename.toString().replaceAll('\\', '/')) : null);
+    });
+    watcher.on('error', error => console.error(`[dev:browser-extension] watcher error: ${error.message}`));
+    watchers.push(watcher);
+  }
+  console.log(`[dev:browser-extension] watching ${watched.join(', ')}`);
+  console.log('[dev:browser-extension] each successful rebuild updates the unpacked extension files; click Reload on chrome://extensions/.');
+  console.log('[dev:browser-extension] browser action errors are not streamed to this terminal; open “排障信息” in the review page after reproducing.');
+  queued = true;
+  await pump();
+  await new Promise(resolve => {
+    const finish = () => resolve();
+    process.once('SIGINT', finish);
+    process.once('SIGTERM', finish);
+  });
+  await shutdown();
+}
+
+try {
+  if (command === 'build') await build();
+  else if (command === 'check') await check();
+  else if (command === 'watch') await watchAndBuild();
+  else throw new Error('Usage: node scripts/dev-browser-extension.mjs [watch|build|check]');
+} catch (error) {
+  console.error(`[dev:browser-extension] ${error.message}`);
+  process.exitCode = 1;
+}

@@ -1,67 +1,58 @@
-# 09 · CoSpace Host Architecture
+# 09 · Host, kernel, and storage boundaries
 
-## Supported entry points
+本文描述当前 JavaScript 架构：DSH 插件和浏览器扩展是两个独立入口，共享审阅 UI 与纯业务内核。Node Local Server 已从当前 workspace 移除；其历史文档仅作存档，不是构建、运行或发布说明。
 
-CoSpace has two active entry points: the DSH plugin and the standalone Node.js Local Server. Both use the shared JavaScript review core and MCP contract. The Local Server starts through `npx` in WorkBuddy or through its CLI, and provides the browser review application, local HTTP API, and stdio MCP bridge. DSH embeds the shared UI in its host and registers MCP and HTTP routes with DSH.
+## 内核边界
 
-The Local Server daemon is the sole owner of the shared production data home used by Local Server and DSH. DSH connects through authenticated loopback RPC and forwards daemon change events through its authenticated host route; it never opens the database or starts a second writer. Its UI/API authentication, admitted-peer identity lookup, native agent registration, and comment delivery remain DSH-host responsibilities. `node scripts/migrate-data.mjs --from dsh` imports legacy DSH data offline with verified backups and all-or-nothing ID conflict handling. Desktop product code and the Rust production core were removed from this branch; already published releases and their user data are preserved.
+`packages/review-core/` 是无端、无存储实现概念的业务内核。它负责审阅规则、建议状态迁移、冲突与重基、评论锚点、文档树不变量、协作指令验证和用例决策。它不得依赖 DSH、浏览器、UI、HTTP、MCP、Node、SQLite 或 IndexedDB。内核通过注入的存储端口读写持久状态；不能按后端类型分支。
 
-The daemon/shared review core assigns IDs to persisted resources such as documents, folders, and comments. Callers provide an operation ID when a write must be retryable; the daemon commits the operation result and new resource in the same transaction so a replay returns the original ID. Host and UI layers may create operation IDs, but must not choose resource IDs.
+SQLite 和 IndexedDB 是独立存储适配器，只负责各自 schema、事务、ID 映射及持久化。两者实现同一内核存储端口，并运行同一套存储契约测试。宿主适配器负责认证、传输格式、宿主生命周期和响应呈现，不复制业务判断。
 
-## Dependency direction
+共享页面只依赖 `packages/adapter-contract/src/review-api.js` 定义的 `ReviewApi`：版本化请求方法清单和结构化变更事件。宿主提供 `reviewApi.request()` 与可选的 `reviewApi.subscribeChanges()`，负责把请求送入内核并把宿主事件转换为契约事件；共享 UI 的刷新控制器只消费该接口，不识别 DSH HTTP/SSE 或浏览器扩展消息。内核和页面彼此不导入、不直接持有对方运行时对象。
+
+## 当前结构
 
 ```mermaid
 flowchart LR
-  WORKBUDDY[WorkBuddy] -->|stdio / npx| LOCAL[apps/local-server]
-  LOCAL --> RUNTIME[packages/local-runtime]
-  LOCAL --> MCP[packages/transport-mcp]
-  LOCAL --> HTTP[packages/transport-http]
-  LOCAL --> UI[packages/review-ui]
-  DSH[DSH host] --> ADAPTER[adapters/dsh]
-  ADAPTER --> HOSTAPI[packages/host-api]
-  ADAPTER --> MCP
-  ADAPTER --> HTTP
-  ADAPTER --> UI
-  MCP --> CORE[packages/review-core]
-  HTTP --> CORE
-  HOSTAPI --> CORE
-  RUNTIME --> CORE
-  UI --> CONTRACT[packages/adapter-contract]
+  DSH[DSH 宿主进程] --> DSHADAPTER[DSH 插件]
+  DSHADAPTER --> MCP[内嵌 MCP handler]
+  DSHADAPTER --> HTTP[宿主认证 HTTP/SSE]
+  DSHADAPTER --> SQLITE[SQLite 存储适配器]
+  BROWSER[浏览器扩展] --> BG[扩展 service worker]
+  BG --> BRIDGE[浏览器存储桥接]
+  BRIDGE --> IDB[IndexedDB 存储适配器]
+  DSHADAPTER --> KERNEL[review-core]
+  BG --> KERNEL
+  SQLITE --> KERNEL
+  IDB --> KERNEL
+  DSHADAPTER --> UI[共享 review-ui]
+  BG --> UI
 ```
 
-Applications and host adapters depend inward on shared packages. Shared packages do not depend on a product, host SDK, or each other in a way that reverses this direction. The review core is the production authority for review rules, persistence, migrations, and conflict handling.
+DSH 的 MCP 工具、webServer 路由、SQLite profile 和 SSE 由同一个插件进程组合，不再调用 Local Server 或启动 daemon 子进程。DSH 路由必须使用 `ctx.webServer.register` 的 `auth: 'required'`，并把已准入 peer 传给 host identity lookup。profile 懒打开，单写者锁覆盖插件生命周期。
 
-## Package responsibilities
+当前内核规则与 use case 集中在 `review-core`；SQLite 与 IndexedDB 使用同一 storage port 和共享契约测试。`npm run check:kernel` 运行不依赖宿主和数据库的内核规则测试。`npm run check` 另运行跨适配器与产品入口的集成测试。
 
-| Package | Responsibility |
+## 职责
+
+| 模块 | 职责 |
 | --- | --- |
-| `packages/review-core/` | Review semantics, SQLite persistence, migrations, and domain errors |
-| `packages/local-runtime/` | Node.js local daemon, authenticated loopback API, MCP clients, sessions, SSE, and lifecycle |
-| `packages/host-api/` | Host-neutral service facade and injected callbacks |
-| `packages/adapter-contract/` | Versioned host capabilities and runtime negotiation |
-| `packages/review-ui/` | Shared browser review surface and document synchronization |
-| `packages/transport-mcp/` | Shared MCP tools, schemas, and execution handlers |
-| `packages/transport-http/` | HTTP route handlers over core operations |
-| `adapters/dsh/` | DSH registration, peer forwarding, host UI bridge, and plugin packaging |
-| `apps/local-server/` | Local Server CLI, package installer, browser assets, and WorkBuddy Skill |
-| `apps/site/` | Public install site |
+| `packages/review-core/` | 宿主和存储实现无关的业务规则与用例 |
+| `packages/storage-sqlite/` | SQLite schema、迁移、事务、映射、持久化 |
+| `packages/storage-indexeddb/` | IndexedDB schema、事务、映射、持久化 |
+| `packages/profile/` | DSH 数据 profile 解析与单写者生命周期锁 |
+| `adapters/dsh/` | DSH MCP、认证路由、宿主身份、生命周期、打包 |
+| `apps/browser-extension/` | 浏览器 API、bridge、service worker 与扩展打包 |
+| `packages/transport-http/`, `packages/transport-mcp/` | 协议 schema 和无业务决策的传输映射 |
+| `packages/host-api/`, `packages/adapter-contract/` | 宿主能力边界和中立契约 |
+| `packages/review-ui/` | 共享审阅 UI 和呈现状态 |
 
-`dist/` contains generated package builds and must not be edited by hand.
+## 数据与诊断
 
-## Host boundaries
+DSH 和浏览器扩展拥有相互独立的数据 profile。保留事务持久化、冲突检测、用户主动接受建议、文档变更通知；评论只能在用户明确操作后发送。遗留数据发现、备份、校验、冲突检测和导入只允许由专用迁移脚本执行，禁止覆盖或删除源数据。
 
-The local protocol is one explicit, monotonically increasing version. Increment it for every incompatible RPC, session, lifecycle, or data-layout change; `npm run verify:protocol-version` compares it with the change base and rejects a layout bump without a protocol bump or any version decrease. Every MCP session open/heartbeat/close and every agent RPC carries the expected protocol version, which the daemon checks before accepting the operation. Package SemVer may advance without changing the protocol when the contract remains compatible.
+旧规范化 SQLite profile 首次接入新内核状态时，必须先停止 DSH，再用 `npm run migrate:review-kernel-state -- --home <absolute-profile-path>` 执行显式迁移；脚本建立并校验备份，保留旧表和来源文件，重复执行安全。不要让普通插件启动隐式转换数据。
 
-DSH owns plugin registration, host route admission, peer identity lookup, session/workspace integration, and plugin lifecycle. Browser-facing DSH routes use `ctx.webServer.register` with `auth: 'required'`; host admission occurs before route dispatch. The plugin forwards the admitted peer to host identity lookup and closes its SSE streams during unload.
+诊断遵循 [统一诊断与日志方案](29-unified-diagnostics-logging-plan.md)：使用稳定错误码和 `faultDomain` 区分 core、edge、external、unknown；不得输出正文、提示、凭据、本地路径或原始异常。DSH 使用宿主 logger；浏览器诊断默认留在有界内存缓冲，只有用户显式导出时才输出重新校验的结构化事件。
 
-Local Server owns its profile lock, service lifecycle, credentials, local HTTP routes, and browser session handling. It binds to loopback, validates request host/origin and tokens, and sends document changes over authenticated SSE. WorkBuddy launches the stdio process with npx; its `runtime` declaration supplies a managed Node runtime on supported WorkBuddy versions. MCP process and daemon idle timers do not terminate live tools or pages with possible drafts.
-
-Shared UI receives a neutral adapter context and does not inspect DSH SDK objects, host identifiers, or transport implementations. Host operations are optional, capability-gated, and have an explicit fallback. Core behavior changes require prior user consent; no host adapter may silently accept suggestions or send comments.
-
-## Removal and release boundary
-
-The Desktop product and Rust workspace are not active build or release targets on this branch. Their historical plans remain in `docs/20-desktop-product-plan.md`, `docs/21-release-automation.md`, `docs/24-desktop-rust-native-migration-plan.md`, and `docs/25-rust-shared-core-architecture.md`; those records do not describe the current product or runtime.
-
-The former standalone WorkBuddy Connector was also removed as an active adapter. Its historical plans in `docs/10-workbuddy-connector-development-plan.md` and `docs/17-workbuddy-agent-install-design.md` are not installation instructions. Current WorkBuddy installation is the Local Server stdio MCP configuration described in `apps/local-server/README.md`.
-
-Keep the Local Server npm package, DSH plugin package, and site in sync. Do not describe the Local Server branch as installable from `@latest` until its explicit release intent is merged and the publish workflow verifies registry visibility. Preserve previously published packages and all user data.
+`dist/` 是生成产物，不得手工编辑。历史 Local Server、Desktop 和 Rust 文档不能作为当前实现或发布状态的依据。保留已发布包及用户数据；不声称未实际验证的平台兼容性。

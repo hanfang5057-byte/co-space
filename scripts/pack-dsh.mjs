@@ -17,13 +17,7 @@ if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(release.version)) {
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 const adapter = JSON.parse(await readFile(adapterPath, 'utf8'));
 const lock = JSON.parse(await readFile(lockPath, 'utf8'));
-// The published plugin ships the Local Server runtime and inlines that package's
-// version at build time. If the release marker disagreed with it, the staged
-// package would advertise one version while requesting another from the daemon,
-// and two hosts would replace each other forever. Refuse before rewriting.
-const runtimeManifest = JSON.parse(await readFile(path.join(repoDir, 'apps/local-server/package.json'), 'utf8'));
 const disagreements = [
-  ['apps/local-server/package.json', runtimeManifest.version],
   ['adapters/dsh/package.json', manifest.version],
   ['adapters/dsh/adapter.json', adapter.version],
 ].filter(([, version]) => version !== release.version).map(([file, version]) => `${file} is ${version}`);
@@ -33,7 +27,6 @@ if (disagreements.length > 0) {
 manifest.version = release.version;
 adapter.version = release.version;
 lock.packages['adapters/dsh'].version = release.version;
-lock.packages['apps/local-server'].version = release.version;
 await Promise.all([
   writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`),
   writeFile(adapterPath, `${JSON.stringify(adapter, null, 2)}\n`),

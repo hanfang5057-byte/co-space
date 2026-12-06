@@ -31,7 +31,7 @@ function SpaceSidebarContent({ useTabInfo, adapter, t = fallbackT, theme }) {
   const { tab } = useTabInfo();
   const docId = (adapter.navigation?.parseDocumentLink || documentIdFromResource)(tab.contentId);
   const sessionId=adapter.conversation?.current?.id || null;
-  const requestApi=adapter.core.request;
+  const requestApi=adapter.reviewApi.request;
   const user = useCurrentUser(adapter.identity?.getCurrentUser);
   const review = useSpaceReview(requestApi, docId, sessionId, t, adapter);
   // The Sidebar tab is kept mounted, so without this subscription an open tab
@@ -68,6 +68,6 @@ export function SpaceSidebarDocument({ useTabInfo, adapter, t = fallbackT, theme
 export function SpaceSidebarTitle({ useTabInfo, adapter, t = fallbackT }) {
   const { tab } = useTabInfo();
   const docId=(adapter.navigation?.parseDocumentLink || documentIdFromResource)(tab.contentId);
-  const title = useDocumentTitle(docId, adapter?.core?.request);
+  const title = useDocumentTitle(docId, adapter?.reviewApi?.request);
   return <>{title || t('sidebar.title')}</>;
 }

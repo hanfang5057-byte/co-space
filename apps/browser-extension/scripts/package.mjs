@@ -1,0 +1,14 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdir, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const execFileAsync = promisify(execFile);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dist = path.join(root, 'dist');
+await mkdir(dist, { recursive: true });
+const archive = path.join(dist, 'cospace-browser-extension.zip');
+await rm(archive, { force: true });
+const files = ['manifest.json', 'background.bundle.js', 'popup.html', 'popup.js', 'settings.html', 'settings.js', 'review.html', 'ui.css', 'review.bundle.js', 'review.bundle.css'];
+await execFileAsync('zip', ['-q', '-j', archive, ...files], { cwd: root });
+console.log(`Packaged Chrome extension: ${archive}`);

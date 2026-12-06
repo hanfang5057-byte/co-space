@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { copyFile, mkdir, chmod, readFile, writeFile, rm, access } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const command = process.argv[2] || 'help';
+const HOST_NAME = 'com.cospace.review_bridge';
+const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
+const registration = () => {
+  if (process.platform === 'linux') return path.join(os.homedir(), '.config/google-chrome/NativeMessagingHosts');
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library/Application Support/Google/Chrome/NativeMessagingHosts');
+  if (process.platform === 'win32') throw new Error('Windows Native Messaging registration is not supported yet.');
+  throw new Error(`Unsupported platform: ${process.platform}`);
+};
+const hostHome = path.join(os.homedir(), '.cospace-browser-bridge', 'native-host');
+
+async function installHost(extensionId) {
+  if (!EXTENSION_ID_PATTERN.test(extensionId || '')) throw new Error('Usage: cospace-agent-space install-host <Chrome extension ID>');
+  const manifestDir = registration();
+  await mkdir(manifestDir, { recursive: true, mode: 0o700 });
+  await mkdir(hostHome, { recursive: true, mode: 0o700 });
+  await chmod(hostHome, 0o700);
+  const hostFile = path.join(hostHome, 'host.mjs');
+  await copyFile(path.join(root, 'dist/native-host/host.mjs'), hostFile);
+  const launcher = path.join(hostHome, 'host');
+  const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
+  await writeFile(launcher, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(hostFile)} "$@"\n`, { mode: 0o700 });
+  await chmod(launcher, 0o700);
+  const manifest = { name: HOST_NAME, description: 'CoSpace browser review bridge', path: launcher, type: 'stdio', allowed_origins: [`chrome-extension://${extensionId}/`] };
+  const manifestPath = path.join(manifestDir, `${HOST_NAME}.json`);
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+  await chmod(manifestPath, 0o600);
+  console.log(`Installed Native Messaging Host for ${extensionId}. Reload CoSpace in chrome://extensions and check the bridge in extension settings.`);
+}
+
+async function uninstallHost() {
+  const manifestPath = path.join(registration(), `${HOST_NAME}.json`);
+  let owned = false;
+  try {
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    if (manifest.name === HOST_NAME && manifest.path?.startsWith(hostHome)) owned = true;
+  } catch {}
+  if (owned) await rm(manifestPath, { force: true });
+  await rm(hostHome, { recursive: true, force: true });
+  console.log(owned ? 'Removed the CoSpace Native Messaging Host registration and runtime. Browser review data was not changed.' : 'Removed the CoSpace Native Messaging Host runtime. No matching registration was found. Browser review data was not changed.');
+}
+
+async function doctor() {
+  let installed = false;
+  let origin = 'unknown';
+  try {
+    const manifest = JSON.parse(await readFile(path.join(registration(), `${HOST_NAME}.json`), 'utf8'));
+    installed = manifest.name === HOST_NAME && manifest.path === path.join(hostHome, 'host');
+    origin = manifest.allowed_origins?.[0] || origin;
+  } catch {}
+  const runtimeExists = await access(path.join(hostHome, 'host.mjs')).then(() => true, () => false);
+  console.log(JSON.stringify({ platform: process.platform, node: process.version, hostRegistered: installed, extensionOrigin: origin, hostRuntimePresent: runtimeExists }, null, 2));
+  if (!installed || !runtimeExists) process.exitCode = 1;
+}
+
+if (command === 'mcp') {
+  const child = spawn(process.execPath, [path.join(root, 'dist/mcp-entry.mjs')], { stdio: 'inherit', env: process.env });
+  process.once('SIGINT', () => child.kill('SIGINT'));
+  process.once('SIGTERM', () => child.kill('SIGTERM'));
+  child.once('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); });
+} else if (command === 'install-host') await installHost(process.argv[3]);
+else if (command === 'uninstall-host') await uninstallHost();
+else if (command === 'doctor') await doctor();
+else {
+  console.log('CoSpace MCP Companion\n\nCommands:\n  cospace-agent-space mcp\n  cospace-agent-space install-host <extension-id>\n  cospace-agent-space uninstall-host\n  cospace-agent-space doctor');
+  if (command !== 'help' && command !== '--help' && command !== '-h') process.exitCode = 2;
+}

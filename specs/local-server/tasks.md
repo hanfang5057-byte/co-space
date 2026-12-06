@@ -1,6 +1,6 @@
 # CoSpace Local Server Implementation Plan
 
-> Historical planning record: the independent Local Server product has been retired. See the current desktop architecture and release documentation.
+> Archived task plan for the retired Local Server product. No current workspace code, build, or release flow implements these tasks. See [current architecture](../../docs/09-host-adapters-architecture.md).
 
 Tasks are ordered to validate the process/data model before adding broad Agent support. Implementation checks below refer to code and build artifacts; a checked item does not imply real Agent/OS acceptance unless stated.
 

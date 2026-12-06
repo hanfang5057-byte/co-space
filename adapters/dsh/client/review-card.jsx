@@ -31,7 +31,7 @@ export function createReviewCardBody({ adapter, t }) {
     useEffect(() => {
       let live = true;
       setDocState({ status: 'loading', doc: null });
-      adapter.core.request('readDocument', { docId: details.docId })
+      adapter.reviewApi.request('readDocument', { docId: details.docId })
         .then(doc => { if (live) setDocState({ status: 'ready', doc }); })
         .catch(() => { if (live) setDocState({ status: 'unavailable', doc: null }); });
       return () => { live = false; };

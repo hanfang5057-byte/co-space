@@ -1,4 +1,4 @@
-> **历史记录：** 本分支正在恢复 Node.js 核心和 Local Server，Desktop 和 Rust 产品实现已移除。本文中的现状与发布步骤不适用于本分支；发布前须重新制定并验证。
+> **历史记录：** 本文的 Desktop/Rust 迁移方案不是当前实现指引。当前产品边界见 [09](09-host-adapters-architecture.md)。
 
 # Desktop Rust 原生化方案
 

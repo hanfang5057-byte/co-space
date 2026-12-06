@@ -1,0 +1,21 @@
+{
+  "name": "@hanfang5057/agent-co-space",
+  "version": "0.3.0",
+  "description": "MCP companion for the CoSpace browser extension",
+  "type": "module",
+  "license": "MIT",
+  "publishConfig": { "access": "public" },
+  "author": "hanfang",
+  "homepage": "https://github.com/hanfang5057-byte/co-space",
+  "repository": { "type": "git", "url": "git+https://github.com/hanfang5057-byte/co-space.git" },
+  "engines": { "node": ">=22.22.2" },
+  "bin": { "cospace-agent-space": "bin/cospace-agent-space.js" },
+  "files": ["bin/", "dist/", "README.md", "LICENSE"],
+  "scripts": { "build": "node scripts/build.mjs", "pack:check": "npm run build && npm pack --dry-run" },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "markdown-it": "^15.0.3",
+    "zod": "^4.6.7"
+  }
+}

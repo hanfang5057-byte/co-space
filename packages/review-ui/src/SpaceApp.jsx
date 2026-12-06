@@ -336,7 +336,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
   const dismissEditSaveError=()=>{setEditSaveError('');setMessage('')};
   const addComment=()=>perform(async()=>{
     if(!selection || !draft.trim()) throw Error(t('comment.required'));
-    const created=await call('createComment',{docId,quote:selection.quote,body:draft.trim(),anchor:{from:selection.from,to:selection.to,version:selection.version}});
+    const created=await call('createComment',{docId,quote:selection.quote,body:draft.trim(),anchor:{from:selection.from,to:selection.to,version:selection.version},operationId:requestId()});
     setDraft('');await reload(docId);setActiveComment(created.id);return created;
   },{inline:true});
   const canCopy=supportsCapability(adapter?.capabilities,'clipboard.write') && typeof adapter?.clipboard?.writeText==='function';
@@ -374,7 +374,7 @@ export function useSpaceReview(api, docId, sessionId, t = defaultT, adapter = nu
       return result;
     } finally { await reload(docId);setActiveComment(null); }
   });
-  const deleteComment=id=>perform(async()=>{await call('deleteComment',{docId,commentId:id});setActiveComment(null);await reload(docId);});
+  const deleteComment=id=>perform(async()=>{await call('deleteComment',{docId,commentId:id,operationId:requestId()});setActiveComment(null);await reload(docId);});
   return {doc,setDoc,comments,active,setActive,activeComment,setActiveComment,draft,setDraft,selection,setSelection,zoom,setZoom,busy,message,setMessage,error,setError,dismissError:()=>setError(''),surface,cardRefs,commentRefs,modeScrollPositions,reload,revisionRef,suggestions,statusText,chooseCard,chooseFromText,decide,addComment,deleteComment,send,canCopy,canSend,canCreate,canEdit,editing,autoFocus:doc?.id===autoEditDocId,editSaveError,editDirty,remoteVersion,keepEditDraft,editSaveState,editInitialContent,dismissEditSaveError,discardEditDraftAndReload,editorRef,startEditing,switchToReview,markEditDirty,persistEdit};
 }
 
@@ -597,7 +597,7 @@ export function SpaceSurfaceHeader({
  * message because each surface reports errors in its own place.
  * @param {object} options - document id and the host adapter.
  * @param {string|null} options.docId - document to export.
- * @param {object} options.adapter - adapter exposing `core.request` and `files.saveExport`.
+ * @param {object} options.adapter - adapter exposing `reviewApi.request` and `files.saveExport`.
  * @returns {{exporting: boolean, exportDocument: (format: 'md'|'docx') => Promise<boolean>}} export state and action.
  */
 export function useDocumentExport({ docId, adapter }) {
@@ -606,7 +606,7 @@ export function useDocumentExport({ docId, adapter }) {
     if(!docId) return false;
     setExporting(true);
     try {
-      const snapshot=await adapter.core.request('readDocument',{docId});
+      const snapshot=await adapter.reviewApi.request('readDocument',{docId});
       if(!snapshot || typeof snapshot.content!=='string') return false;
       const filename=exportFileName(snapshot.title,format);
       const file=format==='md'
@@ -683,7 +683,7 @@ async function copyTextWithFallback(text, writeText) {
  * either dialog never leaves a half-saved copy behind.
  * @param {object} options - document id, host adapter, and translator.
  * @param {string|null} options.docId - document the document-scoped text belongs to.
- * @param {object} options.adapter - adapter exposing `core.request`.
+ * @param {object} options.adapter - adapter exposing `reviewApi.request`.
  * @param {(key: string, vars?: object) => string} [options.t] - bound translator.
  * @returns {object} open state, draft text, save state and the actions that drive them.
  */
@@ -696,7 +696,7 @@ export function useDocumentPreferences({ docId, adapter, t = defaultT }) {
   const [saveState,setSaveState]=useState('idle');
   const [busy,setBusy]=useState(false);
   const saved=scope==='global'?settings?.global:settings?.document;
-  const read=useCallback(scope=>adapter.core.request('readCollaboration',{docId:scope==='document'?docId:undefined}),[adapter,docId]);
+  const read=useCallback(scope=>adapter.reviewApi.request('readCollaboration',{docId:scope==='document'?docId:undefined}),[adapter,docId]);
   // Opening always reloads: another surface, another tab or the Agent may have
   // changed the text since this controller last read it.
   const openPreferences=useCallback(async (nextScope='document')=>{
@@ -713,7 +713,7 @@ export function useDocumentPreferences({ docId, adapter, t = defaultT }) {
     const current=scope==='global'?settings?.global:settings?.document;
     setSaveState('saving');
     try {
-      await adapter.core.request('saveInstructions',{scope,docId:scope==='document'?docId:undefined,content:text,baseVersion:current?.version||0,operationId:requestId()});
+      await adapter.reviewApi.request('saveInstructions',{scope,docId:scope==='document'?docId:undefined,content:text,baseVersion:current?.version||0,operationId:requestId()});
       const next=await read(scope);
       setSettings(next);
       setSaveState('saved');
@@ -1189,7 +1189,7 @@ export function SpaceDocumentView({ review, docId, user, adapter, sessionId, t =
 
 function SpaceAppContent({ adapter, t = defaultT, theme }) {
   const sessionId=adapter.conversation?.current?.id || null;
-  const api=adapter.core.request;
+  const api=adapter.reviewApi.request;
   const [documents,setDocuments]=useState([]), [tree,setTree]=useState({treeRevision:0,nodes:[]}), [folderId,setFolderId]=useState(null), [expanded,setExpanded]=useState({}), [docId,setDocId]=useState(()=>adapter.navigation?.getDocumentId?.() || null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
   const [autoEditDocId,setAutoEditDocId]=useState(null);
   const [filter,setFilter]=useState('all'), [sort,setSort]=useState('recent'), [sortAnnouncement,setSortAnnouncement]=useState('');
@@ -1271,7 +1271,7 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
   };
   const newDocument=()=>createDocumentAt(folderId||null);
   const createFolder=()=>setTreeDialog({kind:'createFolder',name:'',parentId:null,operationId:requestId()});
-  const renameFolder=node=>setTreeDialog({kind:'renameFolder',node,name:node.name});
+  const renameFolder=node=>setTreeDialog({kind:'renameFolder',node,name:node.name,operationId:requestId()});
   const renameDocument=doc=>setTreeDialog({kind:'renameDocument',doc,name:doc.title||''});
   const saveTreeDialog=async()=>{
     if(!treeDialog)return;
@@ -1280,7 +1280,7 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
     setBusy(true);
     try {
       if(treeDialog.kind==='createFolder') await call('createFolder',{parentId:treeDialog.parentId,name,baseTreeRevision:tree.treeRevision,operationId:treeDialog.operationId});
-      else if(treeDialog.kind==='renameFolder') await call('renameFolder',{nodeId:treeDialog.node.id,name,baseTreeRevision:tree.treeRevision});
+      else if(treeDialog.kind==='renameFolder') await call('renameFolder',{nodeId:treeDialog.node.id,name,baseTreeRevision:tree.treeRevision,operationId:treeDialog.operationId});
       else if(treeDialog.kind==='renameDocument') {
         const current=await call('readDocument',{docId:treeDialog.doc.id});
         if(!current.editable)throw Object.assign(new Error('此文档已有评论或建议，请先通过审阅流程修改标题'),{code:'EDIT_REQUIRES_UNANNOTATED_DOCUMENT'});
@@ -1293,13 +1293,13 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
     }
     finally { setBusy(false); }
   };
-  const deleteFolder=async node=>{if(!window.confirm(`删除空文件夹“${node.name}”？`))return;setBusy(true);try{await call('deleteFolder',{nodeId:node.id,baseTreeRevision:tree.treeRevision});if(folderId===node.id)setFolderId(node.parentId||null);await reloadDocs();}catch(e){setError(errorText(e,t));}finally{setBusy(false)}};
+  const deleteFolder=async node=>{if(!window.confirm(`删除空文件夹“${node.name}”？`))return;setBusy(true);try{await call('deleteFolder',{nodeId:node.id,baseTreeRevision:tree.treeRevision,operationId:requestId()});if(folderId===node.id)setFolderId(node.parentId||null);await reloadDocs();}catch(e){setError(errorText(e,t));}finally{setBusy(false)}};
   const deleteDocument=async()=>{
     if(!deleteTarget) return;
     if (docId === deleteTarget.id && draftGuards && !await draftGuards.prepare()) { setError(t('service.unsavedChanges')); return; }
     setBusy(true);setError('');
     try {
-      await call('deleteDocument',{docId:deleteTarget.id});
+      await call('deleteDocument',{docId:deleteTarget.id,operationId:requestId()});
       await reloadDocs();
       setDeleteTarget(null);
       if(docId===deleteTarget.id) await selectDocument(null);
@@ -1327,7 +1327,7 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
   const commitNodeMove=async(nodeId,parentId,beforeNodeId=null)=>{
     if(!nodeId)return;
     setBusy(true);setError('');
-    try{await call('moveNode',{nodeId,parentId,beforeNodeId,baseTreeRevision:tree.treeRevision});await reloadDocs();}
+    try{await call('moveNode',{nodeId,parentId,beforeNodeId,baseTreeRevision:tree.treeRevision,operationId:requestId()});await reloadDocs();}
     catch(e){setError(errorText(e,t));}
     finally{setBusy(false);setDraggedNodeId(null);setDropTarget(null);}
   };
@@ -1435,12 +1435,12 @@ function SpaceAppContent({ adapter, t = defaultT, theme }) {
     </div>
     {!home&&<div className="space-message" role="status" aria-live="polite">{review.editSaveError ? '' : review.doc ? review.message : ''}</div>}
     <SpaceAlertDialog open={Boolean(error||review.error)} title={t('dialog.errorTitle')} description={error||review.error} closeLabel={t('dialog.close')} confirmLabel={t('dialog.dismiss')} onClose={()=>{setError('');review.dismissError()}}/>
-    <SpaceDialog open={diagnosticSummary!==null} onClose={()=>setDiagnosticSummary(null)} labelledBy={diagnosticTitleId} title={t('diagnostics.title')} closeLabel={t('dialog.close')} actions={<><button type="button" onClick={()=>setDiagnosticSummary(null)}>{t('dialog.close')}</button><button type="button" className="is-primary" onClick={()=>void copyDiagnostics()}>{t('diagnostics.copy')}</button></>}>
+    <SpaceDialog open={diagnosticSummary!==null} allowWhenBlocked onClose={()=>setDiagnosticSummary(null)} labelledBy={diagnosticTitleId} title={t('diagnostics.title')} closeLabel={t('dialog.close')} actions={<><button type="button" onClick={()=>setDiagnosticSummary(null)}>{t('dialog.close')}</button><button type="button" className="is-primary" onClick={()=>void copyDiagnostics()}>{t('diagnostics.copy')}</button></>}>
       <p>{t('diagnostics.description')}</p><textarea aria-label={t('diagnostics.title')} readOnly rows={12} value={diagnosticSummary||''} style={{width:'100%'}}/><p role="status">{diagnosticCopyState?t(`diagnostics.${diagnosticCopyState}`):''}</p>
     </SpaceDialog>
     <SpaceAgentPromptDialog task={promptTask} adapter={adapter} t={t} onClose={()=>setPromptTask(null)}/>
     <SpaceDialog open={Boolean(treeDialog)} onClose={()=>setTreeDialog(null)} labelledBy={treeDialogTitleId} title={treeDialog?.kind==='createFolder'?'新建文件夹':treeDialog?.kind==='renameFolder'?'重命名文件夹':'重命名文档'} closeLabel={t('dialog.close')} closeOnBackdrop className="space-tree-dialog" actions={<><button type="button" disabled={busy} onClick={()=>setTreeDialog(null)}>取消</button><button type="button" className="is-primary" disabled={busy||!treeDialog?.name?.trim()} onClick={()=>void saveTreeDialog()}>{busy?'处理中…':'保存'}</button></>}>
-      <label className="space-tree-dialog-field" htmlFor={treeDialogNameId}><span>{treeDialog?.kind==='renameDocument'?'文档名称':'文件夹名称'}</span><input id={treeDialogNameId} autoFocus maxLength={120} value={treeDialog?.name||''} onChange={event=>setTreeDialog(current=>({...current,name:event.target.value,...(current.kind==='createFolder'&&current.name!==event.target.value?{operationId:requestId()}:{} )}))} onKeyDown={event=>{if(event.key==='Enter'&&treeDialog?.name?.trim()){event.preventDefault();void saveTreeDialog()}}}/></label>
+    <label className="space-tree-dialog-field" htmlFor={treeDialogNameId}><span>{treeDialog?.kind==='renameDocument'?'文档名称':'文件夹名称'}</span><input id={treeDialogNameId} autoFocus maxLength={120} value={treeDialog?.name||''} onChange={event=>setTreeDialog(current=>({...current,name:event.target.value,...(['createFolder','renameFolder'].includes(current.kind)&&current.name!==event.target.value?{operationId:requestId()}:{} )}))} onKeyDown={event=>{if(event.key==='Enter'&&treeDialog?.name?.trim()){event.preventDefault();void saveTreeDialog()}}}/></label>
       {treeDialog?.kind==='createFolder'&&<p className="space-tree-dialog-help">创建位置：{treeDialog.parentId?pathFor(treeDialog.parentId):'空间根目录'}</p>}
     </SpaceDialog>
     <SpaceDialog open={Boolean(deleteTarget)} onClose={()=>setDeleteTarget(null)} labelledBy={deleteTitleId} title={t('document.deleteTitle')} closeLabel={t('dialog.close')} className="space-delete-dialog" actions={<><button type="button" autoFocus disabled={busy} onClick={()=>setDeleteTarget(null)}>{t('document.deleteCancel')}</button><button type="button" className="is-danger" disabled={busy} onClick={deleteDocument}>{t('document.deleteConfirm')}</button></>}>

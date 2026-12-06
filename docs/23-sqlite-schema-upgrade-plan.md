@@ -1,5 +1,7 @@
 # 23 · SQLite 底层数据结构升级方案
 
+> 当前运行时使用 `review_kernel_state` 聚合状态和 `review_kernel_operations` 幂等操作表；旧版规范化 `review_documents` 等表只作为迁移输入。首次打开含旧数据的 profile 会安全拒绝，必须由显式指定目标路径的 `npm run migrate:review-kernel-state -- --home <absolute-profile-path>` 执行快照、备份和核验。旧表及来源数据库保留，不由运行时升级或覆盖。
+
 > 已实现并完成针对性核验。本方案记录从 `markdown-text-v1` / `markdown-text-v2` 升级到 `markdown-text-v3` 的设计与现状；本项目不支持正文版本回溯。
 
 ## 目标与边界

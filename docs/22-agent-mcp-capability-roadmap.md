@@ -2,7 +2,7 @@
 
 状态：阶段一、二的共享 MCP 能力和 Agent 契约已实现；DSH 的真实 Agent 工具调用已验收，WorkBuddy 真实会话及部分交互仍待验收；阶段三为规划。本文的目标和验收标准继续适用；实现细节与尚未完成的项目见下文。前一阶段可独立交付；后一阶段不以新协议或新客户端支持作为既有功能的前提。
 
-> **历史实现记录：** 本文包含 Desktop/Rust 路径的旧设计。本分支当前只支持 DSH 与 Node.js Local Server；当前架构和验证范围以 [09](09-host-adapters-architecture.md)、[26](26-node-local-server-restoration.md) 和 [27](27-local-server-restoration-followup-plan.md) 为准。
+> **历史路线图：** 本文包含 Desktop/Rust 和 Local Server 路径的旧设计。当前架构只有 DSH 插件与浏览器扩展；以 [09](09-host-adapters-architecture.md) 和 [32](32-dsh-plugin-in-process-architecture.md) 为准。
 
 ## 背景与目标
 

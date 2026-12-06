@@ -1,5 +1,7 @@
 # Local Server 恢复后的修复与生命周期方案
 
+> **已退役的历史计划：** Local Server 已不属于当前产品 workspace；下文的 MCP daemon、npx 安装和 WorkBuddy 步骤不再是当前指引。保留此文仅为历史决策记录。当前 DSH 方案见 [32](32-dsh-plugin-in-process-architecture.md)。
+
 > 历史计划：本页关于 MCP 默认 30 分钟退出和退役流程的描述已被 [生命周期方案](31-daemon-lifecycle-update-proposal.md) 取代。
 
 状态：共享 daemon 已在功能分支落地，待迁移与宿主验收。Local Server 与 DSH 共用数据目录；Desktop 保持独立。自动升级不恢复旧后台更新器，采用 WorkBuddy 的 npx 启动和空闲生命周期。
