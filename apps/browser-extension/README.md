@@ -56,11 +56,17 @@ Chrome Web Store or Edge Add-ons.
 Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension and its shared UI, contract, diagnostics, kernel,
 IndexedDB storage and MCP sources, then rebuilds both the unpacked extension
-and MCP Companion outputs. Chrome does not reload an unpacked extension
+and MCP Companion outputs. When the managed Chrome Native Messaging Host is
+registered, it refreshes that installed Host from the debug build as well. On a
+machine with Workbuddy, it also updates only
+the `cospace-browser-test` entry in `~/.workbuddy/mcp.json` to launch this
+workspace's debug build, preserving other MCP entries and creating a backup
+before changing the file. Restart that Workbuddy MCP server after a build so it
+loads the new Companion code. Chrome does not reload an unpacked extension
 automatically: after a successful build, click Reload for CoSpace at
-`chrome://extensions/`, then refresh its review tab. If you changed the Native
-Messaging host or Companion installer, reinstall the locally built host for
-your extension ID so Chrome uses the updated host files:
+`chrome://extensions/`, then refresh its review tab so Chrome reconnects to the
+updated Native Messaging Host. If no managed Chrome host registration exists,
+install the host once using the extension ID shown on its settings page:
 
 ```sh
 node apps/agent-co-space/bin/cospace-agent-space.js install-host <extension-id>

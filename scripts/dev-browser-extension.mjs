@@ -41,7 +41,8 @@ async function build() {
   await runNode(path.join(extension, 'scripts/build.mjs'));
   await runNode(path.join(extension, 'scripts/package.mjs'));
   await runNode(path.join(root, 'apps/agent-co-space/scripts/build.mjs'));
-  console.log('[dev:browser-extension] extension and MCP Companion builds ready. Reload CoSpace at chrome://extensions/ to use extension changes.');
+  await runNode(path.join(root, 'scripts/configure-workbuddy-browser-mcp.mjs'));
+  console.log('[dev:browser-extension] extension, Companion, Workbuddy MCP and registered Chrome Host are ready; reload CoSpace and restart its Workbuddy MCP server to load changes.');
 }
 
 async function check() {
@@ -126,7 +127,7 @@ async function watchAndBuild() {
     watchers.push(watcher);
   }
   console.log(`[dev:browser-extension] watching ${watched.join(', ')}`);
-  console.log('[dev:browser-extension] each successful rebuild updates the unpacked extension and MCP Companion outputs; click Reload on chrome://extensions/.');
+  console.log('[dev:browser-extension] each successful rebuild updates the unpacked extension, Companion build, Workbuddy MCP config and managed Chrome Host; reload CoSpace and restart its Workbuddy MCP server to load changes.');
   console.log('[dev:browser-extension] page diagnostics are in “排障信息”; use chrome://extensions/ → CoSpace → Inspect views → service worker for background runtime errors.');
   queued = true;
   await pump();
