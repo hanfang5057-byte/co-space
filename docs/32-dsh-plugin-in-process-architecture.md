@@ -38,7 +38,7 @@ The local SQLite profile opens on first use. A process-level SQLite write lock i
 
 `review-core` is host- and storage-implementation-independent. It owns the shared validation and decision rules and must own all review use cases. SQLite and IndexedDB are storage mechanisms; their adapters own backend-specific schema, transactions, mapping, and persistence. The kernel must not branch on storage type.
 
-This boundary is not yet fully complete: portions of use-case orchestration still live in `storage-sqlite` and host adapters, and the two storage adapters have not yet been proven against one shared storage-port contract suite. Keep that gap visible. The existing pure kernel suite tests domain rules without a host or database; it does not by itself prove that both production entry points execute every use case through the same kernel facade.
+The boundary is implemented in the current workspace: review use cases and their API dispatch live in `review-core`; SQLite and IndexedDB implement the same injected storage port and pass the shared storage contract tests. The pure kernel suite checks domain rules without a host or database, while integration tests check both storage adapters and product entry points.
 
 ## Lifecycle and data protection
 
@@ -47,7 +47,7 @@ This boundary is not yet fully complete: portions of use-case orchestration stil
 - A failed open is not cached; a user can retry after resolving the cause.
 - A single writer lock protects the profile until plugin disposal. Disposal closes SSE streams and databases before releasing the lock.
 - Preserve transactions, idempotent operation replay, conflict detection, user-controlled suggestion acceptance, and comments sent only after an explicit user action.
-- Legacy discovery, backup, validation, conflict checks, and imports remain isolated in `scripts/migrate-data.mjs`. Never overwrite or delete source data.
+- Legacy discovery, backup, validation, conflict checks, and imports remain isolated in dedicated migration scripts (`scripts/migrate-data.mjs` and `scripts/migrate-review-kernel-state.mjs`). Never overwrite or delete source data.
 
 ## Verification and release boundary
 
