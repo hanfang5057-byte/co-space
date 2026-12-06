@@ -232,7 +232,7 @@ export function createToolSpecs(service, collaboration = null, { reviewUrl, docu
   // Wrap every body once: enrichment on success, raw rethrow on failure.
   const wrapped = new Map();
   for (const [name, spec] of specs) {
-    wrapped.set(name, { ...spec, execute: async args => tool(args, await spec.execute(args)) });
+    wrapped.set(name, { ...spec, execute: async (args, options) => tool(args, await spec.execute(args, options)) });
   }
   return wrapped;
 }

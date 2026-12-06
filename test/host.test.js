@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {createTestHostApi as createHostApi} from './support/node-host-api.js';
 import {createHttpHandler} from '../packages/transport-http/http-handler.js';
-import {createServices as createNodeServices, SpaceService} from './support/node-services.js';
+import {SpaceService} from './support/node-services.js';
 
 test('host comment bridge requires explicit action and treats unconfirmed receipt as unknown',async()=>{
  const home=mkdtempSync(path.join(tmpdir(),'space-host-'));let sent=[];
@@ -98,13 +98,15 @@ test('host folder creation ignores caller IDs and replays by operation ID',async
 test('client bundle registers Space panel, picker action, and reference serialization',async()=>{
  const {readFile}=await import('node:fs/promises');const vm=await import('node:vm');
  const bundle=await readFile(new URL('../adapters/dsh/client.js',import.meta.url),'utf8');let descriptor;
- const context={window:{__ModuleLoader__:{load:value=>{descriptor=value}}},document:{createElement:()=>({}),documentElement:{style:{}},body:{style:{}},head:{append:()=>{}}},console};
+ const created=[];
+ const context={window:{__ModuleLoader__:{load:value=>{descriptor=value}}},document:{createElement:()=>{const element={dataset:{},remove(){}};created.push(element);return element;},documentElement:{style:{}},body:{style:{}},head:{append:()=>{}}},console};
  vm.runInNewContext(bundle,context);
  const react={createContext(){return {}},forwardRef(fn){return fn},createElement(){},useCallback(){},useEffect(){},useMemo(){},useRef(){},useState(){},useSyncExternalStore(){}};
  const plugin=descriptor.factory(name=>name==='react'?react:name==='react/jsx-runtime'?{jsx(){},jsxs(){}}:{});
  const registrations=[],sources=[],commands=[],rules=[],tabTypes=[],opened=[],cardBodies=[];
  const ctx={uiSession:{adapter:{current:{}}},actionCards:{register:descriptor=>{cardBodies.push(descriptor);return ()=>{}}},sidebarRight:{openResource:address=>{opened.push(address)}},sidebarRightTabs:{register:definition=>{tabTypes.push(definition);return ()=>{}}},uiConversation:{userText:{register:rule=>{rules.push(rule);return ()=>{}}}},slots:{inject:(_name,fn)=>fn(),register:(options,component)=>{registrations.push({options,component});return ()=>{}}},inputTriggers:{registerSource:source=>{sources.push(source);return ()=>{}}},commandUi:{register:command=>{commands.push(command);return ()=>{}}},locale:{bind:()=>key=>key,register:()=>()=>{}},sessions:{},conversation:{},get:()=>undefined,inject:(_deps,fn)=>fn(ctx),effect:fn=>fn()};
  plugin.apply(ctx);
+ assert.ok(created.some(element=>element.dataset.cospace==='theme'),'the client entry owns its stylesheet');
  assert.ok(registrations.some(x=>x.options.name==='main'&&x.options.key==='spaces'));
  assert.ok(registrations.some(x=>x.options.name==='sidebar.panellist'&&x.options.id==='spaces'));
  assert.ok(registrations.some(x=>x.options.name==='conversation.user.text.node'&&x.options.key==='space-document'));
@@ -153,7 +155,7 @@ test('client bundle registers Space panel, picker action, and reference serializ
 });
 
 test('plugin registers native agent tools and the web route against the same home and disposes them', async () => {
-  const { activate } = await import('../adapters/dsh/index.js');
+  const { apply } = await import('../adapters/dsh/index.js');
   const home = mkdtempSync(path.join(tmpdir(), 'space-apply-'));
   const disposers = [];
   const registeredTools = [];
@@ -180,7 +182,7 @@ test('plugin registers native agent tools and the web route against the same hom
   };
 
   try {
-    activate(ctx, { home }, home => createNodeServices(home));
+    apply(ctx, { home });
     assert.deepEqual(registeredTools.map(definition => definition.name).sort(), [
       'space_comment_list', 'space_document_create', 'space_document_find',
       'space_document_outline', 'space_document_read', 'space_document_read_range',

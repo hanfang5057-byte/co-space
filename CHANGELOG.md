@@ -4,6 +4,11 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+- Verified against DSH `0.2.3-alpha.4`: the plugin now pins `=0.2.3-alpha.4`, the seam suite passes on that host, and the Node.js engine range matches the host (`^24.22.3 || >=26.13.1`).
+- Forward the tool-call cancellation signal into agent tools, and register the client stylesheet from the plugin effect so a reload removes it.
+- Move the test-only activation seam out of the plugin entry, so `index.js` exports only the documented plugin surface.
+- Stop listing a `native/` directory the package does not ship.
+
 ## 0.2.6-rc.2
 
 Release candidate that makes the shared local service safe when DSH and the Local Server update at different times.

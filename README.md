@@ -16,7 +16,7 @@ CoSpace 提供两个产品入口，当前可用状态和安装方式见[官网](
 
 | 入口 | 适用场景 | 安装与状态 |
 | --- | --- | --- |
-| DSH 插件 | 在 DSH 对话中引用文档并审阅建议 | DSH 宿主内运行 MCP 工具、认证 HTTP/SSE 和 SQLite profile；目标宿主 DSH `0.2.3-alpha.3`。安装：`dsh plugin add dsh-plugin-space@0.2.5`。 |
+| DSH 插件 | 在 DSH 对话中引用文档并审阅建议 | DSH 宿主内运行 MCP 工具、认证 HTTP/SSE 和 SQLite profile；目标宿主 DSH `0.2.3-alpha.4`（`0.3.0` 发布后支持，`0.2.5` 仅支持 `0.2.3-alpha.3`）。安装：`dsh plugin add dsh-plugin-space@0.2.5`。 |
 | 浏览器扩展 | 在浏览器中本地管理文档和审阅建议 | 使用扩展自身的 IndexedDB profile，与 DSH 数据相互独立。 |
 
 如需从插件市场发现 DSH 插件，可将[市场索引](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json)添加到 DSH 的 Custom plugin indexes。

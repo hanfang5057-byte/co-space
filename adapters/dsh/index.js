@@ -19,7 +19,8 @@ export const Config=z.object({home:z.string()});
 /** DSH is the runtime owner. Activation only registers host surfaces; storage opens on first use. */
 export function apply(ctx,config) { return activate(ctx,config); }
 
-export function activate(ctx,config={}) {
+/** Module-local activation seam: the entry exports only the documented plugin surface. */
+function activate(ctx,config={}) {
   const runtimeId=randomUUID();
   const sink=record=>ctx.logger?.[record.level]?.(JSON.stringify(record));
   const requested=Number(process.env.COSPACE_DIAGNOSTICS_DEBUG_UNTIL);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { activate } from '../adapters/dsh/index.js';
+import { apply } from '../adapters/dsh/index.js';
 
 /**
  * Minimal Host context: admission belongs to `webServer.register`, so the
@@ -29,7 +29,7 @@ function createHarness({ get = () => undefined } = {}) {
       },
     },
   };
-  activate(ctx, { home });
+  apply(ctx, { home });
   return { routes, route: routes.find(value => value.path === '/cospace-api'), dispose: () => { disposers.reverse().forEach(dispose => dispose?.()); rmSync(home, { recursive: true, force: true }); } };
 }
 

@@ -137,6 +137,15 @@ function openSpaceDocument(ctx, docId) {
 
 export function apply(ctx) {
   const t=ctx.locale.bind(NS);
+  // The bundle's stylesheet belongs to the plugin scope, so a reload removes it.
+  ctx.effect(()=>{
+    if(typeof document==='undefined')return ()=>{};
+    const style=document.createElement('style');
+    style.dataset.cospace='theme';
+    style.textContent=typeof __COSPACE_CSS__==='undefined'?'':__COSPACE_CSS__;
+    document.head.append(style);
+    return ()=>style.remove();
+  },'dsh-space: theme styles');
   const sendBridge=createSendBridge(ctx);
   const capabilities=resolveDshCapabilities(ctx,sendBridge);
   const service = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined);
