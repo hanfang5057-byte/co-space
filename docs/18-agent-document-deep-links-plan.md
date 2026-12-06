@@ -1,6 +1,6 @@
 # Agent 单篇文档直达链接方案（历史：Local Server + DSH）
 
-本文保留旧版设计记录；当前桌面端使用共享本地运行时，最新产品边界见 [09](09-host-adapters-architecture.md) 和 [20](20-desktop-product-plan.md)。
+本文保留 Local Server + DSH 的旧版设计记录；Local Server 已退役。DSH 深链接和当前产品边界见 [09](09-host-adapters-architecture.md) 与 [32](32-dsh-plugin-in-process-architecture.md)。
 
 ## 目标
 

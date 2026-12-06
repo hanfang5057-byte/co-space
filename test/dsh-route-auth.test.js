@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { activate } from '../adapters/dsh/index.js';
-import { createServices } from './support/node-services.js';
+import { apply } from '../adapters/dsh/index.js';
 
 /**
  * Minimal Host context: admission belongs to `webServer.register`, so the
@@ -30,7 +29,7 @@ function createHarness({ get = () => undefined } = {}) {
       },
     },
   };
-  activate(ctx, {}, () => createServices(home));
+  apply(ctx, { home });
   return { routes, route: routes.find(value => value.path === '/cospace-api'), dispose: () => { disposers.reverse().forEach(dispose => dispose?.()); rmSync(home, { recursive: true, force: true }); } };
 }
 
@@ -90,6 +89,7 @@ test('the document event stream uses the same required Host admission', () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
 
 test('an admitted request reaches the CoSpace API without the connection service', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-route-auth-allow-'));

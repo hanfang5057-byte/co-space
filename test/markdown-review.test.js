@@ -4,9 +4,9 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {ReviewStore} from '../packages/review-core/src/review-core.js';
-import {SpaceService,documentFromMarkdown} from '../packages/review-core/src/space-service.js';
-import {CommentStore} from '../packages/review-core/src/comments.js';
+import {ReviewStore} from '../packages/storage-sqlite/src/review-core.js';
+import {SpaceService,documentFromMarkdown} from '../packages/storage-sqlite/src/space-service.js';
+import {CommentStore} from '../packages/storage-sqlite/src/comments.js';
 import {renderMarkdown} from '../packages/review-ui/src/markdown.js';
 const err=code=>e=>e.code===code;
 
@@ -23,6 +23,22 @@ test('Markdown source is persisted; independent suggestions map and apply in any
  store.decide({docId:'d',suggestionId:s1.id,decision:'accept',operationId:'accept1'});
  assert.equal(store.readDocument('d').content,'# Title\n\n- plum\n- fig\n');
  } finally {store?.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('accepting an earlier longer suggestion rebases and preserves the later suggestion',()=>{
+ const store=new ReviewStore(':memory:');
+ try {
+  store.createDocument({id:'d',content:'alpha beta',operationId:'create-rebase'});
+  const first=store.propose({docId:'d',baseVersion:0,from:0,to:5,expected:'alpha',replacement:'a much longer alpha',operationId:'first-rebase'});
+  const second=store.propose({docId:'d',baseVersion:0,from:6,to:10,expected:'beta',replacement:'BETA',operationId:'second-rebase'});
+  assert.equal(store.decide({docId:'d',suggestionId:first.id,decision:'accept',operationId:'accept-first'}).status,'accepted');
+  const later=store.readDocument('d').suggestions.find(item=>item.id===second.id);
+  assert.equal(later.status,'pending');
+  assert.equal(later.from,'a much longer alpha'.length+1);
+  assert.equal(store.decide({docId:'d',suggestionId:second.id,decision:'accept',operationId:'accept-second'}).status,'accepted');
+  assert.equal(store.readDocument('d').content,'a much longer alpha BETA');
+  assert.equal(store.decide({docId:'d',suggestionId:second.id,decision:'accept',operationId:'accept-second-again'}).status,'already_decided');
+ } finally {store.close()}
 });
 
 test('suggestion metadata normalizes unknown Agents and validates concise explanations',()=>{
@@ -56,6 +72,41 @@ test('overlap, stale content, surrogate split, idempotency and restart are guard
  s.close();s=new ReviewStore(path.join(dir,'db'));assert.equal(s.readDocument('d').suggestions[0].id,p.id);
  const result=s.decide({docId:'d',suggestionId:p.id,decision:'accept',operationId:'yes'});assert.deepEqual(s.decide({docId:'d',suggestionId:p.id,decision:'accept',operationId:'yes'}),result);assert.equal(s.readDocument('d').content,'A😀 C');
  }finally{s?.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('a stale decision becomes a conflicted suggestion and returns the current document',()=>{
+ const dir=mkdtempSync(path.join(tmpdir(),'md-decision-conflict-'));const service=new SpaceService(dir);
+ try {
+  service.createDocument({id:'d',content:'alpha beta',operationId:'create-conflict'});
+  const proposal=service.propose({docId:'d',baseVersion:0,from:0,to:5,expected:'alpha',replacement:'ALPHA',operationId:'proposal-conflict'});
+  // Simulate an out-of-band content change that has no safe change-log mapping.
+  service.repository.store.db.prepare('UPDATE review_documents SET content=? WHERE id=?').run('changed beta','d');
+  const revisions=[];service.subscribeChanges(event=>revisions.push(event));
+  const decision={docId:'d',suggestionId:proposal.suggestion.id,decision:'accept',operationId:'stale-accept'};
+  const result=service.decide(decision);
+  assert.equal(result.status,'conflicted');
+  assert.equal(result.document.content,'changed beta');
+  assert.equal(result.document.suggestions[0].status,'conflicted');
+  assert.equal(service.decide(decision).status,'conflicted');
+  assert.ok(revisions.some(event=>event.kinds.includes('suggestions')));
+ } finally {service.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('an atomic decision batch rolls back accepted rows when a later target is stale',()=>{
+ const dir=mkdtempSync(path.join(tmpdir(),'md-decision-batch-'));const service=new SpaceService(dir);
+ try {
+  service.createDocument({id:'d',content:'alpha beta',operationId:'batch-create'});
+  const first=service.propose({docId:'d',baseVersion:0,from:0,to:5,expected:'alpha',replacement:'ALPHA',operationId:'batch-first'});
+  const second=service.propose({docId:'d',baseVersion:0,from:6,to:10,expected:'beta',replacement:'BETA',operationId:'batch-second'});
+  service.repository.store.db.prepare('UPDATE review_documents SET content=? WHERE id=?').run('alpha BETX','d');
+  assert.throws(()=>service.decideBatch([
+   {docId:'d',suggestionId:first.id,decision:'accept',operationId:'batch-accept-first'},
+   {docId:'d',suggestionId:second.id,decision:'accept',operationId:'batch-accept-second'},
+  ]),err('DECISION_CONFLICT'));
+  const current=service.readDocument('d');
+  assert.equal(current.content,'alpha BETX');
+  assert.deepEqual(current.suggestions.map(item=>item.status),['pending','pending']);
+ } finally {service.close();rmSync(dir,{recursive:true,force:true})}
 });
 
 test('accepted Markdown replacement renders the same inline style as its pending preview',()=>{

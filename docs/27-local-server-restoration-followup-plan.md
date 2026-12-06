@@ -1,5 +1,9 @@
 # Local Server 恢复后的修复与生命周期方案
 
+> **已退役的历史计划：** Local Server 已不属于当前产品 workspace；下文的 MCP daemon、npx 安装和 WorkBuddy 步骤不再是当前指引。保留此文仅为历史决策记录。当前 DSH 方案见 [32](32-dsh-plugin-in-process-architecture.md)。
+
+> 历史计划：本页关于 MCP 默认 30 分钟退出和退役流程的描述已被 [生命周期方案](31-daemon-lifecycle-update-proposal.md) 取代。
+
 状态：共享 daemon 已在功能分支落地，待迁移与宿主验收。Local Server 与 DSH 共用数据目录；Desktop 保持独立。自动升级不恢复旧后台更新器，采用 WorkBuddy 的 npx 启动和空闲生命周期。
 
 ## 入口和更新触发
@@ -58,7 +62,7 @@ WorkBuddy 官方 Connector 文档确认 `runtime: { "type": "node", "version": "
 ## 验收与顺序
 
 1. 基线：记录当前数据布局、协议、MCP 工具列表和 SSE/UI 行为；保留现有工作区改动并验证 DSH/Local Server 共用一个 daemon。
-2. 先验证 WorkBuddy 的 MCP 重连与 npx 执行时机、Node/npm 可用性、`--prefer-online` 在真实版本的在线/离线/缓存表现，再定是否启用 MCP 空闲退出；目标 UOS 20 单独实测所用 Node/npm。
+2. 先验证 WorkBuddy 的 MCP 重连与 npx 执行时机、Node/npm 可用性、`--prefer-online` 在真实版本的在线/离线/缓存表现，再定是否启用 MCP 空闲退出。
 3. 验证空闲计时、心跳不重置业务空闲、长请求、并发写入、多个 Agent、打开/关闭/崩溃页面、SSE、版本冲突、未保存草稿、进程崩溃和重新启动，不丢失状态或静默重试写入。
 4. 验证从包 A 更新到 B、同版本、缓存命中、registry 不可达、镜像延迟、包下载失败、Node 不兼容、旧协议和数据布局变更；严格区分 npx 获取的版本与实际 daemon 版本。
 5. 完成轻量摘要和索引，执行迁移/数据一致性、查询计划及性能对比；按需增加标题缓存。确认 Local Server 和 DSH 的共同核心行为及其他进程更新时的缓存失效。
@@ -72,4 +76,4 @@ WorkBuddy 官方 Connector 文档确认 `runtime: { "type": "node", "version": "
 - 已验证 npm 10.9.7 的 `--prefer-online`：本地假 registry 先提供 A，再切换 `latest` 到 B，npx 从同一缓存执行了 B。WorkBuddy 管理 Node 22.22.2；指定 DSH `dsh-v0.2.3-alpha.3` 官方源码树后，完整 `npm run check` 为 177 通过、0 失败、0 跳过；四项 DSH 接缝检查全部通过。用户确认 DSH 真实宿主验收已完成。DSH 包边界和产物检查通过；Local Server `0.3.0-dev.0` tarball 在隔离目录安装后，CLI 能用独立临时 profile 正常报告服务状态。
 - 已恢复 WorkBuddy Node runtime 配置，安装器不再仅限 macOS；Linux 安装路径用独立 HOME 和 WorkBuddy Node 布局作模拟验收。WorkBuddy 5.11.3 官方文档表明其 runtime 功能自 v5.0.0 可用，用户不需另装系统 Node/npm。
 - 已新增 Local Server npm 发布工作流，但未设置 release intent、未配置 npm trusted publisher、未发布包。本次 registry 查询中 `@hanfang5057/co-space@latest` 仍为旧版 `0.1.15`，不能把本分支命令描述为已经可安装。
-- 待实际 WorkBuddy 验收 stdio 子进程空闲退出后会否在下一次工具调用自动重启；官方文档未承诺这一点。也待在 Linux/UOS 20 实机验证 runtime、Node/SQLite、SSE 与打包运行。
+- 待实际 WorkBuddy 验收 stdio 子进程空闲退出后会否在下一次工具调用自动重启；官方文档未承诺这一点。其他目标平台仅在实际验证后声明支持。

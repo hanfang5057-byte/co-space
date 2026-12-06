@@ -2,7 +2,17 @@
 
 Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product releases are recorded here. DSH package versions follow Semantic Versioning.
 
-## Unreleased
+## 0.3.0-rc.1
+
+Release candidate for `0.3.0`, published under the `rc` dist-tag; `latest` stays on `0.2.5` until the stable release. The kernel and runtime boundary changes are breaking, which is why this line is `0.3.0` rather than `0.2.6`; the 0.2.6 release candidates are superseded.
+
+- Compose the review kernel in-process: the DSH plugin registers MCP tools and authenticated HTTP/SSE routes and opens its SQLite profile directly. The Local Server daemon client, runtime manager, install/upgrade lifecycle, and their release surfaces are gone.
+- Move shared rules and use cases into `review-core`, with SQLite and IndexedDB as peer storage adapters behind one port; the DSH plugin and browser extension consume the same review API.
+- Verify against DSH `0.2.3-alpha.4`: the plugin pins `=0.2.3-alpha.4`, the seam suite passes on that host, and the Node.js engine range matches the host (`^24.22.3 || >=26.13.1`).
+- Drop the 0.1.x `DSH_SPACE_HOME` home migration; `Config.home` is the only data location, and the legacy override is no longer read.
+- Provide `npm run migrate:review-kernel-state` for a profile containing the former normalized SQLite schema; it backs up and verifies before importing.
+- Forward the tool-call cancellation signal into agent tools, register the client stylesheet from the plugin effect so a reload removes it, and keep `index.js` to the documented plugin surface.
+- Stop listing a `native/` directory the package does not ship.
 
 ## 0.2.6-rc.2
 

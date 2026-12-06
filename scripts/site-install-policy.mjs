@@ -4,7 +4,6 @@ import { pinInstallCommands, reviewInstallCommands } from './sync-install-comman
 const STABLE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 
 export function validateStableSite(html) {
-  if (!/npx\s+-y\s+--prefer-online\s+agent-co-space@latest\s+install\s+--agent\s+workbuddy/.test(html) || /agent-co-space@(?!latest\b)[A-Za-z0-9.-]+/.test(html)) throw new Error('Pages must use the Local Server latest channel');
   const match = /dsh plugin add dsh-plugin-space@([^\s<"'`]+)/.exec(html);
   if (!match || !STABLE.test(match[1])) throw new Error('Pages must pin a stable DSH version');
   const review = reviewInstallCommands(html, match[1]);

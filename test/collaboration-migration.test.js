@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { CollaborationStore } from '../packages/review-core/src/collaboration-store.js';
+import { CollaborationStore } from '../packages/storage-sqlite/src/collaboration-store.js';
 
 function legacy(home) {
   const db = new DatabaseSync(path.join(home, 'collaboration.sqlite'));
@@ -80,7 +80,7 @@ test('concurrent processes serialize the one-time migration', async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'cospace-migrate-race-'));
   try {
     legacy(home);
-    const moduleUrl = new URL('../packages/review-core/src/collaboration-store.js', import.meta.url).href;
+    const moduleUrl = new URL('../packages/storage-sqlite/src/collaboration-store.js', import.meta.url).href;
     const script = `import { CollaborationStore } from ${JSON.stringify(moduleUrl)}; const store = new CollaborationStore(process.argv[1]); if (store.readInstructions('d').document?.content !== 'Document style') process.exitCode = 1; store.close();`;
     await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, home])));
     const db = new DatabaseSync(path.join(home, 'review.sqlite'));

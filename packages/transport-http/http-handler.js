@@ -1,7 +1,8 @@
-import { safeErrorCode, safeOperation, validRequestId } from '../diagnostics/src/index.js';
+import { safeErrorCode, safeFaultDomain, safeOperation, validRequestId } from '../diagnostics/src/index.js';
 /** Host-neutral JSON HTTP transport for the review UI. */
 export const COSPACE_API_PATH = '/cospace-api';
 export const COSPACE_EVENTS_PATH = '/cospace-events';
+const rejectedCodes = new Set(['INVALID_INPUT', 'FORBIDDEN', 'UNAUTHORIZED', 'LIMIT_EXCEEDED', 'METHOD_NOT_FOUND', 'CONFLICT', 'VERSION_CONFLICT', 'TREE_CONFLICT', 'OPERATION_ID_CONFLICT', 'DECISION_CONFLICT', 'ANCHOR_STALE', 'DOCUMENT_NOT_FOUND', 'SUGGESTION_NOT_FOUND', 'COMMENT_NOT_FOUND']);
 
 /**
  * Build one JSON POST handler for the review API.
@@ -10,7 +11,7 @@ export const COSPACE_EVENTS_PATH = '/cospace-events';
  * @param {string} [options.token] - local session token carriers check per request.
  * @param {boolean} [options.sameOriginGuard=true] - reject requests whose `Origin`
  *   header does not match `http://<Host>`. This is the transport's own CSRF defense
- *   for carriers without host admission (a local daemon that pins Host and checks a
+ *   for carriers without host admission (a local service that pins Host and checks a
  *   token). A route the host itself admits (a web-server route registered with
  *   `auth:'required'`) passes `false` so the handler never re-decides admission the
  *   host already made.
@@ -22,7 +23,7 @@ export const COSPACE_EVENTS_PATH = '/cospace-events';
 export function createHttpHandler(api, { token, sameOriginGuard = true, diagnostics = () => {} } = {}) {
   const emit = (...args) => { try { diagnostics(...args); } catch {} };
   let lastRejection = 0, rejected = 0;
-  const rejectAuth = () => { rejected++; if (Date.now() - lastRejection >= 60000) { emit('request.failure', { level: 'warn', errorCode: 'FORBIDDEN', outcome: 'rejected', count: Math.min(rejected, 86400000) }); rejected = 0; lastRejection = Date.now(); } };
+  const rejectAuth = () => { rejected++; if (Date.now() - lastRejection >= 60000) { emit('request.failure', { level: 'warn', errorCode: 'FORBIDDEN', faultDomain: 'edge', outcome: 'rejected', count: Math.min(rejected, 86400000) }); rejected = 0; lastRejection = Date.now(); } };
   return async (req,res,peer) => {
     if (token && req.headers?.['x-cospace-token'] !== token) { rejectAuth(); res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'FORBIDDEN',message:'Invalid local session'}}));return; }
     if (sameOriginGuard && req.headers?.origin && req.headers.origin !== `http://${req.headers.host}`) { rejectAuth(); res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'FORBIDDEN',message:'Cross-origin request denied'}}));return; }
@@ -39,12 +40,15 @@ export function createHttpHandler(api, { token, sameOriginGuard = true, diagnost
       operation = safeOperation(input.method);
       operationId = validRequestId(input.args?.operationId) ? input.args.operationId : undefined;
       const result=await api.dispatch(input.method,input.args,peer);
-      emit('request.complete', { requestId, operationId, operation, outcome: 'success', durationMs: Math.round(performance.now() - started) });
+      const conflicted = result?.status === 'conflicted' || result?.status === 'already_decided';
+      emit('request.complete', { requestId, operationId, operation, outcome: conflicted ? 'rejected' : 'success', ...(conflicted ? { errorCode: 'DECISION_CONFLICT', faultDomain: 'core' } : {}), durationMs: Math.round(performance.now() - started) });
       res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify({result}));
     } catch(error) {
-      emit('request.failure', { level: 'warn', requestId, operationId, operation, outcome: 'failure', errorCode: safeErrorCode(error), durationMs: Math.round(performance.now() - started) });
+      const errorCode = safeErrorCode(error);
+      const faultDomain = safeFaultDomain(error, 'unknown');
+      emit('request.failure', { level: 'warn', requestId, operationId, operation, outcome: rejectedCodes.has(errorCode) ? 'rejected' : 'failure', errorCode, faultDomain, durationMs: Math.round(performance.now() - started) });
       res.writeHead(400,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
-      res.end(JSON.stringify({error:{code:error.code || 'INVALID_INPUT',message:error.message || '请求失败',details:error.details}}));
+      res.end(JSON.stringify({error:{code:errorCode,faultDomain,message:error.message || '请求失败',details:error.details}}));
     }
   };
 }

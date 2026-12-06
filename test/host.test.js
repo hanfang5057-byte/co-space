@@ -6,20 +6,18 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {createTestHostApi as createHostApi} from './support/node-host-api.js';
 import {createHttpHandler} from '../packages/transport-http/http-handler.js';
-import {createServices as createNodeServices, documentFromMarkdown, SpaceService} from './support/node-services.js';
+import {SpaceService} from './support/node-services.js';
 
 test('host comment bridge requires explicit action and treats unconfirmed receipt as unknown',async()=>{
  const home=mkdtempSync(path.join(tmpdir(),'space-host-'));let sent=[];
  const host=createHostApi({home,prompt:async req=>{sent.push(req);return {accepted:false};}});
  try {
-   // Agent creates through its service; this opens the same SQLite file.
-    const service=new SpaceService(home);
-   service.createDocument({id:'d',content:documentFromMarkdown('abcd'),operationId:'create'});service.close();
-   const note=await host.dispatch('createComment',{docId:'d',quote:'ab',body:'clarify',anchor:{from:0,to:2,version:0}});
+   const created=await host.dispatch('createDocument',{content:'abcd',operationId:'create'});
+   const note=await host.dispatch('createComment',{docId:created.id,quote:'ab',body:'clarify',anchor:{from:0,to:2,version:0}});
    assert.equal(sent.length,0);
-   const payload={docId:'d',sessionId:'session-1',commentIds:[note.id],operationId:'send-1'};
+   const payload={docId:created.id,sessionId:'session-1',commentIds:[note.id],operationId:'send-1'};
    assert.equal((await host.dispatch('sendComments',payload)).status,'unknown');
-   assert.equal(sent.length,1);assert.equal(sent[0].sessionId,'session-1');assert.match(sent[0].content[0].text,/^space:d\n/);assert.match(sent[0].content[0].text,/space_document_read/);assert.match(sent[0].content[0].text,/space_suggest_batch/);assert.doesNotMatch(sent[0].content[0].text,/clarify/);assert.match(sent[0].content[0].text,new RegExp(note.id));
+   assert.equal(sent.length,1);assert.equal(sent[0].sessionId,'session-1');assert.ok(sent[0].content[0].text.startsWith(`space:${created.id}\n`));assert.match(sent[0].content[0].text,/space_document_read/);assert.match(sent[0].content[0].text,/space_suggest_batch/);assert.doesNotMatch(sent[0].content[0].text,/clarify/);assert.match(sent[0].content[0].text,new RegExp(note.id));
    assert.equal((await host.dispatch('sendComments',payload)).status,'unknown');assert.equal(sent.length,1);
  } finally {host.close();rmSync(home,{recursive:true,force:true});}
 });
@@ -55,7 +53,7 @@ test('the shared handler guards same-origin by default and can leave admission t
     return {status,body:output?JSON.parse(output):null};
   };
   try {
-    // Carriers without host admission (the Local Server daemon) keep the guard.
+    // Carriers without host admission keep the origin guard.
     const guarded=createHttpHandler(host);
     assert.equal((await invoke(guarded,{origin:'https://attacker.example',host:'127.0.0.1:43127'})).status,403);
     assert.equal((await invoke(guarded,{origin:'http://127.0.0.1:43127',host:'127.0.0.1:43127'})).status,200);
@@ -66,29 +64,12 @@ test('the shared handler guards same-origin by default and can leave admission t
   } finally {host.close();rmSync(home,{recursive:true,force:true});}
 });
 
-test('local-service status and restart are optional host methods',async()=>{
- const home=mkdtempSync(path.join(tmpdir(),'space-service-host-'));let restarts=0;
- const host=createHostApi({home,service:{status:async()=>({running:true,upgradeRequired:true}),restart:async()=>{restarts++;return{restarted:true};}}});
- try{
-   assert.deepEqual(await host.dispatch('getServiceStatus'),{running:true,upgradeRequired:true});
-   assert.deepEqual(await host.dispatch('restartService'),{restarted:true});
-   assert.equal(restarts,1);
- } finally {host.close();rmSync(home,{recursive:true,force:true});}
- // A host without a daemon must keep the method table honest rather than
- // pretending the operation exists.
- const other=mkdtempSync(path.join(tmpdir(),'space-service-none-'));const plain=createHostApi({home:other});
- try{
-   await assert.rejects(()=>plain.dispatch('getServiceStatus'),error=>error.code==='METHOD_NOT_FOUND'&&error.details?.method==='getServiceStatus');
-   await assert.rejects(()=>plain.dispatch('restartService'),error=>error.code==='METHOD_NOT_FOUND');
- } finally {plain.close();rmSync(other,{recursive:true,force:true});}
-});
-
 test('UI creates an untitled document with an empty body and replays its operation',async()=>{
  const home=mkdtempSync(path.join(tmpdir(),'space-create-'));
  const host=createHostApi({home,prompt:async()=>({accepted:true})});
  try {
    const first=await host.dispatch('createDocument',{title:'未命名文档',operationId:'ui-create-1'});
-   assert.match(first.id,/^doc-[0-9a-f-]{36}$/);assert.equal(first.title,'未命名文档');
+   assert.match(first.id,/^[0-9a-f]{8}-[0-9a-f-]{27}$/i);assert.equal(first.title,'未命名文档');
    const list=await host.dispatch('listDocuments');assert.equal(list.length,1);assert.equal(list[0].title,'未命名文档');
    const doc=await host.dispatch('readDocument',{docId:first.id});
    assert.equal(doc.content,'# 未命名文档\n\n\n');
@@ -117,13 +98,15 @@ test('host folder creation ignores caller IDs and replays by operation ID',async
 test('client bundle registers Space panel, picker action, and reference serialization',async()=>{
  const {readFile}=await import('node:fs/promises');const vm=await import('node:vm');
  const bundle=await readFile(new URL('../adapters/dsh/client.js',import.meta.url),'utf8');let descriptor;
- const context={window:{__ModuleLoader__:{load:value=>{descriptor=value}}},document:{createElement:()=>({}),documentElement:{style:{}},body:{style:{}},head:{append:()=>{}}},console};
+ const created=[];
+ const context={window:{__ModuleLoader__:{load:value=>{descriptor=value}}},document:{createElement:()=>{const element={dataset:{},remove(){}};created.push(element);return element;},documentElement:{style:{}},body:{style:{}},head:{append:()=>{}}},console};
  vm.runInNewContext(bundle,context);
  const react={createContext(){return {}},forwardRef(fn){return fn},createElement(){},useCallback(){},useEffect(){},useMemo(){},useRef(){},useState(){},useSyncExternalStore(){}};
  const plugin=descriptor.factory(name=>name==='react'?react:name==='react/jsx-runtime'?{jsx(){},jsxs(){}}:{});
  const registrations=[],sources=[],commands=[],rules=[],tabTypes=[],opened=[],cardBodies=[];
  const ctx={uiSession:{adapter:{current:{}}},actionCards:{register:descriptor=>{cardBodies.push(descriptor);return ()=>{}}},sidebarRight:{openResource:address=>{opened.push(address)}},sidebarRightTabs:{register:definition=>{tabTypes.push(definition);return ()=>{}}},uiConversation:{userText:{register:rule=>{rules.push(rule);return ()=>{}}}},slots:{inject:(_name,fn)=>fn(),register:(options,component)=>{registrations.push({options,component});return ()=>{}}},inputTriggers:{registerSource:source=>{sources.push(source);return ()=>{}}},commandUi:{register:command=>{commands.push(command);return ()=>{}}},locale:{bind:()=>key=>key,register:()=>()=>{}},sessions:{},conversation:{},get:()=>undefined,inject:(_deps,fn)=>fn(ctx),effect:fn=>fn()};
  plugin.apply(ctx);
+ assert.ok(created.some(element=>element.dataset.cospace==='theme'),'the client entry owns its stylesheet');
  assert.ok(registrations.some(x=>x.options.name==='main'&&x.options.key==='spaces'));
  assert.ok(registrations.some(x=>x.options.name==='sidebar.panellist'&&x.options.id==='spaces'));
  assert.ok(registrations.some(x=>x.options.name==='conversation.user.text.node'&&x.options.key==='space-document'));
@@ -172,7 +155,7 @@ test('client bundle registers Space panel, picker action, and reference serializ
 });
 
 test('plugin registers native agent tools and the web route against the same home and disposes them', async () => {
-  const { activate } = await import('../adapters/dsh/index.js');
+  const { apply } = await import('../adapters/dsh/index.js');
   const home = mkdtempSync(path.join(tmpdir(), 'space-apply-'));
   const disposers = [];
   const registeredTools = [];
@@ -199,7 +182,7 @@ test('plugin registers native agent tools and the web route against the same hom
   };
 
   try {
-    activate(ctx, { home }, home => createNodeServices(home));
+    apply(ctx, { home });
     assert.deepEqual(registeredTools.map(definition => definition.name).sort(), [
       'space_comment_list', 'space_document_create', 'space_document_find',
       'space_document_outline', 'space_document_read', 'space_document_read_range',
@@ -222,6 +205,18 @@ test('plugin registers native agent tools and the web route against the same hom
     // A failure carries the public error code in the thrown message.
     await assert.rejects(read.execute({ id: 'space:missing' }), /DOCUMENT_NOT_FOUND/);
     assert.equal(routes[0].path, '/cospace-api');
+    const created = await registeredTools.find(definition => definition.name === 'space_document_create')
+      .execute({ text: '# In process', operationId: 'in-process-create' });
+    let status, body;
+    const request = {
+      method: 'POST',
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ method: 'readDocument', args: { docId: created.id } }));
+      },
+    };
+    await routes[0].handler(request, { writeHead(code) { status = code; }, end(value) { body = value; } }, { admitted: true });
+    assert.equal(status, 200);
+    assert.equal(JSON.parse(body).result.content, '# In process');
     // The behavioral guidance reaches the assembled system prompt.
     assert.match(sections[0].text, /space_document_create/);
     assert.match(sections[0].text, /Existing documents are never edited directly/);
@@ -268,12 +263,10 @@ test('sending without a conversation resolves a target once and reuses it on ret
     },
   });
   try {
-    const service = SpaceService;
-    const docs = new service(home);
-    docs.createDocument({ id: 'd', content: '# D\n\nhello', operationId: 'create' });
-    docs.close();
-    const note = await host.dispatch('createComment', { docId: 'd', quote: 'hello', body: 'clarify', anchor: { from: 5, to: 10, version: 0 } });
-    const payload = { docId: 'd', commentIds: [note.id], operationId: 'send-no-session' };
+    const created=await host.dispatch('createDocument',{content:'# D\n\nhello',operationId:'create'});
+    const docId=created.id;
+    const note = await host.dispatch('createComment', { docId, quote: 'hello', body: 'clarify', anchor: { from: 5, to: 10, version: 0 } });
+    const payload = { docId, commentIds: [note.id], operationId: 'send-no-session' };
     const first = await host.dispatch('sendComments', payload);
     assert.equal(first.status, 'sent');
     assert.equal(first.sessionId, 'created-session');
@@ -292,7 +285,7 @@ test('sending without a conversation resolves a target once and reuses it on ret
   } finally { host.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
-test('document deletion removes comments in one transaction and preserves data when sending', async () => {
+test('document deletion honors kernel send state and removes document-scoped instructions', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-delete-'));
   const host = createHostApi({ home, prompt: async () => ({ accepted: true }) });
   try {
@@ -302,36 +295,14 @@ test('document deletion removes comments in one transaction and preserves data w
     const note = await host.dispatch('createComment', { docId: created.id, quote, body: 'retain?', anchor: { from: 2, to: 2 + quote.length, version: doc.version } });
     await host.dispatch('saveInstructions', { scope: 'document', docId: created.id, content: 'Keep concise', baseVersion: 0, operationId: 'delete-instructions' });
     await host.dispatch('saveInstructions', { scope: 'global', content: 'Global preference', baseVersion: 0, operationId: 'global-instructions' });
-    const db = new DatabaseSync(path.join(home, 'review.sqlite'));
-    try {
-      db.exec("CREATE TRIGGER reject_document_delete BEFORE DELETE ON review_documents BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END;");
-      await assert.rejects(host.dispatch('deleteDocument', { docId: created.id }));
-      assert.equal(db.prepare('SELECT id FROM review_documents WHERE id=?').get(created.id)?.id, created.id);
-      assert.equal(db.prepare('SELECT id FROM space_comments WHERE id=?').get(note.id)?.id, note.id);
-      db.exec('DROP TRIGGER reject_document_delete');
-      db.exec("CREATE TRIGGER reject_instruction_delete BEFORE DELETE ON collaboration_instructions BEGIN SELECT RAISE(ABORT, 'injected instruction failure'); END;");
-      await assert.rejects(host.dispatch('deleteDocument', { docId: created.id }));
-      assert.ok(db.prepare('SELECT id FROM review_documents WHERE id=?').get(created.id));
-      assert.ok(db.prepare('SELECT id FROM space_comments WHERE id=?').get(note.id));
-      assert.equal(db.prepare('SELECT content FROM collaboration_instructions WHERE scope=?').get(`doc:${created.id}`).content, 'Keep concise');
-      db.exec('DROP TRIGGER reject_instruction_delete');
-      db.prepare("UPDATE space_comments SET status='sending' WHERE id=?").run(note.id);
-      await assert.rejects(host.dispatch('deleteDocument', { docId: created.id }), error => error.code === 'COMMENT_BUSY');
-      assert.equal(db.prepare('SELECT id FROM review_documents WHERE id=?').get(created.id)?.id, created.id);
-      assert.equal(db.prepare('SELECT id FROM space_comments WHERE id=?').get(note.id)?.id, note.id);
-      db.prepare("UPDATE space_comments SET status='pending' WHERE id=?").run(note.id);
-    } finally { db.close(); }
-    assert.deepEqual(await host.dispatch('deleteDocument', { docId: created.id }), { id: created.id, deleted: true });
-    host.close();
-    const verify = new DatabaseSync(path.join(home, 'review.sqlite'));
-    try {
-      assert.equal(verify.prepare('SELECT id FROM review_documents WHERE id=?').get(created.id), undefined);
-      assert.equal(verify.prepare('SELECT id FROM space_comments WHERE id=?').get(note.id), undefined);
-      assert.equal(verify.prepare('SELECT content FROM collaboration_instructions WHERE scope=?').get(`doc:${created.id}`), undefined);
-      assert.equal(verify.prepare("SELECT id FROM collaboration_operations WHERE id='delete-instructions'").get(), undefined);
-      assert.equal(verify.prepare("SELECT content FROM collaboration_instructions WHERE scope='global'").get().content, 'Global preference');
-      assert.ok(verify.prepare("SELECT id FROM collaboration_operations WHERE id='global-instructions'").get());
-    } finally { verify.close(); }
+    await host.kernel.prepareSend({docId:created.id,commentIds:[note.id],sessionId:'session-1',operationId:'delete-send'});
+    await assert.rejects(host.dispatch('deleteDocument', { docId: created.id }), error => error.code === 'COMMENT_BUSY');
+    assert.equal((await host.kernel.readReviewDocument(created.id)).comments[0].status,'sending');
+    await host.kernel.finishSend({operationId:'delete-send',status:'failed'});
+    assert.deepEqual(await host.dispatch('deleteDocument', { docId: created.id }), { id: created.id, deleted: true, treeRevision: 2 });
+    assert.equal(await host.kernel.readReviewDocument(created.id),null);
+    assert.equal(await host.kernel.readInstructions('document',created.id),null);
+    assert.equal((await host.kernel.readInstructions('global')).content,'Global preference');
   } finally { host.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -352,9 +323,9 @@ test('new conversation choice resolves a different target and preserves it on re
   const home=mkdtempSync(path.join(tmpdir(),'space-new-target-'));const resolved=[],sent=[];
   const host=createHostApi({home,resolveTarget:async request=>{resolved.push(request);return {sessionId:'new',created:true};},prompt:async request=>{sent.push(request);return {accepted:true};}});
   try {
-    const service=new SpaceService(home);service.createDocument({id:'d',content:'# D\n\nhello',operationId:'create'});service.close();
-    const comment=await host.dispatch('createComment',{docId:'d',quote:'hello',body:'review',anchor:{from:5,to:10,version:0}});
-    const payload={docId:'d',commentIds:[comment.id],newSessionFrom:'current',forceNew:true,operationId:'new-send'};
+    const created=await host.dispatch('createDocument',{content:'# D\n\nhello',operationId:'create'});
+    const comment=await host.dispatch('createComment',{docId:created.id,quote:'hello',body:'review',anchor:{from:5,to:10,version:0}});
+    const payload={docId:created.id,commentIds:[comment.id],newSessionFrom:'current',forceNew:true,operationId:'new-send'};
     const result=await host.dispatch('sendComments',payload);
     assert.equal(result.sessionId,'new');assert.equal(sent[0].sessionId,'new');
     assert.deepEqual(resolved,[{operationId:'new-send',forceNew:true,excludeSessionId:'current'}]);

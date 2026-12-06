@@ -5,8 +5,7 @@ import { mkdtemp, readFile, writeFile, mkdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { createDiagnostics, safeErrorCode } from '../packages/diagnostics/src/index.js';
-import { createFileSink, exportDiagnostics } from '../packages/local-runtime/src/diagnostics.js';
+import { createDiagnostics, safeErrorCode, safeFaultDomain } from '../packages/diagnostics/src/index.js';
 
 test('version skew and profile identity stay a closed, path-free vocabulary', () => {
   const records = [];
@@ -35,35 +34,26 @@ test('diagnostics accepts only fixed safe fields and never serializes exceptions
   assert.doesNotMatch(JSON.stringify(records), /private|token|SECRET/);
 });
 
-test('file logs rotate and exported records are revalidated without legacy content or overwrite', async t => {
-  const home = await mkdtemp(path.join(tmpdir(), 'cospace-diagnostics-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const sink = createFileSink(home, { maxFile: 400 });
-  const log = createDiagnostics({ sink: r => sink.write(r), host: 'local', component: 'daemon', runtimeId: randomUUID(), appVersion: '0.2.5' });
-  for (let i = 0; i < 6; i++) log('service.ready');
-  await sink.close();
-  if (process.platform !== 'win32') {
-    assert.equal((await stat(path.join(home, 'logs'))).mode & 0o777, 0o700);
-    assert.equal((await stat(path.join(home, 'logs', 'daemon.jsonl'))).mode & 0o777, 0o600);
-  }
-  await writeFile(path.join(home, 'daemon.log'), 'old secret document');
-  const target = path.join(home, 'report.gz');
-  const result = await exportDiagnostics({ runtimeHome: home, destination: target, summary: { service: 'unknown' } });
-  assert.ok(result.records > 0);
-  const content = gunzipSync(await readFile(target)).toString();
-  assert.doesNotMatch(content, /old secret document/);
-  assert.ok(JSON.parse(content).records.length <= 5);
-  await assert.rejects(exportDiagnostics({ runtimeHome: home, destination: target, summary: {} }), { code: 'EEXIST' });
+test('fault domains distinguish core, edge and external failures without trusting arbitrary labels', () => {
+  assert.equal(safeFaultDomain(Object.assign(new Error('private'), { code: 'VERSION_CONFLICT' })), 'core');
+  assert.equal(safeFaultDomain(Object.assign(new Error('private'), { code: 'REQUEST_FAILED' })), 'edge');
+  assert.equal(safeFaultDomain(Object.assign(new Error('private'), { code: 'EACCES' })), 'external');
+  assert.equal(safeFaultDomain(Object.assign(new Error('private'), { code: 'SECRET', faultDomain: 'core' })), 'core');
+  const records = [];
+  const log = createDiagnostics({ sink: x => records.push(x), host: 'browser-extension', component: 'browser', runtimeId: randomUUID() });
+  log('request.failure', { errorCode: 'VERSION_CONFLICT', faultDomain: 'core' });
+  log('request.failure', { errorCode: 'INTERNAL_ERROR', faultDomain: 'secret-domain' });
+  assert.equal(records.length, 2);
+  assert.equal(records[0].faultDomain, 'core');
+  assert.equal(records[1].faultDomain, undefined);
 });
 
-test('unavailable log sink does not throw into application', async t => {
-  const home = await mkdtemp(path.join(tmpdir(), 'cospace-diagnostics-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  await writeFile(path.join(home, 'logs'), 'not a directory');
-  const sink = createFileSink(home);
-  const log = createDiagnostics({ sink: r => sink.write(r), host: 'local', component: 'daemon', runtimeId: randomUUID() });
-  assert.doesNotThrow(() => log('service.start'));
-  await sink.close();
+test('MCP public errors preserve a typed core fault domain across the transport boundary', async () => {
+  const { publicError } = await import('../packages/transport-mcp/handlers.js');
+  const error = Object.assign(new Error('Version conflict'), { code: 'VERSION_CONFLICT', faultDomain: 'core' });
+  assert.equal(publicError(error).faultDomain, 'core');
+  const unknown = Object.assign(new Error('Unexpected'), { code: 'SECRET', faultDomain: 'attacker-value' });
+  assert.equal(publicError(unknown).faultDomain, 'unknown');
 });
 
 test('HTTP diagnostic correlation accepts UUIDs only and excludes request payloads', async () => {
@@ -79,22 +69,43 @@ test('HTTP diagnostic correlation accepts UUIDs only and excludes request payloa
   async function request(id) {
     const req = Readable.from([Buffer.from(JSON.stringify({ method: 'updateDocument', args: { content: 'secret document' } }))]);
     req.method = 'POST'; req.url = '/cospace-api'; req.headers = { 'x-cospace-request-id': id };
-    const headers = {}; const res = { setHeader(key, value) { headers[key] = value; }, writeHead() {}, end() {} };
+    const headers = {}; let body; const res = { setHeader(key, value) { headers[key] = value; }, writeHead() {}, end(value) { body = value; } };
     await handler(req, res, peer);
-    return headers['x-cospace-request-id'];
+    return { requestId: headers['x-cospace-request-id'], body: JSON.parse(body) };
   }
   const id = randomUUID();
-  assert.equal(await request(id), id);
-  const generated = await request('secret document');
-  assert.notEqual(generated, 'secret document');
+  const first = await request(id);
+  assert.equal(first.requestId, id);
+  assert.equal(first.body.error.faultDomain, 'core');
+  const second = await request('secret document');
+  assert.notEqual(second.requestId, 'secret document');
   assert.equal(records[0].requestId, id);
   assert.equal(records[0].operation, 'updateDocument');
   assert.equal(records[0].errorCode, 'VERSION_CONFLICT');
+  assert.equal(records[0].faultDomain, 'core');
+  assert.equal(records[0].outcome, 'rejected');
   assert.doesNotMatch(JSON.stringify(records), /secret|private|token/);
 });
 
-test('database migration and transaction failures emit safe categories while preserving rollback', async t => {
-  const { SpaceService } = await import('../packages/review-core/src/space-service.js');
+test('expected stale decisions are recorded as rejected outcomes, not request failures', async () => {
+  const { createHttpHandler } = await import('../packages/transport-http/http-handler.js');
+  const { Readable } = await import('node:stream');
+  const records = [];
+  const log = createDiagnostics({ sink: x => records.push(x), host: 'local', component: 'http', runtimeId: randomUUID() });
+  const handler = createHttpHandler({ async dispatch() { return { status: 'conflicted', document: { id: 'doc' } }; } }, { diagnostics: log });
+  const req = Readable.from([Buffer.from(JSON.stringify({ method: 'decide', args: { docId: 'doc', suggestionId: 's', decision: 'accept' } }))]);
+  req.method = 'POST'; req.url = '/cospace-api'; req.headers = {};
+  const res = { setHeader() {}, writeHead() {}, end() {} };
+  await handler(req, res);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].event, 'request.complete');
+  assert.equal(records[0].outcome, 'rejected');
+  assert.equal(records[0].errorCode, 'DECISION_CONFLICT');
+  assert.equal(records[0].faultDomain, 'core');
+});
+
+test('database migration failures are logged while expected core rejections preserve rollback', async t => {
+  const { SpaceService } = await import('../packages/storage-sqlite/src/space-service.js');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diagnostics-db-'));
   let space;
   t.after(async () => { space?.close(); await rm(home, { recursive: true, force: true }); });
@@ -105,12 +116,12 @@ test('database migration and transaction failures emit safe categories while pre
   space.createDocument({ id: 'doc', content: 'private document', operationId: 'create-op' });
   assert.throws(() => space.updateContent({ docId: 'doc', baseVersion: 99, content: 'private replacement', operationId: 'edit-op' }), { code: 'VERSION_CONFLICT' });
   assert.equal(space.readDocument('doc').content, 'private document');
-  assert.ok(records.some(r => r.event === 'database.transaction.failure' && r.errorCode === 'VERSION_CONFLICT'));
+  assert.ok(!records.some(r => r.event === 'database.transaction.failure' && r.errorCode === 'VERSION_CONFLICT'));
   assert.doesNotMatch(JSON.stringify(records), /private|create-op|edit-op/);
 });
 
 test('a throwing diagnostic consumer cannot change database behavior', async t => {
-  const { SpaceService } = await import('../packages/review-core/src/space-service.js');
+  const { SpaceService } = await import('../packages/storage-sqlite/src/space-service.js');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diagnostics-throw-'));
   let space;
   t.after(async () => { space?.close(); await rm(home, { recursive: true, force: true }); });
@@ -152,7 +163,7 @@ test('debug events require an unexpired explicit deadline', () => {
 });
 
 test('schema migration records backup phases without recording its path or contents', async t => {
-  const { ReviewStore } = await import('../packages/review-core/src/review-core.js');
+  const { ReviewStore } = await import('../packages/storage-sqlite/src/review-core.js');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diag-backup-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const file = path.join(home, 'review.sqlite');
@@ -182,23 +193,8 @@ test('DSH native tools emit only safe operation metadata', async () => {
   assert.doesNotMatch(JSON.stringify(records), /private|secret/);
 });
 
-test('MCP-to-daemon RPC forwards the same random request identifier', async t => {
-  const { createRemoteServices } = await import('../packages/local-runtime/src/mcp-client.js');
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-  let requestId;
-  globalThis.fetch = async (_url, options) => { requestId = options.headers['x-cospace-request-id']; return { ok: true, async json() { return { result: 'ok' }; } }; };
-  const records = [];
-  const log = createDiagnostics({ sink: x => records.push(x), host: 'local', component: 'mcp', runtimeId: randomUUID() });
-  const remote = createRemoteServices({ url: 'http://127.0.0.1:1/', rpcToken: 'secret-token' }, log);
-  assert.equal(await remote.space.readDocument('private-id'), 'ok');
-  assert.equal(records[0].requestId, requestId);
-  assert.equal(records[0].operation, 'readDocument');
-  assert.doesNotMatch(JSON.stringify(records), /private|secret/);
-});
-
 test('database lock contention receives a stable SQLite error code', async t => {
-  const { ReviewStore } = await import('../packages/review-core/src/review-core.js');
+  const { ReviewStore } = await import('../packages/storage-sqlite/src/review-core.js');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diag-lock-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const file = path.join(home, 'review.sqlite');
@@ -212,59 +208,4 @@ test('database lock contention receives a stable SQLite error code', async t => 
     assert.ok(records.some(record => record.event === 'database.transaction.failure' && record.errorCode === 'SQLITE_BUSY'));
     assert.doesNotMatch(JSON.stringify(records), /secret/);
   } finally { first.db.exec('ROLLBACK'); first.close(); second.close(); }
-});
-
-test('a temporarily unwritable sink reports the exact dropped event count after recovery', async t => {
-  const home = await mkdtemp(path.join(tmpdir(), 'cospace-diag-recovery-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  await writeFile(path.join(home, 'logs'), 'not a directory');
-  const sink = createFileSink(home);
-  const log = createDiagnostics({ sink: value => sink.write(value), host: 'local', component: 'daemon', runtimeId: randomUUID() });
-  log('service.start'); log('service.ready');
-  await sink.drain();
-  assert.equal(sink.status(), 'unavailable');
-  // A second failed flush must keep the earlier count, including the summary
-  // that could not itself be written.
-  log('service.stop');
-  await sink.drain();
-  await rm(path.join(home, 'logs'));
-  log('service.ready');
-  await sink.close();
-  assert.equal(sink.status(), 'available');
-  const entries = (await readFile(path.join(home, 'logs', 'daemon.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.equal(entries[0].event, 'diagnostics.dropped');
-  assert.equal(entries[0].count, 3);
-  assert.equal(entries[1].event, 'service.ready');
-});
-
-test('diagnostic export remains available when its log directory is unusable', async t => {
-  const home = await mkdtemp(path.join(tmpdir(), 'cospace-diag-partial-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  await writeFile(path.join(home, 'logs'), 'not a directory');
-  const target = path.join(home, 'report.gz');
-  const result = await exportDiagnostics({ runtimeHome: home, destination: target, summary: { service: 'unknown' } });
-  assert.equal(result.records, 0);
-  const report = JSON.parse(gunzipSync(await readFile(target)).toString());
-  assert.ok(report.manifest.missing.includes('daemon logs unavailable'));
-  assert.equal(report.summary.service, 'unknown');
-});
-
-test('concurrent log rotation and export remain bounded and safe', async t => {
-  const home = await mkdtemp(path.join(tmpdir(), 'cospace-diag-race-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const sink = createFileSink(home, { maxFile: 512 });
-  const log = createDiagnostics({ sink: value => sink.write(value), host: 'local', component: 'daemon', runtimeId: randomUUID() });
-  let running = true;
-  const writer = (async () => { while (running) { for (let n = 0; n < 20; n++) log('service.ready', { message: 'secret fixture' }); await new Promise(resolve => setImmediate(resolve)); } })();
-  try {
-    for (let n = 0; n < 10; n++) {
-      const target = path.join(home, `report-${n}.gz`);
-      await exportDiagnostics({ runtimeHome: home, destination: target, summary: { service: 'unknown', secret: 'do not export' } });
-      const data = await readFile(target);
-      assert.ok(data.length < 10 * 1024 * 1024);
-      const report = JSON.parse(gunzipSync(data).toString());
-      assert.ok(Array.isArray(report.records));
-      assert.doesNotMatch(JSON.stringify(report), /secret fixture|do not export/);
-    }
-  } finally { running = false; await writer; await sink.close(); }
 });

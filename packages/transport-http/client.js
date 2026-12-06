@@ -1,6 +1,6 @@
 /** Browser transport to the CoSpace Host HTTP route; every surface shares it. */
 import { COSPACE_API_PATH, COSPACE_EVENTS_PATH } from './http-handler.js';
-import { safeErrorCode, safeOperation, validRequestId } from '../diagnostics/src/index.js';
+import { safeErrorCode, safeFaultDomain, safeOperation, validRequestId } from '../diagnostics/src/index.js';
 import { browserDiagnostic, newRequestId } from '../diagnostics/src/browser.js';
 
 const changeSubscribers = new Set();
@@ -28,12 +28,10 @@ if (changeChannel) changeChannel.onmessage = ({ data }) => {
 };
 
 async function consumeEvents(signal) {
-  const token = window.__COSPACE_LOCAL_TOKEN__;
   while (!signal.aborted && changeSubscribers.size && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
     setConnectionState('connecting');
     try {
-      const sessionId = window.__COSPACE_UI_SESSION_ID__;
-      const response = await fetch(`${COSPACE_EVENTS_PATH}?after=${lastCursor}&runtimeId=${encodeURIComponent(eventRuntimeId || '')}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''}`, { headers: token ? { 'x-cospace-token': token } : {}, signal, cache: 'no-store' });
+      const response = await fetch(`${COSPACE_EVENTS_PATH}?after=${lastCursor}&runtimeId=${encodeURIComponent(eventRuntimeId || '')}`, { signal, cache: 'no-store' });
       if (!response.ok || !response.body) throw new Error(`Event stream failed: ${response.status}`);
       setConnectionState('connected');
       const reader = response.body.getReader();
@@ -118,18 +116,17 @@ function rejectionCode(status) {
 }
 
 export async function api(method, args = {}, options = {}) {
-  const token = window.__COSPACE_LOCAL_TOKEN__;
   const requestId = newRequestId();
   const started = performance.now();
   const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
   let response;
   try { response = await fetch(COSPACE_API_PATH, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...(token ? { 'x-cospace-token': token } : {}), ...(requestId ? { 'x-cospace-request-id': requestId } : {}) },
+    headers: { 'content-type': 'application/json', ...(requestId ? { 'x-cospace-request-id': requestId } : {}) },
     body: JSON.stringify({ method, args }),
     ...(options.signal ? { signal: options.signal } : {}),
   }); } catch (error) {
-    if (!options.signal?.aborted) browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', outcome: 'failure', durationMs: Math.round(performance.now() - started) });
+    if (!options.signal?.aborted) browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', faultDomain: 'external', outcome: 'failure', durationMs: Math.round(performance.now() - started) });
     if (error && typeof error === 'object') { try { error.requestId = requestId; error.code = 'REQUEST_FAILED'; } catch {} }
     throw error;
   }
@@ -146,17 +143,18 @@ export async function api(method, args = {}, options = {}) {
     const error = body?.error ?? { code: rejectionCode(response.status), message: text || `HTTP ${response.status}` };
     // This transport only ever talks to the CoSpace host route, whose method
     // table ships with the plugin. "Unknown method" therefore means the host
-    // (or the daemon it forwards to) comes from a different build than this
+    // (or a service it forwards to) comes from a different build than this
     // page — typically a workspace-linked plugin rebuilt but not reloaded.
     // Surface an actionable reload instead of an operator-level code.
     const hostCode = typeof error.code === 'string' ? error.code : null;
     const code = hostCode === 'METHOD_NOT_FOUND' ? 'HOST_OUTDATED' : hostCode;
-    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: safeErrorCode({ code }), outcome: 'failure', durationMs: Math.round(performance.now() - started) });
+    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: safeErrorCode({ code }), faultDomain: safeFaultDomain(error), outcome: 'failure', durationMs: Math.round(performance.now() - started) });
     throw Object.assign(new Error(error.message || 'Request failed'), error, { code, hostCode, requestId });
   }
   if (body === null) {
-    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', outcome: 'failure' });
+    browserDiagnostic('request.failure', { level: 'warn', requestId, operationId, operation: safeOperation(method), errorCode: 'REQUEST_FAILED', faultDomain: 'edge', outcome: 'failure' });
     throw Object.assign(new Error('Request failed'), { code: 'REQUEST_FAILED', requestId });
   }
+  if (body.result?.status === 'conflicted' || body.result?.status === 'already_decided') browserDiagnostic('request.complete', { level: 'info', requestId, operationId, operation: safeOperation(method), outcome: 'rejected', errorCode: 'DECISION_CONFLICT', faultDomain: 'core' });
   return body.result;
 }

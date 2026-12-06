@@ -31,7 +31,7 @@ function SpaceSidebarContent({ useTabInfo, adapter, t = fallbackT, theme }) {
   const { tab } = useTabInfo();
   const docId = (adapter.navigation?.parseDocumentLink || documentIdFromResource)(tab.contentId);
   const sessionId=adapter.conversation?.current?.id || null;
-  const requestApi=adapter.core.request;
+  const requestApi=adapter.reviewApi.request;
   const user = useCurrentUser(adapter.identity?.getCurrentUser);
   const review = useSpaceReview(requestApi, docId, sessionId, t, adapter);
   // The Sidebar tab is kept mounted, so without this subscription an open tab
@@ -40,6 +40,7 @@ function SpaceSidebarContent({ useTabInfo, adapter, t = fallbackT, theme }) {
   useDocumentChangeSync(adapter, {
     docId,
     revision: review.doc?.revision ?? null,
+    revisionRef: review.revisionRef,
     reload: review.reload,
     // There is no document list in the tab; reloading a deleted document lets
     // the host's DOCUMENT_NOT_FOUND reach the shared alert dialog.
@@ -67,6 +68,6 @@ export function SpaceSidebarDocument({ useTabInfo, adapter, t = fallbackT, theme
 export function SpaceSidebarTitle({ useTabInfo, adapter, t = fallbackT }) {
   const { tab } = useTabInfo();
   const docId=(adapter.navigation?.parseDocumentLink || documentIdFromResource)(tab.contentId);
-  const title = useDocumentTitle(docId, adapter?.core?.request);
+  const title = useDocumentTitle(docId, adapter?.reviewApi?.request);
   return <>{title || t('sidebar.title')}</>;
 }

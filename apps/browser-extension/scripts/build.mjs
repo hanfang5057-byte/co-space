@@ -1,0 +1,10 @@
+import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = path.resolve(root, '../..');
+execFileSync(process.execPath, [path.join(repoRoot, 'scripts/browser-extension-release-intent.mjs'), 'check'], { cwd: repoRoot, stdio: 'inherit' });
+await build({ entryPoints: [path.join(root, 'review-entry.jsx')], outfile: path.join(root, 'review.bundle.js'), bundle: true, format: 'iife', platform: 'browser', target: 'chrome120', jsx: 'automatic', minify: true, sourcemap: false, loader: { '.css': 'css', '.svg': 'dataurl', '.png': 'dataurl' } });
+await build({ entryPoints: [path.join(root, 'background.js')], outfile: path.join(root, 'background.bundle.js'), bundle: true, format: 'iife', platform: 'browser', target: 'chrome120', minify: true, sourcemap: false });
+console.log('Built the shared review-ui and extension service worker bundles.');

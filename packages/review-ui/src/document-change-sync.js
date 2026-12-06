@@ -87,7 +87,9 @@ export function createDocumentChangeSync({
     if (!Number.isInteger(revision)) return;
     const active = target();
     if (!active || active.docId !== docId) return;
-    const current = Number.isInteger(active.revision) ? active.revision : -1;
+    const current = Number.isInteger(active.revisionRef?.current)
+      ? active.revisionRef.current
+      : Number.isInteger(active.revision) ? active.revision : -1;
     if (revision > current) reloadActive(docId);
   };
 

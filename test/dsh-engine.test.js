@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(await readFile(path.join(root, 'adapters/dsh/package.json'), 'utf8'));
 const range = manifest.engines?.dsh ?? '';
-const supportedDshVersion = '0.2.3-alpha.3';
+const supportedDshVersion = '0.2.3-alpha.4';
 
 /** Parse `x.y.z[-pre]`; the engine range only ever uses this shape. */
 function parse(version) {
@@ -56,7 +56,7 @@ test('the DSH engine requirement names only the host version verified so far', (
 
 test('the requirement rejects older and not-yet-verified DSH versions', () => {
   assert.equal(satisfies(supportedDshVersion), true);
-  for (const version of ['0.2.3-alpha.4', '0.2.3', '0.2.4-alpha.1', '0.2.4', '0.3.0', '1.0.0']) {
+  for (const version of ['0.2.3-alpha.5', '0.2.3', '0.2.4-alpha.1', '0.2.4', '0.3.0', '1.0.0']) {
     assert.equal(satisfies(version), false, `${version} should require a separate compatibility verification`);
   }
   for (const version of ['0.2.3-alpha.1', '0.2.2', '0.2.2-rc.5', '0.1.15']) {

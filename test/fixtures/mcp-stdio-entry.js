@@ -9,9 +9,9 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SpaceService } from '../../packages/review-core/src/space-service.js';
+import { SpaceService } from '../../packages/storage-sqlite/src/space-service.js';
 import { createMcpServer } from '../../packages/transport-mcp/server.js';
-import { CollaborationStore } from '../../packages/review-core/src/collaboration-store.js';
+import { CollaborationStore } from '../../packages/storage-sqlite/src/collaboration-store.js';
 import { dshSpaceResourceFor } from '../../adapters/dsh/client/resource-reference.js';
 
 export function resolveHome(env = process.env) {

@@ -3,8 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/space-service.js",
-  "dependencies": {
-    "@cospace/diagnostics": "0.0.0"
-  }
+  "exports": "./index.js",
+  "description": "Storage- and host-independent CoSpace review business rules",
+  "scripts": { "test": "node --test test/*.test.js" }
 }

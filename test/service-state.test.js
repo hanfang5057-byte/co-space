@@ -19,9 +19,10 @@ test('fatal request failures block; ordinary conflicts do not', async () => {
   code = null; await state.retry(); code = 'CONFLICT';
   await assert.rejects(state.run('save'));
   assert.equal(changes.at(-1).phase, 'ready');
-  code = 'LOCAL_SERVER_START_TIMEOUT'; await assert.rejects(state.run('save'));
+  code = 'SERVICE_ALREADY_RUNNING'; await assert.rejects(state.run('save'));
   assert.equal(changes.at(-1).phase, 'failed');
   assert.equal(isFatalServiceError({ code: 'INTERNAL_ERROR' }), true);
+  assert.equal(isFatalServiceError({ code: 'EXTENSION_OPERATION_FAILED' }), false, 'one browser operation failure must not disable the whole workspace');
   assert.equal(isFatalServiceError(new Error('unexpected')), true);
   assert.equal(isFatalServiceError({ name: 'AbortError' }), false);
 });

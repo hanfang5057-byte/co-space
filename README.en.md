@@ -16,8 +16,8 @@ CoSpace has two product entry points. Check the [website](https://hanfang5057-by
 
 | Entry point | Use case | Installation and status |
 | --- | --- | --- |
-| DSH plugin | Reference documents and review suggestions in DSH conversations | npm package `dsh-plugin-space`; the target host is DSH `0.2.3-alpha.3`; the restored Node core still requires real-host validation. |
-| Local Server | Local browser review for agents supporting stdio MCP | The stable release is available on npm as `agent-co-space`. To install for WorkBuddy, ask WorkBuddy to run `npx -y --prefer-online agent-co-space@latest install --agent workbuddy`. [Installation guide](apps/local-server/README.md) |
+| DSH plugin | Reference documents and review suggestions in DSH conversations | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; target host DSH `0.2.3-alpha.4` (supported from `0.3.0-rc.1`; stable `0.2.5` supports `0.2.3-alpha.3` only). Install the stable release with `dsh plugin add dsh-plugin-space@0.2.5`; the RC is `0.3.0-rc.1` (npm `rc` tag). |
+| Browser extension | Manage documents and review suggestions locally in a browser | Uses an independent IndexedDB profile, separate from DSH data. |
 
 To discover the DSH plugin in its market, add the [market index](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json) to DSH's Custom plugin indexes.
 
@@ -29,11 +29,11 @@ In DSH, the same review looks like this:
 
 CoSpace stores documents as Markdown. Agents propose versioned text replacements to existing documents; you review and accept or reject each one. Users can create a blank document, and agents can create documents with initial content. Comments are user-authored context and are sent to an agent only after the user explicitly asks it to handle them.
 
-Documents and review records are stored in local SQLite. DSH and Local Server use separate data directories. MCP tools operate on explicitly named documents.
+DSH documents and review records are stored in local SQLite. The browser extension stores data in its own IndexedDB profile. Import legacy data only with the dedicated migration script, which preserves source data and validates the target.
 
 ## Architecture
 
-DSH and Local Server share one Node.js review core and keep separate data homes.
+The DSH plugin and browser extension share the pure business kernel and review UI. DSH composes MCP, authenticated HTTP/SSE, and its SQLite profile in one plugin process. The browser extension runs independently through its browser storage adapter.
 
 See [system architecture](docs/09-host-adapters-architecture.md), the [adapter integration guide](docs/14-adapter-integration.md), and the [review core notes](docs/07-review-core.md) for detailed boundaries, integration steps, and review semantics.
 
@@ -47,18 +47,19 @@ npm run test:fast
 npm run check
 npm run build:dsh
 npm run dev:dsh    # watch and rebuild the DSH plugin
-npm run dev:local  # run and watch Local Server
+npm run build:browser-extension
+npm run dev:browser-extension
 ```
 
-Use `test:fast` during development; `check` runs the full suite, including local service and migration tests.
+Use `test:fast` during development; `check` runs the full suite and migration tests.
 
-Local Server uses a separate temporary development data directory; see the [Local Server guide](apps/local-server/README.md) for MCP setup and custom paths. For DSH, link the profile to `dist/dsh-plugin` as described in the [DSH integration guide](docs/04-dsh-integration.md).
+For DSH, link the profile to `dist/dsh-plugin` as described in the [DSH integration guide](docs/04-dsh-integration.md). See the [browser extension guide](apps/browser-extension/README.md) for extension development.
 
 See the [unified release process](docs/16-release-process.md) for build and release commands. Build and verify each product from its own staging directory; the root workspace is private and must not be published.
 
 ## Project documentation
 
 - [DSH plugin](adapters/dsh/README.md)
-- [Local Server documentation](apps/local-server/README.md)
+- [Browser extension documentation](apps/browser-extension/README.md)
 - [Product plan](PLAN.md)
 - [License](LICENSE): MIT

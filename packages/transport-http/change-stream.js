@@ -1,6 +1,6 @@
 import { COSPACE_EVENTS_PATH } from './http-handler.js';
 
-/** Small SSE adapter shared by the local daemon and an admitted host route. */
+/** Small SSE adapter used by host-authenticated routes. */
 export function createChangeStreamHandler(space, { token, runtimeId = 'host', diagnostics = () => {} } = {}) {
   const streams = new Set();
   const emit = (...args) => { try { diagnostics(...args); } catch {} };

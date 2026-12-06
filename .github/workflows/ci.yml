@@ -8,12 +8,15 @@ on:
     paths:
       - '.github/workflows/ci.yml'
       - 'adapters/**'
-      - 'apps/local-server/**'
+      - 'apps/agent-co-space/**'
+      - 'apps/browser-extension/**'
       - 'apps/site/**'
       - 'assets/**'
       - 'packages/**'
       - 'scripts/**'
       - 'test/**'
+      - 'release/browser-extension-version.json'
+      - 'release/agent-co-space-version.json'
       - 'package.json'
       - 'package-lock.json'
   pull_request:
@@ -62,7 +65,24 @@ jobs:
       - run: npm audit --audit-level=low
       - run: npm run check
       - run: npm run verify:dsh-package
-      - run: npm run build:local
-      - run: npm run verify-package --workspace apps/local-server
+      # A product without a release intent in main is not released yet, so its
+      # version surface and packaged artifact checks cannot run. Presence alone
+      # opts the product in; adding the marker file is the release intent.
+      - name: Detect product release intents
+        id: intents
+        shell: bash
+        run: |
+          echo "extension=$([ -f release/browser-extension-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "companion=$([ -f release/agent-co-space-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - run: npm run check:browser-extension-version
+        if: steps.intents.outputs.extension == 'true'
+      - run: npm run check:browser-companion-version
+        if: steps.intents.outputs.companion == 'true'
+      - run: npm run build:browser-extension
+        if: steps.intents.outputs.extension == 'true'
+      - run: npm run pack:check --prefix apps/agent-co-space
+        if: steps.intents.outputs.companion == 'true'
+      - run: npm run smoke:browser-companion
+        if: steps.intents.outputs.companion == 'true'
       - run: node scripts/sync-market.mjs --check
       - run: npm run build:site

@@ -45,16 +45,10 @@ assert.doesNotMatch(entry, /(?:from\s*|import\s*)["']@cospace\//, 'the release e
 const entryImports = [...entry.matchAll(/^import\s+(?:[\w$,\s{}]*?\s+from\s+)?["']([^"']+)["']/gm)].map(match => match[1]);
 const unresolvable = entryImports.filter(name => !name.startsWith('node:') && !Object.hasOwn(manifest.dependencies ?? {}, name));
 assert.deepEqual(unresolvable, [], 'the release entry must import only Node builtins and declared dependencies');
-// The daemon version this plugin requests is inlined at build time from the
-// Local Server manifest. A package whose three manifests agree but whose bundle
-// still carries another version is the exact drift that makes DSH and Local
-// Server replace each other's daemon forever, so prove the inlining happened.
-const runtimeManifest = JSON.parse(await readFile(path.join(root, 'apps/local-server/package.json'), 'utf8'));
 const releaseVersion = JSON.parse(await readFile(path.join(root, 'release/npm-version.json'), 'utf8')).version;
-assert.equal(manifest.version, runtimeManifest.version, 'the plugin and the Local Server must publish the same version');
 assert.equal(manifest.version, releaseVersion, 'the release marker must match the staged package');
-assert.doesNotMatch(entry, /__COSPACE_RUNTIME_VERSION__/, 'the release entry must inline the runtime version');
-assert.ok(entry.includes(JSON.stringify(runtimeManifest.version)), 'the release entry must request the Local Server version');
+assert.doesNotMatch(entry, /local-runtime|local-server|endpoint\.json|secrets\.json|cospace-session/i, 'the DSH package must not ship a daemon client or runtime management surface');
+assert.equal(manifest.files.includes('runtime/**'),false,'the plugin package must not include a Local Server runtime directory');
 
 const home = await mkdtemp(path.join(tmpdir(), 'space-pack-check-'));
 const isolatedPackage = await mkdtemp(path.join(tmpdir(), 'space-package-load-'));
@@ -140,4 +134,4 @@ if (existsSync(stagedTarball)) {
   assert.ok(entries.length > 0, 'the staged tarball must contain at least one entry');
 }
 
-console.log(`Verified ${manifest.name}@${manifest.version}: staged files, bundled source boundaries, native tool registration, HTTP registration, install commands, and tarball structure.`);
+console.log(`Verified ${manifest.name}@${manifest.version}: in-process DSH lifecycle, bundled source boundaries, native tool and authenticated route registration, install commands, and tarball structure.`);

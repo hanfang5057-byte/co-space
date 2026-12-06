@@ -8,7 +8,7 @@
  */
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { safeErrorCode, safeOperation, validRequestId } from '../../../packages/diagnostics/src/index.js';
+import { safeErrorCode, safeFaultDomain, safeOperation, validRequestId } from '../../../packages/diagnostics/src/index.js';
 import { publicErrorMessage } from '../../../packages/transport-mcp/handlers.js';
 
 /**
@@ -30,14 +30,17 @@ export function toToolDefinition(name, spec, diagnostics = () => {}) {
       schema: { type: 'object' },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
-    async execute(args) {
+    async execute(args, exec) {
       const requestId = randomUUID(); const started = performance.now(); const operation = safeOperation(name); const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
       try {
-        const result = await spec.execute(args ?? {});
+        // The host contract asks every tool to observe or forward its cancellation
+        // signal; the shared spec ignores the option when it has nothing to cancel.
+        exec?.signal?.throwIfAborted?.();
+        const result = await spec.execute(args ?? {}, { signal: exec?.signal });
         emit('request.complete', { requestId, operationId, operation, outcome: 'success', durationMs: Math.round(performance.now() - started) });
         return result;
       } catch (error) {
-        emit('request.failure', { level: 'warn', requestId, operationId, operation, outcome: 'failure', errorCode: safeErrorCode(error), durationMs: Math.round(performance.now() - started) });
+        emit('request.failure', { level: 'warn', requestId, operationId, operation, outcome: 'failure', errorCode: safeErrorCode(error), faultDomain: safeFaultDomain(error), durationMs: Math.round(performance.now() - started) });
         throw new Error(publicErrorMessage(error));
       }
     },

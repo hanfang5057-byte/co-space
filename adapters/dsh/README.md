@@ -7,9 +7,9 @@ Review agent-proposed Markdown edits in DeepSeek Harness: the agent proposes cha
 ## Install
 
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
-- **CLI**: `dsh plugin add dsh-plugin-space@0.2.6-rc.3`
+- **CLI**: `dsh plugin add dsh-plugin-space@0.3.0-rc.1`
 
-Verified with DSH `0.2.3-alpha.3` and Node.js `24.22.3+` in the 24.x line or `26.3.0+` in the 26.x line. This includes DSH's bundled Node.js `26.3.0`. Other DSH versions require compatibility verification first. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
+Verified with DSH `0.2.3-alpha.4` and Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Other DSH versions require compatibility verification first. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
 
 In the first day after a release, an install that uses the floating `latest` tag can fail with `ERR_PNPM_TARBALL_EXTRACT`: pnpm's release-age policy resolves such a tag to the oldest published version instead of the new one. Install the exact version above instead of retrying.
 
@@ -22,11 +22,11 @@ In the first day after a release, an install that uses the floating `latest` tag
 
 ## Development
 
-Run `npm run dev:dsh` at the workspace root to watch and rebuild `dist/dsh-plugin`, including the shared Local Server runtime. Debug builds show a `-dev` suffix beside the version. Link the DSH development profile to that staged package, not the workspace root; reload the plugin in DSH when needed. A workspace-linked debug package and `npm run dev:local` use the same isolated `cospace-local-dev` data and daemon profile by default. Set `COSPACE_DEV_HOME` in both processes to share a custom debug profile. Installed DSH and Local Server packages continue to use the normal profile. See the [integration guide](https://github.com/hanfang5057-byte/co-space/blob/main/docs/04-dsh-integration.md) for the linking boundary.
+Run `npm run dev:dsh` at the workspace root to watch and rebuild `dist/dsh-plugin`. Link the DSH development profile to that staged package and reload the plugin as needed. DSH uses an isolated `cospace-dsh-dev` data profile by default; `COSPACE_DEV_HOME` selects an explicit development profile.
 
 ## Data
 
-Documents, suggestions, comments, and comment-handling results are stored by the shared Local Server daemon in `~/.cospace/webapp/review.sqlite` (or the directory selected by `COSPACE_WEB_HOME`). Before first use after upgrade, stop DSH and Local Server, then run `node scripts/migrate-data.mjs --from dsh --source <legacy-home>`; the default source is `$DSH_HOME/space`. The migration preserves the source and creates verified backups. If any IDs conflict, it rolls back without changing target rows; resolve the conflict before retrying. Agent-proposed edits do not change accepted content until the user accepts them. Comment text is not sent in the prompt; the agent reads it through the document tools after an explicit user action.
+Documents, suggestions, comments, and comment-handling results are stored by the DSH plugin in its profile (`~/.cospace/agents/dsh/review.sqlite`, or `COSPACE_WEB_HOME`). MCP tools, authenticated HTTP/SSE routes and SQLite storage are composed in the DSH plugin process; there is no daemon hop. For a profile containing the former normalized SQLite schema, stop DSH and run `npm run migrate:review-kernel-state -- --home /absolute/path/to/profile`; this creates and verifies a backup before importing state. Agent-proposed edits require user acceptance. Comments are sent for processing only after an explicit user action.
 
 ## Links
 

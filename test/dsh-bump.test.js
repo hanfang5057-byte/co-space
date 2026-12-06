@@ -36,7 +36,10 @@ test('a dry run reports the planned edits without writing them', () => {
   const before = new Map(files.map(file => [file, read(file)]));
   const result = run('0.9.9-alpha.1', '--dry-run');
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /DSH pin 0\.2\.3-alpha\.3 -> 0\.9\.9-alpha\.1/);
+  // Read the current pin instead of hard-coding it, so a verified bump does not
+  // break this check on the next release.
+  const current = JSON.parse(read('adapters/dsh/package.json')).engines.dsh.replace(/^=/, '');
+  assert.ok(result.stdout.includes(`DSH pin ${current} -> 0.9.9-alpha.1`), result.stdout);
   for (const file of files) {
     assert.equal(read(file), before.get(file), `--dry-run must not rewrite ${file}`);
   }

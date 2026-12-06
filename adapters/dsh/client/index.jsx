@@ -9,7 +9,7 @@ import { documentIdFromReference, matchSpaceReference } from '../../../packages/
 import { documentTitle } from '../../../packages/review-ui/src/document-titles.js';
 import { documentIdFromDshResource, dshSpaceResourceFor } from './resource-reference.js';
 import { workspaceNameForSession } from './workspace-name.js';
-import { ADAPTER_CONTRACT_VERSION, resolveAdapterCapabilities } from '../../../packages/adapter-contract/src/index.js';
+import { ADAPTER_CONTRACT_VERSION, createReviewApi, resolveAdapterCapabilities } from '../../../packages/adapter-contract/src/index.js';
 import adapterDeclaration from '../adapter.json' with { type: 'json' };
 import { REFERENCE_SOURCE, createDocumentCache, documentCandidate, filterDocuments, referenceInsertFor } from './documents.js';
 import { createDocumentPicker } from './picker-store.js';
@@ -98,10 +98,6 @@ function resolveDshCapabilities(ctx, conversation) {
   if (typeof services('sidebarRight')?.openResource === 'function') available.push('navigation.document.open');
   if (typeof services('sidebarRightTabs')?.register === 'function') available.push('navigation.deepLink.register');
   if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') available.push('files.export.save');
-  // The DSH host registers getServiceStatus/restartService/upgradeService for
-  // this adapter, so the page may manage the shared daemon whenever the plugin
-  // is installed; the server still enforces idle-only replacement.
-  available.push('runtime.localService.manage');
   if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') available.push('clipboard.write');
   // DSH server registers this endpoint; the account plugin may still be absent,
   // in which case the API safely resolves to an anonymous user.
@@ -141,6 +137,15 @@ function openSpaceDocument(ctx, docId) {
 
 export function apply(ctx) {
   const t=ctx.locale.bind(NS);
+  // The bundle's stylesheet belongs to the plugin scope, so a reload removes it.
+  ctx.effect(()=>{
+    if(typeof document==='undefined')return ()=>{};
+    const style=document.createElement('style');
+    style.dataset.cospace='theme';
+    style.textContent=typeof __COSPACE_CSS__==='undefined'?'':__COSPACE_CSS__;
+    document.head.append(style);
+    return ()=>style.remove();
+  },'dsh-space: theme styles');
   const sendBridge=createSendBridge(ctx);
   const capabilities=resolveDshCapabilities(ctx,sendBridge);
   const service = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined);
@@ -153,8 +158,7 @@ export function apply(ctx) {
   const mainDocument=createMainDocumentStore();
   const adapter={
     diagnostics:{host:'dsh',version:adapterDeclaration.version},
-    core:{request:api},
-    changes:{subscribe:subscribeDocumentChanges},
+    reviewApi:createReviewApi({request:api,subscribeChanges:subscribeDocumentChanges}),
     capabilities,
     conversation:sendBridge,
     // The review page gates its "let the Agent draft/review" actions on this
@@ -163,15 +167,6 @@ export function apply(ctx) {
     prompts:{mcpReady:true},
     identity:{getCurrentUser:()=>api('getUser',{locale:ctx.locale.getSnapshot().active})},
     files:{saveExport},
-    // Service lifecycle is host-owned: the page only renders the state the
-    // host reports and asks for an explicit restart when the daemon is idle.
-    service:capabilities.available.includes('runtime.localService.manage')?{
-      status:()=>api('getServiceStatus'),
-      restart:operationId=>api('restartService',operationId?{operationId}:{}),
-      upgrade:operationId=>api('upgradeService',operationId?{operationId}:{}),
-      // Host-specific: the review UI only copies this text.
-      upgradeCommand:version=>`dsh plugin add dsh-plugin-space@${version||'latest'}`,
-    }:undefined,
     clipboard:{writeText:text=>navigator.clipboard.writeText(text)},
     navigation:{
       openDocument:docId=>openSpaceDocument(ctx,docId),

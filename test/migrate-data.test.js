@@ -4,7 +4,8 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { SpaceService } from '../packages/review-core/src/space-service.js';
+import { SpaceService } from '../packages/storage-sqlite/src/space-service.js';
+import { acquireProfileOwnership } from '../packages/profile/index.js';
 
 test('DSH import preserves source, merges non-conflicting rows, and rolls back ID collisions', () => {
   const root=mkdtempSync(path.join(tmpdir(),'cospace-dsh-migration-test-'));
@@ -25,4 +26,23 @@ test('DSH import preserves source, merges non-conflicting rows, and rolls back I
     assert.match(conflict.stderr,/Import conflict/);
     db=new SpaceService(duplicate); assert.equal(db.readDocument('legacy-doc').content,'# Conflict'); db.close();
   } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('shared-store import requires a target and refuses a live target profile', async () => {
+  const root=mkdtempSync(path.join(tmpdir(),'cospace-profile-migration-'));
+  const source=path.join(root,'source'), target=path.join(root,'target');
+  let release;
+  try {
+    const sourceDb=new SpaceService(source); sourceDb.createDocument({id:'doc',content:'# Source',operationId:'source-create'}); sourceDb.close();
+    const noTarget=spawnSync(process.execPath,['scripts/migrate-data.mjs','--from','shared','--source',source],{encoding:'utf8'});
+    assert.equal(noTarget.status,2);
+    release=acquireProfileOwnership(target);
+    const busy=spawnSync(process.execPath,['scripts/migrate-data.mjs','--from','shared','--source',source,'--target',target],{encoding:'utf8'});
+    assert.equal(busy.status,1);
+    assert.match(busy.stderr,/owns this data profile/);
+    release(); release=null;
+    const imported=spawnSync(process.execPath,['scripts/migrate-data.mjs','--from','shared','--source',source,'--target',target],{encoding:'utf8'});
+    assert.equal(imported.status,0,imported.stderr);
+    const db=new SpaceService(target); assert.equal(db.readDocument('doc').content,'# Source'); db.close();
+  } finally { release?.(); rmSync(root,{recursive:true,force:true}); }
 });

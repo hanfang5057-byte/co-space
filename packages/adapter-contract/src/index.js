@@ -1,5 +1,6 @@
 /** Version of the adapter-to-CoSpace integration contract. */
-export const ADAPTER_CONTRACT_VERSION = 1;
+export const ADAPTER_CONTRACT_VERSION = 2;
+export { REVIEW_API_VERSION, REVIEW_API_METHODS, REVIEW_HOST_EXTENSION_METHODS, REVIEW_CHANGE_EVENT_TYPES, isReviewApiMethod, isReviewHostExtensionMethod, assertReviewApiMethod, assertReviewHostMethod, validateReviewApiArgs, validateReviewApiResult, validateReviewChangeEvent, createReviewApi } from './review-api.js';
 
 /**
  * Stable, optional host capabilities. These describe host integration only;
@@ -27,7 +28,6 @@ export const HOST_CAPABILITIES = Object.freeze([
   'application.window.open',
   'application.shortcuts.register',
   'documents.changes.subscribe',
-  'runtime.localService.manage',
   'runtime.localStorage.choose',
 ]);
 

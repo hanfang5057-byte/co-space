@@ -1,3 +1,5 @@
+> **Historical plan:** Tauri Desktop and Local Server are not current workspace products. Current entry points are DSH and the browser extension; see [09](09-host-adapters-architecture.md).
+
 # Tauri Desktop restoration plan (Node.js shared core)
 
 ## Decision

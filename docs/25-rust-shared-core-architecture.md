@@ -1,4 +1,4 @@
-> **历史记录：** 本分支正在恢复 Node.js 核心和 Local Server，Desktop 和 Rust 产品实现已移除。本文中的现状与发布步骤不适用于本分支；发布前须重新制定并验证。
+> **历史记录：** 本文描述的 Rust workspace 已不属于当前实现。当前 review-core 与存储边界见 [09](09-host-adapters-architecture.md)。
 
 # Rust 共享核心工程架构设计
 

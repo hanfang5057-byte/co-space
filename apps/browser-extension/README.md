@@ -1,0 +1,136 @@
+# CoSpace Browser Extension
+
+The Chromium Manifest V3 extension owns its review data in IndexedDB and reuses
+the shared `packages/review-ui` surface. It connects to the standalone
+`@hanfang5057/agent-co-space` MCP Companion through Native Messaging. It is
+independent from DSH.
+
+## Current scope
+
+- Chromium Manifest V3 extension; the review page bundles the existing shared
+  `SpaceApp` and styles instead of maintaining a separate review UI.
+- IndexedDB stores documents, comments, suggestions, decisions and operation
+  results; the extension service worker is the only writer.
+- Agent MCP tools reach the extension through the Native Messaging host and a
+  per-user Unix socket. The host runs only while the extension connects.
+- The settings page generates an Agent prompt with the extension ID, package
+  install command and MCP configuration.
+
+Browser storage belongs to the Chrome profile and is independent from DSH and
+DSH data. Browser profile backup/restore, cross-browser registration,
+and migration are not implemented. The existing DSH package
+are not changed.
+
+## Try it (Chromium, developer mode)
+
+1. Run `node apps/browser-extension/scripts/build.mjs`.
+2. Load this directory as an unpacked extension and copy its extension ID.
+3. Run `npx -y @hanfang5057/agent-co-space install-host <extension-id>` (Linux
+   and macOS).
+4. Reload the extension, open its options page, and use “Check bridge”.
+5. Add the MCP entry below to the agent's MCP configuration, then restart that agent.
+6. Open the extension review page. It uses the same shared Space interface.
+
+Create the installable extension archive with `npm run build:browser-extension`
+from the repository root. This build uses the system `zip` command. The package
+is a Chrome extension ZIP, not a Web Store submission. It uses normalized ZIP
+timestamps so the same source produces the same archive bytes on release reruns.
+Merging a version change to `main` creates an extension-specific GitHub Release
+with the extension ZIP and its SHA-256 sidecar through
+`.github/workflows/publish-browser-extension.yml`. The MCP Companion has its
+own npm version and publishing workflow.
+
+The extension has its own version intent, independent from both DSH and the
+MCP Companion: `release/browser-extension-version.json`. Run
+`npm run bump:browser-extension` to advance its patch version, or
+`npm run version:browser-extension -- <version>` to set it explicitly. The
+stable numeric version is synchronized to the extension manifest, private
+package metadata and generated runtime module. Check it with
+`npm run check:browser-extension-version`. The Companion has a separate marker
+at `release/agent-co-space-version.json` and a separate npm workflow. Extension
+releases do not publish or version-bump the Companion, and do not submit to
+Chrome Web Store or Edge Add-ons.
+
+## Debug the unpacked extension
+
+Run `npm run dev:browser-extension` from the repository root while debugging.
+It watches the extension and its shared UI, contract, diagnostics, kernel,
+IndexedDB storage and MCP sources, then rebuilds both the unpacked extension
+and MCP Companion outputs. When the managed Chrome Native Messaging Host is
+registered, it refreshes that installed Host from the debug build as well. On a
+machine with Workbuddy, it also updates only
+the `cospace-browser-test` entry in `~/.workbuddy/mcp.json` to launch this
+workspace's debug build, preserving other MCP entries and creating a backup
+before changing the file. Restart that Workbuddy MCP server after a build so it
+loads the new Companion code. Chrome does not reload an unpacked extension
+automatically: after a successful build, click Reload for CoSpace at
+`chrome://extensions/`, then refresh its review tab so Chrome reconnects to the
+updated Native Messaging Host. If no managed Chrome host registration exists,
+install the host once using the extension ID shown on its settings page:
+
+```sh
+node apps/agent-co-space/bin/cospace-agent-space.js install-host <extension-id>
+```
+
+The watcher does not edit MCP configuration or browser data. It reports build
+failures but does not attach to Chrome DevTools or collect browser logs.
+
+### Trace a runtime failure
+
+1. **Review page:** open the review tab's DevTools Console and reproduce the
+   failure. The page emits sanitized `[CoSpace diagnostics]` records there.
+   Open **排障信息** in the page to copy the bounded, page-local event report.
+   It includes stable error codes and request IDs, but no page history, host
+   logs, document content or raw exception text.
+2. **Background/service worker:** open `chrome://extensions/`, find CoSpace,
+   choose **Details**, then **Inspect views** → **service worker** (wording may
+   vary by Chromium version). Keep that DevTools window open while reproducing;
+   inspect its Console for extension message-handler and Native Messaging
+   failures. Reload the extension after rebuilding, then reopen the worker
+   inspector if Chrome stopped the worker.
+3. **Native Messaging setup:** in the extension settings page click **Check
+   bridge**. On Linux/macOS, run `node apps/agent-co-space/bin/cospace-agent-space.js doctor`
+   to check that the per-user registration and installed runtime exist. `doctor`
+   does not prove Chrome connected or that the MCP client is using the same OS
+   user; verify the settings-page bridge check as well. Expand **Errors** on the
+   CoSpace card at `chrome://extensions/` for host launch or registration
+   failures.
+4. **MCP request path:** confirm the bridge is connected, then reproduce from
+   the Agent. Keep MCP protocol stdout clean; inspect the Agent's MCP server
+   stderr/log panel for Companion startup errors. The bridge and extension
+   service worker can be inspected separately using the steps above.
+
+The diagnostics report is intentionally page-local. It cannot bundle service
+worker, Native Messaging Host or Agent logs; collect those from their respective
+DevTools/log panels and correlate with the report's request ID and timestamp.
+
+Run `npm run check:browser-extension` for the targeted review synchronization
+and Markdown decision tests followed by a packaged build, or
+`npm run build:browser-extension` for just the package build. To investigate a
+failed action, follow the runtime trace above. The report is held in the current
+page only and clears when that page closes.
+
+```json
+{
+  "mcpServers": {
+    "cospace-browser": {
+      "command": "npx",
+      "args": ["-y", "@hanfang5057/agent-co-space", "mcp"]
+    }
+  }
+}
+```
+
+Keep Chrome open and connect the bridge from the extension settings page before
+using the MCP tools. The MCP entry and Native Messaging host must run as the
+same OS user.
+
+The package installer supports per-user Chrome registration on Linux and macOS.
+It writes a small launcher bound to the Node executable used during install;
+rerun the installer if that Node executable moves. Windows and other browsers
+need their own registration adapters. Run `npx -y @hanfang5057/agent-co-space
+uninstall-host` to remove the host without touching browser review data.
+
+Removing the extension or clearing Chrome site data removes its IndexedDB
+review data. Back up the Chrome profile before removing it; export/restore and
+migration are not implemented yet.

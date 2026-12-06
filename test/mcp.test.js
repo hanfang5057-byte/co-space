@@ -1,28 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { createServices, SpaceService } from './support/node-services.js';
 import { createMcpServer } from '../packages/transport-mcp/server.js';
+import { createToolSpecs } from '../packages/transport-mcp/handlers.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { publicError } from '../packages/transport-mcp/handlers.js';
-import { startStdioMcp } from '../packages/local-runtime/src/mcp-client.js';
-
-test('local service startup and RPC failures retain actionable public error codes', () => {
-  for (const code of ['LOCAL_SERVER_UNAVAILABLE','LOCAL_SERVER_START_TIMEOUT','LOCAL_SERVER_PROTOCOL_MISMATCH','LOCAL_SERVER_VERSION_MISMATCH','DATA_LAYOUT_MISMATCH','DATA_LAYOUT_MIGRATION_REQUIRED','SERVICE_STATE_UNCERTAIN','LOCAL_SERVER_REQUEST_FAILED']) {
-    assert.equal(publicError(Object.assign(new Error('safe detail'),{code})).code,code);
-  }
-});
 
 const payload = result => {
   const block = result?.content?.find(item => item.type === 'text');
   assert.ok(block, 'MCP result has a text block');
   return JSON.parse(block.text);
 };
-
 const call = async (client, name, args = {}) => {
   const result = await client.callTool({ name, arguments: args });
   const body = payload(result);
@@ -30,6 +21,23 @@ const call = async (client, name, args = {}) => {
   return body;
 };
 
+test('Agent write tools generate operation IDs by default and allow explicit replay keys', async () => {
+  const received={};
+  const tools=createToolSpecs({
+    async createDocument(input){received.create=input;return{id:'doc-generated',version:0,title:'Draft'};},
+    async propose(input){received.propose=input;return{docId:input.docId,suggestion:{id:'suggestion-generated'}};},
+    async proposeBatchWithComment(input){received.batch=input;return{docId:input.docId,results:[]};},
+  });
+  assert.equal(tools.get('space_document_create').inputSchema.operationId.isOptional(),true);
+  await tools.get('space_document_create').execute({text:'# Draft'});
+  assert.match(received.create.operationId,/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+  await tools.get('space_suggest').execute({docId:'doc-1',baseVersion:0,from:0,to:1,expected:'a',replacement:'b',operationId:'caller-key'});
+  assert.equal(received.propose.operationId,'caller-key');
+  await tools.get('space_suggest_batch').execute({docId:'doc-1',baseVersion:0,suggestions:[{from:0,to:1,expected:'a',replacement:'b'},{from:2,to:3,expected:'c',replacement:'d'}]});
+  assert.equal(received.batch.suggestions.length,2);
+  assert.ok(received.batch.suggestions.every(item=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(item.operationId)));
+  assert.notEqual(received.batch.suggestions[0].operationId,received.batch.suggestions[1].operationId);
+});
 async function connectMcp(home, client) {
   const services = createServices(home);
   const server = createMcpServer(services.space, services.collaboration, { documentLinkFor: id => `dsh-resource://space/${encodeURIComponent(id)}` });
@@ -42,138 +50,6 @@ async function connectMcp(home, client) {
     services.space.close();
   };
 }
-
-test('MCP tools await asynchronous Local Server services', async () => {
-  const documents = new Map();
-  const service = {
-    async createDocument({ content, operationId }) { const id = `daemon-${operationId}`; const document = { id, content, version: 0, title: 'Async', comments: [] }; documents.set(id, document); return document; },
-    async readDocument(id) { return documents.get(id); },
-    async propose(input) { return { suggestion: input }; },
-    async listSuggestions(id) { return { id, suggestions: [{ id: 1, status: 'pending' }] }; },
-  };
-  const server = createMcpServer(service, null, {
-    reviewUrl: 'http://127.0.0.1:43127/',
-    documentLinkFor: id => `dsh-resource://space/${encodeURIComponent(id)}`,
-  });
-  const client = new Client({ name: 'async-test', version: '1.0.0' });
-  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-  try {
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    const created = await call(client, 'space_document_create', { text: '# Async', operationId: 'async-create' });
-    assert.match(created.id, /^daemon-async-create$/);
-    assert.equal(created.reference, `space:${created.id}`);
-    assert.equal(new URL(created.reviewUrl).searchParams.get('document'), created.id);
-    assert.equal(created.documentLink, `dsh-resource://space/${encodeURIComponent(created.id)}`);
-    const read = await call(client, 'space_document_read', { id: created.reference });
-    assert.equal(read.content, '# Async');
-    assert.equal(read.reviewUrl, created.reviewUrl);
-    assert.equal(read.documentLink, created.documentLink);
-    assert.equal((await call(client, 'space_suggestion_list', { docId: created.reference })).reference, created.reference);
-    const proposed = await call(client, 'space_suggest', { docId: created.reference, baseVersion: 0, from: 0, to: 0, expected: '', replacement: 'x', operationId: 'async-suggest' });
-    assert.equal(proposed.suggestion.replacement, 'x');
-    assert.equal(proposed.reviewUrl, created.reviewUrl);
-    assert.equal(proposed.documentLink, created.documentLink);
-  } finally {
-    await client.close().catch(() => {});
-    await server.close().catch(() => {});
-  }
-});
-
-test('blocked MCP remains available and returns protocol guidance without connecting to the daemon', async () => {
-  const blockedError = Object.assign(new Error('The CoSpace service protocol is incompatible. Upgrade or restart CoSpace, then reconnect the Agent.'), { code: 'LOCAL_SERVER_PROTOCOL_MISMATCH' });
-  const client = new Client({ name: 'protocol-gate-test', version: '1.0.0' });
-  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-  let handle;
-  try {
-    handle = await startStdioMcp({ url: 'http://127.0.0.1:1/', rpcToken: 'unused', pluginBehind: true, version: '0.3.0' }, { packageVersion: '0.2.6-rc.2', blockedError, transport: serverTransport });
-    await client.connect(clientTransport);
-    const result = await client.callTool({ name: 'space_document_read', arguments: { id: 'doc-1' } });
-    const body = payload(result);
-    assert.equal(result.isError, true);
-    assert.equal(body.error.code, 'LOCAL_SERVER_PROTOCOL_MISMATCH');
-    assert.match(body.error.message, /Upgrade or restart CoSpace/);
-  } finally {
-    await client.close().catch(() => {});
-    await handle?.close().catch(() => {});
-  }
-});
-
-test('MCP session protocol mismatch becomes a local tool guidance response', async () => {
-  let toolRequests = 0;
-  const daemon = createServer((req, res) => {
-    if (req.url === '/__cospace/mcp/session') {
-      res.writeHead(404);
-      res.end('{}');
-      return;
-    }
-    if (req.url === '/__cospace/mcp/rpc') toolRequests++;
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ result: {} }));
-  });
-  await new Promise(resolve => daemon.listen(0, '127.0.0.1', resolve));
-  const address = daemon.address();
-  const client = new Client({ name: 'protocol-handshake-test', version: '1.0.0' });
-  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-  let handle;
-  try {
-    handle = await startStdioMcp({ url: `http://127.0.0.1:${address.port}/`, rpcToken: 'test-token' }, { packageVersion: '0.2.6-rc.2', transport: serverTransport });
-    await client.connect(clientTransport);
-    const result = await client.callTool({ name: 'space_document_read', arguments: { id: 'doc-1' } });
-    const body = payload(result);
-    assert.equal(result.isError, true);
-    assert.equal(body.error.code, 'LOCAL_SERVER_PROTOCOL_MISMATCH');
-    assert.match(body.error.message, /compatible package/);
-    assert.equal(toolRequests, 0);
-  } finally {
-    await client.close().catch(() => {});
-    await handle?.close().catch(() => {});
-    await new Promise(resolve => daemon.close(resolve));
-  }
-});
-
-test('MCP forwards agent calls to a protocol-compatible newer daemon', async () => {
-  const methods = [];
-  const daemon = createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
-    res.writeHead(200, { 'content-type': 'application/json' });
-    if (req.url === '/__cospace/mcp/session') {
-      res.end(JSON.stringify({ result: { ok: true } }));
-      return;
-    }
-    if (req.url === '/__cospace/mcp/rpc') {
-      methods.push(body.method);
-      const result = body.method === 'readDocument'
-        ? { id: 'doc-1', content: '# Compatible', version: 1, comments: [] }
-        : null;
-      res.end(JSON.stringify({ result }));
-      return;
-    }
-    res.writeHead(404);
-    res.end('{}');
-  });
-  await new Promise(resolve => daemon.listen(0, '127.0.0.1', resolve));
-  const client = new Client({ name: 'compatible-newer-daemon-test', version: '1.0.0' });
-  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-  let handle;
-  try {
-    const address = daemon.address();
-    handle = await startStdioMcp({ url: `http://127.0.0.1:${address.port}/`, rpcToken: 'test-token', pluginBehind: true, version: '0.3.0' }, {
-      packageVersion: '0.2.6-rc.2', transport: serverTransport,
-    });
-    await client.connect(clientTransport);
-    const result = await client.callTool({ name: 'space_document_read', arguments: { id: 'doc-1' } });
-    const body = payload(result);
-    assert.equal(result.isError, undefined);
-    assert.equal(body.content, '# Compatible');
-    assert.deepEqual(methods, ['readDocument', 'readInstructions']);
-  } finally {
-    await client.close().catch(() => {});
-    await handle?.close().catch(() => {});
-    await new Promise(resolve => daemon.close(resolve));
-  }
-});
 
 test('the Space MCP server scopes tools to named documents and processes comments', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'space-mcp-'));

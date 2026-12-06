@@ -1,4 +1,4 @@
-> **历史记录：** 本分支正在恢复 Node.js 核心和 Local Server，Desktop 和 Rust 产品实现已移除。本文中的现状与发布步骤不适用于本分支；发布前须重新制定并验证。
+> **历史记录：** 本文的多产品发布自动化已被当前 DSH-only 发布流程取代。浏览器扩展仍只构建，不在此处描述发布。以 [16](16-release-process.md) 为准。
 
 # Release Automation Design
 

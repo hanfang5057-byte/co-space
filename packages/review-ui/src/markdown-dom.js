@@ -83,6 +83,7 @@ export function readSourceSpans(surface, markdownSource = '') {
         from: Math.round(segment.from + (segment.to - segment.from) * fromRatio),
         to: Math.round(segment.from + (segment.to - segment.from) * toRatio),
         order: mapped.length,
+        textStart: part.start,
         textLength: part.end - part.start,
       });
     }
@@ -94,12 +95,13 @@ export function readSourceSpans(surface, markdownSource = '') {
 }
 
 function textOffsetFor(span, sourceOffset) {
+  const start = span.textStart || 0;
   const sourceLength = span.to - span.from;
-  if (sourceLength <= 0) return 0;
-  if (span.textLength === sourceLength) return clamp(sourceOffset - span.from, 0, span.textLength);
-  if (sourceOffset <= span.from) return 0;
-  if (sourceOffset >= span.to) return span.textLength;
-  return Math.round(((sourceOffset - span.from) / sourceLength) * span.textLength);
+  if (sourceLength <= 0) return start;
+  if (span.textLength === sourceLength) return start + clamp(sourceOffset - span.from, 0, span.textLength);
+  if (sourceOffset <= span.from) return start;
+  if (sourceOffset >= span.to) return start + span.textLength;
+  return start + Math.round(((sourceOffset - span.from) / sourceLength) * span.textLength);
 }
 
 function startSpanFor(spans, offset) {
@@ -160,7 +162,7 @@ export function rangeRects(range, origin) {
 }
 
 function sourceOffsetInside(span, localOffset) {
-  const clamped = clamp(localOffset, 0, span.textLength);
+  const clamped = clamp(localOffset - (span.textStart || 0), 0, span.textLength);
   const sourceLength = span.to - span.from;
   if (span.textLength === sourceLength) return span.from + clamped;
   if (!span.textLength) return span.from;
@@ -171,7 +173,10 @@ function sourceOffsetInside(span, localOffset) {
 export function sourceOffsetAtDomPoint(surface, node, offset, markdownSource = '') {
   const spans = readSourceSpans(surface, markdownSource);
   const element = node?.nodeType === 3 ? node.parentElement?.closest('[data-src-from]') : node?.closest?.('[data-src-from]');
-  const span = spans.find(item => item.textNode === node || item.element === element);
+  const matches = spans.filter(item => item.textNode === node);
+  const span = matches.find(item => offset >= (item.textStart || 0) && offset < (item.textStart || 0) + item.textLength)
+    || matches.findLast(item => offset >= (item.textStart || 0))
+    || spans.find(item => item.element === element);
   return span ? sourceOffsetInside(span, node?.nodeType === 3 ? offset : offset ? span.textLength : 0) : null;
 }
 
@@ -179,8 +184,7 @@ export function sourceOffsetAtDomPoint(surface, node, offset, markdownSource = '
 function spansMappedIn(spans, node) {
   if (!node) return [];
   if (node.nodeType === 3) {
-    const span = spans.find(item => item.textNode === node);
-    return span ? [span] : [];
+    return spans.filter(item => item.textNode === node);
   }
   return spans.filter(item => item.element && node.contains?.(item.element));
 }
@@ -201,7 +205,9 @@ export function boundarySourceOffset(node, offset, spans, side) {
     // no decorations) carry no DOM attributes: the text node is the only identity
     // both mappings share. Without this a selection that crosses an inline run
     // (plain → bold, bold → plain) maps to nothing and the comment anchor is lost.
-    const span = spans.find(item => item.textNode === node);
+    const matches = spans.filter(item => item.textNode === node);
+    const span = matches.find(item => offset >= (item.textStart || 0) && offset < (item.textStart || 0) + item.textLength)
+      || matches.findLast(item => offset >= (item.textStart || 0));
     if (span) return sourceOffsetInside(span, offset);
     const element = node.parentElement?.closest('[data-src-from]');
     const decorated = element ? spans.find(item => item.element === element) : null;

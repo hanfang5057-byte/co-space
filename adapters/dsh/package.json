@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-space",
-  "version": "0.2.6-rc.3",
+  "version": "0.3.0-rc.1",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -20,8 +20,8 @@
     "comments"
   ],
   "engines": {
-    "node": "^24.22.3 || ^26.3.0",
-    "dsh": "=0.2.3-alpha.3"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "=0.2.3-alpha.4"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.20.0-alpha.1",
@@ -40,8 +40,6 @@
     "adapter.json",
     "cordis.patch.yml",
     "locale/*.json",
-    "native/**/*.node",
-    "runtime/**",
     "icon.svg",
     "assets/preview.png",
     "docs",

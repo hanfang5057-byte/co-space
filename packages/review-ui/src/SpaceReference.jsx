@@ -22,7 +22,7 @@ function DocumentGlyph() {
  * @returns {React.ReactElement} an inline card.
  */
 export function SpaceDocumentReference({ node, raw, interactive = false, t = fallbackT, adapter, theme }) {
-  const title = useDocumentTitle(node.data.docId, adapter?.core?.request);
+  const title = useDocumentTitle(node.data.docId, adapter?.reviewApi?.request);
   const label = title || node.data.docId;
   const contents = <>
     <DocumentGlyph />

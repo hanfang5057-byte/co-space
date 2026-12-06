@@ -1,0 +1,93 @@
+:root {
+  --settings-canvas: #f3f5f8;
+  --settings-surface: #fff;
+  --settings-border: #dfe4eb;
+  --settings-text: #202733;
+  --settings-muted: #5b6574;
+  --settings-accent: #315acb;
+  --settings-accent-hover: #2649a6;
+  --settings-focus: #174ea6;
+}
+
+body { min-block-size: 100vh; margin: 0; }
+#root, .space-app { min-block-size: 100vh; }
+.space-service-unavailable { padding: 2rem; }
+.extension-page { color-scheme: light dark; background: var(--settings-canvas); color: var(--settings-text); font-family: system-ui, sans-serif; }
+
+.extension-settings {
+  box-sizing: border-box;
+  inline-size: min(100% - 2rem, 44rem);
+  margin: clamp(1.5rem, 8vh, 5rem) auto;
+  padding: clamp(1.5rem, 5vw, 3rem);
+  border: 1px solid var(--settings-border);
+  border-radius: 1.25rem;
+  background: var(--settings-surface);
+  box-shadow: 0 1rem 3rem rgb(24 35 52 / 8%);
+}
+
+.extension-settings .eyebrow, .extension-popup .eyebrow {
+  margin: 0 0 .8rem;
+  color: var(--settings-accent);
+  font-size: .75rem;
+  font-weight: 750;
+  letter-spacing: .12em;
+}
+
+.extension-settings h1 { margin: 0; font-size: clamp(1.75rem, 5vw, 2.4rem); line-height: 1.15; text-wrap: balance; }
+.extension-popup h1 { margin: 0; font-size: 1.45rem; line-height: 1.15; text-wrap: balance; }
+.extension-settings .settings-intro { max-inline-size: 38rem; margin-block: 1rem 1.5rem; color: var(--settings-muted); line-height: 1.65; text-wrap: pretty; }
+
+.extension-settings button, .extension-popup button {
+  min-block-size: 2.75rem;
+  padding: .65rem 1rem;
+  border: 0;
+  border-radius: .65rem;
+  background: var(--settings-accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.extension-settings button:hover:not(:disabled), .extension-popup button:hover:not(:disabled) { background: var(--settings-accent-hover); }
+.extension-settings button:disabled, .extension-popup button:disabled { opacity: .6; cursor: not-allowed; }
+:where(.extension-settings, .extension-popup) :where(button, a):focus-visible { outline: 3px solid var(--settings-focus); outline-offset: 3px; }
+
+.extension-settings .settings-status {
+  min-block-size: 1.5rem;
+  margin-block: 1rem;
+  padding: .85rem 1rem;
+  border: 1px solid var(--settings-border);
+  border-radius: .7rem;
+  background: var(--settings-canvas);
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+.extension-settings .small { color: var(--settings-muted); font-size: .875rem; }
+.agent-setup { margin-block: 1.5rem; padding-block: 1.25rem; border-block: 1px solid var(--settings-border); }
+.agent-setup h2 { margin: 0 0 .5rem; font-size: 1.2rem; }
+.agent-setup p { color: var(--settings-muted); line-height: 1.6; }
+.agent-setup label { display: block; margin-block: 1rem .4rem; font-weight: 650; }
+.agent-setup textarea { box-sizing: border-box; inline-size: 100%; min-block-size: 13rem; padding: .8rem; border: 1px solid var(--settings-border); border-radius: .65rem; background: var(--settings-canvas); color: var(--settings-text); font: .85rem/1.55 ui-monospace, monospace; resize: vertical; }
+.agent-setup button { margin-block-start: .75rem; }
+:where(.extension-settings, .extension-popup) :where(code, a) { overflow-wrap: anywhere; }
+:where(.extension-settings, .extension-popup) code { color: inherit; }
+:where(.extension-settings, .extension-popup) .review-link { display: inline-flex; min-block-size: 2.75rem; align-items: center; margin-block-start: .5rem; color: var(--settings-accent); font-weight: 600; text-underline-offset: .18em; }
+
+.extension-popup { inline-size: 19rem; padding: 1rem 1.15rem 1.25rem; }
+.extension-popup #connection { min-block-size: 2.75rem; color: var(--settings-muted); line-height: 1.5; }
+.extension-popup button { inline-size: 100%; }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --settings-canvas: #1b222d;
+    --settings-surface: #202936;
+    --settings-border: #394454;
+    --settings-text: #edf1f7;
+    --settings-muted: #b2bdcb;
+    --settings-accent: #91aaff;
+    --settings-accent-hover: #a9bbff;
+    --settings-focus: #c2ceff;
+  }
+  .extension-settings button, .extension-popup button { color: #10182b; }
+  :where(.extension-settings, .extension-popup) .review-link { color: #adc0ff; }
+}

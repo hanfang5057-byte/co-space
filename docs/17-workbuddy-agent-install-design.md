@@ -1,6 +1,6 @@
 # WorkBuddy Agent 安装方案
 
-状态：历史设计，当前实现正在 Local Server 中恢复。Local Server 提供包内 `install --agent workbuddy` 命令安装 MCP 配置和 `cospace-review` Skill；当前开发分支尚未发布，不能作为公开可用入口。本文的历史脚本分发流程不代表当前实现；以 [Local Server README](../apps/local-server/README.md) 和 [27](27-local-server-restoration-followup-plan.md) 为准。旧的 WorkBuddy Connector 探索记录见 [10](10-workbuddy-connector-development-plan.md)。
+> **历史设计：** 本文描述的 Local Server WorkBuddy 安装器已随产品退役。当前仓库没有该安装命令或 Skill 发布入口；不要使用本文配置新的安装。当前产品入口见 [README](../README.md) 与 [09](09-host-adapters-architecture.md)。
 
 ## 目标与交互
 

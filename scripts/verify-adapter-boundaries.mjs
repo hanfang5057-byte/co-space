@@ -25,10 +25,31 @@ const rootManifest = await readJson('package.json');
 assert.ok(rootManifest.workspaces.includes('packages/adapter-contract'), 'adapter contract must be a workspace package');
 assert.ok(rootManifest.workspaces.includes('packages/host-api'), 'shared host API must be a workspace package');
 assert.ok(rootManifest.workspaces.includes('packages/review-core'));
-assert.ok(rootManifest.workspaces.includes('packages/local-runtime'));
+assert.ok(rootManifest.workspaces.includes('packages/storage-sqlite'));
+assert.ok(rootManifest.workspaces.includes('packages/storage-indexeddb'));
+assert.ok(rootManifest.workspaces.includes('packages/profile'));
 assert.ok(!rootManifest.workspaces.includes('apps/desktop'));
-assert.ok(rootManifest.workspaces.includes('apps/local-server'));
+assert.ok(!rootManifest.workspaces.includes('apps/local-server'));
+assert.ok(!rootManifest.workspaces.includes('packages/local-runtime'));
 assert.ok(!JSON.stringify(rootManifest).toLowerCase().includes('workbuddy-connector'), 'removed WorkBuddy Connector must not remain in current workspace configuration');
+
+const [dshEntry, dshRuntime, browserWorker, sqliteStorage, indexedDbStorage] = await Promise.all([
+  'adapters/dsh/index.js', 'adapters/dsh/server/local-space.js',
+  'apps/browser-extension/background.js', 'packages/storage-sqlite/src/review-storage.js',
+  'packages/storage-indexeddb/index.js',
+].map(file => readFile(path.join(root, file), 'utf8')));
+assert.match(dshEntry, /createToolSpecs\(runtime\.kernel/);
+assert.match(dshEntry, /registerReviewCard\(ctx,\{space:runtime\.kernel\}\)/);
+assert.match(await readFile(path.join(root,'adapters/dsh/client/index.jsx'),'utf8'), /reviewApi:createReviewApi/);
+assert.match(dshRuntime, /new ReviewKernel\(storage/);
+assert.doesNotMatch(dshRuntime, /SpaceService|CollaborationStore|local-server-client/);
+assert.match(browserWorker, /new ReviewKernel\(new IndexedDbReviewStorage/);
+assert.match(await readFile(path.join(root,'apps/browser-extension/review-entry.jsx'),'utf8'), /reviewApi: createReviewApi/);
+assert.match(sqliteStorage, /assertReviewStorage\(this\)/);
+assert.match(indexedDbStorage, /transactDocument/);
+assert.match(await readFile(path.join(root,'packages/adapter-contract/src/review-api.js'),'utf8'), /REVIEW_API_METHODS/);
+assert.match(await readFile(path.join(root,'packages/review-ui/src/use-document-change-sync.js'),'utf8'), /reviewApi\?\.subscribeChanges/);
+assert.doesNotMatch(await readFile(path.join(root,'packages/review-ui/src/use-document-change-sync.js'),'utf8'), /adapter\.core|adapter\.changes/);
 
 const adapterEntries = await readdir(path.join(root, 'adapters'), { withFileTypes: true });
 const adapterDirectories = adapterEntries.filter(entry => entry.isDirectory()).map(entry => entry.name);
@@ -74,13 +95,15 @@ for (const [directory, forbidden] of boundaries) {
 const allowed = {
   'diagnostics': [],
   'agent-contract': [],
-  'review-core': ['diagnostics'],
-  'local-runtime': ['diagnostics', 'review-core', 'host-api', 'transport-http', 'transport-mcp'],
+  'review-core': [],
+  'storage-sqlite': ['diagnostics', 'review-core'],
+  'storage-indexeddb': [],
+  'profile': [],
   'adapter-contract': ['agent-contract'],
-  'host-api': ['adapter-contract'],
+  'host-api': ['adapter-contract', 'review-core'],
   'review-ui': ['adapter-contract', 'brand', 'diagnostics'],
   'transport-http': ['diagnostics'],
-  'transport-mcp': ['agent-contract'],
+  'transport-mcp': ['agent-contract', 'diagnostics', 'review-core'],
 };
 const packageOf = file => {
   const match = file.replaceAll('\\', '/').match(/(?:^|\/)packages\/([^/]+)\//);
