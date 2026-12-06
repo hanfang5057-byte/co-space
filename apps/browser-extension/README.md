@@ -37,22 +37,56 @@ is a Chrome extension ZIP, not a Web Store submission or published release.
 
 ## Debug the unpacked extension
 
-Run `npm run dev:browser-extension` from the repository root while debugging the
-review page. It builds once, watches the extension plus the shared review UI,
-diagnostics and adapter contract, then rebuilds the unpacked files after source
-changes. Chrome does not reload an unpacked extension automatically: after a
-successful build, click Reload for CoSpace at `chrome://extensions/`, then
-refresh its review tab. The watcher does not edit MCP configuration or browser
-data. Its terminal output covers builds and watcher failures; it does not attach
-to Chrome DevTools or stream browser runtime errors.
+Run `npm run dev:browser-extension` from the repository root while debugging.
+It watches the extension and its shared UI, contract, diagnostics, kernel,
+IndexedDB storage and MCP sources, then rebuilds both the unpacked extension
+and MCP Companion outputs. Chrome does not reload an unpacked extension
+automatically: after a successful build, click Reload for CoSpace at
+`chrome://extensions/`, then refresh its review tab. If you changed the Native
+Messaging host or Companion installer, reinstall the locally built host for
+your extension ID so Chrome uses the updated host files:
+
+```sh
+node apps/agent-co-space/bin/cospace-agent-space.js install-host <extension-id>
+```
+
+The watcher does not edit MCP configuration or browser data. It reports build
+failures but does not attach to Chrome DevTools or collect browser logs.
+
+### Trace a runtime failure
+
+1. **Review page:** open the review tab's DevTools Console and reproduce the
+   failure. The page emits sanitized `[CoSpace diagnostics]` records there.
+   Open **排障信息** in the page to copy the bounded, page-local event report.
+   It includes stable error codes and request IDs, but no page history, host
+   logs, document content or raw exception text.
+2. **Background/service worker:** open `chrome://extensions/`, find CoSpace,
+   choose **Details**, then **Inspect views** → **service worker** (wording may
+   vary by Chromium version). Keep that DevTools window open while reproducing;
+   inspect its Console for extension message-handler and Native Messaging
+   failures. Reload the extension after rebuilding, then reopen the worker
+   inspector if Chrome stopped the worker.
+3. **Native Messaging setup:** in the extension settings page click **Check
+   bridge**. On Linux/macOS, run `node apps/agent-co-space/bin/cospace-agent-space.js doctor`
+   to check that the per-user registration and installed runtime exist. `doctor`
+   does not prove Chrome connected or that the MCP client is using the same OS
+   user; verify the settings-page bridge check as well. Expand **Errors** on the
+   CoSpace card at `chrome://extensions/` for host launch or registration
+   failures.
+4. **MCP request path:** confirm the bridge is connected, then reproduce from
+   the Agent. Keep MCP protocol stdout clean; inspect the Agent's MCP server
+   stderr/log panel for Companion startup errors. The bridge and extension
+   service worker can be inspected separately using the steps above.
+
+The diagnostics report is intentionally page-local. It cannot bundle service
+worker, Native Messaging Host or Agent logs; collect those from their respective
+DevTools/log panels and correlate with the report's request ID and timestamp.
 
 Run `npm run check:browser-extension` for the targeted review synchronization
 and Markdown decision tests followed by a packaged build, or
 `npm run build:browser-extension` for just the package build. To investigate a
-failed action, reproduce it after reloading the extension, open “排障信息” in
-the review page and copy the structured report. It records the failed operation
-and stable error code without including document content. The report is held in
-the current page only and clears when that page closes.
+failed action, follow the runtime trace above. The report is held in the current
+page only and clears when that page closes.
 
 ```json
 {

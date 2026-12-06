@@ -14,6 +14,11 @@ const watched = [
   'packages/review-ui/src',
   'packages/diagnostics/src',
   'packages/adapter-contract/src',
+  'packages/review-core',
+  'packages/storage-indexeddb',
+  'packages/transport-mcp',
+  'packages/agent-contract',
+  'apps/agent-co-space',
   'apps/browser-extension',
 ];
 
@@ -35,7 +40,8 @@ async function runNode(script, args = []) {
 async function build() {
   await runNode(path.join(extension, 'scripts/build.mjs'));
   await runNode(path.join(extension, 'scripts/package.mjs'));
-  console.log('[dev:browser-extension] build ready. Reload CoSpace at chrome://extensions/ to use it.');
+  await runNode(path.join(root, 'apps/agent-co-space/scripts/build.mjs'));
+  console.log('[dev:browser-extension] extension and MCP Companion builds ready. Reload CoSpace at chrome://extensions/ to use extension changes.');
 }
 
 async function check() {
@@ -109,8 +115,8 @@ async function watchAndBuild() {
     watchers.push(watcher);
   }
   console.log(`[dev:browser-extension] watching ${watched.join(', ')}`);
-  console.log('[dev:browser-extension] each successful rebuild updates the unpacked extension files; click Reload on chrome://extensions/.');
-  console.log('[dev:browser-extension] browser action errors are not streamed to this terminal; open “排障信息” in the review page after reproducing.');
+  console.log('[dev:browser-extension] each successful rebuild updates the unpacked extension and MCP Companion outputs; click Reload on chrome://extensions/.');
+  console.log('[dev:browser-extension] page diagnostics are in “排障信息”; use chrome://extensions/ → CoSpace → Inspect views → service worker for background runtime errors.');
   queued = true;
   await pump();
   await new Promise(resolve => {
