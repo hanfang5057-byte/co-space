@@ -15,6 +15,8 @@
 
 Use Node.js 22.22.2 or later. Run `npm install`, `npm run check`, `npm run build:dsh`, `npm run build:browser-extension`, and `npm run verify:dsh-package`. Run `npm run check:theme` after shared UI style changes. Build the browser Companion with `npm run build:browser-companion` when its entry point changes. Do not edit generated bundles or `dist/` by hand, or publish from the private workspace root. Keep product version surfaces aligned; do not describe an unreleased version as published. Preserve user data and previously published packages.
 
+Use **squash merge** when merging pull requests into this repository. Do not create merge commits or use rebase merge for PRs.
+
 ## Diagnostics
 
 Use `packages/diagnostics/` and `docs/29-unified-diagnostics-logging-plan.md`. Emit named events with stable error codes, validated fields, and `faultDomain` (`core`, `edge`, `external`, or `unknown`). Never log document/comment content, suggestions, prompts, tool arguments/results, credentials, cookies, local paths, full URLs, or raw exception messages/stacks. Use safe error mapping; validate correlation IDs and never treat them as authorization. Log operation IDs only when they pass shared UUID validation. Logging must be bounded and best-effort, and must not affect requests or transactions.
