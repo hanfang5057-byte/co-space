@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compareDshVersions } from './support/dsh-version.ts';
 
 /**
  * Guard the seams this plugin binds to against a DSH upgrade.
@@ -166,20 +167,16 @@ function skipWithoutInstall(t: import('node:test').TestContext): boolean {
   return true;
 }
 
-test('the selected DSH source or installation is the host version this package targets', (t) => {
+test('the selected DSH source or installation is a host this package supports', (t) => {
   if (skipWithoutInstall(t)) return;
   if (!install) return;
-  // The comparison below is written for an exact pin. Widen both together, or
-  // this guard silently stops covering the version it claims to check.
-  assert.match(
-    range,
-    /^=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/,
-    'the seam check needs an exact engines.dsh pin',
-  );
-  assert.equal(
-    install.version,
-    range.slice(1),
-    `installed DSH ${install.version} is not the verified host (${range}); re-verify the seams before widening engines.dsh`,
+  // `>=<floor>` admits later releases, so the guard checks the installed host
+  // against the floor instead of naming one exact version.
+  const floor = /^>=(.+)$/.exec(range)?.[1];
+  assert.ok(floor, 'the seam check needs a ">=<floor>" engines.dsh requirement');
+  assert.ok(
+    compareDshVersions(install.version, floor) >= 0,
+    `installed DSH ${install.version} is older than the supported floor (${range}); re-verify the seams before lowering it`,
   );
 });
 

@@ -6,10 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * `npm run bump:dsh` moves the verified DSH pin across the manifest, the engine
- * test constant, and the install surfaces. These checks keep that one-step edit
- * honest: the tree must agree before and after it, and a wrong input must never
- * leave a half-written pin behind.
+ * `npm run bump:dsh` moves the supported DSH floor across the manifest, the
+ * engine test constant, and the install surfaces. These checks keep that
+ * one-step edit honest: the tree must agree before and after it, and a wrong
+ * input must never leave a half-written requirement behind.
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const script = path.join(root, 'scripts/bump-dsh-version.mts');
@@ -18,7 +18,7 @@ const run = (...args: string[]) =>
   spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8' });
 const read = (relative: string) => readFileSync(path.join(root, relative), 'utf8');
 
-test('the pinned DSH version agrees across the manifest, the test, and every install surface', () => {
+test('the supported DSH floor agrees across the manifest, the test, and every install surface', () => {
   const result = run('--check');
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 });
@@ -49,16 +49,16 @@ test('a dry run reports the planned edits without writing them', () => {
   const before = new Map(files.map((file) => [file, read(file)]));
   const result = run('0.9.9-alpha.1', '--dry-run');
   assert.equal(result.status, 0, result.stderr);
-  // Read the current pin instead of hard-coding it, so a verified bump does not
-  // break this check on the next release.
-  const current = JSON.parse(read('adapters/dsh/package.json')).engines.dsh.replace(/^=/, '');
-  assert.ok(result.stdout.includes(`DSH pin ${current} -> 0.9.9-alpha.1`), result.stdout);
+  // Read the current floor instead of hard-coding it, so a verified bump does
+  // not break this check on the next release.
+  const current = JSON.parse(read('adapters/dsh/package.json')).engines.dsh.replace(/^>=/, '');
+  assert.ok(result.stdout.includes(`DSH floor ${current} -> 0.9.9-alpha.1`), result.stdout);
   for (const file of files) {
     assert.equal(read(file), before.get(file), `--dry-run must not rewrite ${file}`);
   }
 });
 
-test('the released pin stays an exact version, not a range', () => {
+test('the released requirement stays an open lower bound, not a pinned version', () => {
   const manifest = JSON.parse(read('adapters/dsh/package.json'));
-  assert.match(manifest.engines.dsh, /^=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+  assert.match(manifest.engines.dsh, /^>=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 });

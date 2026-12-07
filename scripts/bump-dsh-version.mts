@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Move the verified DSH host pin in one step.
+ * Move the supported DSH floor in one step.
  *
- * The pin lives in three places that must agree: `engines.dsh` in the package
- * manifest, the constant the engine test compares it against, and every install
- * surface that names the verified host version. Release history stays untouched:
+ * The floor lives in three places that must agree: the lower bound of
+ * `engines.dsh` in the package manifest, the constant the engine test compares
+ * it against, and every install surface that names the supported host version.
+ * Release history stays untouched:
  * `adapters/dsh/package-docs/` records what a dated verification run actually saw, so only the live
  * surfaces and the changelog's `## Unreleased` section are rewritten.
  *
@@ -36,14 +37,14 @@ function usage(message?: string): never {
   process.exit(2);
 }
 
-/** The pin is an exact version, never a range; that is the whole point of it. */
-function pinnedVersion(range: unknown): string | null {
-  const match = /^=(.+)$/.exec(typeof range === 'string' ? range : '');
+/** The requirement is an open lower bound: `>=<floor>`, never a ceiling. */
+function floorVersion(range: unknown): string | null {
+  const match = /^>=(.+)$/.exec(typeof range === 'string' ? range : '');
   return match?.[1] ?? null;
 }
 
 function engineConstant(testSource: string): string | null {
-  const match = /const supportedDshVersion = '([^']+)';/.exec(testSource);
+  const match = /const supportedDshFloor = '([^']+)';/.exec(testSource);
   return match?.[1] ?? null;
 }
 
@@ -102,14 +103,14 @@ function replaceInUnreleased(
 }
 
 function check() {
-  const current = pinnedVersion(JSON.parse(read(MANIFEST)).engines?.dsh);
+  const current = floorVersion(JSON.parse(read(MANIFEST)).engines?.dsh);
   if (!current) {
-    console.error(`${MANIFEST}: engines.dsh is not an exact pin`);
+    console.error(`${MANIFEST}: engines.dsh is not a ">=<floor>" requirement`);
     process.exit(1);
   }
   const problems = [];
   const constant = engineConstant(read(ENGINE_TEST));
-  console.log(`dsh-plugin-space pins DSH ${current}`);
+  console.log(`dsh-plugin-space supports DSH >= ${current}`);
   console.log(`  ${MANIFEST.padEnd(28)} ok`);
   if (constant === current) console.log(`  ${ENGINE_TEST.padEnd(28)} ok`);
   else problems.push(`${ENGINE_TEST} names ${constant ?? 'no version'}`);
@@ -144,16 +145,16 @@ function readInUnreleasedPin(text: string): string | null {
 
 function bump(target: string, { dryRun }: { dryRun: boolean }): void {
   const manifestText = read(MANIFEST);
-  const current = pinnedVersion(JSON.parse(manifestText).engines?.dsh);
+  const current = floorVersion(JSON.parse(manifestText).engines?.dsh);
   if (!current)
-    usage(`${MANIFEST}: engines.dsh must be an exact pin (for example "=0.2.3-alpha.3")`);
+    usage(`${MANIFEST}: engines.dsh must be ">=<floor>" (for example ">=0.2.3-alpha.2")`);
 
   const installed = installedDsh();
   if (target === current) {
-    console.log(`dsh-plugin-space already pins DSH ${current}; nothing to do.`);
+    console.log(`dsh-plugin-space already supports DSH >= ${current}; nothing to do.`);
     if (installed && installed.version !== target) {
       console.log(
-        `note: the DSH installed here is ${installed.version}; verify it before widening the pin.`,
+        `note: the DSH installed here is ${installed.version}; verify it before moving the floor down.`,
       );
     }
     return;
@@ -163,22 +164,22 @@ function bump(target: string, { dryRun }: { dryRun: boolean }): void {
   // 1. The manifest is rewritten by string, never re-serialised, so formatting is preserved.
   const manifestNext = replaceEverywhere(
     manifestText,
-    `"dsh": "=${current}"`,
-    `"dsh": "=${target}"`,
+    `"dsh": ">=${current}"`,
+    `"dsh": ">=${target}"`,
   );
   if (manifestNext.count !== 1)
-    usage(`${MANIFEST}: expected exactly one "dsh": "=${current}" entry`);
+    usage(`${MANIFEST}: expected exactly one "dsh": ">=${current}" entry`);
   edits.push([MANIFEST, manifestNext.text]);
 
   // 2. The engine test's constant is what the manifest is compared against.
   const testText = read(ENGINE_TEST);
   const testNext = replaceEverywhere(
     testText,
-    `const supportedDshVersion = '${current}';`,
-    `const supportedDshVersion = '${target}';`,
+    `const supportedDshFloor = '${current}';`,
+    `const supportedDshFloor = '${target}';`,
   );
   if (testNext.count !== 1)
-    usage(`${ENGINE_TEST}: expected exactly one supportedDshVersion constant`);
+    usage(`${ENGINE_TEST}: expected exactly one supportedDshFloor constant`);
   edits.push([ENGINE_TEST, testNext.text]);
 
   // 3. Every user-facing surface that names the verified host.
@@ -206,11 +207,11 @@ function bump(target: string, { dryRun }: { dryRun: boolean }): void {
     }
   }
 
-  console.log(`\ndsh-plugin-space: DSH pin ${current} -> ${target}`);
+  console.log(`\ndsh-plugin-space: DSH floor ${current} -> ${target}`);
   for (const warning of warnings) console.warn(`warn: ${warning}`);
   if (installed && installed.version !== target) {
     console.warn(
-      `warn: the DSH installed here is ${installed.version}; the pin now says ${target}. Verify against ${target} before releasing.`,
+      `warn: the DSH installed here is ${installed.version}; the floor now says ${target}. Verify against ${target} before releasing.`,
     );
   }
   console.log('\nnext: npm run check && npm run verify:dsh-package');

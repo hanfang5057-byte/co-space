@@ -2,6 +2,10 @@
 
 Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product releases are recorded here. DSH package versions follow Semantic Versioning.
 
+## Unreleased
+
+- Support DSH `0.2.3-alpha.2` and later instead of pinning one host. `engines.dsh` becomes `>=0.2.3-alpha.2`, so `0.2.3-alpha.2`, `0.2.3-alpha.3`, `0.2.3-alpha.4`, and later releases load the same build; runtime code is unchanged. `0.2.3-alpha.1` and older stay rejected because they provide no authenticated route policy or admitted Peer, which the review API and account lookup rely on. The `0.2.3-alpha.2` and `0.2.3-alpha.3` hosts were re-verified with the plugin's authenticated routes, SQLite profile, and Client bundle.
+
 ## 0.3.0-rc.1
 
 Release candidate for `0.3.0`, published under the `rc` dist-tag; `latest` stays on `0.2.5` until the stable release. The kernel and runtime boundary changes are breaking, which is why this line is `0.3.0` rather than `0.2.6`; the 0.2.6 release candidates are superseded.
