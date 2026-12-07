@@ -35,7 +35,7 @@ DSH 文档和审阅记录保存在本机 SQLite；浏览器扩展数据保存在
 
 DSH 插件与浏览器扩展共享纯业务内核及审阅 UI。DSH 的 MCP、认证 HTTP/SSE 和 SQLite profile 在同一插件进程中组合；浏览器扩展通过自己的浏览器存储适配器独立运行。
 
-详细边界和审阅语义见[系统架构](docs/09-host-adapters-architecture.md)、[DSH 进程内架构](docs/32-dsh-plugin-in-process-architecture.md)和[审阅内核说明](docs/07-review-core.md)。
+架构边界以 [`AGENTS.md`](AGENTS.md) 和各 workspace 包的 TypeScript 导出为准；DSH 适配器、共享内核、存储和传输分别位于 `adapters/dsh/` 与 `packages/`。
 
 ## 本地开发
 
@@ -53,9 +53,9 @@ npm run dev:browser-extension
 
 `test:fast` 适合日常开发；`check` 运行完整测试和数据迁移测试。
 
-DSH 调试需要将 DSH profile 链接到 `dist/dsh-plugin`；具体见 [DSH 接入说明](docs/04-dsh-integration.md)。浏览器扩展开发命令见 [扩展说明](apps/browser-extension/README.md)。
+DSH 调试需要将 DSH profile 链接到 `dist/dsh-plugin`；浏览器扩展开发命令见 [扩展说明](apps/browser-extension/README.md)。
 
-更多构建和发布命令见[统一发布流程](docs/16-release-process.md)。发布包和安装器应从各自的暂存目录构建、验证；根目录 workspace 是私有的，不可直接发布。
+发布包和安装器应从各自的暂存目录构建、验证；根目录 workspace 是私有的，不可直接发布。可执行发布检查由 npm scripts 和 GitHub Actions 工作流维护。
 
 ## 项目文档
 

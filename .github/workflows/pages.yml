@@ -9,12 +9,12 @@ on:
       - 'assets/**'
       - 'market/**'
       - 'packages/brand/**'
-      - 'scripts/build-site.mjs'
-      - 'scripts/site-install-policy.mjs'
-      - 'scripts/verify-site-install-command.mjs'
-      - 'scripts/sync-install-commands.mjs'
-      - 'scripts/build-market.mjs'
-      - 'scripts/sync-market.mjs'
+      - 'scripts/build-site.mts'
+      - 'scripts/site-install-policy.mts'
+      - 'scripts/verify-site-install-command.mts'
+      - 'scripts/sync-install-commands.mts'
+      - 'scripts/build-market.mts'
+      - 'scripts/sync-market.mts'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -41,9 +41,9 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Build Pages with the current stable DSH version
-        run: node scripts/build-site.mjs --registry-latest
+        run: node scripts/build-site.mts --registry-latest
       - name: Verify the built install commands match stable npm channels
-        run: node scripts/verify-site-install-command.mjs --built --wait-for-registry
+        run: node scripts/verify-site-install-command.mts --built --wait-for-registry
       - run: npm run build:market
       - id: market_version
         name: Record expected market version

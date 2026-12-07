@@ -6,5 +6,5 @@
   "dependencies": {
     "@cospace/adapter-contract": "0.0.0"
   },
-  "exports": "./src/index.js"
+  "exports": "./src/index.ts"
 }

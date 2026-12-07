@@ -67,7 +67,7 @@ jobs:
           NPM_PACKAGE: dsh-plugin-space
           NPM_VERSION: ${{ steps.version.outputs.version }}
           NPM_TARBALL: dist/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
-        run: node scripts/npm-release.mjs prepare
+        run: node scripts/npm-release.mts prepare
       - name: Export DSH release channel
         env:
           DSH_DIST_TAG: ${{ steps.registry.outputs.tag }}
@@ -80,7 +80,7 @@ jobs:
           NPM_PACKAGE: dsh-plugin-space
           NPM_VERSION: ${{ steps.version.outputs.version }}
           NPM_TAG: ${{ steps.registry.outputs.tag }}
-        run: node scripts/npm-release.mjs verify
+        run: node scripts/npm-release.mts verify
       - id: market-app
         if: steps.registry.outputs.tag == 'latest'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
@@ -107,12 +107,12 @@ jobs:
             git fetch origin "refs/heads/$branch:refs/remotes/origin/$branch"
           fi
           git checkout -B "$branch" origin/main
-          node scripts/sync-market.mjs
+          node scripts/sync-market.mts
           RELEASE_METADATA_BRANCH="$branch" \
           RELEASE_METADATA_TITLE="chore(market): sync dsh-plugin-space@$DSH_VERSION" \
           RELEASE_METADATA_BODY="Automated market metadata for dsh-plugin-space@$DSH_VERSION. This PR is merged automatically after required checks pass." \
           RELEASE_METADATA_FILES='["market/index.json","market/icons"]' \
-            node scripts/ensure-metadata-pr.mjs
+            node scripts/ensure-metadata-pr.mts
       - name: Refresh the published site and plugin index
         env:
           GH_TOKEN: ${{ github.token }}

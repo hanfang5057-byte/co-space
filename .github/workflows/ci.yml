@@ -84,5 +84,5 @@ jobs:
         if: steps.intents.outputs.companion == 'true'
       - run: npm run smoke:browser-companion
         if: steps.intents.outputs.companion == 'true'
-      - run: node scripts/sync-market.mjs --check
+      - run: node scripts/sync-market.mts --check
       - run: npm run build:site

@@ -1,10 +1,19 @@
-const state = document.querySelector('#connection');
+// popup.ts
+var state = document.querySelector("#connection");
+if (!state) throw new Error("Missing connection status element");
 void (async () => {
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'review-api', method: 'getTreeSnapshot' });
-    state.textContent = response?.ok ? '浏览器中的审阅数据已就绪。' : response?.error || '浏览器存储不可用。';
+    const response = await chrome.runtime.sendMessage({
+      type: "review-api",
+      method: "getTreeSnapshot"
+    });
+    state.textContent = response?.ok ? "\u6D4F\u89C8\u5668\u4E2D\u7684\u5BA1\u9605\u6570\u636E\u5DF2\u5C31\u7EEA\u3002" : response?.error || "\u6D4F\u89C8\u5668\u5B58\u50A8\u4E0D\u53EF\u7528\u3002";
   } catch {
-    state.textContent = '扩展后台暂不可用。';
+    state.textContent = "\u6269\u5C55\u540E\u53F0\u6682\u4E0D\u53EF\u7528\u3002";
   }
 })();
-document.querySelector('#open').addEventListener('click', async () => { await chrome.tabs.create({ url: chrome.runtime.getURL('review.html') }); });
+var open = document.querySelector("#open");
+if (!open) throw new Error("Missing open button");
+open.addEventListener("click", async () => {
+  await chrome.tabs.create({ url: chrome.runtime.getURL("review.html") });
+});

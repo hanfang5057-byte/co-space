@@ -35,7 +35,7 @@ DSH documents and review records are stored in local SQLite. The browser extensi
 
 The DSH plugin and browser extension share the pure business kernel and review UI. DSH composes MCP, authenticated HTTP/SSE, and its SQLite profile in one plugin process. The browser extension runs independently through its browser storage adapter.
 
-See [system architecture](docs/09-host-adapters-architecture.md), the [adapter integration guide](docs/14-adapter-integration.md), and the [review core notes](docs/07-review-core.md) for detailed boundaries, integration steps, and review semantics.
+Architecture boundaries are maintained in [`AGENTS.md`](AGENTS.md) and the TypeScript exports of each workspace package. The DSH adapter, shared kernel, storage, and transports live under `adapters/dsh/` and `packages/`.
 
 ## Development
 
@@ -53,9 +53,9 @@ npm run dev:browser-extension
 
 Use `test:fast` during development; `check` runs the full suite and migration tests.
 
-For DSH, link the profile to `dist/dsh-plugin` as described in the [DSH integration guide](docs/04-dsh-integration.md). See the [browser extension guide](apps/browser-extension/README.md) for extension development.
+For DSH, link the profile to `dist/dsh-plugin`. See the [browser extension guide](apps/browser-extension/README.md) for extension development.
 
-See the [unified release process](docs/16-release-process.md) for build and release commands. Build and verify each product from its own staging directory; the root workspace is private and must not be published.
+Build and verify each product from its own staging directory; the root workspace is private and must not be published. Executable release checks are maintained by npm scripts and GitHub Actions workflows.
 
 ## Project documentation
 

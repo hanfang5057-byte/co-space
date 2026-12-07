@@ -23,7 +23,7 @@ are not changed.
 
 ## Try it (Chromium, developer mode)
 
-1. Run `node apps/browser-extension/scripts/build.mjs`.
+1. Run `node apps/browser-extension/scripts/build.mts`.
 2. Load this directory as an unpacked extension and copy its extension ID.
 3. Run `npx -y @hanfang5057/agent-co-space install-host <extension-id>` (Linux
    and macOS).
@@ -69,7 +69,7 @@ updated Native Messaging Host. If no managed Chrome host registration exists,
 install the host once using the extension ID shown on its settings page:
 
 ```sh
-node apps/agent-co-space/bin/cospace-agent-space.js install-host <extension-id>
+node apps/agent-co-space/bin/cospace-agent-space.ts install-host <extension-id>
 ```
 
 The watcher does not edit MCP configuration or browser data. It reports build
@@ -89,7 +89,7 @@ failures but does not attach to Chrome DevTools or collect browser logs.
    failures. Reload the extension after rebuilding, then reopen the worker
    inspector if Chrome stopped the worker.
 3. **Native Messaging setup:** in the extension settings page click **Check
-   bridge**. On Linux/macOS, run `node apps/agent-co-space/bin/cospace-agent-space.js doctor`
+   bridge**. On Linux/macOS, run `node apps/agent-co-space/bin/cospace-agent-space.ts doctor`
    to check that the per-user registration and installed runtime exist. `doctor`
    does not prove Chrome connected or that the MCP client is using the same OS
    user; verify the settings-page bridge check as well. Expand **Errors** on the

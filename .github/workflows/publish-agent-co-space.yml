@@ -99,7 +99,7 @@ jobs:
           NPM_PACKAGE: ${{ steps.package.outputs.package_name }}
           NPM_VERSION: ${{ steps.package.outputs.version }}
           NPM_TARBALL: ${{ steps.package.outputs.tarball }}
-        run: node scripts/npm-release.mjs prepare
+        run: node scripts/npm-release.mts prepare
       - name: Publish with npm Trusted Publishing
         if: steps.registry.outputs.publish == 'true'
         env:
@@ -111,4 +111,4 @@ jobs:
           NPM_PACKAGE: ${{ steps.package.outputs.package_name }}
           NPM_VERSION: ${{ steps.package.outputs.version }}
           NPM_TAG: ${{ steps.registry.outputs.tag }}
-        run: node scripts/npm-release.mjs verify
+        run: node scripts/npm-release.mts verify

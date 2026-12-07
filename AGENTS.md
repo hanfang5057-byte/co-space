@@ -9,7 +9,7 @@
 - The kernel owns persisted resource IDs. CoSpace generates operation IDs for normal Agent writes; callers may provide a stable ID to replay an uncertain write. Persist results transactionally. Suggestions require user acceptance; send comments only after explicit user action.
 - Keep DSH profiles single-writer. DSH routes use `ctx.webServer.register` with `auth: 'required'` and forward the admitted peer to host identity lookup. DSH and browser data profiles remain separate.
 - Keep legacy discovery, backup, validation, conflict checks, and imports in dedicated migration scripts. Never overwrite or delete source data; migrations must be safe to retry.
-- Local Server is retired from this workspace. Treat Local Server, Desktop, and Rust documents as historical unless explicitly marked current.
+- Local Server, Desktop, and Rust implementations are not part of the current workspace. Do not infer active product behavior from external historical material.
 
 ## Development and release
 
@@ -17,8 +17,55 @@ Use Node.js 22.22.2 or later. Run `npm install`, `npm run check`, `npm run build
 
 Use **squash merge** when merging pull requests into this repository. Do not create merge commits or use rebase merge for PRs.
 
+## TypeScript best practices
+
+Apply these rules whenever modifying TypeScript. Follow the repository's existing ESM and module-resolution conventions, and never lower type strictness.
+
+### Configuration
+
+- Keep `strict: true`; never disable `strictNullChecks` or `noImplicitAny`.
+- Enable `noUncheckedIndexedAccess` and handle possible `undefined` when reading `array[i]` or index signatures.
+- Enable `useUnknownInCatchVariables` and treat caught values as `unknown`.
+- For large projects, enable `skipLibCheck: true` to reduce compile time.
+- Preserve the repository's module resolution strategy (currently `NodeNext`); do not mix ESM and CommonJS conventions arbitrarily.
+
+### Type design
+
+- Prefer `interface` for object shapes. Use `type` for unions, intersections, tuples, and mapped types.
+- Do not use `any`. Use `unknown` for values whose type is not known, then narrow them with type guards before use.
+- Do not use `as` assertions to bypass validation of external data. Use the narrowest possible assertion only when the type is already known and control-flow narrowing cannot express it.
+- Prefer discriminated unions for multi-state objects, with a shared literal field and exhaustive `switch` handling.
+- Do not add unused generic type parameters.
+- Use `() => void`, not `() => any`, for callbacks whose return value is ignored.
+
+### Boundaries and validation
+
+- Treat data from `JSON.parse`, HTTP, environment variables, and `localStorage` as `unknown`.
+- Validate data at trust boundaries at runtime (for example, with Zod or Valibot); prefer a validation library already used by the project.
+- Only validated data may enter business logic. Do not cast external data directly to an application type with `as MyType`.
+
+### Coding conventions
+
+- Use `lowerCamelCase` and `UpperCamelCase`; avoid all-uppercase abbreviations.
+- Add `/** */` documentation to public types and primary functions explaining their purpose. Document fields at their type definition.
+- Prefer immutable updates with `toSorted`, `structuredClone`, or spread syntax; avoid unintended mutation of shared data.
+- Use `??` and `?.` for nullish values instead of verbose `||` and `&&` fallbacks.
+- Handle the error path of every asynchronous call; do not leave floating Promises.
+- Prefix genuinely unused parameters with `_`; do not use the prefix to hide a parameter that should be used.
+
+### Tooling and verification
+
+- Use EditorConfig, ESLint with typescript-eslint, and Prettier; keep linting and formatting responsibilities separate, and enable automatic fixes on save where supported.
+- Before committing TypeScript changes, pass `tsc --noEmit`, ESLint, and Prettier checks using the repository's configured commands.
+
+### Agent execution
+
+- After changing TypeScript code, run the type check and lint. Never disable a rule to make an error disappear.
+- Do not add dependencies unless necessary; prefer validation and tooling libraries already in the project.
+- Avoid broad reformatting unrelated files; keep changes focused.
+
 ## Diagnostics
 
-Use `packages/diagnostics/` and `docs/29-unified-diagnostics-logging-plan.md`. Emit named events with stable error codes, validated fields, and `faultDomain` (`core`, `edge`, `external`, or `unknown`). Never log document/comment content, suggestions, prompts, tool arguments/results, credentials, cookies, local paths, full URLs, or raw exception messages/stacks. Use safe error mapping; validate correlation IDs and never treat them as authorization. Log operation IDs only when they pass shared UUID validation. Logging must be bounded and best-effort, and must not affect requests or transactions.
+Use `packages/diagnostics/`. Emit named events with stable error codes, validated fields, and `faultDomain` (`core`, `edge`, `external`, or `unknown`). Never log document/comment content, suggestions, prompts, tool arguments/results, credentials, cookies, local paths, full URLs, or raw exception messages/stacks. Use safe error mapping; validate correlation IDs and never treat them as authorization. Log operation IDs only when they pass shared UUID validation. Logging must be bounded and best-effort, and must not affect requests or transactions.
 
 DSH uses its host logger. Browser diagnostics stay in a bounded memory buffer until the user chooses to copy/export validated events. MCP stdout is reserved for protocol frames; diagnostics use stderr where available. Do not claim host or platform support without testing it in that host/platform.
