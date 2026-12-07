@@ -33,8 +33,8 @@ await Promise.all([
   writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`),
 ]);
 
-const run = (command, args) => execFileSync(command, args, { cwd: repoDir, stdio: 'inherit' });
-run(process.execPath, ['scripts/build-client.mjs']);
+const run = (command, args, env = {}) => execFileSync(command, args, { cwd: repoDir, stdio: 'inherit', env: { ...process.env, ...env } });
+run(process.execPath, ['scripts/build-client.mjs'], { COSPACE_BUILD_VERSION: release.version });
 run(process.execPath, ['scripts/build-dsh.mjs']);
 run(process.execPath, ['scripts/verify-dsh-package.mjs']);
 await mkdir(packDir, { recursive: true });

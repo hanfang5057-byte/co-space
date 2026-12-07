@@ -50,6 +50,17 @@ test('rejects input that is not SemVer 2.0.0', () => {
   assert.throws(() => parseVersion(''), /not a SemVer/);
 });
 
+test('a release build can pin the embedded DSH client version', () => {
+  const value = execFileSync(process.execPath, [
+    '--input-type=module', '-e', "import('./scripts/local-build-version.mjs').then(({localBuildVersion}) => process.stdout.write(localBuildVersion))",
+  ], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, COSPACE_BUILD_VERSION: '0.3.0-rc.2' },
+  });
+  assert.equal(value, '0.3.0-rc.2');
+});
+
 test('the CLI reports whether a tag move is forwards', () => {
   assert.equal(run('0.2.3', '0.2.3-rc.1'), 0, 'promoting an RC to its release is forwards');
   assert.equal(run('0.2.3', '0.2.0'), 0);
@@ -64,4 +75,9 @@ test('the DSH publish workflow uses the shared registry and SemVer checks', () =
   assert.doesNotMatch(text, /sort -V/);
   assert.match(text, /scripts\/npm-release\.mjs prepare/);
   assert.match(text, /scripts\/npm-release\.mjs verify/);
+  assert.match(text, /contents: write/);
+  assert.match(text, /npm publish "\$NPM_TARBALL"/);
+  assert.match(text, /git tag -a "\$TAG"/);
+  assert.match(text, /gh release create/);
+  assert.match(text, /Existing release asset \$asset has different contents/);
 });

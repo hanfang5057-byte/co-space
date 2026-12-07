@@ -50,6 +50,9 @@
     "sync:install-commands": "node scripts/sync-install-commands.mjs",
     "pack:dsh": "node scripts/pack-dsh.mjs",
     "bump:dsh": "node scripts/bump-dsh-version.mjs",
+    "version:dsh-plugin": "node scripts/dsh-release-intent.mjs set",
+    "sync:dsh-plugin-version": "node scripts/dsh-release-intent.mjs sync",
+    "check:dsh-plugin-version": "node scripts/dsh-release-intent.mjs check",
     "verify:dsh-package": "npm run build:dsh && npm run verify:architecture && node scripts/verify-dsh-package.mjs && npm pack ./dist/dsh-plugin --dry-run",
     "check:theme": "node scripts/check-theme.mjs"
   },
