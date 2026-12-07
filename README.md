@@ -43,7 +43,6 @@ DSH 插件与浏览器扩展共享纯业务内核及审阅 UI。DSH 的 MCP、�
 
 ```sh
 npm install
-npm run test:fast
 npm run check
 npm run build:dsh
 npm run dev:dsh    # 监听并重建 DSH 插件
@@ -51,7 +50,7 @@ npm run build:browser-extension
 npm run dev:browser-extension
 ```
 
-`test:fast` 适合日常开发；`check` 运行完整测试和数据迁移测试。
+`npm run check` 运行类型检查、lint、格式检查及完整测试。
 
 DSH 调试需要将 DSH profile 链接到 `dist/dsh-plugin`；浏览器扩展开发命令见 [扩展说明](apps/browser-extension/README.md)。
 

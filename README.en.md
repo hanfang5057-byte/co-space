@@ -43,7 +43,6 @@ Development requires Node.js 22.22.2 or later; the selected Node.js build must r
 
 ```sh
 npm install
-npm run test:fast
 npm run check
 npm run build:dsh
 npm run dev:dsh    # watch and rebuild the DSH plugin
@@ -51,7 +50,7 @@ npm run build:browser-extension
 npm run dev:browser-extension
 ```
 
-Use `test:fast` during development; `check` runs the full suite and migration tests.
+Use `npm run check` for type checking, linting, formatting, and the full test suite.
 
 For DSH, link the profile to `dist/dsh-plugin`. See the [browser extension guide](apps/browser-extension/README.md) for extension development.
 
