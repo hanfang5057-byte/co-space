@@ -136,19 +136,38 @@ interface DshContext {
   inject(names: ['inputTriggers'], callback: (scope: InputTriggerScope) => void): void;
   inject(names: ['commandUi', 'sessions'], callback: (scope: CommandScope) => void): void;
 }
+/**
+ * Read one optional client service from the context property itself.
+ *
+ * Every reader stays lazy: a host with a service runtime throws
+ * `cannot get property "<name>" without inject` for services the plugin did not
+ * declare in `inject`, so only the host without a service lookup may reach them.
+ */
+const directReaders: Record<ServiceName, (ctx: DshContext) => DshService | undefined> = {
+  sessions: (ctx) => ctx.sessions,
+  uiWorkspace: (ctx) => ctx.uiWorkspace,
+  workspaces: (ctx) => ctx.workspaces,
+  uiSession: (ctx) => ctx.uiSession,
+  uiConversation: (ctx) => ctx.uiConversation,
+  sidebarRight: (ctx) => ctx.sidebarRight,
+  sidebarRightTabs: (ctx) => ctx.sidebarRightTabs,
+  layout: (ctx) => ctx.layout,
+  conversation: (ctx) => ctx.conversation,
+};
+
+/**
+ * Resolve one client service this plugin does not declare in `inject`.
+ *
+ * The context's own lookup answers for services the plugin is not activated on.
+ * Reading the property instead throws on a host that has a service runtime, so
+ * the property is only a fallback for a host without that lookup.
+ * @param ctx - client plugin context.
+ * @param name - service to resolve.
+ * @returns The service when this page provides it, otherwise undefined.
+ */
 function directService(ctx: DshContext, name: ServiceName): DshService | undefined {
-  const direct: Record<ServiceName, DshService | undefined> = {
-    sessions: ctx.sessions,
-    uiWorkspace: ctx.uiWorkspace,
-    workspaces: ctx.workspaces,
-    uiSession: ctx.uiSession,
-    uiConversation: ctx.uiConversation,
-    sidebarRight: ctx.sidebarRight,
-    sidebarRightTabs: ctx.sidebarRightTabs,
-    layout: ctx.layout,
-    conversation: ctx.conversation,
-  };
-  return ctx.get?.(name) ?? direct[name];
+  if (typeof ctx.get === 'function') return ctx.get(name);
+  return directReaders[name](ctx);
 }
 type SendRequest = Parameters<NonNullable<ConversationBridge['send']>>[0];
 
@@ -418,9 +437,11 @@ export function apply(ctx: DshContext): void {
   // Sent references stay protocol text; this rule turns each complete token into
   // one document card instead of leaving `space:<docId>` in the bubble.
   ctx.effect(() => {
-    const register = ctx.uiConversation?.userText?.register;
-    if (typeof register !== 'function') return;
-    return register({
+    // The registry method reads its own `this`, so it must be called on the
+    // registry rather than through a detached reference.
+    const userText = ctx.uiConversation?.userText;
+    if (typeof userText?.register !== 'function') return;
+    return userText.register({
       id: 'space-document',
       order: 40,
       match: (text: string, from: number) => matchSpaceReference(text, from),
@@ -442,9 +463,10 @@ export function apply(ctx: DshContext): void {
   // One resource tab type per document; the persisted address is the document
   // identity, so a reload restores the same document rather than a blank page.
   ctx.effect(() => {
-    const register = ctx.sidebarRightTabs?.register;
-    if (typeof register !== 'function') return;
-    return register({
+    // Same receiver rule as the user-text rule above.
+    const tabs = ctx.sidebarRightTabs;
+    if (typeof tabs?.register !== 'function') return;
+    return tabs.register({
       id: SIDEBAR_ID,
       kind: SIDEBAR_KIND,
       patterns: [SIDEBAR_PATTERN],
