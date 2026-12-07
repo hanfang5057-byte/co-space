@@ -1,5 +1,7 @@
 import {
   BROWSER_EXTENSION_VERSION,
+  BRIDGE_PROTOCOL_MAX_SUPPORTED,
+  BRIDGE_PROTOCOL_MIN_SUPPORTED,
   BRIDGE_PROTOCOL_VERSION,
   MCP_COMPANION_PACKAGE_NAME,
 } from './version.ts';
@@ -28,14 +30,23 @@ required<HTMLButtonElement>('#check').addEventListener('click', async () => {
     const protocolVersion = result.result?.protocolVersion;
     if (typeof companionVersion !== 'string' || !Number.isSafeInteger(protocolVersion)) {
       status.textContent = `桥接已响应，但无法确认 Native Host 版本或协议（扩展 ${BROWSER_EXTENSION_VERSION}）。请更新本地 Companion 后重新连接。`;
-    } else if (protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
-      status.textContent = `扩展与 Native Host 协议不兼容（扩展协议 ${BRIDGE_PROTOCOL_VERSION} · Host 协议 ${protocolVersion}）。请更新本地 Companion 后重试。`;
+    } else if (
+      typeof result.result?.negotiatedProtocolVersion === 'number' &&
+      (result.result.negotiatedProtocolVersion < BRIDGE_PROTOCOL_MIN_SUPPORTED ||
+        result.result.negotiatedProtocolVersion > BRIDGE_PROTOCOL_MAX_SUPPORTED)
+    ) {
+      status.textContent = '桥接返回了扩展无法使用的协议版本。请更新扩展后重试。';
     } else {
-      status.textContent = `桥接已连接（扩展 ${BROWSER_EXTENSION_VERSION} · Companion ${companionVersion} · 协议 ${protocolVersion}）。`;
+      const negotiated = result.result?.negotiatedProtocolVersion ?? protocolVersion;
+      status.textContent = `桥接已连接（扩展 ${BROWSER_EXTENSION_VERSION} · Companion ${companionVersion} · 协议 ${negotiated}）。`;
     }
-  } else if (result?.code === 'BRIDGE_PROTOCOL_MISMATCH') {
-    status.textContent =
-      '扩展与 MCP Companion 的桥接协议版本不兼容。请从此页复制提示，升级 MCP Companion 后重试。';
+  } else if (result?.code === 'UPDATE_EXTENSION') {
+    status.textContent = '当前 Native Host 需要更新版扩展。请在 chrome://extensions 更新或重新加载 CoSpace 扩展后重试。';
+  } else if (
+    result?.code === 'UPDATE_COMPANION' ||
+    result?.code === 'BRIDGE_PROTOCOL_MISMATCH'
+  ) {
+    status.textContent = '扩展需要更新版 MCP Companion / Native Host。请从此页复制提示，重新运行安装命令后重启 Agent。';
   } else {
     status.textContent = `桥接不可用：${result?.error || '请检查 Native Host 安装'}`;
   }

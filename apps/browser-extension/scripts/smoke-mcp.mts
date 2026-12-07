@@ -34,7 +34,8 @@ host.stdout.on('data', (chunk) => {
     if (
       message.id === 'ping' &&
       message.result?.companionVersion &&
-      message.result?.protocolVersion === BRIDGE_PROTOCOL_VERSION
+      message.result?.protocolVersion === BRIDGE_PROTOCOL_VERSION &&
+      message.result?.negotiatedProtocolVersion === BRIDGE_PROTOCOL_VERSION
     ) {
       pingWaiter.resolve?.();
       continue;
@@ -82,7 +83,12 @@ try {
     JSON.stringify({
       id: 'ping',
       method: 'ping',
-      payload: { protocolVersion: BRIDGE_PROTOCOL_VERSION },
+      payload: {
+        protocolVersion: BRIDGE_PROTOCOL_VERSION,
+        minSupportedProtocolVersion: BRIDGE_PROTOCOL_VERSION,
+        maxSupportedProtocolVersion: BRIDGE_PROTOCOL_VERSION,
+        extensionVersion: 'smoke-test',
+      },
     }),
   );
   const frame = Buffer.alloc(ping.length + 4);

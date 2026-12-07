@@ -3,7 +3,11 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions } from './compare-semver.mts';
-import { BRIDGE_PROTOCOL_VERSION } from '../apps/agent-co-space/native-host-config.ts';
+import {
+  BRIDGE_PROTOCOL_MAX_SUPPORTED,
+  BRIDGE_PROTOCOL_MIN_SUPPORTED,
+  BRIDGE_PROTOCOL_VERSION,
+} from '../apps/agent-co-space/native-host-config.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const markerPath = 'release/browser-extension-version.json';
@@ -61,7 +65,7 @@ async function plan(version: string): Promise<Edit[]> {
     ],
     [
       versionModulePath,
-      `// Generated from ${markerPath}, ${companionPackagePath}, and apps/agent-co-space/native-host-config.ts.\nexport const BROWSER_EXTENSION_VERSION = '${version}';\nexport const MCP_COMPANION_PACKAGE_NAME = '${companionName}';\nexport const BRIDGE_PROTOCOL_VERSION = ${BRIDGE_PROTOCOL_VERSION};\n`,
+      `// Generated from ${markerPath}, ${companionPackagePath}, and apps/agent-co-space/native-host-config.ts.\nexport const BROWSER_EXTENSION_VERSION = '${version}';\nexport const MCP_COMPANION_PACKAGE_NAME = '${companionName}';\nexport const BRIDGE_PROTOCOL_VERSION = ${BRIDGE_PROTOCOL_VERSION};\nexport const BRIDGE_PROTOCOL_MIN_SUPPORTED = ${BRIDGE_PROTOCOL_MIN_SUPPORTED};\nexport const BRIDGE_PROTOCOL_MAX_SUPPORTED = ${BRIDGE_PROTOCOL_MAX_SUPPORTED};\n`,
     ],
   ];
 }

@@ -51,6 +51,25 @@ at `release/agent-co-space-version.json` and a separate npm workflow. Extension
 releases do not publish or version-bump the Companion, and do not submit to
 Chrome Web Store or Edge Add-ons.
 
+### Upgrade compatibility
+
+The extension and MCP Companion / Native Host may be upgraded independently.
+The bridge handshake advertises a supported protocol range and selects the
+newest protocol both sides support. The extension also sends the legacy
+`protocolVersion` field, so a newly released extension can still connect to an
+older Host that implements the current protocol. A new Host accepts legacy
+single-version handshakes from older extensions when that protocol remains in
+its supported range.
+
+When the ranges do not overlap, the settings page identifies the component to
+update. `UPDATE_EXTENSION` means the installed extension is too old;
+`UPDATE_COMPANION` means the locally installed MCP Companion / Native Host is
+too old. Re-run the install command shown on the settings page to refresh the
+Host, then restart the MCP server. Keep the old protocol in the Companion's
+supported range for at least one release after introducing a breaking
+protocol, so users can update either side first. Remove a protocol only in a
+later release after the compatibility window.
+
 ## Debug the unpacked extension
 
 Run `npm run dev:browser-extension` from the repository root while debugging.

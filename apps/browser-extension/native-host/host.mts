@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdir, chmod, rm } from 'node:fs/promises';
 import { AGENT_CO_SPACE_VERSION } from '../../agent-co-space/version.ts';
-import { BRIDGE_PROTOCOL_VERSION } from '../../agent-co-space/native-host-config.ts';
+import {
+  BRIDGE_PROTOCOL_MAX_SUPPORTED,
+  BRIDGE_PROTOCOL_MIN_SUPPORTED,
+  BRIDGE_PROTOCOL_VERSION,
+  negotiateBridgeProtocol,
+} from '../../agent-co-space/native-host-config.ts';
 
 const extensionOrigin = process.argv[2];
 if (!/^chrome-extension:\/\/[a-p]{32}\/$/.test(extensionOrigin || '')) process.exit(2);
@@ -22,6 +27,9 @@ const requestIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 interface CompanionRequest {
   id: string;
@@ -166,13 +174,32 @@ process.stdin.on('data', (chunk) => {
       const request = parseMcpReply(JSON.parse(raw.toString('utf8')));
       if (!request) throw new Error('Invalid message');
       if (request.method === 'ping') {
-        if (request.payload?.protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
+        const payload = request.payload;
+        const extensionProtocol =
+          payload.minSupportedProtocolVersion !== undefined &&
+          payload.maxSupportedProtocolVersion !== undefined &&
+          isPositiveInteger(payload.minSupportedProtocolVersion) &&
+          isPositiveInteger(payload.maxSupportedProtocolVersion) &&
+          payload.maxSupportedProtocolVersion >= payload.minSupportedProtocolVersion
+            ? {
+                min: payload.minSupportedProtocolVersion,
+                max: payload.maxSupportedProtocolVersion,
+              }
+            : isPositiveInteger(payload.protocolVersion)
+              ? {
+                  min: payload.protocolVersion,
+                  max: payload.protocolVersion,
+                }
+              : null;
+        const negotiation = extensionProtocol
+          ? negotiateBridgeProtocol(extensionProtocol)
+          : { errorCode: 'BRIDGE_PROTOCOL_MISMATCH' as const };
+        if ('errorCode' in negotiation) {
           write({
             id: request.id,
             error: {
-              code: 'BRIDGE_PROTOCOL_MISMATCH',
-              message:
-                'The CoSpace extension and MCP Companion use incompatible bridge protocols. Update both components.',
+              code: negotiation.errorCode,
+              message: 'Update the CoSpace browser component shown in the extension settings.',
             },
           });
           continue;
@@ -183,6 +210,12 @@ process.stdin.on('data', (chunk) => {
           result: {
             companionVersion: AGENT_CO_SPACE_VERSION,
             protocolVersion: BRIDGE_PROTOCOL_VERSION,
+            negotiatedProtocolVersion: negotiation.protocolVersion,
+            minSupportedProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
+            maxSupportedProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
+            ...(typeof payload.extensionVersion === 'string'
+              ? { extensionVersion: payload.extensionVersion }
+              : {}),
             extensionOrigin,
           },
         });

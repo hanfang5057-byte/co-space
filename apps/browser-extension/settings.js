@@ -1,7 +1,8 @@
 // version.ts
-var BROWSER_EXTENSION_VERSION = "0.1.0";
+var BROWSER_EXTENSION_VERSION = "0.1.1";
 var MCP_COMPANION_PACKAGE_NAME = "@hanfang5057/agent-co-space";
-var BRIDGE_PROTOCOL_VERSION = 1;
+var BRIDGE_PROTOCOL_MIN_SUPPORTED = 1;
+var BRIDGE_PROTOCOL_MAX_SUPPORTED = 1;
 
 // settings.ts
 var required = (selector) => {
@@ -34,13 +35,16 @@ required("#check").addEventListener("click", async () => {
     const protocolVersion = result.result?.protocolVersion;
     if (typeof companionVersion !== "string" || !Number.isSafeInteger(protocolVersion)) {
       status.textContent = `\u6865\u63A5\u5DF2\u54CD\u5E94\uFF0C\u4F46\u65E0\u6CD5\u786E\u8BA4 Native Host \u7248\u672C\u6216\u534F\u8BAE\uFF08\u6269\u5C55 ${BROWSER_EXTENSION_VERSION}\uFF09\u3002\u8BF7\u66F4\u65B0\u672C\u5730 Companion \u540E\u91CD\u65B0\u8FDE\u63A5\u3002`;
-    } else if (protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
-      status.textContent = `\u6269\u5C55\u4E0E Native Host \u534F\u8BAE\u4E0D\u517C\u5BB9\uFF08\u6269\u5C55\u534F\u8BAE ${BRIDGE_PROTOCOL_VERSION} \xB7 Host \u534F\u8BAE ${protocolVersion}\uFF09\u3002\u8BF7\u66F4\u65B0\u672C\u5730 Companion \u540E\u91CD\u8BD5\u3002`;
+    } else if (typeof result.result?.negotiatedProtocolVersion === "number" && (result.result.negotiatedProtocolVersion < BRIDGE_PROTOCOL_MIN_SUPPORTED || result.result.negotiatedProtocolVersion > BRIDGE_PROTOCOL_MAX_SUPPORTED)) {
+      status.textContent = "\u6865\u63A5\u8FD4\u56DE\u4E86\u6269\u5C55\u65E0\u6CD5\u4F7F\u7528\u7684\u534F\u8BAE\u7248\u672C\u3002\u8BF7\u66F4\u65B0\u6269\u5C55\u540E\u91CD\u8BD5\u3002";
     } else {
-      status.textContent = `\u6865\u63A5\u5DF2\u8FDE\u63A5\uFF08\u6269\u5C55 ${BROWSER_EXTENSION_VERSION} \xB7 Companion ${companionVersion} \xB7 \u534F\u8BAE ${protocolVersion}\uFF09\u3002`;
+      const negotiated = result.result?.negotiatedProtocolVersion ?? protocolVersion;
+      status.textContent = `\u6865\u63A5\u5DF2\u8FDE\u63A5\uFF08\u6269\u5C55 ${BROWSER_EXTENSION_VERSION} \xB7 Companion ${companionVersion} \xB7 \u534F\u8BAE ${negotiated}\uFF09\u3002`;
     }
-  } else if (result?.code === "BRIDGE_PROTOCOL_MISMATCH") {
-    status.textContent = "\u6269\u5C55\u4E0E MCP Companion \u7684\u6865\u63A5\u534F\u8BAE\u7248\u672C\u4E0D\u517C\u5BB9\u3002\u8BF7\u4ECE\u6B64\u9875\u590D\u5236\u63D0\u793A\uFF0C\u5347\u7EA7 MCP Companion \u540E\u91CD\u8BD5\u3002";
+  } else if (result?.code === "UPDATE_EXTENSION") {
+    status.textContent = "\u5F53\u524D Native Host \u9700\u8981\u66F4\u65B0\u7248\u6269\u5C55\u3002\u8BF7\u5728 chrome://extensions \u66F4\u65B0\u6216\u91CD\u65B0\u52A0\u8F7D CoSpace \u6269\u5C55\u540E\u91CD\u8BD5\u3002";
+  } else if (result?.code === "UPDATE_COMPANION" || result?.code === "BRIDGE_PROTOCOL_MISMATCH") {
+    status.textContent = "\u6269\u5C55\u9700\u8981\u66F4\u65B0\u7248 MCP Companion / Native Host\u3002\u8BF7\u4ECE\u6B64\u9875\u590D\u5236\u63D0\u793A\uFF0C\u91CD\u65B0\u8FD0\u884C\u5B89\u88C5\u547D\u4EE4\u540E\u91CD\u542F Agent\u3002";
   } else {
     status.textContent = `\u6865\u63A5\u4E0D\u53EF\u7528\uFF1A${result?.error || "\u8BF7\u68C0\u67E5 Native Host \u5B89\u88C5"}`;
   }

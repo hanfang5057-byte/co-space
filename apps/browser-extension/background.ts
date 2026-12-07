@@ -1,4 +1,10 @@
-import { BRIDGE_PROTOCOL_VERSION, NATIVE_HOST_NAME } from '../agent-co-space/native-host-config.ts';
+import {
+  BRIDGE_PROTOCOL_MAX_SUPPORTED,
+  BRIDGE_PROTOCOL_MIN_SUPPORTED,
+  BRIDGE_PROTOCOL_VERSION,
+  NATIVE_HOST_NAME,
+} from '../agent-co-space/native-host-config.ts';
+import { BROWSER_EXTENSION_VERSION } from './version.ts';
 import { ReviewKernel, dispatchReviewApi } from '../../packages/review-core/index.ts';
 import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.ts';
 import {
@@ -280,6 +286,35 @@ function hostRequest(method: string, payload: Record<string, unknown> = {}): Pro
   });
 }
 
+async function pingHost(): Promise<unknown> {
+  const payload = {
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
+    minSupportedProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
+    maxSupportedProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
+    extensionVersion: BROWSER_EXTENSION_VERSION,
+  };
+  try {
+    return await hostRequest('ping', payload);
+  } catch (error: unknown) {
+    // Legacy Hosts only inspect protocolVersion. Probe older versions so a new
+    // extension can still connect when their single version is in our range.
+    if (!isRecord(error) || error.code !== 'BRIDGE_PROTOCOL_MISMATCH') throw error;
+    for (
+      let protocolVersion = BRIDGE_PROTOCOL_MAX_SUPPORTED - 1;
+      protocolVersion >= BRIDGE_PROTOCOL_MIN_SUPPORTED;
+      protocolVersion--
+    ) {
+      try {
+        return await hostRequest('ping', { protocolVersion });
+      } catch (retryError: unknown) {
+        if (!isRecord(retryError) || retryError.code !== 'BRIDGE_PROTOCOL_MISMATCH')
+          throw retryError;
+      }
+    }
+    throw error;
+  }
+}
+
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   const message = parseExtensionRequest(raw);
   if (!message) return;
@@ -312,7 +347,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           anchor: message.anchor,
         });
       else if (message.type === 'bridge-ping')
-        result = await hostRequest('ping', { protocolVersion: BRIDGE_PROTOCOL_VERSION });
+        result = await pingHost();
       else if (message.type === 'bridge-state-query') result = { connected: Boolean(port) };
       else throw new Error('Unknown extension request');
       sendResponse({ ok: true, result });
