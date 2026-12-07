@@ -8,4 +8,5 @@ const stamp = new Date()
   .replace(/[-:]/g, '')
   .replace(/\.\d{3}Z$/, 'Z');
 
-export const localBuildVersion = `${release.version}+local.${stamp}`;
+export const localBuildVersion =
+  process.env.COSPACE_BUILD_VERSION || `${release.version}+local.${stamp}`;
