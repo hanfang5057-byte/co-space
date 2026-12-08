@@ -8,6 +8,7 @@ import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
   BRIDGE_PROTOCOL_VERSION,
+  NATIVE_HOST_REQUEST_ID_PATTERN,
   negotiateBridgeProtocol,
 } from '../../agent-co-space/native-host-config.ts';
 
@@ -23,8 +24,6 @@ const socketPath =
     ? `\\\\.\\pipe\\cospace-browser-${profile}`
     : path.join(bridgeDir, 'bridge.sock');
 const clients = new Set<import('node:net').Socket>();
-const requestIdPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -40,7 +39,7 @@ function parseCompanionRequest(value: unknown): CompanionRequest {
   if (
     !isRecord(value) ||
     typeof value.id !== 'string' ||
-    !requestIdPattern.test(value.id) ||
+    !NATIVE_HOST_REQUEST_ID_PATTERN.test(value.id) ||
     typeof value.method !== 'string' ||
     value.method.length > 100 ||
     (value.args !== undefined && !isRecord(value.args))
@@ -65,7 +64,7 @@ function parseMcpReply(value: unknown): McpReply | null {
     if (!isRecord(value.payload)) return null;
     return { id: value.id, method: value.method, payload: value.payload };
   }
-  if (!requestIdPattern.test(value.id)) return null;
+  if (!NATIVE_HOST_REQUEST_ID_PATTERN.test(value.id)) return null;
   return {
     id: value.id,
     ...(typeof value.method === 'string' ? { method: value.method } : {}),
@@ -220,7 +219,10 @@ process.stdin.on('data', (chunk) => {
             extensionOrigin,
           },
         });
-      } else if (requestIdPattern.test(request.id || '') && requests.has(request.id)) {
+      } else if (
+        NATIVE_HOST_REQUEST_ID_PATTERN.test(request.id || '') &&
+        requests.has(request.id)
+      ) {
         const client = requests.get(request.id);
         requests.delete(request.id);
         client?.write(

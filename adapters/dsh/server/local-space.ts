@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createId } from '@cospace/id';
 import { resolveDshDataHome, acquireProfileOwnership } from '../../../packages/profile/index.ts';
 import { SqliteReviewStorage } from '../../../packages/storage-sqlite/src/review-storage.ts';
 import { ReviewKernel, documentSummary } from '../../../packages/review-core/index.ts';
@@ -118,7 +118,7 @@ export function createDshLocalSpace({
         onCommit: (change) => changes.publishKernelChange(change),
       });
       const kernel = new ReviewKernel(storage, {
-        createId: randomUUID,
+        createId,
         now: () => new Date().toISOString(),
       });
       await kernel.recoverInterruptedSends();
@@ -201,7 +201,7 @@ export function createDshLocalSpace({
             return review.deleteDocument({
               docId: stringValue(args[0]),
               baseTreeRevision: (await review.readTree()).treeRevision,
-              operationId: randomUUID(),
+              operationId: createId(),
             });
           const input = objectValue(args[0]);
           if (typeof input.operationId !== 'string') return invalidInput();

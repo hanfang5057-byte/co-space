@@ -27,6 +27,7 @@ import {
 import { updateCollaborationInstructions } from './collaboration.ts';
 import { assertReviewStorage } from './storage-contract.ts';
 import { requiredAt } from './required-at.ts';
+import { createId as createCompactId } from '@cospace/id';
 import type {
   CommentInput,
   CreateDocumentInput,
@@ -63,12 +64,6 @@ const treePayload = (operation: string, input: object) => {
   return payload(operation, rest);
 };
 
-function createRandomId(): string {
-  const id = globalThis.crypto?.randomUUID?.();
-  if (!id) throw new Error('A secure random UUID provider is unavailable');
-  return id;
-}
-
 /** Host- and storage-neutral review use cases. All persistence is injected. */
 export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
   storage: TStorage;
@@ -78,7 +73,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
   constructor(
     storage: TStorage,
     {
-      createId = createRandomId,
+      createId = createCompactId,
       now = () => new Date().toISOString(),
     }: { createId?: () => string; now?: () => string } = {},
   ) {

@@ -183,17 +183,17 @@ for (const [directory, forbidden] of boundaries) {
 // dynamic imports. Resolve workspace aliases and relative paths before checking
 // the allowed package graph, so spelling an edge differently cannot bypass it.
 const allowed: Record<string, string[]> = {
-  diagnostics: [],
+  diagnostics: ['id'],
   'agent-contract': [],
-  'review-core': [],
-  'storage-sqlite': ['diagnostics', 'review-core'],
+  'review-core': ['id'],
+  'storage-sqlite': ['diagnostics', 'id', 'review-core'],
   'storage-indexeddb': ['review-core'],
   profile: [],
   'adapter-contract': ['agent-contract'],
-  'host-api': ['adapter-contract', 'review-core'],
-  'review-ui': ['adapter-contract', 'brand', 'diagnostics'],
-  'transport-http': ['diagnostics'],
-  'transport-mcp': ['adapter-contract', 'agent-contract', 'diagnostics', 'review-core'],
+  'host-api': ['adapter-contract', 'id', 'review-core'],
+  'review-ui': ['adapter-contract', 'brand', 'diagnostics', 'id'],
+  'transport-http': ['diagnostics', 'id'],
+  'transport-mcp': ['adapter-contract', 'agent-contract', 'diagnostics', 'id', 'review-core'],
 };
 const packageOf = (file: string): string | undefined => {
   const match = file.replaceAll('\\', '/').match(/(?:^|\/)packages\/([^/]+)\//);

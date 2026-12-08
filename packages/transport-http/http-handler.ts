@@ -4,6 +4,7 @@ import {
   safeOperation,
   validRequestId,
 } from '../diagnostics/src/index.ts';
+import { createId } from '@cospace/id';
 /** Host-neutral JSON HTTP transport for the review UI. */
 export const COSPACE_API_PATH = '/cospace-api';
 export const COSPACE_EVENTS_PATH = '/cospace-events';
@@ -113,7 +114,7 @@ export function createHttpHandler(
       return;
     }
     const suppliedId = req.headers?.['x-cospace-request-id'];
-    const requestId = validRequestId(suppliedId) ? suppliedId : globalThis.crypto.randomUUID();
+    const requestId = validRequestId(suppliedId) ? suppliedId : createId();
     const started = performance.now();
     let operation = 'other';
     let operationId;

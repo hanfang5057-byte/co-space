@@ -1,3 +1,4 @@
+import { createId } from '@cospace/id';
 import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
@@ -387,7 +388,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
         result = await reviewKernel.createComment({
           docId: message.id,
           revision: message.revision,
-          operationId: message.operationId || crypto.randomUUID(),
+          operationId: message.operationId || createId(),
           quote: message.quote,
           body: message.text,
           anchor: message.anchor,

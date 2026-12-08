@@ -8,6 +8,8 @@ import { createMcpServer } from '../../packages/transport-mcp/server.ts';
 import { packKernelArguments } from '../../packages/transport-mcp/kernel-bridge.ts';
 import { syncManagedSkill } from '../agent-co-space/skill-lifecycle.ts';
 import { AGENT_CO_SPACE_VERSION } from '../agent-co-space/version.ts';
+import { createId } from '@cospace/id';
+import { NATIVE_HOST_REQUEST_ID_PATTERN } from '../agent-co-space/native-host-config.ts';
 
 const profile = (process.env.COSPACE_BROWSER_PROFILE || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
 const bridgeDir = path.join(os.homedir(), '.cospace-browser-bridge', profile);
@@ -15,8 +17,6 @@ const socketPath =
   process.platform === 'win32'
     ? `\\\\.\\pipe\\cospace-browser-${profile}`
     : path.join(bridgeDir, 'bridge.sock');
-const requestIdPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -27,10 +27,10 @@ function call(method: string, args: unknown = {}): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     let text = '';
-    const id = crypto.randomUUID();
+    const id = createId();
     socket.setEncoding('utf8');
     socket.once('connect', () => {
-      if (!requestIdPattern.test(id)) {
+      if (!NATIVE_HOST_REQUEST_ID_PATTERN.test(id)) {
         socket.destroy();
         reject(Object.assign(new Error('Invalid bridge request ID.'), { code: 'INVALID_INPUT' }));
         return;

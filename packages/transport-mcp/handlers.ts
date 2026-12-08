@@ -9,7 +9,8 @@
  * @module
  */
 import { z } from 'zod';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { createId } from '@cospace/id';
 import { TOOL } from '../agent-contract/src/index.ts';
 import { safeErrorCode, safeFaultDomain, isKnownReviewError } from '../diagnostics/src/index.ts';
 import { validateReviewApiResult } from '../adapter-contract/src/review-api.ts';
@@ -381,7 +382,7 @@ export function createToolSpecs(
       const raw = await invokeService(service, 'createDocument', [
         {
           content: documentFromMarkdown(requiredString(args, 'text')),
-          operationId: optionalString(args, 'operationId') || randomUUID(),
+          operationId: optionalString(args, 'operationId') || createId(),
           ...(parentId === null ? {} : { parentId }),
           ...(baseTreeRevision === undefined ? {} : { baseTreeRevision }),
         },
@@ -606,7 +607,7 @@ export function createToolSpecs(
         to: requiredNumber(args, 'to'),
         expected: typeof args.expected === 'string' ? args.expected : invalidInput(),
         replacement: typeof args.replacement === 'string' ? args.replacement : invalidInput(),
-        operationId: optionalString(args, 'operationId') || randomUUID(),
+        operationId: optionalString(args, 'operationId') || createId(),
         ...(optionalString(args, 'author') ? { author: optionalString(args, 'author') } : {}),
         ...(optionalString(args, 'explanation')
           ? { explanation: optionalString(args, 'explanation') }
@@ -685,7 +686,7 @@ export function createToolSpecs(
       if (!Array.isArray(args.suggestions)) return invalidInput();
       const suggestions = args.suggestions.map((value) => {
         const item = batchItem.parse(value);
-        return { ...item, operationId: item.operationId || randomUUID() };
+        return { ...item, operationId: item.operationId || createId() };
       });
       const input = {
         docId: target,

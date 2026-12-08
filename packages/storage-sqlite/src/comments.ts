@@ -1,7 +1,8 @@
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import path from 'node:path';
 import { migrateDatabase } from './migrations/index.ts';
-import { randomUUID, createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { createId } from '@cospace/id';
 import { ReviewError } from './review-core.ts';
 import { createComment, resolveCommentAnchor, deleteComment } from '@cospace/review-core';
 import type { CommentInput, CommentStatus, ReviewDocument } from '@cospace/review-core';
@@ -258,7 +259,7 @@ export class CommentStore {
       const { comment } = createComment(
         document,
         { quote, body, anchor },
-        { createId: randomUUID, createdAt: () => new Date().toISOString() },
+        { createId, createdAt: () => new Date().toISOString() },
       );
       this.db
         .prepare(

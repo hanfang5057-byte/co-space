@@ -16,7 +16,8 @@
     "packages/review-core",
     "packages/storage-sqlite",
     "packages/storage-indexeddb",
-    "packages/profile"
+    "packages/profile",
+    "packages/id"
   ],
   "engines": {
     "node": ">=22.22.2"

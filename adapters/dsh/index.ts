@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createId } from '@cospace/id';
 import { createDiagnostics } from '../../packages/diagnostics/src/index.ts';
 import adapterDeclaration from './adapter.json' with { type: 'json' };
 import z from '@deepseek-ai/schemastery';
@@ -89,7 +89,7 @@ export function apply(ctx: DshContext, config: DshConfig): ReturnType<typeof cre
 
 /** Module-local activation seam: the entry exports only the documented plugin surface. */
 function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof createDshLocalSpace> {
-  const runtimeId = randomUUID();
+  const runtimeId = createId();
   const sink = (record: { level: string; [key: string]: unknown }) =>
     ctx.logger?.[record.level]?.(JSON.stringify(record));
   const requested = Number(process.env.COSPACE_DIAGNOSTICS_DEBUG_UNTIL);

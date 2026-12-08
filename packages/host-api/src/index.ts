@@ -1,6 +1,7 @@
 import { dispatchReviewApi } from '@cospace/review-core';
 import { assertReviewHostMethod } from '@cospace/adapter-contract';
 import { commentProcessingPrompt } from '@cospace/adapter-contract/prompts';
+import { createId } from '@cospace/id';
 import type { ReviewKernel } from '@cospace/review-core';
 import type {
   ReviewApiMethod,
@@ -57,15 +58,6 @@ export interface HostApiDispatch {
   }>;
 }
 
-const randomUUID = () =>
-  globalThis.crypto?.randomUUID?.() ||
-  (() => {
-    throw Object.assign(new Error('Secure operation IDs are unavailable'), {
-      code: 'INTERNAL_ERROR',
-      faultDomain: 'external',
-    });
-  })();
-
 /** Host-facing façade. All mutations share the document store used by the agent tools. */
 export function createHostApi({ prompt, getUser, resolveTarget, kernel }: HostApiOptions) {
   if (!kernel) throw new TypeError('Host API requires the shared ReviewKernel');
@@ -92,7 +84,7 @@ export function createHostApi({ prompt, getUser, resolveTarget, kernel }: HostAp
         // an uncertain outcome is never silently resent.
         if (typeof prompt !== 'function')
           throw Object.assign(new Error('当前对话发送能力不可用'), { code: 'SESSION_UNAVAILABLE' });
-        const operationId = args.operationId || randomUUID();
+        const operationId = args.operationId || createId();
         if (typeof args.docId !== 'string' || !args.docId)
           throw Object.assign(new Error('文档 ID 无效'), { code: 'INVALID_INPUT' });
         // A retry of the same operation must reuse the conversation recorded by

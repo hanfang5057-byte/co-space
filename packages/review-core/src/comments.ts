@@ -6,6 +6,7 @@ import type {
   Suggestion,
   SendInput,
 } from './model.ts';
+import { createId as createRandomId } from '@cospace/id';
 import { requiredAt } from './required-at.ts';
 
 interface CommentSelectionInput {
@@ -36,11 +37,7 @@ export function createComment(
   document: CommentDocumentState,
   input: CommentSelectionInput,
   {
-    createId = () => {
-      const id = globalThis.crypto?.randomUUID?.();
-      if (!id) throw new Error('A secure random UUID provider is unavailable');
-      return id;
-    },
+    createId = createRandomId,
     createdAt = () => new Date().toISOString(),
   }: { createId?: () => string; createdAt?: () => string } = {},
 ) {

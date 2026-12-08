@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { BRIDGE_PROTOCOL_VERSION } from '../../agent-co-space/native-host-config.ts';
+import { createId } from '@cospace/id';
 
 const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const companionDist = path.resolve(app, '../agent-co-space/dist');
@@ -145,14 +146,14 @@ try {
     arguments: {
       text: '# Nested through MCP',
       path: 'Smoke',
-      operationId: crypto.randomUUID(),
+      operationId: createId(),
     },
   });
   assert.equal(nested.isError, undefined);
   assert.match(firstText(nested), /"path":"Smoke"/);
   const created = await client.callTool({
     name: 'space_document_create',
-    arguments: { text: '# Created through MCP', operationId: crypto.randomUUID() },
+    arguments: { text: '# Created through MCP', operationId: createId() },
   });
   assert.equal(created.isError, undefined);
   assert.match(firstText(created), /doc-smoke/);

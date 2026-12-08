@@ -1,3 +1,5 @@
+import { isCoSpaceId } from '@cospace/id';
+
 // Closed vocabulary: neither values from a request nor exception objects are serialized wholesale.
 const events = new Set([
   'service.start',
@@ -252,9 +254,7 @@ const validProfileId = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
 const validBuildId = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{12}$/.test(value);
-export const validRequestId = (value: unknown): value is string =>
-  typeof value === 'string' &&
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+export const validRequestId = (value: unknown): value is string => isCoSpaceId(value);
 export function safeErrorCode(error: unknown): string {
   try {
     const fields = recordOf(error);

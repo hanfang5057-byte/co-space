@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@cospace/adapter-contract": "0.0.0"
+    "@cospace/adapter-contract": "0.0.0",
+    "@cospace/id": "0.0.0"
   },
   "exports": "./src/index.ts"
 }

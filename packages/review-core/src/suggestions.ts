@@ -85,11 +85,7 @@ export function proposeSuggestion(
   document: SuggestionDocumentState | null,
   input: SuggestionRuleInput,
   {
-    createId = () => {
-      const id = globalThis.crypto?.randomUUID?.();
-      if (!id) throw new Error('A secure random UUID provider is unavailable');
-      return id;
-    },
+    createId = createRandomId,
     createdAt = () => new Date().toISOString(),
   }: { createId?: () => string; createdAt?: () => string } = {},
 ) {
@@ -307,3 +303,4 @@ export function applySuggestionDecision(
     change: { from, to, insertedLength: replacement.length, suggestionOrder: suggestion.order },
   };
 }
+import { createId as createRandomId } from '@cospace/id';

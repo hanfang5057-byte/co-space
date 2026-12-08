@@ -7,7 +7,7 @@
  * @module
  */
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
+import { createId } from '@cospace/id';
 import {
   safeErrorCode,
   safeFaultDomain,
@@ -63,7 +63,7 @@ export function toToolDefinition(
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, exec = {}) {
-      const requestId = randomUUID();
+      const requestId = createId();
       const started = performance.now();
       const operation = safeOperation(name);
       const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;

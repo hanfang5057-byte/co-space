@@ -1,4 +1,5 @@
 import type { FolderNode, ReviewTree, ReviewTreeNode } from './model.ts';
+import { createId as createCompactId } from '@cospace/id';
 
 const fail = (code: string, message: string): never => {
   throw Object.assign(new Error(message), { code, faultDomain: 'core' });
@@ -57,11 +58,7 @@ export function applyTreeCommand(
   tree: Pick<ReviewTree, 'nodes'>,
   command: TreeCommand,
   {
-    createId = () => {
-      const id = globalThis.crypto?.randomUUID?.();
-      if (!id) throw new Error('A secure random UUID provider is unavailable');
-      return id;
-    },
+    createId = createCompactId,
     now = () => new Date().toISOString(),
   }: { createId?: () => string; now?: () => string } = {},
 ): TreeCommandResult {
@@ -78,7 +75,7 @@ export function applyTreeCommand(
       fail('DOCUMENT_NOT_FOUND', 'Parent folder was not found');
     const timestamp = now();
     const folder: FolderNode = {
-      id: `folder-${createId()}`,
+      id: createId(),
       kind: 'folder',
       parentId: command.parentId || null,
       name,

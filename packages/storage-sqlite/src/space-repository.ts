@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { createId } from '@cospace/id';
 import type { DatabaseSync } from 'node:sqlite';
 import { ReviewError, ReviewStore } from './review-core.ts';
 import { CommentStore } from './comments.ts';
@@ -55,7 +56,7 @@ export class SpaceRepository {
     return this.createDocumentInTree({
       ...input,
       content: input.content ?? '',
-      id: input.id ?? `doc-${randomUUID()}`,
+      id: input.id ?? createId(),
     });
   }
   createDocumentInTree({
@@ -109,7 +110,7 @@ export class SpaceRepository {
         throw Object.assign(new Error('目录已被其他窗口修改，请刷新后重试'), {
           code: 'TREE_CONFLICT',
         });
-      const documentId = id ?? `doc-${randomUUID()}`;
+      const documentId = id ?? createId();
       const tree = this.treeSnapshot();
       validateTreeParent(tree.nodes, parentId);
       const result = this.store.createDocument({ id: documentId, content, operationId });

@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createId } from '@cospace/id';
 import { SpaceRepository } from './space-repository.ts';
 import { normalizeDocumentContent, documentTitle } from '@cospace/review-core';
 
@@ -185,7 +185,7 @@ export class SpaceService {
     const created = this.repository.createDocumentInTree({
       id,
       content: markdown,
-      operationId: operationId ?? randomUUID(),
+      operationId: operationId ?? createId(),
       parentId,
       baseTreeRevision,
     });

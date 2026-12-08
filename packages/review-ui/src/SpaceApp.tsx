@@ -1,3 +1,4 @@
+import { createId } from '@cospace/id';
 import { ServiceGate } from './ServiceGate.tsx';
 import { browserDiagnosticsSnapshot } from '../../diagnostics/src/browser.ts';
 import {
@@ -83,7 +84,7 @@ import agentAvatar from './assets/avatars/agent.png';
 import userDefaultAvatar from './assets/avatars/user-default.png';
 import './space.css';
 
-const requestId = () => globalThis.crypto.randomUUID();
+const requestId = createId;
 interface HomeOption<Value extends string = string> {
   value: Value;
   label: string;
