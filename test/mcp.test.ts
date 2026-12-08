@@ -8,6 +8,7 @@ import { createServices, SpaceService } from './support/node-services.ts';
 import { createMcpServer } from '../packages/transport-mcp/server.ts';
 import { createToolSpecs } from '../packages/transport-mcp/handlers.ts';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { isCoSpaceId } from '@cospace/id';
 
 type McpToolResult = Awaited<ReturnType<Client['callTool']>>;
 type JsonRecord = Record<string, unknown>;
@@ -56,10 +57,7 @@ test('Agent write tools generate operation IDs by default and allow explicit rep
   assert.ok(createTool);
   assert.equal(createTool.inputSchema.operationId?.safeParse(undefined).success, true);
   await createTool.execute({ text: '# Draft' });
-  assert.match(
-    stringField(recordField(received, 'create'), 'operationId'),
-    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i,
-  );
+  assert.equal(isCoSpaceId(stringField(recordField(received, 'create'), 'operationId')), true);
   const suggestTool = tools.get('space_suggest');
   assert.ok(suggestTool);
   await suggestTool.execute({
@@ -93,7 +91,7 @@ test('Agent write tools generate operation IDs by default and allow explicit rep
         item !== null &&
         'operationId' in item &&
         typeof item.operationId === 'string' &&
-        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(item.operationId),
+        isCoSpaceId(item.operationId),
     ),
   );
   assert.notEqual(
@@ -144,7 +142,7 @@ test('the Space MCP server scopes tools to named documents and processes comment
       text: '# Agent document\n\nHello world',
       operationId: 'agent-create-1',
     });
-    assert.match(created.id, /^doc-[0-9a-f-]{36}$/);
+    assert.equal(isCoSpaceId(created.id), true);
     assert.equal(created.reference, `space:${encodeURIComponent(created.id)}`);
     assert.equal(created.documentLink, `dsh-resource://space/${encodeURIComponent(created.id)}`);
     assert.equal(created.title, 'Agent document');

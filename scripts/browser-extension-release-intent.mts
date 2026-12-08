@@ -75,6 +75,18 @@ async function marker() {
   return validVersion(parsed.version);
 }
 
+function isMissingFile(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+async function packagedVersion(): Promise<string> {
+  const parsed: unknown = JSON.parse(await read(packagePath));
+  if (parsed === null || typeof parsed !== 'object' || !('version' in parsed)) {
+    throw new Error(`${packagePath}: expected a version field`);
+  }
+  return validVersion(parsed.version);
+}
+
 async function check() {
   const version = await marker();
   const edits = await plan(version);
@@ -105,7 +117,20 @@ async function sync(version?: string): Promise<void> {
 
 async function setVersion(next: string): Promise<void> {
   validVersion(next);
-  const current = await marker();
+  let current: string;
+  let initializing = false;
+  try {
+    current = await marker();
+  } catch (error: unknown) {
+    if (!isMissingFile(error)) throw error;
+    current = await packagedVersion();
+    initializing = true;
+    if (compareVersions(next, current) <= 0) {
+      throw new Error(
+        `first browser extension release intent must be higher than the packaged version ${current}`,
+      );
+    }
+  }
   if (compareVersions(next, current) < 0) {
     throw new Error(
       `refusing to move the browser extension release intent backwards from ${current} to ${next}`,
@@ -119,9 +144,11 @@ async function setVersion(next: string): Promise<void> {
     await writeFile(path.join(root, relative), contents);
   }
   console.log(
-    next === current
-      ? `Browser extension release intent remains ${next}; version surfaces synchronized.`
-      : `Browser extension release intent ${current} -> ${next}; version surfaces synchronized.`,
+    initializing
+      ? `Browser extension release intent initialized ${current} -> ${next}; version surfaces synchronized.`
+      : next === current
+        ? `Browser extension release intent remains ${next}; version surfaces synchronized.`
+        : `Browser extension release intent ${current} -> ${next}; version surfaces synchronized.`,
   );
 }
 

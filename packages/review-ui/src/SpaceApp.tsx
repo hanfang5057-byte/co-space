@@ -1072,7 +1072,7 @@ export function useSpaceReview(
           throw Object.assign(new Error(t('send.clipboardUnavailable')), {
             code: 'CLIPBOARD_UNAVAILABLE',
           });
-        const text = commentProcessingPrompt(`space:${encodeURIComponent(docId)}`);
+        const text = commentProcessingPrompt(`space:${encodeURIComponent(docId)}`, ids);
         await adapter.clipboard.writeText(text);
         setMessage(t('send.copied'));
         setActiveComment(null);

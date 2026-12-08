@@ -4,6 +4,7 @@ import type {
   SuggestionInput,
   DecisionInput,
 } from './model.ts';
+import { createReviewId } from './id.ts';
 type SuggestionRuleInput = Omit<SuggestionInput, 'docId' | 'operationId'> & {
   operationId?: string;
 };
@@ -85,7 +86,7 @@ export function proposeSuggestion(
   document: SuggestionDocumentState | null,
   input: SuggestionRuleInput,
   {
-    createId = createRandomId,
+    createId = createReviewId,
     createdAt = () => new Date().toISOString(),
   }: { createId?: () => string; createdAt?: () => string } = {},
 ) {
@@ -303,4 +304,3 @@ export function applySuggestionDecision(
     change: { from, to, insertedLength: replacement.length, suggestionOrder: suggestion.order },
   };
 }
-import { createId as createRandomId } from '@cospace/id';

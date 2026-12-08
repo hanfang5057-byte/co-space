@@ -5,6 +5,10 @@
   "type": "module",
   "exports": "./index.ts",
   "description": "Storage- and host-independent CoSpace review business rules",
-  "dependencies": { "@cospace/id": "0.0.0" },
-  "scripts": { "test": "node --test test/*.test.ts" }
+  "devDependencies": {
+    "@cospace/id": "0.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  }
 }

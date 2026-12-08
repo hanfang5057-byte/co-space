@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isCoSpaceId } from '@cospace/id';
 import { api } from '../packages/transport-http/client.ts';
 
 const response = (status: number, body: unknown): Response =>
@@ -43,10 +44,7 @@ test('an unknown host method surfaces as an outdated host, not an operator code'
   assert.equal(error.code, 'HOST_OUTDATED');
   assert.equal(error.hostCode, 'METHOD_NOT_FOUND');
   assert.equal(typeof error.requestId, 'string');
-  assert.match(
-    error.requestId as string,
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-  );
+  assert.equal(isCoSpaceId(error.requestId), true);
 });
 
 test('ordinary domain errors keep their own code', async () => {

@@ -132,7 +132,7 @@ export function createHostApi({ prompt, getUser, resolveTarget, kernel }: HostAp
         // Only send the reference and explicit processing instruction. Comment
         // bodies remain in local storage and are read through space_document_read.
         const reference = `space:${encodeURIComponent(args.docId)}`;
-        const text = commentProcessingPrompt(reference);
+        const text = commentProcessingPrompt(reference, args.commentIds);
         try {
           const receipt = await prompt({
             requestId: operationId,

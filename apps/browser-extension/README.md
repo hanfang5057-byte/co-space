@@ -70,15 +70,17 @@ to the store. To build the first Dashboard upload from this workspace, run
 `npm run build:browser-extension`; the ZIP path is shown above.
 
 The extension has its own version intent, independent from both DSH and the
-MCP Companion: `release/browser-extension-version.json`. Run
-`npm run bump:browser-extension` to advance its patch version, or
-`npm run version:browser-extension -- <version>` to set it explicitly. The
-stable numeric version is synchronized to the extension manifest, private
-package metadata and generated runtime module. Check it with
-`npm run check:browser-extension-version`. The Companion has a separate marker
-at `release/agent-co-space-version.json` and a separate npm workflow. Extension
-releases do not publish or version-bump the Companion. Edge Add-ons submissions
-are not configured.
+MCP Companion: `release/browser-extension-version.json`. After the first
+Dashboard submission, set the next version higher than the submitted store
+version with `npm run version:browser-extension -- <version>`; this initializes
+the marker and synchronizes the extension manifest, private package metadata
+and generated runtime module. Later, run `npm run bump:browser-extension` to
+advance its patch version, or use the version command to set it explicitly.
+Check it with `npm run check:browser-extension-version`. Merging the marker to
+`main` enables the automated GitHub Release and Chrome Web Store submission.
+The Companion has a separate marker at `release/agent-co-space-version.json`
+and a separate npm workflow. Extension releases do not publish or version-bump
+the Companion. Edge Add-ons submissions are not configured.
 
 ### Upgrade compatibility
 

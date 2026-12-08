@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isCoSpaceId } from '@cospace/id';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,7 +21,7 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
       baseTreeRevision: root.treeRevision,
       operationId: 'create-folder-a',
     });
-    assert.match(folder.id, /^folder-[0-9a-f-]{36}$/);
+    assert.equal(isCoSpaceId(folder.id), true);
     const afterFolderCreate = events.length;
     assert.equal(
       space.createFolder({
@@ -131,7 +132,7 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
       baseTreeRevision: moved.treeRevision,
       operationId: 'create-folder-after-conflict',
     });
-    assert.match(retried.id, /^folder-[0-9a-f-]{36}$/);
+    assert.equal(isCoSpaceId(retried.id), true);
     assert.equal(retried.treeRevision, 5);
     const legacyPayload = { action: 'create', id: 'legacy-doc', content: 'old client' };
     space.createDocument({ id: 'legacy-doc', content: 'old client', operationId: 'legacy-create' });

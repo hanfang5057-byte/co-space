@@ -8,6 +8,7 @@ import { createTestHostApi as createHostApi } from './support/node-host-api.ts';
 import { createHttpHandler } from '../packages/transport-http/http-handler.ts';
 import type { HttpRequest, HttpResponse } from '../packages/transport-http/http-handler.ts';
 import { SpaceService } from './support/node-services.ts';
+import { isCoSpaceId } from '@cospace/id';
 
 type PromptFunction = NonNullable<Parameters<typeof createHostApi>[0]['prompt']>;
 type PromptRequest = Parameters<PromptFunction>[0];
@@ -61,9 +62,10 @@ test('host comment bridge requires explicit action and treats unconfirmed receip
     assert.equal((await host.dispatch('sendComments', payload)).status, 'unknown');
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.sessionId, 'session-1');
-    assert.ok(sent[0]!.content[0]!.text.startsWith(`space:${created.id}\n`));
-    assert.match(sent[0]!.content[0]!.text, /space_document_read/);
-    assert.match(sent[0]!.content[0]!.text, /space_suggest_batch/);
+    assert.equal(
+      sent[0]!.content[0]!.text,
+      `请在 CoSpace 中仅处理评论 ID 列表 ${JSON.stringify([note.id])} 中的待处理评论：space:${encodeURIComponent(created.id)}。`,
+    );
     assert.doesNotMatch(sent[0]!.content[0]!.text, /clarify/);
     assert.match(sent[0]!.content[0]!.text, new RegExp(note.id));
     assert.equal((await host.dispatch('sendComments', payload)).status, 'unknown');
@@ -217,7 +219,7 @@ test('host folder creation ignores caller IDs and replays by operation ID', asyn
       baseTreeRevision: 0,
       operationId: 'folder-host-create',
     });
-    assert.match(first.id, /^folder-[0-9a-f-]{36}$/);
+    assert.equal(isCoSpaceId(first.id), true);
     assert.notEqual(first.id, 'caller-chosen-folder');
     const replay = await host.dispatch('createFolder', {
       id: 'different-caller-id',
@@ -667,10 +669,7 @@ test('plugin registers native agent tools and the web route against the same hom
     assert.equal(JSON.parse(body!).result.content, '# In process');
     // The behavioral guidance reaches the assembled system prompt.
     assert.match(mockField<string>(sections[0]!, 'text'), /space_document_create/);
-    assert.match(
-      mockField<string>(sections[0]!, 'text'),
-      /Existing documents are never edited directly/,
-    );
+    assert.match(mockField<string>(sections[0]!, 'text'), /Submit changes as suggestions/);
     // The review card kind and its model-only skill are registered on the same
     // document service as the UI API.
     assert.equal(kinds.length, 1);
@@ -766,7 +765,7 @@ test('sending without a conversation resolves a target once and reuses it on ret
     assert.equal(first.workspace?.workspaceId, 'w1');
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.sessionId, 'created-session');
-    assert.match(sent[0]!.content[0]!.text, /space_suggest_batch/);
+    assert.ok(sent[0]!.content[0]!.text.includes(JSON.stringify([note.id])));
     assert.doesNotMatch(sent[0]!.content[0]!.text, /clarify/);
     assert.equal(resolved, 1);
     const retry = await host.dispatch('sendComments', payload);

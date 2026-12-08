@@ -27,7 +27,7 @@ import {
 import { updateCollaborationInstructions } from './collaboration.ts';
 import { assertReviewStorage } from './storage-contract.ts';
 import { requiredAt } from './required-at.ts';
-import { createId as createCompactId } from '@cospace/id';
+import { createReviewId } from './id.ts';
 import type {
   CommentInput,
   CreateDocumentInput,
@@ -73,7 +73,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
   constructor(
     storage: TStorage,
     {
-      createId = createCompactId,
+      createId = createReviewId,
       now = () => new Date().toISOString(),
     }: { createId?: () => string; now?: () => string } = {},
   ) {

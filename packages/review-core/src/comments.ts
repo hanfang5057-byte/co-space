@@ -6,7 +6,7 @@ import type {
   Suggestion,
   SendInput,
 } from './model.ts';
-import { createId as createRandomId } from '@cospace/id';
+import { createReviewId } from './id.ts';
 import { requiredAt } from './required-at.ts';
 
 interface CommentSelectionInput {
@@ -37,7 +37,7 @@ export function createComment(
   document: CommentDocumentState,
   input: CommentSelectionInput,
   {
-    createId = createRandomId,
+    createId = createReviewId,
     createdAt = () => new Date().toISOString(),
   }: { createId?: () => string; createdAt?: () => string } = {},
 ) {

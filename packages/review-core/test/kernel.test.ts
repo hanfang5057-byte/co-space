@@ -174,7 +174,7 @@ test('kernel source has no host or storage dependencies', async () => {
   assert.deepEqual(
     manifest.dependencies || {},
     {},
-    'kernel must not have runtime package dependencies',
+    'kernel runtime must stay independent of workspace packages',
   );
 });
 

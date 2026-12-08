@@ -132,9 +132,7 @@ const adapter = {
         throw Object.assign(new Error('Invalid profile backup result'), { code: 'INVALID_INPUT' });
       return result;
     },
-    restore: async (
-      backupText: string,
-    ): Promise<{ documents: number; folders: number }> => {
+    restore: async (backupText: string): Promise<{ documents: number; folders: number }> => {
       const result = await requestProfileBackup({ type: 'backup-import', backupText });
       if (
         !isRecord(result) ||
