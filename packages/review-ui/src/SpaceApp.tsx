@@ -1886,11 +1886,12 @@ export function ReviewSendButton({
  * The Space page and the right Sidebar tab render the same document, so their
  * chrome must not drift: this component owns the header element, the mode switch
  * (which also reports the save state on its thumb), the tools menu seat, zoom and
- * the one send action. `surface` switches only the shell class names; a Sidebar
+ * the one send action. `surface` switches only the header variant: a Sidebar
  * header is compact by construction because the tab chip already carries the
- * document title. Seat order is the mode/zoom group first (leftmost), then the
- * send action, and the overflow menu last — the conventional trailing "more
- * actions" trigger.
+ * document title, while the document shell and its scroll container are shared
+ * unchanged so the docked editor toolbar keeps one geometry. Seat order is the
+ * mode/zoom group first (leftmost), then the send action, and the overflow menu
+ * last — the conventional trailing "more actions" trigger.
  * @param {object} props - surface variant, optional leading/tools seats, and the review controller.
  * @param {'page'|'sidebar'} [props.surface] - which shell to render.
  * @param {React.ReactNode} [props.leading] - back control; page only, the Sidebar keeps none.
@@ -3552,7 +3553,7 @@ export function SpaceDocumentView({
           {review.message || t('empty.loading')}
         </main>
       ) : (
-        <main className={surface === 'sidebar' ? 'space-sidebar-main' : 'space-main'}>
+        <main className="space-main">
           {review.editing && review.editDirty && review.remoteVersion !== null && (
             <div className="space-remote-change" role="status">
               <span>{t('edit.remoteChanged')}</span>
