@@ -2,12 +2,19 @@
 
 Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product releases are recorded here. DSH package versions follow Semantic Versioning.
 
-## Unreleased
+## 0.3.0
 
-- Add folder paths to document creation: `space_document_create` accepts `path` or `parentId`, and the new `space_folder_list` tool exposes existing folder paths. Missing or ambiguous paths fail explicitly instead of creating folders implicitly.
-- Consolidate the MCP surface and add folder discovery. `space_document_read` now handles optional `from`/`to` range reads with `version`, `space_suggestion_list` can return one suggestion by `suggestionId`, and `space_folder_list` exposes folder paths; `space_document_outline`, `space_document_read_range`, and `space_suggestion_get` are removed. The DSH native tools and the browser MCP Companion share the same specifications.
-- Add conversation cards for document creation, batch suggestions, and comment lists. The new cards share the review card's large layout with an **Open document** action, while reads and single suggestions keep the compact status row.
-- Support DSH `0.2.3-alpha.2` and later instead of pinning one host. `engines.dsh` becomes `>=0.2.3-alpha.2`, so `0.2.3-alpha.2`, `0.2.3-alpha.3`, `0.2.3-alpha.4`, and later releases load the same build; runtime code is unchanged. `0.2.3-alpha.1` and older stay rejected because they provide no authenticated route policy or admitted Peer, which the review API and account lookup rely on. The `0.2.3-alpha.2` and `0.2.3-alpha.3` hosts were re-verified with the plugin's authenticated routes, SQLite profile, and Client bundle.
+Stable release of the 0.3.0 line. The plugin publishes under the `latest` dist-tag and replaces `0.2.5`; `0.3.0-rc.1` remains available under the `rc` tag. The kernel and runtime boundary changes in this line are breaking; see the `0.3.0-rc.1` notes below. Requires DSH `0.2.3-alpha.2` or later.
+
+- Promote the verified `0.3.0-rc.1` release candidate to stable.
+- Add folder paths to document creation: `space_document_create` accepts `path` or `parentId` (not both), and the new `space_folder_list` tool returns folder paths and IDs. Missing folders fail with `FOLDER_NOT_FOUND` and duplicate full paths with `FOLDER_AMBIGUOUS` instead of creating folders implicitly; folder names that cannot round-trip through a slash-separated path are rejected.
+- Consolidate the MCP surface from ten tools to eight: `space_document_read` handles optional `from`/`to` range reads with `version`, `space_suggestion_list` can return one suggestion by `suggestionId`, and `space_document_outline`, `space_document_read_range`, and `space_suggestion_get` are removed. The DSH native tools and the browser MCP Companion share the same specifications and guidance.
+- Add conversation cards for document creation, batch suggestions, and comment lists. The new cards share the review card's large layout with an **Open document** action, while reads and single suggestions keep the compact status row; comment lists report the full result count rather than the page size.
+- Refresh an open document sidebar when the Host publishes a `document.changed` event instead of waiting for a manual reload.
+- Fix the Client half under DSH's service runtime: optional services resolve through `ctx.get()`, and the user-text and sidebar-tab registries are called on their owning registry, so the CoSpace entry, reference cards, and document sidebar mount without a synchronization failure.
+- Keep the review profile owner-scoped: document operations and the change stream reject an admitted non-owner peer, while account reads keep degrading to no identity, and host exception text no longer reaches API responses or persisted send records.
+- Support DSH `0.2.3-alpha.2` and later instead of pinning one host. `engines.dsh` is `>=0.2.3-alpha.2`, so `0.2.3-alpha.2`, `0.2.3-alpha.3`, `0.2.3-alpha.4`, and later releases load the same build. `0.2.3-alpha.1` and older stay rejected because they provide no authenticated route policy or admitted Peer, which the review API and account lookup rely on. The `0.2.3-alpha.2` and `0.2.3-alpha.3` hosts were re-verified with the plugin's authenticated routes, SQLite profile, and Client bundle.
+- Move the workspace to strict TypeScript and retire the superseded design documents; `AGENTS.md` and the exported TypeScript surfaces are the architecture reference.
 
 ## 0.3.0-rc.1
 

@@ -210,3 +210,38 @@ test('the admitted Peer decides whose account profile the API may read', async (
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('an admitted non-owner peer cannot use the owner review profile', async () => {
+  const { route, routes, dispose } = createHarness();
+  try {
+    const denied = response();
+    await Reflect.apply(route!.handler as (...args: never[]) => Promise<void>, undefined, [
+      request({ method: 'listDocuments' }),
+      denied,
+      { principal: { kind: 'delegate' } },
+    ]);
+    assert.equal(denied.status, 403);
+    assert.equal(JSON.parse(denied.body).error.code, 'FORBIDDEN');
+
+    const owner = response();
+    await Reflect.apply(route!.handler as (...args: never[]) => Promise<void>, undefined, [
+      request({ method: 'listDocuments' }),
+      owner,
+      { principal: { kind: 'owner' } },
+    ]);
+    assert.equal(owner.status, 200);
+    assert.deepEqual(JSON.parse(owner.body).result, []);
+
+    const events = routes.find((value) => value.path === '/cospace-events');
+    assert.ok(events);
+    const stream = response();
+    await Reflect.apply(events.handler as (...args: never[]) => Promise<void>, undefined, [
+      { method: 'GET', url: '/cospace-events', headers: {} },
+      stream,
+      { principal: { kind: 'delegate' } },
+    ]);
+    assert.equal(stream.status, 403);
+  } finally {
+    dispose();
+  }
+});

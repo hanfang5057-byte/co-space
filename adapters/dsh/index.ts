@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { createDiagnostics } from '../../packages/diagnostics/src/index.ts';
 import adapterDeclaration from './adapter.json' with { type: 'json' };
 import z from '@deepseek-ai/schemastery';
-import { createHttpHandler, COSPACE_API_PATH } from '../../packages/transport-http/http-handler.ts';
+import {
+  createHttpHandler,
+  COSPACE_API_PATH,
+  COSPACE_EVENTS_PATH,
+} from '../../packages/transport-http/http-handler.ts';
 import type { HttpRequest, HttpResponse } from '../../packages/transport-http/http-handler.ts';
 import type {
   ChangeStreamRequest,
@@ -54,6 +58,27 @@ export interface DshContext {
   inject(names: ['systemPrompt'], callback: (scope: PromptScope) => void): void;
   inject(names: ['webServer'], callback: (scope: WebScope) => void): void;
   inject(names: ['actionCards'], callback: (scope: ReviewCardScope) => void): void;
+}
+
+/**
+ * Whether the Host-admitted peer may use the owner-scoped review profile.
+ *
+ * DSH fixes a peer's identity when it creates the connection, and the stock
+ * web, desktop, and remote connections are owners. A carrier without host
+ * admission passes no peer; an admitted non-owner peer must not read or change
+ * the local owner's documents.
+ * @param peer - trailing argument the Host passes to a `webServer.register` handler.
+ * @returns Whether the request may use the review profile.
+ */
+function mayUseOwnerProfile(peer: unknown): boolean {
+  if (peer === null || typeof peer !== 'object' || !('principal' in peer)) return true;
+  const principal = (peer as { principal?: unknown }).principal;
+  return (
+    principal !== null &&
+    typeof principal === 'object' &&
+    'kind' in principal &&
+    principal.kind === 'owner'
+  );
 }
 
 /** DSH is the runtime owner. Activation only registers host surfaces; storage opens on first use. */
@@ -130,27 +155,51 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
     }, 'dsh-space: tool guidance'),
   );
   ctx.inject(['webServer'], (scope) => {
-    const api = { dispatch: runtime.dispatch };
+    const api = {
+      dispatch: (method: string, args: Record<string, unknown>, peer?: unknown) => {
+        // Account reads degrade to `null` for a non-owner peer; every other
+        // method reads or changes the owner's review profile.
+        if (method !== 'getUser' && !mayUseOwnerProfile(peer))
+          return Promise.reject(
+            Object.assign(new Error('Forbidden'), { code: 'FORBIDDEN', faultDomain: 'edge' }),
+          );
+        const dispatchReview = runtime.dispatch as unknown as (
+          name: string,
+          values: Record<string, unknown>,
+          admittedPeer?: unknown,
+        ) => Promise<unknown>;
+        return dispatchReview(method, args, peer);
+      },
+    };
     const dispatch = createHttpHandler(api, {
       sameOriginGuard: false,
       diagnostics: httpDiagnostics,
     });
+    const forbidden = (res: {
+      writeHead(status: number, headers?: Record<string, string>): unknown;
+      end(body?: string): unknown;
+    }) => {
+      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: { code: 'FORBIDDEN', message: 'Forbidden' } }));
+    };
     scope.effect(() => {
       const disposeApi = scope.webServer.register({
         kind: 'exact',
         path: COSPACE_API_PATH,
         auth: 'required',
-        handler: (
-          req: Parameters<ReturnType<typeof createHttpHandler>>[0],
-          res: Parameters<ReturnType<typeof createHttpHandler>>[1],
-          peer?: unknown,
-        ) => dispatch(req, res, peer),
+        handler: dispatch,
       });
       const disposeEvents = scope.webServer.register({
         kind: 'exact',
-        path: '/cospace-events',
+        path: COSPACE_EVENTS_PATH,
         auth: 'required',
-        handler: runtime.events,
+        handler: async (req: ChangeStreamRequest, res: ChangeStreamResponse, peer?: unknown) => {
+          if (!mayUseOwnerProfile(peer)) {
+            forbidden(res);
+            return;
+          }
+          await runtime.events(req, res);
+        },
       });
       return () => {
         disposeEvents();

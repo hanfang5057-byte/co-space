@@ -229,6 +229,8 @@ test('a comment list card counts open comments and keeps the first two', () => {
     content: textBlock({
       docId: 'doc-1',
       version: 2,
+      total: 7,
+      pending: 4,
       items: [
         { id: 'c1', quote: 'q1', body: 'b1', status: 'pending' },
         { id: 'c2', quote: 'q2', body: 'b2', status: 'sent' },
@@ -239,8 +241,8 @@ test('a comment list card counts open comments and keeps the first two', () => {
   assert.ok(model);
   assert.equal(model.kind, 'comment-list');
   assert.equal(model.size, 'large');
-  assert.equal(model.count, 3);
-  assert.equal(model.pending, 2);
+  assert.equal(model.count, 7);
+  assert.equal(model.pending, 4);
   assert.deepEqual(model.quotes, [
     { quote: 'q1', body: 'b1' },
     { quote: 'q2', body: 'b2' },

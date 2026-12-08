@@ -104,10 +104,9 @@ async function assertSessionExists(
 ): Promise<void> {
   try {
     await sessionController.state({ sessionId }, signal);
-  } catch (error) {
+  } catch {
     fail('SESSION_UNAVAILABLE', '当前对话不可用，请重新打开文档后再发送。', {
       sessionId,
-      cause: error instanceof Error ? error.message : undefined,
     });
   }
 }
@@ -227,10 +226,7 @@ export async function resolveSendTarget(
   } catch (error: unknown) {
     const failure = error as { code?: unknown; message?: unknown } | null;
     if (failure?.code === 'SESSION_UNAVAILABLE') throw error;
-    const message = typeof failure?.message === 'string' ? failure.message : undefined;
-    return fail('SESSION_UNAVAILABLE', `无法新建对话：${message || '工作区不可用'}`, {
-      cause: message,
-    });
+    return fail('SESSION_UNAVAILABLE', '无法新建对话：工作区不可用');
   }
 }
 

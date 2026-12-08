@@ -259,7 +259,14 @@ export function createDshLocalSpace({
     get: (_target, name) =>
       typeof name === 'string'
         ? (...args: unknown[]) =>
-            ensure().then((current) => {
+            ensure().then(async (current) => {
+              // The tool specs discover folders through `getTreeSnapshot`, which
+              // the review API maps to `readTree`; the kernel itself has no such
+              // method, so answer it before the generic operation lookup.
+              if (name === 'getTreeSnapshot') {
+                const tree = await current.kernel.readTree();
+                return { ...tree, documents: tree.documents.map(documentSummary) };
+              }
               const operation = (
                 current.kernel as unknown as Record<
                   string,

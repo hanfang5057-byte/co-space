@@ -101,22 +101,6 @@ Rules:
 - The card's accept action is a user decision and is atomic: if any listed suggestion cannot be accepted, none are accepted. Never claim suggestions were accepted unless the action reports success.
 - Keep the title and brief in the user's language. Do not repeat the card anywhere else in the answer.`;
 
-/** Whether the tool result reports a submitted suggestion that is still open. */
-function openSuggestionIds(payload: unknown): string[] {
-  const value =
-    payload !== null && typeof payload === 'object' ? (payload as { suggestions?: unknown }) : {};
-  const list = Array.isArray(value.suggestions)
-    ? (value.suggestions as Array<{ id?: unknown; status?: unknown }>)
-    : null;
-  if (list === null) return [];
-  return list
-    .filter(
-      (item): item is { id: string; status: string } =>
-        (item.status === 'pending' || item.status === 'conflicted') && typeof item.id === 'string',
-    )
-    .map((item) => item.id);
-}
-
 /**
  * Build the kind; exported separately so its decision loop is unit-testable.
  * @param {object} options - document service and the decision recorder.
@@ -228,6 +212,3 @@ export function registerReviewCard(ctx: ReviewCardContext, { space }: { space: R
     });
   });
 }
-
-/** Suggest only the suggestions a fresh read still reports as open. */
-export { openSuggestionIds };

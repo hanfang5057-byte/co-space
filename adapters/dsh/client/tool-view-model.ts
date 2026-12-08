@@ -298,8 +298,8 @@ export function commentListCard({
     titleKey: 'tool.comments.title',
     docId: visibleText(payload?.docId) ?? visibleText(args?.docId) ?? null,
     version: versionOf(payload?.version),
-    count: items.length,
-    pending: pendingCount(items),
+    count: versionOf(payload?.total) ?? items.length,
+    pending: versionOf(payload?.pending) ?? pendingCount(items),
     quotes: items.slice(0, 2).map((item) => ({
       quote: typeof item.quote === 'string' ? item.quote : '',
       body: typeof item.body === 'string' ? item.body : '',

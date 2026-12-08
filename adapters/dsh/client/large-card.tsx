@@ -54,7 +54,11 @@ export function SpaceLargeCard({
       </header>
       {note ? <p className="space-card-large-note">{note}</p> : null}
       {children}
-      {error ? <span className="space-card-large-error">{error}</span> : null}
+      {error ? (
+        <span className="space-card-large-error" role="alert">
+          {error}
+        </span>
+      ) : null}
       {actions.length > 0 ? (
         <footer className="space-card-large-foot">
           {actions.map((action) => (

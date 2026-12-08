@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
+import { applyTreeCommand } from '../packages/review-core/src/tree.ts';
 type SpaceChangeEvent = Parameters<Parameters<SpaceService['subscribeChanges']>[0]>[0];
 
 test('folders contain documents, reject cycles and non-empty deletion, and publish tree revisions', () => {
@@ -161,4 +162,25 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
     space.close();
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('folder names stay addressable as one slash-separated path segment', () => {
+  const tree = { nodes: [] };
+  for (const name of ['a/b', 'a\\b', '.', '..', 'line\nbreak', '   ']) {
+    assert.throws(
+      () => applyTreeCommand(tree, { type: 'createFolder', name }),
+      { code: 'INVALID_INPUT' },
+      `${JSON.stringify(name)} must be rejected`,
+    );
+  }
+  const created = applyTreeCommand(tree, { type: 'createFolder', name: '项目 周报' });
+  assert.equal(created.result.name, '项目 周报');
+  assert.throws(
+    () =>
+      applyTreeCommand(
+        { nodes: created.nodes },
+        { type: 'renameFolder', nodeId: created.result.id, name: 'a/b' },
+      ),
+    { code: 'INVALID_INPUT' },
+  );
 });

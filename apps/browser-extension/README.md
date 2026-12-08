@@ -26,8 +26,11 @@ existing DSH package is not changed.
 
 1. Run `node apps/browser-extension/scripts/build.mts`.
 2. Load `apps/browser-extension/dist/unpacked` as an unpacked extension and copy its extension ID.
-3. Run `npx -y @hanfang5057/agent-co-space install-host <extension-id>` (Linux
-   and macOS).
+3. From the repository root, run
+   `node apps/agent-co-space/bin/cospace-agent-space.ts install-host <extension-id>`
+   (Linux and macOS). The Companion is not published on npm yet, so build it
+   from this repository; after its first release the equivalent command is
+   `npx -y @hanfang5057/agent-co-space install-host <extension-id>`.
 4. Reload the extension, open its options page, and use “Check bridge”.
 5. Add the MCP entry below to the agent's MCP configuration, then restart that agent.
 6. Open the extension review page. It uses the same shared Space interface.
@@ -109,7 +112,8 @@ requires the reload click to load changed extension code. Refresh the review
 tab so Chrome reconnects to the updated Native Messaging Host. The production
 Chrome Web Store listing keeps its separately assigned extension ID.
 
-The settings page can still install the published Companion for non-debug use.
+The settings page installs the released Companion for non-debug use; until its
+first npm release, use the repository command in the developer steps above.
 If the managed Host needs manual recovery, use the stable development ID shown
 on the extension settings page:
 

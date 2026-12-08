@@ -23,11 +23,29 @@ for (const file of [
   'client.js',
   'cordis.patch.yml',
   'icon.svg',
+  'README.md',
+  'adapter.json',
+  'docs/DETAIL.md',
+  'docs/DETAIL.zh.md',
+  'assets/preview.png',
+  'LICENSE',
   'locale/en.json',
   'locale/zh.json',
 ]) {
   await access(path.join(packageRoot, file));
 }
+const packageAdapter = JSON.parse(await readFile(path.join(packageRoot, 'adapter.json'), 'utf8'));
+assert.equal(packageAdapter.id, 'dsh');
+assert.equal(
+  packageAdapter.version,
+  manifest.version,
+  'the packaged adapter version must match the npm manifest',
+);
+const packageReadme = await readFile(path.join(packageRoot, 'README.md'), 'utf8');
+assert.ok(
+  packageReadme.includes(`dsh plugin add dsh-plugin-space@${manifest.version}`),
+  'the packaged README must advertise the packaged version',
+);
 for (const [locale, language] of [
   ['zh', 'zh'],
   ['en', 'en'],

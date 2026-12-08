@@ -209,7 +209,7 @@ jobs:
             git fetch origin "refs/heads/$branch:refs/remotes/origin/$branch"
           fi
           git checkout -B "$branch" origin/main
-          node scripts/sync-market.mts
+          node scripts/sync-market.mts --require-current
           RELEASE_METADATA_BRANCH="$branch" \
           RELEASE_METADATA_TITLE="chore(market): sync dsh-plugin-space@$DSH_VERSION" \
           RELEASE_METADATA_BODY="Automated market metadata for dsh-plugin-space@$DSH_VERSION. This PR is merged automatically after required checks pass." \

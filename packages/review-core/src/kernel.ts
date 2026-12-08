@@ -49,6 +49,19 @@ type StorageResult<Method, Result> = Method extends (...args: never[]) => infer 
   : Result;
 
 const payload = (operation: string, input: unknown) => ({ operation, input });
+/**
+ * Fingerprint payload for a tree operation.
+ *
+ * The base tree revision is an optimistic-concurrency precondition, not part of
+ * the operation identity. A retry after a lost response re-reads the tree, so
+ * keeping the revision in the fingerprint would turn an honest replay into an
+ * `OPERATION_ID_CONFLICT`. The storage transaction still enforces the revision
+ * for a new operation.
+ */
+const treePayload = (operation: string, input: object) => {
+  const { baseTreeRevision: _ignored, ...rest } = input as { baseTreeRevision?: unknown };
+  return payload(operation, rest);
+};
 
 function createRandomId(): string {
   const id = globalThis.crypto?.randomUUID?.();
@@ -387,7 +400,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     return this.transactTree(
       input.baseTreeRevision,
       input.operationId,
-      payload('createDocument', { ...input, content }),
+      treePayload('createDocument', { ...input, content }),
       (tree) => {
         const parentId = validateTreeParent(tree.nodes, input.parentId);
         const id = this.createId();
@@ -423,7 +436,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     return this.transactTree(
       input.baseTreeRevision,
       input.operationId,
-      payload('createFolder', input),
+      treePayload('createFolder', input),
       (tree) => {
         const { nodes, result } = applyTreeCommand(
           tree,
@@ -441,7 +454,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     return this.transactTree(
       input.baseTreeRevision,
       input.operationId,
-      payload(type, input),
+      treePayload(type, input),
       (tree) => {
         const { nodes, result } = applyTreeCommand(
           tree,

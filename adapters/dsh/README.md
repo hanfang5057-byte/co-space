@@ -7,7 +7,7 @@ Review agent-proposed Markdown edits in DeepSeek Harness: the agent proposes cha
 ## Install
 
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
-- **CLI**: `dsh plugin add dsh-plugin-space@0.3.0-rc.1`
+- **CLI**: `dsh plugin add dsh-plugin-space@0.3.0`
 
 Requires DSH `0.2.3-alpha.2` or later, with Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Verified on `0.2.3-alpha.2` through `0.2.3-alpha.4`; later releases load the same build without a separate declaration. Hosts at or below `0.2.3-alpha.1` remain rejected, because the review API depends on authenticated routes and an admitted Peer. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
 
@@ -32,5 +32,4 @@ Documents, suggestions, comments, and comment-handling results are stored by the
 
 - [Source and documentation](https://github.com/hanfang5057-byte/co-space)
 - [Plugin index](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json)
-- [Review model and limits](https://github.com/hanfang5057-byte/co-space/tree/main/docs)
 - [Security policy](https://github.com/hanfang5057-byte/co-space/blob/main/SECURITY.md)

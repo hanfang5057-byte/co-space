@@ -11,7 +11,7 @@
   "engines": { "node": ">=22.22.2" },
   "bin": { "cospace-agent-space": "bin/cospace-agent-space.ts" },
   "files": ["bin/", "dist/", "native-host-config.ts", "README.md", "LICENSE"],
-  "scripts": { "build": "node ../../scripts/agent-co-space-release-intent.mts check && node scripts/build.mts", "pack:check": "npm run build && npm pack --dry-run" },
+  "scripts": { "build": "node scripts/build.mts", "pack:check": "npm run build && npm pack --dry-run" },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
     "@modelcontextprotocol/sdk": "^1.32.2",

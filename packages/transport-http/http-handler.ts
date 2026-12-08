@@ -180,7 +180,7 @@ export function createHttpHandler(
         faultDomain,
         durationMs: Math.round(performance.now() - started),
       });
-      res.writeHead(400, {
+      res.writeHead(errorCode === 'FORBIDDEN' ? 403 : 400, {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',
       });

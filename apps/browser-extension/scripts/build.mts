@@ -1,16 +1,9 @@
 import { build } from 'esbuild';
-import { execFileSync } from 'node:child_process';
 import { cp, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const repoRoot = path.resolve(root, '../..');
 const output = path.join(root, 'dist/unpacked');
-execFileSync(
-  process.execPath,
-  [path.join(repoRoot, 'scripts/browser-extension-release-intent.mts'), 'check'],
-  { cwd: repoRoot, stdio: 'inherit' },
-);
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await Promise.all(

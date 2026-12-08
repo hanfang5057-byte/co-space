@@ -484,7 +484,7 @@ export function createToolSpecs(
     async execute(args) {
       const rawDocId = requiredString(args, 'docId');
       const document = await readTarget(rawDocId, requiredNumber(args, 'version'));
-      const docId = rawDocId;
+      const docId = resolveSpaceRef(rawDocId);
       const rest = {
         limit: optionalNumber(args, 'limit'),
         cursor: optionalString(args, 'cursor'),
@@ -583,6 +583,10 @@ export function createToolSpecs(
       return {
         docId: resolveSpaceRef(docId),
         version: document.version,
+        // The page carries at most `limit` rows; report the full filtered
+        // result so a card does not present the page size as the total.
+        total: comments.length,
+        pending: comments.filter((comment) => comment.status === 'pending').length,
         ...page(comments, rest, [docId, ids, commentStatus, comments]),
       };
     },
@@ -654,6 +658,11 @@ export function createToolSpecs(
         resolveSpaceRef(requiredString(args, 'docId')),
         status,
       ]);
+      if (result === null)
+        throw Object.assign(new Error('Document not found'), {
+          code: 'DOCUMENT_NOT_FOUND',
+          faultDomain: 'core',
+        });
       if (!isRecord(result) || typeof result.id !== 'string' || !Array.isArray(result.suggestions))
         return invalidInput();
       const wanted = args.suggestionId;

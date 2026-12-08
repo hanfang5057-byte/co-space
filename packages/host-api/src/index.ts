@@ -156,12 +156,14 @@ export function createHostApi({ prompt, getUser, resolveTarget, kernel }: HostAp
             createdSession: target.created === true,
             ...(target.workspace ? { workspace: target.workspace } : {}),
           };
-        } catch (error) {
+        } catch {
           return {
             ...(await review.finishSend({
               operationId,
               status: 'unknown',
-              error: error instanceof Error ? error.message : '发送结果未知',
+              // Host exception text may carry local paths or internal detail;
+              // keep the recorded and user-visible reason generic.
+              error: '发送结果未知',
             })),
             sessionId: target.sessionId,
             createdSession: target.created === true,

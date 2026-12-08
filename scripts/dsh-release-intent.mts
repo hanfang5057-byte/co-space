@@ -36,6 +36,14 @@ async function plan(version: string): Promise<Edit[]> {
   pkg.version = version;
   adapter.version = version;
   lock.packages['adapters/dsh'].version = version;
+  // The lockfile mirrors the workspace manifest; keep the host engine range in
+  // sync so a floor change cannot leave `npm ci` metadata stale. npm writes
+  // these keys alphabetically, so sort them to keep `check` byte-stable.
+  lock.packages['adapters/dsh'].engines = Object.fromEntries(
+    Object.entries(pkg.engines as Record<string, string>).sort(([left], [right]) =>
+      left.localeCompare(right),
+    ),
+  );
   return [
     [markerPath, `${JSON.stringify({ version }, null, 2)}\n`],
     [packagePath, `${JSON.stringify(pkg, null, 2)}\n`],

@@ -21,7 +21,7 @@ interface ToolViewProps {
   adapter?: Pick<SpaceAdapter, 'navigation'>;
 }
 
-/** The native CoSpace tool names the host tool registry exposes to the model. */
+/** CoSpace tools with a dedicated conversation card; the rest use the host's row. */
 export const SPACE_TOOL_NAMES = Object.freeze([
   'space_document_create',
   'space_document_read',

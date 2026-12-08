@@ -29,6 +29,19 @@ interface TreeCommandResult {
   result:
     ReviewTreeNode | { nodeId: string; name?: string; deleted?: boolean; parentId?: string | null };
 }
+/**
+ * Normalize one folder name.
+ *
+ * Folder paths are slash-joined, so a name containing a separator, a control
+ * character, or a dot segment could never be addressed again; reject it at the
+ * point of creation instead of storing an unreachable folder.
+ */
+const folderName = (value: unknown): string => {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || [...name].length > 100 || name === '.' || name === '..' || /[/\\\p{Cc}]/u.test(name))
+    return fail('INVALID_INPUT', 'Folder name is invalid');
+  return name;
+};
 
 export function applyTreeCommand(
   tree: Pick<ReviewTree, 'nodes'>,
@@ -57,8 +70,7 @@ export function applyTreeCommand(
   const nodes = structuredClone(tree.nodes);
   const find = (id: string) => nodes.find((node) => node.id === id);
   if (command.type === 'createFolder') {
-    const name = typeof command.name === 'string' ? command.name.trim() : '';
-    if (!name || [...name].length > 100) fail('INVALID_INPUT', 'Folder name is invalid');
+    const name = folderName(command.name);
     if (
       command.parentId &&
       !nodes.some((node) => node.id === command.parentId && node.kind === 'folder')
@@ -80,9 +92,8 @@ export function applyTreeCommand(
   const node = find(command.nodeId ?? '');
   if (!node) return fail('DOCUMENT_NOT_FOUND', 'Tree node was not found');
   if (command.type === 'renameFolder') {
-    const name = typeof command.name === 'string' ? command.name.trim() : '';
     if (node.kind !== 'folder') return fail('DOCUMENT_NOT_FOUND', 'Folder was not found');
-    if (!name || [...name].length > 100) fail('INVALID_INPUT', 'Folder name is invalid');
+    const name = folderName(command.name);
     node.name = name;
     node.updatedAt = now();
     return { nodes, result: { nodeId: node.id, name } };

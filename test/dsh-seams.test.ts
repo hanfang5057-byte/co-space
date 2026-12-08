@@ -234,13 +234,16 @@ test('the host seams the plugin binds to still exist', (t) => {
   );
 
   // Native tool registration: one ToolDefinition, returned disposer.
+  // DSH 0.2.3-alpha.2 spells the parameter `definition` and accepts optional
+  // registration options; alpha.3 and later spell it `tool`. Both contracts
+  // accept the same single ToolDefinition the plugin passes.
   const tools = read(
     'packages/core/tools/src/index.ts',
     'packages/core/tools/lib/types/index.d.ts',
   );
   assert.match(
     tools,
-    /register\(tool: ToolDefinition\): \(\) => void/,
+    /register\((?:tool|definition): ToolDefinition(?:, [^)]*)?\): \(\) => void/,
     'the tool-registry register signature changed',
   );
 

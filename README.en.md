@@ -16,7 +16,7 @@ CoSpace has two product entry points. Check the [website](https://hanfang5057-by
 
 | Entry point | Use case | Installation and status |
 | --- | --- | --- |
-| DSH plugin | Reference documents and review suggestions in DSH conversations | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; requires DSH `0.2.3-alpha.2` or later (verified on `0.2.3-alpha.2`–`0.2.3-alpha.4`; later releases load as well; supported from `0.3.0-rc.1`, while stable `0.2.5` supports only `0.2.3-alpha.3`). Install the stable release with `dsh plugin add dsh-plugin-space@0.2.5`; the RC is `0.3.0-rc.1` (npm `rc` tag). |
+| DSH plugin | Reference documents and review suggestions in DSH conversations | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; requires DSH `0.2.3-alpha.2` or later (verified on `0.2.3-alpha.2`–`0.2.3-alpha.4`; later releases load as well). Install the stable release with `dsh plugin add dsh-plugin-space@0.3.0` (`0.2.5` supports only `0.2.3-alpha.3`). |
 | Browser extension | Manage documents and review suggestions locally in a browser | Uses an independent IndexedDB profile, separate from DSH data. |
 
 To discover the DSH plugin in its market, add the [market index](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json) to DSH's Custom plugin indexes.
@@ -60,5 +60,5 @@ Build and verify each product from its own staging directory; the root workspace
 
 - [DSH plugin](adapters/dsh/README.md)
 - [Browser extension documentation](apps/browser-extension/README.md)
-- [Product plan](PLAN.md)
+- [Changelog](CHANGELOG.md)
 - [License](LICENSE): MIT
