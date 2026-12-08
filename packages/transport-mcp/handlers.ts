@@ -122,6 +122,61 @@ const agentComment = (value: unknown) => {
   };
 };
 
+interface FolderRow {
+  id: string;
+  parentId: string | null;
+  name: string;
+}
+interface FolderPathRow {
+  id: string;
+  path: string;
+}
+interface FolderSnapshot {
+  treeRevision: number;
+  folders: FolderRow[];
+  paths: FolderPathRow[];
+}
+/** Split a slash-separated folder path; null means malformed. */
+const folderPathSegments = (value: string): string[] | null => {
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed === '/') return [];
+  const segments = trimmed
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')
+    .map((segment) => segment.trim());
+  return segments.some((segment) => segment === '' || segment === '.' || segment === '..')
+    ? null
+    : segments;
+};
+/** Build full paths from the flat folder nodes; skip malformed chains. */
+const folderPathRows = (folders: FolderRow[]): FolderPathRow[] => {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  const rows: FolderPathRow[] = [];
+  for (const folder of folders) {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    let current: FolderRow | undefined = folder;
+    let valid = true;
+    while (current) {
+      if (seen.has(current.id)) {
+        valid = false;
+        break;
+      }
+      seen.add(current.id);
+      names.unshift(current.name);
+      if (current.parentId === null) break;
+      const parent = byId.get(current.parentId);
+      if (!parent) {
+        valid = false;
+        break;
+      }
+      current = parent;
+    }
+    if (valid) rows.push({ id: folder.id, path: names.join('/') });
+  }
+  return rows.sort((left, right) => left.path.localeCompare(right.path));
+};
+
 const opId = z
   .string()
   .min(1)
@@ -150,7 +205,7 @@ function documentFromMarkdown(text: unknown): string {
 export const TOOL_GUIDANCE = [
   `CoSpace document operations are tools, not MCP document resources. Available tools: ${TOOL_NAMES.join(', ')}. Call these tools directly; do not search for documents through other tools.`,
   COMMON_INSTRUCTIONS,
-  'For large documents pass from/to together with version to space_document_read for a range read, and use space_document_find for literal matches and exact offsets. Style preferences are returned by the full space_document_read. For multiple independent changes use space_suggest_batch when available. A batch is atomic: all suggestions commit together or none do. If it fails, retry with the same item operation IDs and arguments after correcting the cause.',
+  'For large documents pass from/to together with version to space_document_read for a range read, and use space_document_find for literal matches and exact offsets. Style preferences are returned by the full space_document_read. Use space_folder_list to discover folder paths; paths are slash-separated and case-sensitive, and space_document_create accepts path or parentId but not both. For multiple independent changes use space_suggest_batch when available. A batch is atomic: all suggestions commit together or none do. If it fails, retry with the same item operation IDs and arguments after correcting the cause.',
   'For any operation on an existing document, require the user to identify it with a space:<docId> reference. Never enumerate, search, or choose documents. The document tools accept either that reference or its decoded document ID. If the user asks to work on an existing document but provides no reference, ask them to provide one. Creating a new document is different: call space_document_create only when the user explicitly asks you to create one; no existing-document reference is needed.',
   'When a tool returns a host-specific reviewUrl or documentLink, include that exact link in your reply so the user can open the document directly. Keep the space:<docId> reference for future tool calls; never invent a link when no link field is returned.',
   'When calling space_suggest, set author to your Agent identity; the tool schema lists the accepted values, and agent is the fallback when none matches. Include a brief explanation (up to 200 characters) describing why the change is useful; keep it concise and specific.',
@@ -212,6 +267,38 @@ export function createToolSpecs(
     if (requestedVersion !== undefined) requireVersion(document, requestedVersion);
     return document;
   };
+  const readFolderSnapshot = async (): Promise<FolderSnapshot> => {
+    const method =
+      typeof Reflect.get(service, 'getTreeSnapshot') === 'function'
+        ? 'getTreeSnapshot'
+        : 'readTree';
+    const raw = await invokeService(service, method, []);
+    if (
+      !isRecord(raw) ||
+      typeof raw.treeRevision !== 'number' ||
+      !Number.isSafeInteger(raw.treeRevision) ||
+      raw.treeRevision < 0 ||
+      !Array.isArray(raw.nodes)
+    )
+      return invalidInput();
+    const folders: FolderRow[] = [];
+    for (const node of raw.nodes) {
+      if (!isRecord(node) || node.kind !== 'folder') continue;
+      if (typeof node.id !== 'string' || typeof node.name !== 'string') return invalidInput();
+      const parentId =
+        node.parentId === null || node.parentId === undefined
+          ? null
+          : typeof node.parentId === 'string'
+            ? node.parentId
+            : null;
+      folders.push({ id: node.id, parentId, name: node.name });
+    }
+    return {
+      treeRevision: raw.treeRevision,
+      folders,
+      paths: folderPathRows(folders),
+    };
+  };
   /** Attach the stable reference plus the surface's review and sidebar links. */
   const enrich = (args: ToolInput, result: unknown) => {
     if (!isRecord(result)) return result;
@@ -252,24 +339,76 @@ export function createToolSpecs(
 
   specs.set('space_document_create', {
     description:
-      'CoSpace: create a new document only when the user explicitly asks for one; an existing-document reference is not required. Provide its complete initial content as CommonMark Markdown, including a heading if you want a title. CoSpace generates the document ID and, when omitted, an operation ID. For a retry after an uncertain result, supply the same operationId and arguments. This cannot overwrite an existing document. Returns the id and its space:<id> reference.',
+      'CoSpace: create a new document only when the user explicitly asks for one; an existing-document reference is not required. Provide its complete initial content as CommonMark Markdown, including a heading if you want a title. Optionally place it in an existing folder with path (slash-separated) or parentId; omit both for the root. CoSpace generates the document ID and, when omitted, an operation ID. For a retry after an uncertain result, supply the same operationId and arguments. This cannot overwrite an existing document. Returns the id, path, parentId, and its space:<id> reference.',
     inputSchema: {
       text: z
         .string()
         .describe(
           'Complete initial Markdown content; include a heading if the document should have a title.',
         ),
+      path: z
+        .string()
+        .max(1000)
+        .optional()
+        .describe('Slash-separated existing folder path, for example "项目/周报"; omit for root.'),
+      parentId: id.optional().describe('Exact folder ID; alternative to path.'),
       operationId: opId,
     },
     async execute(args) {
+      const pathValue = optionalString(args, 'path');
+      const parentIdValue = optionalString(args, 'parentId');
+      if (pathValue !== undefined && parentIdValue !== undefined) return invalidInput();
+      let parentId: string | null = null;
+      let path: string | null = null;
+      let baseTreeRevision: number | undefined;
+      if (pathValue !== undefined) {
+        const segments = folderPathSegments(pathValue);
+        if (!segments) return invalidInput();
+        if (segments.length > 0) {
+          const target = segments.join('/');
+          const snapshot = await readFolderSnapshot();
+          const matches = snapshot.paths.filter((row) => row.path === target);
+          if (matches.length === 0)
+            throw Object.assign(new Error(`Folder not found: ${target}`), {
+              code: 'FOLDER_NOT_FOUND',
+              faultDomain: 'core',
+              details: { path: target },
+            });
+          if (matches.length > 1)
+            throw Object.assign(new Error(`Folder path is ambiguous: ${target}`), {
+              code: 'FOLDER_AMBIGUOUS',
+              faultDomain: 'core',
+              details: { path: target, candidates: matches.map((row) => row.id) },
+            });
+          const match = matches[0];
+          if (!match) return invalidInput();
+          parentId = match.id;
+          path = match.path;
+          baseTreeRevision = snapshot.treeRevision;
+        }
+      } else if (parentIdValue !== undefined) {
+        const snapshot = await readFolderSnapshot();
+        const match = snapshot.paths.find((row) => row.id === parentIdValue);
+        if (!match)
+          throw Object.assign(new Error('Parent folder was not found'), {
+            code: 'FOLDER_NOT_FOUND',
+            faultDomain: 'core',
+            details: { parentId: parentIdValue },
+          });
+        parentId = match.id;
+        path = match.path;
+        baseTreeRevision = snapshot.treeRevision;
+      }
       const raw = await invokeService(service, 'createDocument', [
         {
           content: documentFromMarkdown(requiredString(args, 'text')),
           operationId: optionalString(args, 'operationId') || randomUUID(),
+          ...(parentId === null ? {} : { parentId }),
+          ...(baseTreeRevision === undefined ? {} : { baseTreeRevision }),
         },
       ]);
       const result = validateReviewApiResult('createDocument', raw);
-      return { ...result, reference: referenceFor(result.id) };
+      return { ...result, reference: referenceFor(result.id), path, parentId };
     },
   });
   specs.set('space_document_read', {
@@ -400,6 +539,20 @@ export function createToolSpecs(
         version: document.version,
         items: result.items,
         ...(nextCursor ? { nextCursor } : {}),
+      };
+    },
+  });
+  specs.set('space_folder_list', {
+    annotations: READ_ONLY,
+    description:
+      'List folder paths and IDs in the document tree. Paths use "/" between folder names and are case-sensitive. Use a path with space_document_create; omit path to create at the root.',
+    inputSchema: { ...paging },
+    async execute(args) {
+      const snapshot = await readFolderSnapshot();
+      const rest = { limit: optionalNumber(args, 'limit'), cursor: optionalString(args, 'cursor') };
+      return {
+        treeRevision: snapshot.treeRevision,
+        ...page(snapshot.paths, rest, [snapshot.treeRevision, snapshot.paths]),
       };
     },
   });

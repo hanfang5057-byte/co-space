@@ -102,6 +102,62 @@ for (const target of ['direct']) {
         operationId: 'create',
       });
       const docId = fieldString(created, 'reference');
+      const rootTree = service!.getTreeSnapshot();
+      const project = service!.createFolder({
+        name: '项目',
+        baseTreeRevision: rootTree.treeRevision,
+        operationId: 'folder-project',
+      });
+      const projectTree = service!.getTreeSnapshot();
+      const weekly = service!.createFolder({
+        name: '周报',
+        parentId: project.id,
+        baseTreeRevision: projectTree.treeRevision,
+        operationId: 'folder-weekly',
+      });
+      const folders = await invoke('space_folder_list', {});
+      assert.deepEqual(
+        fieldArray(folders, 'items').map((item) => fieldString(record(item), 'path')),
+        ['项目', '项目/周报'],
+      );
+      const nested = await invoke('space_document_create', {
+        text: '# 嵌套\n\n正文',
+        path: '项目/周报',
+        operationId: 'create-nested',
+      });
+      assert.equal(fieldString(nested, 'path'), '项目/周报');
+      assert.equal(fieldString(nested, 'parentId'), weekly.id);
+      const rootDocument = await invoke('space_document_create', {
+        text: '# 根目录',
+        path: '/',
+        operationId: 'create-root-path',
+      });
+      assert.equal(record(rootDocument).path, null);
+      assert.equal(
+        fieldErrorCode(
+          await invoke('space_document_create', {
+            text: '# 缺失',
+            path: '不存在',
+            operationId: 'create-missing-path',
+          }),
+        ),
+        'FOLDER_NOT_FOUND',
+      );
+      service!.createFolder({
+        name: '项目',
+        baseTreeRevision: service!.getTreeSnapshot().treeRevision,
+        operationId: 'folder-duplicate',
+      });
+      assert.equal(
+        fieldErrorCode(
+          await invoke('space_document_create', {
+            text: '# 歧义',
+            path: '项目',
+            operationId: 'create-ambiguous-path',
+          }),
+        ),
+        'FOLDER_AMBIGUOUS',
+      );
       const from = content.indexOf('hello');
       const range = await invoke('space_document_read', {
         id: docId,

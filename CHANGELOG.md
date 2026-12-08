@@ -4,7 +4,8 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
-- Consolidate the MCP surface to seven tools. `space_document_read` now handles optional `from`/`to` range reads with `version`, and `space_suggestion_list` can return one suggestion by `suggestionId`. `space_document_outline`, `space_document_read_range`, and `space_suggestion_get` are removed. The DSH native tools and the browser MCP Companion share the same specifications.
+- Add folder paths to document creation: `space_document_create` accepts `path` or `parentId`, and the new `space_folder_list` tool exposes existing folder paths. Missing or ambiguous paths fail explicitly instead of creating folders implicitly.
+- Consolidate the MCP surface and add folder discovery. `space_document_read` now handles optional `from`/`to` range reads with `version`, `space_suggestion_list` can return one suggestion by `suggestionId`, and `space_folder_list` exposes folder paths; `space_document_outline`, `space_document_read_range`, and `space_suggestion_get` are removed. The DSH native tools and the browser MCP Companion share the same specifications.
 - Add conversation cards for document creation, batch suggestions, and comment lists. The new cards share the review card's large layout with an **Open document** action, while reads and single suggestions keep the compact status row.
 - Support DSH `0.2.3-alpha.2` and later instead of pinning one host. `engines.dsh` becomes `>=0.2.3-alpha.2`, so `0.2.3-alpha.2`, `0.2.3-alpha.3`, `0.2.3-alpha.4`, and later releases load the same build; runtime code is unchanged. `0.2.3-alpha.1` and older stay rejected because they provide no authenticated route policy or admitted Peer, which the review API and account lookup rely on. The `0.2.3-alpha.2` and `0.2.3-alpha.3` hosts were re-verified with the plugin's authenticated routes, SQLite profile, and Client bundle.
 

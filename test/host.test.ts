@@ -590,6 +590,7 @@ test('plugin registers native agent tools and the web route against the same hom
         'space_document_create',
         'space_document_find',
         'space_document_read',
+        'space_folder_list',
         'space_suggest',
         'space_suggest_batch',
         'space_suggestion_list',

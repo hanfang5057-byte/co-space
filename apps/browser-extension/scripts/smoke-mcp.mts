@@ -61,6 +61,20 @@ host.stdout.on('data', (chunk) => {
         version: 1,
         suggestions: [{ id: 'suggestion-smoke', status: 'pending' }],
       };
+    else if (message.method === 'getTreeSnapshot')
+      result = {
+        treeRevision: 0,
+        nodes: [
+          {
+            id: 'folder-smoke',
+            kind: 'folder',
+            parentId: null,
+            name: 'Smoke',
+            sortOrder: 0,
+          },
+        ],
+        documents: [],
+      };
     else result = { id: 'doc-smoke', version: 0, content: args[0]?.content };
     const response = Buffer.from(JSON.stringify({ id: message.id, result }));
     const output = Buffer.alloc(response.length + 4);
@@ -122,6 +136,19 @@ try {
   });
   assert.equal(suggestion.isError, undefined);
   assert.match(firstText(suggestion), /suggestion-smoke/);
+  const folders = await client.callTool({ name: 'space_folder_list', arguments: {} });
+  assert.equal(folders.isError, undefined);
+  assert.match(firstText(folders), /Smoke/);
+  const nested = await client.callTool({
+    name: 'space_document_create',
+    arguments: {
+      text: '# Nested through MCP',
+      path: 'Smoke',
+      operationId: crypto.randomUUID(),
+    },
+  });
+  assert.equal(nested.isError, undefined);
+  assert.match(firstText(nested), /"path":"Smoke"/);
   const created = await client.callTool({
     name: 'space_document_create',
     arguments: { text: '# Created through MCP', operationId: crypto.randomUUID() },
