@@ -1,0 +1,192 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { lstat, mkdir, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+interface InstallMarker {
+  schema: 1;
+  sha256: string;
+}
+
+/** State of the generated skill relative to an Agent's installed copy. */
+export type SkillInstallState =
+  'missing' | 'current' | 'outdated' | 'modified' | 'unmanaged' | 'unsafe';
+
+/** Inspect the skill at one explicit Agent skill directory. */
+export async function inspectSkillInstall(
+  directory: string,
+  desiredSkill: string,
+): Promise<SkillInstallState> {
+  const safe = await ensureSafePath(directory, false);
+  if (!safe) return 'unsafe';
+  const skillPath = path.join(directory, 'SKILL.md');
+  const markerPath = path.join(directory, '.cospace-install.json');
+  if (!(await ensureSafeFile(skillPath)) || !(await ensureSafeFile(markerPath))) return 'unsafe';
+  const [skill, markerBytes] = await Promise.all([
+    readOptional(skillPath),
+    readOptional(markerPath),
+  ]);
+  const marker = parseMarker(markerBytes);
+  if (!skill && !markerBytes) return 'missing';
+  if (skill && !markerBytes && skill.toString('utf8') === desiredSkill) return 'unmanaged';
+  if (!skill || !marker || digest(skill) !== marker.sha256) return 'modified';
+  return skill.toString('utf8') === desiredSkill ? 'current' : 'outdated';
+}
+
+/** Install or update a managed skill without overwriting user edits. */
+export async function installSkill(
+  directory: string,
+  desiredSkill: string,
+): Promise<'installed' | 'updated' | 'current'> {
+  if (!path.isAbsolute(directory)) throw new Error('Skill installation path must be absolute.');
+  if (!desiredSkill) throw new Error('Skill content is empty.');
+  if (!(await ensureSafePath(directory, false)))
+    throw new Error('Skill installation path contains a symbolic link or non-directory.');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  if (!(await ensureSafePath(directory, true)))
+    throw new Error('Skill installation path contains a symbolic link or non-directory.');
+
+  const skillPath = path.join(directory, 'SKILL.md');
+  const markerPath = path.join(directory, '.cospace-install.json');
+  if (!(await ensureSafeFile(skillPath)) || !(await ensureSafeFile(markerPath)))
+    throw new Error('Skill installation files are unsafe.');
+  const [beforeSkill, beforeMarker] = await Promise.all([
+    readOptional(skillPath),
+    readOptional(markerPath),
+  ]);
+  const state = await inspectSkillInstall(directory, desiredSkill);
+  if (state === 'unsafe') throw new Error('Skill installation path is unsafe.');
+  if (state === 'modified')
+    throw new Error('The existing CoSpace skill was edited or has an invalid install marker.');
+  if (state === 'current') return 'current';
+
+  const marker: InstallMarker = { schema: 1, sha256: digest(desiredSkill) };
+  const markerContent = `${JSON.stringify(marker, null, 2)}\n`;
+  const skillMode = beforeSkill ? (await lstat(skillPath)).mode & 0o777 : 0o600;
+  const markerMode = beforeMarker ? (await lstat(markerPath)).mode & 0o777 : 0o600;
+  if (state === 'unmanaged') {
+    await atomicWrite(markerPath, markerContent, markerMode);
+    return 'current';
+  }
+  await atomicWrite(skillPath, desiredSkill, skillMode);
+  try {
+    await atomicWrite(markerPath, markerContent, markerMode);
+  } catch (error) {
+    if (beforeSkill) await atomicWrite(skillPath, beforeSkill, skillMode).catch(() => {});
+    else await unlink(skillPath).catch(() => {});
+    throw error;
+  }
+  return beforeSkill ? 'updated' : 'installed';
+}
+
+/** Update an existing CoSpace-managed skill; never creates a new install. */
+export async function syncManagedSkill(
+  directory: string,
+  desiredSkill: string,
+): Promise<'updated' | 'current' | 'skipped'> {
+  const state = await inspectSkillInstall(directory, desiredSkill);
+  if (state === 'current') return 'current';
+  if (state !== 'outdated') return 'skipped';
+  await installSkill(directory, desiredSkill);
+  return 'updated';
+}
+
+/** Remove only the unchanged skill and marker installed by CoSpace. */
+export async function uninstallManagedSkill(directory: string): Promise<boolean> {
+  if (!(await ensureSafePath(directory, false))) return false;
+  const skillPath = path.join(directory, 'SKILL.md');
+  const markerPath = path.join(directory, '.cospace-install.json');
+  if (!(await ensureSafeFile(skillPath)) || !(await ensureSafeFile(markerPath))) return false;
+  const [skill, markerBytes] = await Promise.all([
+    readOptional(skillPath),
+    readOptional(markerPath),
+  ]);
+  const marker = parseMarker(markerBytes);
+  if (!skill || !marker || digest(skill) !== marker.sha256) return false;
+  await unlink(skillPath);
+  await unlink(markerPath);
+  await rmdir(directory).catch(() => {});
+  return true;
+}
+
+async function ensureSafePath(directory: string, create: boolean): Promise<boolean> {
+  if (!path.isAbsolute(directory)) return false;
+  const parts = path.resolve(directory).split(path.sep).filter(Boolean);
+  let current = path.parse(directory).root;
+  for (const part of parts) {
+    current = path.join(current, part);
+    try {
+      const info = await lstat(current);
+      if (info.isSymbolicLink()) return false;
+      if (current === directory || current === path.resolve(directory)) {
+        if (!info.isDirectory()) return false;
+      }
+    } catch (error) {
+      if (isMissing(error)) {
+        if (!create) return true;
+        continue;
+      }
+      throw error;
+    }
+  }
+  return true;
+}
+
+async function ensureSafeFile(file: string): Promise<boolean> {
+  try {
+    const info = await lstat(file);
+    return info.isFile() && !info.isSymbolicLink();
+  } catch (error) {
+    if (isMissing(error)) return true;
+    throw error;
+  }
+}
+
+async function readOptional(file: string): Promise<Buffer | null> {
+  try {
+    return await readFile(file);
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
+}
+
+function parseMarker(content: Buffer | null): InstallMarker | null {
+  if (!content) return null;
+  try {
+    const value: unknown = JSON.parse(content.toString('utf8'));
+    if (
+      value !== null &&
+      typeof value === 'object' &&
+      'schema' in value &&
+      value.schema === 1 &&
+      'sha256' in value &&
+      typeof value.sha256 === 'string' &&
+      /^[a-f0-9]{64}$/.test(value.sha256)
+    )
+      return { schema: 1, sha256: value.sha256 };
+  } catch {}
+  return null;
+}
+
+function digest(content: string | Buffer): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+async function atomicWrite(file: string, content: string | Buffer, mode: number): Promise<void> {
+  const temporary = path.join(
+    path.dirname(file),
+    `.${path.basename(file)}.${randomBytes(8).toString('hex')}.tmp`,
+  );
+  try {
+    await writeFile(temporary, content, { mode, flag: 'wx' });
+    await rename(temporary, file);
+  } finally {
+    await unlink(temporary).catch((error: unknown) => {
+      if (!isMissing(error)) throw error;
+    });
+  }
+}
+
+function isMissing(error: unknown): error is NodeJS.ErrnoException {
+  return error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
+}

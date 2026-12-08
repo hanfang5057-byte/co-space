@@ -1071,7 +1071,7 @@ export function useSpaceReview(
           throw Object.assign(new Error(t('send.clipboardUnavailable')), {
             code: 'CLIPBOARD_UNAVAILABLE',
           });
-        const text = commentProcessingPrompt(`space:${encodeURIComponent(docId)}`, ids);
+        const text = commentProcessingPrompt(`space:${encodeURIComponent(docId)}`);
         await adapter.clipboard.writeText(text);
         setMessage(t('send.copied'));
         setActiveComment(null);
@@ -4257,11 +4257,7 @@ function SpaceAppContent({
               <span>{t('diagnostics.title')}</span>
             </button>
             {adapter.profileBackup && (
-              <button
-                type="button"
-                title="数据备份"
-                onClick={() => setProfileBackupOpen(true)}
-              >
+              <button type="button" title="数据备份" onClick={() => setProfileBackupOpen(true)}>
                 <DatabaseBackup size={16} aria-hidden="true" />
                 <span>数据备份</span>
               </button>

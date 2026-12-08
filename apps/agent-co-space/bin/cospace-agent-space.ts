@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NATIVE_HOST_NAME } from '../native-host-config.ts';
+import { inspectSkillInstall, installSkill, uninstallManagedSkill } from '../skill-lifecycle.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const command = process.argv[2] || 'help';
@@ -22,6 +23,22 @@ const registration = () => {
   throw new Error(`Unsupported platform: ${process.platform}`);
 };
 const hostHome = path.join(os.homedir(), '.cospace-browser-bridge', 'native-host');
+const workBuddySkillDirectory = path.join(os.homedir(), '.workbuddy/skills/cospace-review');
+const skillFile = path.join(root, 'dist/skills/cospace-review/SKILL.md');
+
+async function skillContent(): Promise<string> {
+  return readFile(skillFile, 'utf8');
+}
+
+function parseSkillDirectory(args: string[]): string {
+  if (args.length === 2 && args[0] === '--agent' && args[1] === 'workbuddy')
+    return workBuddySkillDirectory;
+  if (args.length === 2 && args[0] === '--path' && path.isAbsolute(args[1] || ''))
+    return path.resolve(args[1] || '');
+  throw new Error(
+    'Usage: install-skill --agent workbuddy | install-skill --path <absolute skill directory>',
+  );
+}
 
 async function installHost(extensionId: string): Promise<void> {
   if (!EXTENSION_ID_PATTERN.test(extensionId || ''))
@@ -85,6 +102,7 @@ async function doctor() {
     () => true,
     () => false,
   );
+  const skillState = await inspectSkillInstall(workBuddySkillDirectory, await skillContent());
   console.log(
     JSON.stringify(
       {
@@ -93,6 +111,7 @@ async function doctor() {
         hostRegistered: installed,
         extensionOrigin: origin,
         hostRuntimePresent: runtimeExists,
+        workBuddySkill: skillState,
       },
       null,
       2,
@@ -117,10 +136,24 @@ if (command === 'mcp') {
     throw new Error('Usage: cospace-agent-space install-host <Chrome extension ID>');
   await installHost(extensionId);
 } else if (command === 'uninstall-host') await uninstallHost();
-else if (command === 'doctor') await doctor();
+else if (command === 'install-skill' || command === 'update-skill') {
+  const directory = parseSkillDirectory(process.argv.slice(3));
+  const result = await installSkill(directory, await skillContent());
+  console.log(`CoSpace skill ${result} in ${directory}. Restart the Agent to reload it.`);
+} else if (command === 'uninstall-skill') {
+  const directory = parseSkillDirectory(process.argv.slice(3));
+  const removed = await uninstallManagedSkill(directory);
+  console.log(
+    removed
+      ? `Removed the unchanged CoSpace skill from ${directory}.`
+      : 'No unchanged CoSpace-managed skill was found; existing files were left untouched.',
+  );
+} else if (command === 'show-skill') {
+  process.stdout.write(await skillContent());
+} else if (command === 'doctor') await doctor();
 else {
   console.log(
-    'CoSpace MCP Companion\n\nCommands:\n  cospace-agent-space mcp\n  cospace-agent-space install-host <extension-id>\n  cospace-agent-space uninstall-host\n  cospace-agent-space doctor',
+    'CoSpace MCP Companion\n\nCommands:\n  cospace-agent-space mcp\n  cospace-agent-space install-host <extension-id>\n  cospace-agent-space uninstall-host\n  cospace-agent-space install-skill --agent workbuddy\n  cospace-agent-space install-skill --path <absolute skill directory>\n  cospace-agent-space uninstall-skill --agent workbuddy\n  cospace-agent-space show-skill\n  cospace-agent-space doctor',
   );
   if (command !== 'help' && command !== '--help' && command !== '-h') process.exitCode = 2;
 }

@@ -21,7 +21,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const extensionId = chrome.runtime.id;
 let iconUpdate = 0;
-const agentPrompt = `请为我配置 CoSpace 浏览器 MCP Companion。\n\n1. 使用 Node.js 22.22.2 或更新版本，运行：npx --prefer-online -y ${MCP_COMPANION_PACKAGE_NAME} install-host ${extensionId}\n2. 将以下 MCP server 配置添加到当前 Agent 配置中：\n${JSON.stringify({ mcpServers: { cospace: { command: 'npx', args: ['--prefer-online', '-y', MCP_COMPANION_PACKAGE_NAME, 'mcp'] } } }, null, 2)}\n3. 保留已有配置，不要覆盖其他 MCP server。\n4. 安装后重启 Agent。扩展会自动连接；更新 Companion 后重新运行第 1 步。`;
+const agentPrompt = `请为我配置 CoSpace。\n\n1. 使用 Node.js 22.22.2 或更新版本，运行：npx --prefer-online -y ${MCP_COMPANION_PACKAGE_NAME} install-host ${extensionId}\n2. 将以下 MCP server 配置合并到当前 Agent 配置，保留其他配置：\n${JSON.stringify({ mcpServers: { cospace: { command: 'npx', args: ['--prefer-online', '-y', MCP_COMPANION_PACKAGE_NAME, 'mcp'] } } }, null, 2)}\n3. 如果使用 WorkBuddy，运行 npx --prefer-online -y ${MCP_COMPANION_PACKAGE_NAME} install-skill --agent workbuddy。其他 Agent 可复制 CoSpace skill，并按本地 skill 规则安装。\n4. 重启 Agent。更新 Companion 后重跑 install-host；更新 skill 后，WorkBuddy 重跑 install-skill，其他 Agent 重新复制新版 skill。`;
 
 function setTrafficIcon(status: BridgeStatus): void {
   const color =
@@ -48,9 +48,7 @@ function setTrafficIcon(status: BridgeStatus): void {
     context.arc(25, 25, 4.5, 0, Math.PI * 2);
     context.fillStyle = color;
     context.fill();
-    void chrome.action
-      .setIcon({ imageData: context.getImageData(0, 0, 32, 32) })
-      .catch(() => {});
+    void chrome.action.setIcon({ imageData: context.getImageData(0, 0, 32, 32) }).catch(() => {});
   };
   icon.src = chrome.runtime.getURL('icons/icon32.png');
 }
@@ -85,8 +83,7 @@ async function readDocuments(): Promise<ReviewDocumentSummary[]> {
   return documents
     .toSorted(
       (a, b) =>
-        Date.parse(b.updatedAt ?? b.createdAt ?? '') -
-        Date.parse(a.updatedAt ?? a.createdAt ?? ''),
+        Date.parse(b.updatedAt ?? b.createdAt ?? '') - Date.parse(a.updatedAt ?? a.createdAt ?? ''),
     )
     .slice(0, 5);
 }
@@ -154,20 +151,34 @@ function PopupApp() {
       .finally(() => setDocumentsLoaded(true));
   }, []);
 
-  async function copyAgentPrompt() {
+  async function copyText(text: string, successMessage: string) {
     try {
-      await navigator.clipboard.writeText(agentPrompt);
-      setCopyStatus('安装提示已复制');
+      await navigator.clipboard.writeText(text);
+      setCopyStatus(successMessage);
     } catch {
       const area = document.createElement('textarea');
-      area.value = agentPrompt;
+      area.value = text;
       area.style.position = 'fixed';
       area.style.opacity = '0';
       document.body.append(area);
       area.select();
       const copied = document.execCommand('copy');
       area.remove();
-      setCopyStatus(copied ? '安装提示已复制' : '复制失败，请重试');
+      setCopyStatus(copied ? successMessage : '复制失败，请重试');
+    }
+  }
+
+  async function copyAgentPrompt() {
+    await copyText(agentPrompt, '安装提示已复制');
+  }
+
+  async function copyAgentSkill() {
+    try {
+      const response = await fetch(chrome.runtime.getURL('skills/cospace-review/SKILL.md'));
+      if (!response.ok) throw new Error('Skill unavailable');
+      await copyText(await response.text(), 'CoSpace skill 已复制');
+    } catch {
+      setCopyStatus('无法读取 CoSpace skill，请重新构建扩展');
     }
   }
 
@@ -236,7 +247,7 @@ function PopupApp() {
         <section className="settings-screen" aria-label="扩展设置">
           <h2 className="settings-prompt-title">Agent 安装提示</h2>
           <p className="settings-prompt-description">
-            复制下面的提示词，粘贴给你使用的 Agent 完成连接配置。
+            复制提示词配置连接；也可复制 CoSpace skill，安装到 Agent 的本地 skills 目录。
           </p>
           <textarea
             className="agent-prompt"
@@ -252,6 +263,14 @@ function PopupApp() {
           >
             <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
             复制提示词
+          </button>
+          <button
+            className="copy-prompt-button copy-skill-button"
+            type="button"
+            onClick={() => void copyAgentSkill()}
+          >
+            <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
+            复制 CoSpace skill
           </button>
           <p className="action-status" role="status" aria-live="polite">
             {copyStatus || '包含 Companion 安装命令和 MCP 配置'}
@@ -332,9 +351,7 @@ function PopupApp() {
           <button
             className="primary-button"
             type="button"
-            onClick={() =>
-              void chrome.tabs.create({ url: chrome.runtime.getURL('review.html') })
-            }
+            onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('review.html') })}
           >
             打开工作台
             <svg viewBox="0 0 20 20" aria-hidden="true">

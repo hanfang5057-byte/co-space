@@ -34,8 +34,12 @@ existing DSH package is not changed.
    `npx -y @hanfang5057/agent-co-space install-host <extension-id>`.
 4. The extension opens the bridge automatically after installation. The popup
    shows bridge availability and provides a retry control.
-5. Add the MCP entry below to the agent's MCP configuration, then restart that agent.
-6. Open the extension review page. It uses the same shared Space interface.
+5. Add the MCP entry below to the Agent's MCP configuration. For WorkBuddy, run
+   `npx --prefer-online -y @hanfang5057/agent-co-space install-skill --agent workbuddy`.
+   For another Agent, copy the CoSpace skill from extension settings and install
+   it in that Agent's local skills directory.
+6. Restart the Agent and connect the bridge from extension settings.
+7. Open the extension review page. It uses the same shared Space interface.
 
 Create the installable extension archive with `npm run build:browser-extension`
 from the repository root. This writes
@@ -90,7 +94,9 @@ When the ranges do not overlap, popup settings identify the component to
 update. `UPDATE_EXTENSION` means the installed extension is too old;
 `UPDATE_COMPANION` means the locally installed MCP Companion / Native Host is
 too old. Re-run the install command shown in popup settings to refresh the
-Host, then restart the MCP server. Keep the old protocol in the Companion's
+Host. The Companion package includes the generated CoSpace skill and refreshes
+an unchanged WorkBuddy installation when MCP starts; restart the Agent to load
+the new skill. Keep the old protocol in the Companion's
 supported range for at least one release after introducing a breaking
 protocol, so users can update either side first. Remove a protocol only in a
 later release after the compatibility window.

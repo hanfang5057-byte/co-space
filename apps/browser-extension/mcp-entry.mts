@@ -1,10 +1,12 @@
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, chmod } from 'node:fs/promises';
+import { mkdir, chmod, readFile } from 'node:fs/promises';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { createMcpServer } from '../../packages/transport-mcp/server.ts';
 import { packKernelArguments } from '../../packages/transport-mcp/kernel-bridge.ts';
+import { syncManagedSkill } from '../agent-co-space/skill-lifecycle.ts';
 import { AGENT_CO_SPACE_VERSION } from '../agent-co-space/version.ts';
 
 const profile = (process.env.COSPACE_BROWSER_PROFILE || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -109,8 +111,21 @@ const service = new Proxy(
 const collaboration = {
   readInstructions: (docId?: string) => call('readCollaboration', { docId }),
 };
+const embeddedSkill = await readFile(
+  new URL('./skills/cospace-review/SKILL.md', import.meta.url),
+  'utf8',
+);
+const workBuddySkillDirectory = path.join(os.homedir(), '.workbuddy/skills/cospace-review');
+await syncManagedSkill(workBuddySkillDirectory, embeddedSkill).catch(() => 'skipped');
+const skillCatalog = await SkillCatalog.load(
+  memorySkillFiles({ 'cospace-review/SKILL.md': embeddedSkill }),
+);
 const handle = serveStdio(
-  () => createMcpServer(service, collaboration, { serverVersion: AGENT_CO_SPACE_VERSION }),
+  () =>
+    createMcpServer(service, collaboration, {
+      serverVersion: AGENT_CO_SPACE_VERSION,
+      skillCatalog,
+    }),
   { transport: new StdioServerTransport() },
 );
 let closing: Promise<void> | undefined;

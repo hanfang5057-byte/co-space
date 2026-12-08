@@ -1,9 +1,9 @@
 /** Host-independent MCP facade over the shared CoSpace tool specifications. */
 import { McpServer } from '@modelcontextprotocol/server';
+import { TOOL_GUIDANCE } from '../agent-contract/src/index.ts';
 import {
   createToolSpecs,
   publicError,
-  TOOL_GUIDANCE,
   type CollaborationService,
   type ToolService,
 } from './handlers.ts';
@@ -39,17 +39,10 @@ export function createMcpServer(
     skillCatalog,
   }: ServerOptions = {},
 ): McpServer {
-  const initialReviewUrl = typeof reviewUrl === 'function' ? reviewUrl() : reviewUrl;
   const instructions = [
-    `CoSpace document operations are exposed as tools, not document resources. ${TOOL_GUIDANCE}`,
+    TOOL_GUIDANCE,
     skillCatalog
       ? 'This server also provides the cospace-review Skill through the MCP Skills extension.'
-      : '',
-    initialReviewUrl
-      ? `The local review UI is available at ${initialReviewUrl}. When a tool returns a reviewUrl, include it as a Markdown link. The user reviews and decides every suggestion there.`
-      : '',
-    documentLinkFor
-      ? 'When a tool returns documentLink, include it as a Markdown link. It opens that document in the host document sidebar.'
       : '',
     versionNotice || '',
   ]

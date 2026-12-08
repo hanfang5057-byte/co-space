@@ -10,7 +10,7 @@
   "repository": { "type": "git", "url": "git+https://github.com/hanfang5057-byte/co-space.git" },
   "engines": { "node": ">=22.22.2" },
   "bin": { "cospace-agent-space": "bin/cospace-agent-space.ts" },
-  "files": ["bin/", "dist/", "native-host-config.ts", "README.md", "LICENSE"],
+  "files": ["bin/", "dist/", "native-host-config.ts", "skill-lifecycle.ts", "README.md", "LICENSE"],
   "scripts": { "build": "node scripts/build.mts", "pack:check": "npm run build && npm pack --dry-run" },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",

@@ -12,7 +12,8 @@ import type {
   ChangeStreamRequest,
   ChangeStreamResponse,
 } from '../../packages/transport-http/change-stream.ts';
-import { createToolSpecs, TOOL_GUIDANCE } from '../../packages/transport-mcp/handlers.ts';
+import { TOOL_GUIDANCE } from '../../packages/agent-contract/src/index.ts';
+import { createToolSpecs } from '../../packages/transport-mcp/handlers.ts';
 import { createSendTargetResolver } from './server/send-target.ts';
 import { createUserResolver } from './server/user.ts';
 import { registerReviewCard } from './server/review-card.ts';
