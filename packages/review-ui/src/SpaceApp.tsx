@@ -35,6 +35,7 @@ import {
   StickyNote,
   Sparkles,
   Activity,
+  DatabaseBackup,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
@@ -423,6 +424,13 @@ export type SpaceAdapter = AdapterBridge & {
   theme?: { tokens?: Record<string, string> };
   prompts?: { mcpReady?: boolean };
   diagnostics?: { host?: string; version?: string };
+  /** Profile-level data export and restore supplied only by hosts that support backups. */
+  profileBackup?: {
+    /** Create a validated full-profile JSON backup. */
+    export(): Promise<string>;
+    /** Restore a backup into an empty profile and report imported counts. */
+    restore(backupText: string): Promise<{ documents: number; folders: number }>;
+  };
   navigation?: AdapterBridge['navigation'] & {
     getDocumentId?(): string | null;
     setDocumentId?(id: string | null, options?: { replace?: boolean }): void;
@@ -431,6 +439,145 @@ export type SpaceAdapter = AdapterBridge & {
   };
 };
 type ReviewSendAdapter = Pick<SpaceAdapter, 'conversation' | 'clipboard' | 'capabilities'>;
+
+function backupErrorCode(error: unknown): string | null {
+  if (error === null || typeof error !== 'object' || !('code' in error)) return null;
+  return typeof error.code === 'string' ? error.code : null;
+}
+
+function SpaceProfileBackupDialog({
+  adapter,
+  open,
+  onClose,
+}: {
+  adapter: SpaceAdapter;
+  open: boolean;
+  onClose(): void;
+}) {
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const titleId = useId();
+  const maxBytes = 32 * 1024 * 1024;
+
+  const exportBackup = async () => {
+    if (!adapter.profileBackup) return;
+    setBusy(true);
+    setStatus('正在生成完整资料备份…');
+    try {
+      const backup = await adapter.profileBackup.export();
+      const url = URL.createObjectURL(
+        new Blob([backup], { type: 'application/json;charset=utf-8' }),
+      );
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `cospace-browser-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatus('备份已下载。文件未加密，请妥善保存。');
+    } catch (error: unknown) {
+      setStatus(
+        backupErrorCode(error) === 'RESULT_TOO_LARGE'
+          ? '资料超过单个备份文件的 32 MB 上限。'
+          : '备份失败，请重试。',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreBackup = async () => {
+    if (!adapter.profileBackup || !selectedFile || selectedFile.size > maxBytes) return;
+    if (!window.confirm('恢复仅适用于空的 CoSpace 浏览器资料库。继续吗？')) return;
+    setBusy(true);
+    setStatus('正在验证并恢复资料…');
+    try {
+      const result = await adapter.profileBackup.restore(await selectedFile.text());
+      setStatus(`已恢复 ${result.documents} 份文档和 ${result.folders} 个文件夹。`);
+      setSelectedFile(null);
+      if (fileInput.current) fileInput.current.value = '';
+    } catch (error: unknown) {
+      const messages: Record<string, string> = {
+        ALREADY_EXISTS: '当前资料库已有数据。为防止覆盖，只能恢复到空资料库。',
+        INVALID_INPUT: '备份文件无效或版本不受支持。',
+        LIMIT_EXCEEDED: '备份文件超过 32 MB。',
+      };
+      setStatus(messages[backupErrorCode(error) ?? ''] ?? '恢复失败，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SpaceDialog
+      open={open}
+      onClose={onClose}
+      labelledBy={titleId}
+      title="浏览器资料备份"
+      closeLabel="关闭"
+      closeOnBackdrop
+      allowWhenBlocked
+      className="space-profile-backup-dialog"
+      actions={
+        <>
+          <button type="button" disabled={busy} onClick={onClose}>
+            关闭
+          </button>
+          {selectedFile && selectedFile.size <= maxBytes && (
+            <button
+              type="button"
+              className="is-primary"
+              disabled={busy}
+              onClick={() => void restoreBackup()}
+            >
+              {busy ? '正在恢复…' : '恢复到空资料库'}
+            </button>
+          )}
+        </>
+      }
+    >
+      <p className="space-profile-backup-intro">
+        备份包含文档、文件夹、评论、建议和审阅记录。备份文件未加密，单个文件上限为 32 MB。
+      </p>
+      <div className="space-profile-backup-actions">
+        <button type="button" disabled={busy} onClick={() => void exportBackup()}>
+          <DatabaseBackup size={16} aria-hidden="true" />
+          下载完整备份
+        </button>
+        <label className="space-profile-backup-file">
+          <span>{selectedFile ? '更换备份文件' : '选择备份文件'}</span>
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".json,application/json"
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.item(0) ?? null;
+              setSelectedFile(file);
+              setStatus(
+                file && file.size > maxBytes
+                  ? '备份文件超过 32 MB。'
+                  : file
+                    ? `已选择 ${file.name}`
+                    : '',
+              );
+            }}
+          />
+        </label>
+      </div>
+      {selectedFile && selectedFile.size > maxBytes && (
+        <p className="space-profile-backup-error" role="alert">
+          备份文件超过 32 MB，请选择较小的文件。
+        </p>
+      )}
+      <p className="space-profile-backup-status" role="status" aria-live="polite">
+        {status || '恢复只会写入空资料库，不会覆盖现有资料。'}
+      </p>
+    </SpaceDialog>
+  );
+}
+
 export function useSpaceReview(
   api: SpaceApi,
   docId: string | null,
@@ -3483,6 +3630,7 @@ function SpaceAppContent({
   } | null>(null);
   const [diagnosticSummary, setDiagnosticSummary] = useState<DiagnosticSummary | null>(null),
     [diagnosticCopyState, setDiagnosticCopyState] = useState('');
+  const [profileBackupOpen, setProfileBackupOpen] = useState(false);
   const diagnosticTitleId = useId();
   const [narrowWorkbench, setNarrowWorkbench] = useState(false),
     [sidebarOpen, setSidebarOpen] = useState(() => !docId);
@@ -4107,6 +4255,16 @@ function SpaceAppContent({
               <Activity size={16} aria-hidden="true" />
               <span>{t('diagnostics.title')}</span>
             </button>
+            {adapter.profileBackup && (
+              <button
+                type="button"
+                title="数据备份"
+                onClick={() => setProfileBackupOpen(true)}
+              >
+                <DatabaseBackup size={16} aria-hidden="true" />
+                <span>数据备份</span>
+              </button>
+            )}
             <button
               type="button"
               title="最近更新"
@@ -4374,6 +4532,13 @@ function SpaceAppContent({
         />
         <p role="status">{diagnosticCopyState ? t(`diagnostics.${diagnosticCopyState}`) : ''}</p>
       </SpaceDialog>
+      {adapter.profileBackup && (
+        <SpaceProfileBackupDialog
+          adapter={adapter}
+          open={profileBackupOpen}
+          onClose={() => setProfileBackupOpen(false)}
+        />
+      )}
       <SpaceAgentPromptDialog
         task={promptTask}
         adapter={adapter}

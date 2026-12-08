@@ -12,6 +12,5 @@
   },
   "permissions": ["nativeMessaging", "alarms"],
   "background": { "service_worker": "background.bundle.js" },
-  "action": { "default_title": "Open CoSpace review", "default_popup": "popup.html" },
-  "options_page": "settings.html"
+  "action": { "default_title": "Open CoSpace review", "default_popup": "popup.html" }
 }

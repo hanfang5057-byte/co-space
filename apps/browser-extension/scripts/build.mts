@@ -7,7 +7,7 @@ const output = path.join(root, 'dist/unpacked');
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await Promise.all(
-  ['manifest.json', 'popup.html', 'settings.html', 'review.html', 'ui.css', 'icons'].map((file) =>
+  ['manifest.json', 'popup.html', 'review.html', 'ui.css', 'icons'].map((file) =>
     cp(path.join(root, file), path.join(output, file), { recursive: true }),
   ),
 );
@@ -33,15 +33,14 @@ await build({
   minify: true,
   sourcemap: false,
 });
-for (const entry of ['popup', 'settings', 'version']) {
-  await build({
-    entryPoints: [path.join(root, `${entry}.ts`)],
-    outfile: path.join(output, `${entry}.js`),
-    bundle: true,
-    format: 'esm',
-    platform: 'browser',
-    target: 'chrome120',
-    minify: false,
-  });
-}
+await build({
+  entryPoints: [path.join(root, 'popup-entry.tsx')],
+  outfile: path.join(output, 'popup.js'),
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  target: 'chrome120',
+  jsx: 'automatic',
+  minify: true,
+});
 console.log('Built the shared review-ui and extension service worker bundles.');

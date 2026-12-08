@@ -21,7 +21,7 @@ CoSpace Review 是一个本地优先的文档审阅工作台。你可以在浏�
 - 在独立的浏览器工作台管理文档和文件夹。
 - 为文档片段添加评论，并查看关联的修改建议。
 - 逐条接受或拒绝建议；Agent 不会替你作出审阅决定。
-- 在扩展设置中导出完整 JSON 备份，并恢复到空的 CoSpace 浏览器资料库。
+- 在工作台中导出完整 JSON 备份，并恢复到空的 CoSpace 浏览器资料库。
 - 通过 Chrome Native Messaging 连接用户安装的本机 MCP Companion。
 
 审阅资料保存在当前 Chrome 用户资料的 IndexedDB 中，与 CoSpace DSH 插件数据分开。扩展不会自动读取当前网页。连接 MCP Companion 后，用户配置的 Agent 可通过 MCP 工具访问其请求处理的 CoSpace 文档及评论。完整数据使用范围见隐私说明。
@@ -42,7 +42,7 @@ CoSpace Review 是一个本地优先的文档审阅工作台。你可以在浏�
 
 - Upload the 128 px icon from `apps/browser-extension/icons/icon128.png`.
 - Capture a screenshot of the actual extension review page in Chrome, showing a sample document and pending suggestions.
-- Capture a second screenshot of extension settings showing the local backup and bridge controls. Use synthetic content only; do not use DSH or desktop screenshots.
+- Capture a second screenshot of the workbench data-backup dialog. Capture bridge status in the popup screenshot. Use synthetic content only; do not use DSH or desktop screenshots.
 - Confirm screenshots meet the current Dashboard dimensions and contain no real user data.
 
 ## Data-use declaration checklist

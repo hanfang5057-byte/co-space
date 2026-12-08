@@ -289,6 +289,17 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-dialog-content textarea:focus-visible,.space-dialog-content input:not([type="radio"]):not([type="checkbox"]):focus-visible,.space-dialog-content select:focus-visible { outline:0 !important; border-color:color-mix(in srgb,var(--cospace-accent) 58%,var(--cospace-border)); box-shadow:0 0 0 3px color-mix(in srgb, var(--cospace-accent) 12%, transparent); }
 .space-dialog-content .space-collab-save-status { min-block-size:1.4em; margin:-7px 0 0; color:var(--cospace-text-secondary); font-size:12px; }
 .space-dialog-content .space-collab-error { padding:10px 12px; border:1px solid color-mix(in srgb,var(--cospace-danger) 25%,transparent); border-radius:9px; background:color-mix(in srgb,var(--cospace-danger) 7%,var(--cospace-surface-raised)); color:var(--cospace-danger); }
+.space-profile-backup-dialog { inline-size:min(520px,calc(100vw - 32px)); }
+.space-profile-backup-intro { margin:0 0 16px; color:var(--cospace-text-secondary); font-size:13px; line-height:1.65; }
+.space-profile-backup-actions { display:flex; flex-wrap:wrap; gap:9px; }
+.space-profile-backup-actions > button,.space-dialog-content .space-profile-backup-file { display:inline-flex; min-block-size:38px; align-items:center; justify-content:center; gap:8px; padding:0 13px; border:1px solid var(--cospace-border); border-radius:9px; background:var(--cospace-surface-raised); color:var(--cospace-text-primary); font:inherit; font-size:13px; font-weight:600; cursor:pointer; }
+.space-profile-backup-actions > button:hover:not(:disabled),.space-profile-backup-file:hover { border-color:var(--cospace-border-strong); background:color-mix(in srgb,var(--cospace-accent) 5%,var(--cospace-surface-raised)); }
+.space-profile-backup-actions > button:disabled { opacity:.55; cursor:not-allowed; }
+.space-profile-backup-actions svg { flex:none; }
+.space-profile-backup-file { position:relative; overflow:hidden; }
+.space-dialog-content .space-profile-backup-file input { position:absolute; inline-size:1px; min-inline-size:1px; block-size:1px; padding:0; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; }
+.space-profile-backup-error { margin:12px 0 0; color:var(--cospace-danger); font-size:12px; }
+.space-profile-backup-status { min-block-size:1.5em; margin:12px 0 0; color:var(--cospace-text-secondary); font-size:12px; line-height:1.5; }
 .space-dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin:0; }
 .space-alert-dialog { inline-size:min(440px,calc(100vw - 32px)); }
 .space-alert-dialog .space-alert-dialog-message { margin:0; color:var(--cospace-text-primary); font-size:14px; line-height:1.65; overflow-wrap:anywhere; }

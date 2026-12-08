@@ -7,17 +7,18 @@ independent from DSH.
 
 ## Current scope
 
-- Chromium Manifest V3 extension; the review page bundles the existing shared
-  `SpaceApp` and styles instead of maintaining a separate review UI.
+- Chromium Manifest V3 extension; the React popup and review page share the
+  React-based interface stack, and the review page bundles the shared
+  `SpaceApp` and styles.
 - IndexedDB stores documents, comments, suggestions, decisions and operation
   results; the extension service worker is the only writer.
 - Agent MCP tools reach the extension through the Native Messaging host and a
   per-user Unix socket. The host runs only while the extension connects.
-- The settings page generates an Agent prompt with the extension ID, package
-  install command and MCP configuration.
+- Popup settings provide the Agent install prompt. The workbench's **数据备份**
+  action exports and restores the local browser profile.
 
 Browser storage belongs to the Chrome profile and is independent from DSH
-data. The settings page can export a full JSON profile backup and restore it
+data. The workbench can export a full JSON profile backup and restore it
 into an empty CoSpace browser profile; backups are unencrypted and limited to
 32 MB. Cross-browser registration and migration are not implemented. The
 existing DSH package is not changed.
@@ -31,8 +32,8 @@ existing DSH package is not changed.
    (Linux and macOS). The Companion is not published on npm yet, so build it
    from this repository; after its first release the equivalent command is
    `npx -y @hanfang5057/agent-co-space install-host <extension-id>`.
-4. The extension opens the bridge automatically after installation. The options
-   page's “Check bridge” button remains available for diagnostics and retries.
+4. The extension opens the bridge automatically after installation. The popup
+   shows bridge availability and provides a retry control.
 5. Add the MCP entry below to the agent's MCP configuration, then restart that agent.
 6. Open the extension review page. It uses the same shared Space interface.
 
@@ -85,10 +86,10 @@ older Host that implements the current protocol. A new Host accepts legacy
 single-version handshakes from older extensions when that protocol remains in
 its supported range.
 
-When the ranges do not overlap, the settings page identifies the component to
+When the ranges do not overlap, popup settings identify the component to
 update. `UPDATE_EXTENSION` means the installed extension is too old;
 `UPDATE_COMPANION` means the locally installed MCP Companion / Native Host is
-too old. Re-run the install command shown on the settings page to refresh the
+too old. Re-run the install command shown in popup settings to refresh the
 Host, then restart the MCP server. Keep the old protocol in the Companion's
 supported range for at least one release after introducing a breaking
 protocol, so users can update either side first. Remove a protocol only in a
@@ -114,10 +115,10 @@ reconnects to the Native Messaging Host automatically after reload or update;
 refresh the review tab to load changed review UI code. The production
 Chrome Web Store listing keeps its separately assigned extension ID.
 
-The settings page installs the released Companion for non-debug use; until its
+Popup settings provide the Companion install prompt for non-debug use; until its
 first npm release, use the repository command in the developer steps above.
 If the managed Host needs manual recovery, use the stable development ID shown
-on the extension settings page:
+in popup settings:
 
 ```sh
 node apps/agent-co-space/bin/cospace-agent-space.ts install-host <extension-id>
@@ -139,11 +140,11 @@ attach to Chrome DevTools or collect browser logs.
    inspect its Console for extension message-handler and Native Messaging
    failures. Reload the extension after rebuilding, then reopen the worker
    inspector if Chrome stopped the worker.
-3. **Native Messaging setup:** in the extension settings page click **Check
-   bridge**. On Linux/macOS, run `node apps/agent-co-space/bin/cospace-agent-space.ts doctor`
+3. **Native Messaging setup:** open popup settings and retry the bridge check.
+   On Linux/macOS, run `node apps/agent-co-space/bin/cospace-agent-space.ts doctor`
    to check that the per-user registration and installed runtime exist. `doctor`
    does not prove Chrome connected or that the MCP client is using the same OS
-   user; verify the settings-page bridge check as well. Expand **Errors** on the
+   user; verify the popup bridge status as well. Expand **Errors** on the
    CoSpace card at `chrome://extensions/` for host launch or registration
    failures.
 4. **MCP request path:** confirm the bridge is connected, then reproduce from
@@ -172,7 +173,7 @@ page only and clears when that page closes.
 }
 ```
 
-Keep Chrome open and connect the bridge from the extension settings page before
+Keep Chrome open and connect the bridge from the extension popup before
 using the MCP tools. The MCP entry and Native Messaging host must run as the
 same OS user.
 
@@ -183,7 +184,7 @@ need their own registration adapters. Run `npx -y @hanfang5057/agent-co-space
 uninstall-host` to remove the host without touching browser review data.
 
 Removing the extension or clearing Chrome site data removes its IndexedDB
-review data. Export a full backup from the extension settings before removing
+review data. Export a full backup from the workbench's **数据备份** action before removing
 the extension or clearing Chrome data. Restore never overwrites an existing
 CoSpace browser profile. The JSON backup is unencrypted, has a 32 MB limit, and
 should be kept in a secure location.

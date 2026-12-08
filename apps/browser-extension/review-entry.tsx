@@ -26,6 +26,24 @@ import './ui.css';
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
+async function requestProfileBackup(
+  request: { type: 'backup-export' } | { type: 'backup-import'; backupText: string },
+): Promise<unknown> {
+  let raw: unknown;
+  try {
+    raw = await chrome.runtime.sendMessage(request);
+  } catch {
+    throw Object.assign(new Error('Profile backup request failed'), { code: 'REQUEST_FAILED' });
+  }
+  const response = isRecord(raw) ? raw : {};
+  if (response.ok !== true) {
+    throw Object.assign(new Error('Profile backup request failed'), {
+      code: safeErrorCode({ code: response.code }),
+    });
+  }
+  return response.result;
+}
+
 async function request<K extends ReviewApiMethod>(
   method: K,
   args: ReviewApiRequestMap[K],
@@ -106,6 +124,30 @@ const adapter = {
     },
   }),
   diagnostics: { host: 'browser-extension', version: BROWSER_EXTENSION_VERSION },
+  profileBackup: {
+    export: async (): Promise<string> => {
+      const result = await requestProfileBackup({ type: 'backup-export' });
+      if (typeof result !== 'string')
+        throw Object.assign(new Error('Invalid profile backup result'), { code: 'INVALID_INPUT' });
+      return result;
+    },
+    restore: async (
+      backupText: string,
+    ): Promise<{ documents: number; folders: number }> => {
+      const result = await requestProfileBackup({ type: 'backup-import', backupText });
+      if (
+        !isRecord(result) ||
+        typeof result.documents !== 'number' ||
+        !Number.isSafeInteger(result.documents) ||
+        result.documents < 0 ||
+        typeof result.folders !== 'number' ||
+        !Number.isSafeInteger(result.folders) ||
+        result.folders < 0
+      )
+        throw Object.assign(new Error('Invalid profile restore result'), { code: 'INVALID_INPUT' });
+      return { documents: result.documents, folders: result.folders };
+    },
+  },
   files: {
     saveExport: async ({
       name,

@@ -240,6 +240,8 @@ export interface ReviewDocumentSummary {
   version: number;
   revision?: number;
   pending?: number;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 }
 export interface ReviewDocument {
   id: string;

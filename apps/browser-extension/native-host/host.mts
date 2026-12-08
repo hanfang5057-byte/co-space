@@ -97,7 +97,7 @@ const bridge = net.createServer((client) => {
         const request = parseCompanionRequest(JSON.parse(line));
         if (!nativeReady) {
           client.write(
-            `${JSON.stringify({ id: request.id, error: { code: 'EXTENSION_OFFLINE', message: 'Open the CoSpace extension settings and connect the browser bridge.' } })}\n`,
+            `${JSON.stringify({ id: request.id, error: { code: 'EXTENSION_OFFLINE', message: 'Open the CoSpace extension popup and connect the browser bridge.' } })}\n`,
           );
           continue;
         }
@@ -200,7 +200,7 @@ process.stdin.on('data', (chunk) => {
             id: request.id,
             error: {
               code: negotiation.errorCode,
-              message: 'Update the CoSpace browser component shown in the extension settings.',
+              message: 'Update the CoSpace browser component shown in popup settings.',
             },
           });
           continue;

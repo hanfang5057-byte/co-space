@@ -85,7 +85,7 @@ function call(method: string, args: unknown = {}): Promise<unknown> {
       reject(
         Object.assign(
           new Error(
-            'Browser extension is offline. Open the CoSpace extension settings and connect the bridge.',
+            'Browser extension is offline. Open the CoSpace extension popup and connect the bridge.',
           ),
           { code: 'EXTENSION_OFFLINE' },
         ),
