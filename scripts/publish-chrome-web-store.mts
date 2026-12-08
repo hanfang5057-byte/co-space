@@ -52,6 +52,25 @@ async function apiFetch(url: string, options: RequestInit, operation: string): P
   }
 }
 
+async function waitForUpload(
+  api: string,
+  headers: Record<string, string>,
+  initialState: unknown,
+): Promise<void> {
+  const deadline = Date.now() + 5 * 60 * 1000;
+  let state = initialState;
+  while (state === 'IN_PROGRESS' && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    const response = await apiFetch(`${api}:fetchStatus`, { headers }, 'upload status');
+    const status = await responseJson(response, 'upload status');
+    state = status.uploadState;
+  }
+  if (state !== 'SUCCEEDED') {
+    const safeState = typeof state === 'string' && /^[A-Z_]{1,48}$/.test(state) ? state : 'UNKNOWN';
+    throw new Error(`Chrome Web Store did not accept the uploaded item (state ${safeState}).`);
+  }
+}
+
 async function getAccessToken(): Promise<string> {
   const form = new URLSearchParams({
     client_id: process.env.CWS_CLIENT_ID || '',
@@ -99,11 +118,7 @@ async function publish(zipPath: string): Promise<void> {
     'upload',
   );
   const upload = await responseJson(uploadResponse, 'upload');
-  if (upload.uploadState !== 'SUCCESS') {
-    const value = upload.uploadState;
-    const state = typeof value === 'string' && /^[A-Z_]{1,48}$/.test(value) ? value : 'UNKNOWN';
-    throw new Error(`Chrome Web Store did not accept the uploaded item (state ${state}).`);
-  }
+  await waitForUpload(api, headers, upload.uploadState);
   console.log('Chrome Web Store accepted the extension upload.');
 
   const publishResponse = await apiFetch(
