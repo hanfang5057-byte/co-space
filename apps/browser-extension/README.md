@@ -16,10 +16,11 @@ independent from DSH.
 - The settings page generates an Agent prompt with the extension ID, package
   install command and MCP configuration.
 
-Browser storage belongs to the Chrome profile and is independent from DSH and
-DSH data. Browser profile backup/restore, cross-browser registration,
-and migration are not implemented. The existing DSH package
-are not changed.
+Browser storage belongs to the Chrome profile and is independent from DSH
+data. The settings page can export a full JSON profile backup and restore it
+into an empty CoSpace browser profile; backups are unencrypted and limited to
+32 MB. Cross-browser registration and migration are not implemented. The
+existing DSH package is not changed.
 
 ## Try it (Chromium, developer mode)
 
@@ -32,13 +33,32 @@ are not changed.
 6. Open the extension review page. It uses the same shared Space interface.
 
 Create the installable extension archive with `npm run build:browser-extension`
-from the repository root. This build uses the system `zip` command. The package
-is a Chrome extension ZIP, not a Web Store submission. It uses normalized ZIP
+from the repository root. This writes
+`apps/browser-extension/dist/cospace-browser-extension.zip` and uses the system
+`zip` command. The package is a Chrome extension ZIP, not a Web Store
+submission. It uses normalized ZIP
 timestamps so the same source produces the same archive bytes on release reruns.
 Merging a version change to `main` creates an extension-specific GitHub Release
 with the extension ZIP and its SHA-256 sidecar through
 `.github/workflows/publish-browser-extension.yml`. The MCP Companion has its
 own npm version and publishing workflow.
+
+The extension workflow submits updates to an existing Chrome Web Store listing
+using the Chrome Web Store API v2. Create the listing and complete its first
+submission from the Chrome Web Store Developer Dashboard; the API workflow is
+for subsequent releases. Before enabling automated updates, configure the
+`chrome-web-store` GitHub Environment with these Actions secrets:
+`CWS_PUBLISHER_ID`, `CWS_EXTENSION_ID`, `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`,
+and `CWS_REFRESH_TOKEN`. The OAuth client must have Chrome Web Store API access
+and be authorized by the same publisher account that owns the listing, with
+the `https://www.googleapis.com/auth/chromewebstore` OAuth scope. Add
+required reviewers to the GitHub Environment so a release is approved before
+the workflow can use these credentials. Each approved release uploads the ZIP
+and submits it for Chrome Web Store review; store review and rollout are still
+controlled by Google. The GitHub Release remains a separate artifact record.
+Set each automated extension version higher than the version already submitted
+to the store. To build the first Dashboard upload from this workspace, run
+`npm run build:browser-extension`; the ZIP path is shown above.
 
 The extension has its own version intent, independent from both DSH and the
 MCP Companion: `release/browser-extension-version.json`. Run
@@ -48,8 +68,8 @@ stable numeric version is synchronized to the extension manifest, private
 package metadata and generated runtime module. Check it with
 `npm run check:browser-extension-version`. The Companion has a separate marker
 at `release/agent-co-space-version.json` and a separate npm workflow. Extension
-releases do not publish or version-bump the Companion, and do not submit to
-Chrome Web Store or Edge Add-ons.
+releases do not publish or version-bump the Companion. Edge Add-ons submissions
+are not configured.
 
 ## Debug the unpacked extension
 
@@ -132,5 +152,7 @@ need their own registration adapters. Run `npx -y @hanfang5057/agent-co-space
 uninstall-host` to remove the host without touching browser review data.
 
 Removing the extension or clearing Chrome site data removes its IndexedDB
-review data. Back up the Chrome profile before removing it; export/restore and
-migration are not implemented yet.
+review data. Export a full backup from the extension settings before removing
+the extension or clearing Chrome data. Restore never overwrites an existing
+CoSpace browser profile. The JSON backup is unencrypted, has a 32 MB limit, and
+should be kept in a secure location.

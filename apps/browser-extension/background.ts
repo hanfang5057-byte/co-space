@@ -17,9 +17,8 @@ import {
 } from '../../packages/transport-mcp/kernel-bridge.ts';
 import { safeErrorCode, safeFaultDomain } from '../../packages/diagnostics/src/index.ts';
 import type { ChangeSet } from '../../packages/transport-http/change-feed.ts';
-const reviewKernel = new ReviewKernel(
-  new IndexedDbReviewStorage({ onCommit: publishCommittedChange }),
-);
+const reviewStorage = new IndexedDbReviewStorage({ onCommit: publishCommittedChange });
+const reviewKernel = new ReviewKernel(reviewStorage);
 const reviewApi = createReviewApi({
   request: async <K extends ReviewApiMethod>(
     method: K,
@@ -31,6 +30,7 @@ function responseErrorCode(error: unknown): string {
   const code = safeErrorCode(error);
   return code === 'INTERNAL_ERROR' ? 'EXTENSION_OPERATION_FAILED' : code;
 }
+const safeBridgeErrorMessage = 'CoSpace could not complete the operation.';
 // Keep only the active Native Messaging connection and its in-flight replies.
 // The Port is also the intentional service-worker keepalive while the host is online.
 interface HostReplyError {
@@ -46,6 +46,8 @@ interface PendingReply {
 }
 type ExtensionRequest =
   | { type: 'review-api'; method: string; args?: Record<string, unknown> }
+  | { type: 'backup-export' }
+  | { type: 'backup-import'; backupText: string }
   | { type: 'read-document'; id: string }
   | {
       type: 'decide';
@@ -92,6 +94,9 @@ function parseCommentAnchor(value: unknown): { from: number; to: number; version
 
 function parseExtensionRequest(value: unknown): ExtensionRequest | null {
   if (!isRecord(value) || typeof value.type !== 'string') return null;
+  if (value.type === 'backup-export') return { type: value.type };
+  if (value.type === 'backup-import' && typeof value.backupText === 'string')
+    return { type: value.type, backupText: value.backupText };
   if (value.type === 'review-api') {
     if (typeof value.method !== 'string') return null;
     if (value.args !== undefined && !isRecord(value.args)) return null;
@@ -214,13 +219,11 @@ function connectHost() {
             });
           } else port?.postMessage({ id: message.id, result });
         } catch (error: unknown) {
-          const fields = isRecord(error) ? error : {};
           port?.postMessage({
             id: message.id,
             error: {
-              code: typeof fields.code === 'string' ? fields.code : 'EXTENSION_OPERATION_FAILED',
-              message:
-                typeof fields.message === 'string' ? fields.message : 'Extension operation failed',
+              code: responseErrorCode(error),
+              message: safeBridgeErrorMessage,
             },
           });
         }
@@ -231,7 +234,11 @@ function connectHost() {
     if (!waiter) return;
     pending.delete(message.id);
     if (message.error) {
-      waiter.reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
+      waiter.reject(
+        Object.assign(new Error(safeBridgeErrorMessage), {
+          code: responseErrorCode(message.error),
+        }),
+      );
     } else {
       waiter.resolve(message.result);
     }
@@ -291,6 +298,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
       if (message.type === 'review-api') {
         const method = assertReviewApiMethod(message.method);
         result = await reviewApi.request(method, message.args || {});
+      } else if (message.type === 'backup-export') result = await reviewStorage.exportBackupText();
+      else if (message.type === 'backup-import') {
+        result = await reviewStorage.restoreBackupText(message.backupText);
+        await broadcast({ type: 'review-change', event: { type: 'reset' } });
       } else if (message.type === 'read-document')
         result = await reviewKernel.readReviewDocument(message.id);
       else if (message.type === 'decide') {

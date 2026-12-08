@@ -25,8 +25,8 @@ required("#check").addEventListener("click", async () => {
   let result;
   try {
     result = await chrome.runtime.sendMessage({ type: "bridge-ping" });
-  } catch (error) {
-    status.textContent = `\u6865\u63A5\u4E0D\u53EF\u7528\uFF1A${error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF"}`;
+  } catch {
+    status.textContent = "\u6865\u63A5\u8BF7\u6C42\u5931\u8D25\u3002\u8BF7\u786E\u8BA4 Native Messaging Host \u5DF2\u5B89\u88C5\uFF0C\u7136\u540E\u91CD\u8BD5\u3002";
     return;
   }
   if (result?.ok) {
@@ -41,8 +41,78 @@ required("#check").addEventListener("click", async () => {
     }
   } else if (result?.code === "BRIDGE_PROTOCOL_MISMATCH") {
     status.textContent = "\u6269\u5C55\u4E0E MCP Companion \u7684\u6865\u63A5\u534F\u8BAE\u7248\u672C\u4E0D\u517C\u5BB9\u3002\u8BF7\u4ECE\u6B64\u9875\u590D\u5236\u63D0\u793A\uFF0C\u5347\u7EA7 MCP Companion \u540E\u91CD\u8BD5\u3002";
+  } else if (result?.code === "EXTENSION_OFFLINE") {
+    status.textContent = "\u672C\u673A MCP Companion \u5C1A\u672A\u8FDE\u63A5\u3002\u8BF7\u5148\u8FDE\u63A5 Agent \u7684 MCP server\uFF0C\u518D\u68C0\u67E5\u6865\u63A5\u3002";
   } else {
-    status.textContent = `\u6865\u63A5\u4E0D\u53EF\u7528\uFF1A${result?.error || "\u8BF7\u68C0\u67E5 Native Host \u5B89\u88C5"}`;
+    status.textContent = "\u6865\u63A5\u4E0D\u53EF\u7528\u3002\u8BF7\u68C0\u67E5 Native Host \u5B89\u88C5\u548C Agent \u914D\u7F6E\u540E\u91CD\u8BD5\u3002";
+  }
+});
+var backupLimit = 32 * 1024 * 1024;
+var backupStatus = required("#backup-status");
+var backupInput = required("#backup-file");
+var backupImport = required("#backup-import");
+var backupExport = required("#backup-export");
+var backupErrorText = (code) => ({
+  ALREADY_EXISTS: "\u5F53\u524D\u6D4F\u89C8\u5668\u8D44\u6599\u5E93\u5DF2\u6709 CoSpace \u6570\u636E\u3002\u4E3A\u9632\u6B62\u8986\u76D6\uFF0C\u53EA\u80FD\u6062\u590D\u5230\u7A7A\u8D44\u6599\u5E93\u3002",
+  INVALID_INPUT: "\u5907\u4EFD\u6587\u4EF6\u65E0\u6548\u6216\u7248\u672C\u4E0D\u53D7\u652F\u6301\u3002",
+  LIMIT_EXCEEDED: "\u5907\u4EFD\u6587\u4EF6\u8D85\u8FC7 32 MB\u3002",
+  RESULT_TOO_LARGE: "\u5F53\u524D\u6D4F\u89C8\u5668\u8D44\u6599\u8D85\u8FC7\u5355\u4E2A\u5907\u4EFD\u6587\u4EF6\u7684 32 MB \u4E0A\u9650\u3002"
+})[typeof code === "string" ? code : ""] || "\u5907\u4EFD\u64CD\u4F5C\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+backupExport.addEventListener("click", async () => {
+  backupExport.disabled = true;
+  backupStatus.textContent = "\u6B63\u5728\u751F\u6210\u5907\u4EFD\u2026";
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "backup-export" });
+    if (!response?.ok) {
+      backupStatus.textContent = backupErrorText(response?.code);
+      return;
+    }
+    const blob = new Blob([response.result], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `cospace-browser-backup-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1e3);
+    backupStatus.textContent = "\u5907\u4EFD\u5DF2\u4E0B\u8F7D\u3002\u8BF7\u5C06\u6587\u4EF6\u4FDD\u5B58\u5728\u5B89\u5168\u7684\u4F4D\u7F6E\u3002";
+  } catch {
+    backupStatus.textContent = "\u65E0\u6CD5\u8054\u7CFB\u6269\u5C55\u540E\u53F0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E\u9875\u540E\u91CD\u8BD5\u3002";
+  } finally {
+    backupExport.disabled = false;
+  }
+});
+backupInput.addEventListener("change", () => {
+  const file = backupInput.files?.item(0) ?? null;
+  backupImport.disabled = !file || file.size > backupLimit;
+  if (file && file.size > backupLimit) backupStatus.textContent = "\u5907\u4EFD\u6587\u4EF6\u8D85\u8FC7 32 MB\u3002";
+  else if (file)
+    backupStatus.textContent = `\u5DF2\u9009\u62E9 ${file.name}\u3002\u6062\u590D\u4EC5\u9002\u7528\u4E8E\u7A7A\u7684 CoSpace \u6D4F\u89C8\u5668\u8D44\u6599\u5E93\u3002`;
+});
+backupImport.addEventListener("click", async () => {
+  const file = backupInput.files?.item(0) ?? null;
+  if (!file) return;
+  if (file.size > backupLimit) {
+    backupStatus.textContent = "\u5907\u4EFD\u6587\u4EF6\u8D85\u8FC7 32 MB\u3002";
+    return;
+  }
+  if (!window.confirm("\u6062\u590D\u4F1A\u628A\u5907\u4EFD\u5199\u5165\u5F53\u524D\u7A7A\u7684 CoSpace \u6D4F\u89C8\u5668\u8D44\u6599\u5E93\u3002\u5DF2\u6709\u8D44\u6599\u5E93\u4E0D\u4F1A\u88AB\u8986\u76D6\u3002\u7EE7\u7EED\u5417\uFF1F"))
+    return;
+  backupImport.disabled = true;
+  backupStatus.textContent = "\u6B63\u5728\u9A8C\u8BC1\u5E76\u6062\u590D\u5907\u4EFD\u2026";
+  try {
+    const backupText = await file.text();
+    const response = await chrome.runtime.sendMessage({ type: "backup-import", backupText });
+    if (!response?.ok) {
+      backupStatus.textContent = backupErrorText(response?.code);
+      return;
+    }
+    backupStatus.textContent = `\u6062\u590D\u5B8C\u6210\uFF1A${response.result.documents} \u4EFD\u6587\u6863\u3001${response.result.folders} \u4E2A\u6587\u4EF6\u5939\u3002`;
+    backupInput.value = "";
+  } catch {
+    backupStatus.textContent = "\u5907\u4EFD\u6587\u4EF6\u65E0\u6CD5\u8BFB\u53D6\u6216\u6269\u5C55\u540E\u53F0\u4E0D\u53EF\u7528\u3002\u8BF7\u786E\u8BA4\u8D44\u6599\u5E93\u4E3A\u7A7A\u540E\u91CD\u8BD5\u3002";
+  } finally {
+    const currentFile = backupInput.files?.item(0) ?? null;
+    backupImport.disabled = !currentFile || currentFile.size > backupLimit;
   }
 });
 var copyButton = required("#copy-prompt");

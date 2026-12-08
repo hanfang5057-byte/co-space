@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="CoSpace Review 浏览器扩展的数据收集、存储和共享方式。">
+  <title>浏览器插件隐私说明 — CoSpace</title>
+  <link rel="icon" href="../../assets/cospace-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../../styles.css">
+  <style>
+    .privacy-page { padding-block: 64px 96px; }
+    .privacy-page article { max-width: 760px; margin-top: 28px; }
+    .privacy-page h2 { margin: 2rem 0 .6rem; font-size: 1.25rem; }
+    .privacy-page p { margin-block: .7rem; color: var(--body); line-height: 1.8; }
+    .privacy-page a { color: var(--accent); text-decoration: underline; text-underline-offset: .18em; }
+    .privacy-updated { color: var(--muted) !important; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <header class="bar"><a class="brand" href="../../"><img src="../../assets/cospace-icon.svg" alt=""><span>CoSpace</span></a><nav aria-label="主导航"><a href="../../">返回首页</a><a href="https://github.com/hanfang5057-byte/co-space/issues" target="_blank" rel="noreferrer">联系支持</a></nav></header>
+  <main class="privacy-page">
+    <p class="tag">隐私与数据</p>
+    <h1>CoSpace Review 浏览器插件隐私说明</h1>
+    <article>
+      <p class="privacy-updated">最后更新：2026 年 12 月 8 日</p>
+      <p>CoSpace Review 是一个本地优先的文档审阅扩展。本文说明扩展保存哪些数据、如何与用户配置的 Agent 连接，以及用户如何删除或备份数据。</p>
+      <h2>扩展处理的数据</h2>
+      <p>扩展会在当前 Chrome 用户资料中的 IndexedDB 保存用户创建或导入的文档，以及文件夹、评论、修改建议、审阅决定、协作偏好和用于安全重试的操作记录。扩展不读取当前网页内容，也不要求 CoSpace 用户账号。</p>
+      <h2>数据存储与共享</h2>
+      <p>审阅资料由 Chrome 保存在本机，不会同步到 CoSpace 托管的审阅服务。扩展申请的 <code>nativeMessaging</code> 权限用于连接用户自行安装的 CoSpace MCP Companion。用户在 Agent 中发起操作并连接桥接后，Agent 可通过 MCP 工具读取指定的 CoSpace 文档及相关评论，并提交修改建议；扩展不会替用户自动接受或拒绝建议，也不会自动发送评论。</p>
+      <p>当用户把文档或评论交给已配置的 Agent 处理时，该 Agent 或其 AI 服务可能会依据用户的任务处理这些内容。此类处理受用户所用 Agent 和 AI 服务各自的隐私条款约束；CoSpace 无法控制其保留或使用方式。</p>
+      <h2>诊断信息</h2>
+      <p>扩展页面中的诊断记录暂存在当前页面的内存中，并可能显示在本机浏览器开发者控制台。扩展不会自动上传诊断记录；用户主动复制或导出时，记录才会被携出浏览器。记录不应包含文档正文、评论、建议、提示词、凭据或原始异常信息。</p>
+      <h2>备份、保留与删除</h2>
+      <p>用户可在扩展设置页导出完整 JSON 备份。备份包含审阅内容和偏好，文件未加密；用户应自行妥善保管。恢复仅能写入空的 CoSpace 浏览器资料库，不会覆盖已有资料。单个备份文件上限为 32 MB。</p>
+      <p>资料保留在本机，直到用户清除 Chrome 扩展数据或移除扩展。扩展卸载或清除浏览器资料可能导致本地数据被删除；重要资料请先导出备份。</p>
+      <h2>本说明的适用范围</h2>
+      <p>本说明适用于 CoSpace Review Chrome 扩展及其本机 MCP Companion 桥接。第三方 Agent、AI 服务、Chrome 本身和 Chrome Web Store 的数据处理分别适用其自身政策。</p>
+      <h2>联系支持</h2>
+      <p>如需反馈隐私或安全问题，请通过 <a href="https://github.com/hanfang5057-byte/co-space/issues">CoSpace GitHub Issues</a> 联系项目维护者。请不要在公开 issue 中提交文档、评论、备份文件或凭据。</p>
+    </article>
+  </main>
+  <footer class="foot"><div class="foot-inner"><a class="brand" href="../../"><img src="../../assets/cospace-icon.svg" alt=""><span>CoSpace</span></a><span class="foot-note">把文档，留在自己的掌控中。</span></div></footer>
+</body>
+</html>
