@@ -20,6 +20,13 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true
   },
-  "include": ["adapters/**/*", "apps/**/*", "packages/**/*", "scripts/**/*", "test/**/*", "types/**/*"],
-  "exclude": ["node_modules", "dist", "apps/desktop", "target", "adapters/dsh/client.js"]
+  "include": [
+    "adapters/**/*",
+    "apps/**/*",
+    "packages/**/*",
+    "scripts/**/*",
+    "test/**/*",
+    "types/**/*"
+  ],
+  "exclude": ["node_modules", "dist", "target", "adapters/dsh/client.js"]
 }

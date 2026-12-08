@@ -43,7 +43,7 @@ test('a dry run reports the planned edits without writing them', () => {
     'README.md',
     'README.en.md',
     'adapters/dsh/README.md',
-    'apps/site/index.html',
+    'apps/site/Site.tsx',
     'CHANGELOG.md',
   ];
   const before = new Map(files.map((file) => [file, read(file)]));

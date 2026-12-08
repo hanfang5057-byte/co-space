@@ -6,7 +6,7 @@ import { npmLatest, validateStableSite } from './site-install-policy.mts';
 const root = path.resolve(import.meta.dirname, '..');
 const built = process.argv.includes('--built');
 const waitForRegistry = process.argv.includes('--wait-for-registry');
-const sitePath = built ? 'apps/site/dist/index.html' : 'apps/site/index.html';
+const sitePath = built ? 'apps/site/dist/index.html' : 'apps/site/Site.tsx';
 const html = await readFile(path.join(root, sitePath), 'utf8');
 const pinned = validateStableSite(html);
 if (waitForRegistry) {

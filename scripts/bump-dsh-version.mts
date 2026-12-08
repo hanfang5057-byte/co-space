@@ -22,7 +22,7 @@ const root = path.resolve(import.meta.dirname, '..');
 const MANIFEST = 'adapters/dsh/package.json';
 const ENGINE_TEST = 'test/dsh-engine.test.ts';
 const CHANGELOG = 'CHANGELOG.md';
-const SURFACES = ['README.md', 'README.en.md', 'adapters/dsh/README.md', 'apps/site/index.html'];
+const SURFACES = ['README.md', 'README.en.md', 'adapters/dsh/README.md', 'apps/site/Site.tsx'];
 const APP_INSTALL = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli';
 const SEMVER =
   /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;

@@ -5,7 +5,7 @@ import { renderStableSite, validateStableSite } from '../scripts/site-install-po
 import { SURFACES } from '../scripts/sync-install-commands.mts';
 
 test('Pages pins the stable DSH plugin version', async () => {
-  const source = await readFile('apps/site/index.html', 'utf8');
+  const source = await readFile('apps/site/Site.tsx', 'utf8');
   const rendered = renderStableSite(source, '0.2.8');
   assert.equal(validateStableSite(rendered), '0.2.8');
   assert.doesNotMatch(rendered, /agent-co-space/);
