@@ -10,7 +10,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["nativeMessaging"],
+  "permissions": ["nativeMessaging", "alarms"],
   "background": { "service_worker": "background.bundle.js" },
   "action": { "default_title": "Open CoSpace review", "default_popup": "popup.html" },
   "options_page": "settings.html"

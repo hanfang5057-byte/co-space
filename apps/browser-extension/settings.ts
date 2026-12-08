@@ -12,9 +12,9 @@ const required = <T extends Element>(selector: string): T => {
 };
 const extensionId = chrome.runtime.id;
 required<HTMLElement>('#extension-id').textContent = extensionId;
-const prompt = `请为我配置 CoSpace 浏览器 MCP Companion。\n\n1. 使用 Node.js 22.22.2 或更新版本，运行：npx -y ${MCP_COMPANION_PACKAGE_NAME} install-host ${extensionId}\n2. 将以下 MCP server 配置添加到当前 Agent 的配置中：\n${JSON.stringify({ mcpServers: { cospace: { command: 'npx', args: ['-y', MCP_COMPANION_PACKAGE_NAME, 'mcp'] } } }, null, 2)}\n3. 保留已有配置；不要覆盖其他 MCP server。\n4. 安装后告诉我重启 Agent，并在 CoSpace 扩展设置页点击“检查连接”。`;
+const prompt = `请为我配置 CoSpace 浏览器 MCP Companion。\n\n1. 首次配置时，使用 Node.js 22.22.2 或更新版本，运行：npx --prefer-online -y ${MCP_COMPANION_PACKAGE_NAME} install-host ${extensionId}\n2. 将以下 MCP server 配置添加到当前 Agent 的配置中：\n${JSON.stringify({ mcpServers: { cospace: { command: 'npx', args: ['--prefer-online', '-y', MCP_COMPANION_PACKAGE_NAME, 'mcp'] } } }, null, 2)}\n3. 保留已有配置；不要覆盖其他 MCP server。\n4. 安装后重启 Agent。扩展会自动连接；若要排查，可在扩展设置页手动检查连接。更新 Companion 后，重新运行第 1 步以更新本地 Native Host。`;
 required<HTMLTextAreaElement>('#agent-prompt').value = prompt;
-required<HTMLButtonElement>('#check').addEventListener('click', async () => {
+const checkBridge = async () => {
   const status = required<HTMLElement>('#status');
   status.textContent = '正在检查桥接…';
   let result;
@@ -53,7 +53,9 @@ required<HTMLButtonElement>('#check').addEventListener('click', async () => {
   } else {
     status.textContent = '桥接不可用。请检查 Native Host 安装和 Agent 配置后重试。';
   }
-});
+};
+required<HTMLButtonElement>('#check').addEventListener('click', () => void checkBridge());
+void checkBridge();
 
 const backupLimit = 32 * 1024 * 1024;
 const backupStatus = required<HTMLElement>('#backup-status');

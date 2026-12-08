@@ -166,6 +166,8 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
 let port: chrome.runtime.Port | null = null;
 let nextId = 0;
 const pending = new Map<string, PendingReply>();
+const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
+let bridgeCheck: Promise<unknown> | null = null;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -254,6 +256,7 @@ function connectHost() {
     for (const waiter of pending.values()) waiter.reject(new Error('Native bridge disconnected'));
     pending.clear();
     void broadcast({ type: 'bridge-state', connected: false });
+    scheduleBridgeReconnect();
   });
   return port;
 }
@@ -322,6 +325,38 @@ async function pingHost(): Promise<unknown> {
   }
 }
 
+function scheduleBridgeReconnect(): void {
+  void chrome.alarms.create(bridgeReconnectAlarm, { periodInMinutes: 0.5 });
+}
+
+async function ensureBridgeConnected(): Promise<unknown> {
+  if (bridgeCheck) return bridgeCheck;
+  bridgeCheck = pingHost()
+    .then((result) => {
+      void chrome.alarms.clear(bridgeReconnectAlarm);
+      return result;
+    })
+    .catch((error: unknown) => {
+      scheduleBridgeReconnect();
+      throw error;
+    })
+    .finally(() => {
+      bridgeCheck = null;
+    });
+  return bridgeCheck;
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== bridgeReconnectAlarm) return;
+  void ensureBridgeConnected().catch(() => {});
+});
+chrome.runtime.onInstalled.addListener(() => {
+  void ensureBridgeConnected().catch(() => {});
+});
+chrome.runtime.onStartup.addListener(() => {
+  void ensureBridgeConnected().catch(() => {});
+});
+
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   const message = parseExtensionRequest(raw);
   if (!message) return;
@@ -357,7 +392,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           body: message.text,
           anchor: message.anchor,
         });
-      else if (message.type === 'bridge-ping') result = await pingHost();
+      else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
       else if (message.type === 'bridge-state-query') result = { connected: Boolean(port) };
       else throw new Error('Unknown extension request');
       sendResponse({ ok: true, result });
@@ -376,3 +411,6 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   })();
   return true;
 });
+
+// A service worker is recreated after reloads and browser updates.
+void ensureBridgeConnected().catch(() => {});

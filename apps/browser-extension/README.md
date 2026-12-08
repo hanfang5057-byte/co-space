@@ -31,7 +31,8 @@ existing DSH package is not changed.
    (Linux and macOS). The Companion is not published on npm yet, so build it
    from this repository; after its first release the equivalent command is
    `npx -y @hanfang5057/agent-co-space install-host <extension-id>`.
-4. Reload the extension, open its options page, and use “Check bridge”.
+4. The extension opens the bridge automatically after installation. The options
+   page's “Check bridge” button remains available for diagnostics and retries.
 5. Add the MCP entry below to the agent's MCP configuration, then restart that agent.
 6. Open the extension review page. It uses the same shared Space interface.
 
@@ -108,8 +109,9 @@ loading the extension. After the first build, load
 `apps/browser-extension/dist/unpacked` in Chrome. Restart the Workbuddy MCP
 server after a build and click Reload for CoSpace at `chrome://extensions/`;
 the watcher updates both the unpacked directory and ZIP, while Chrome still
-requires the reload click to load changed extension code. Refresh the review
-tab so Chrome reconnects to the updated Native Messaging Host. The production
+requires the reload click to load changed extension code. The extension
+reconnects to the Native Messaging Host automatically after reload or update;
+refresh the review tab to load changed review UI code. The production
 Chrome Web Store listing keeps its separately assigned extension ID.
 
 The settings page installs the released Companion for non-debug use; until its
@@ -164,7 +166,7 @@ page only and clears when that page closes.
   "mcpServers": {
     "cospace-browser": {
       "command": "npx",
-      "args": ["-y", "@hanfang5057/agent-co-space", "mcp"]
+      "args": ["--prefer-online", "-y", "@hanfang5057/agent-co-space", "mcp"]
     }
   }
 }

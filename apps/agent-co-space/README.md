@@ -13,7 +13,7 @@ MCP companion for the CoSpace browser extension. The extension owns review data 
   "mcpServers": {
     "cospace": {
       "command": "npx",
-      "args": ["-y", "@hanfang5057/agent-co-space", "mcp"]
+      "args": ["--prefer-online", "-y", "@hanfang5057/agent-co-space", "mcp"]
     }
   }
 }
