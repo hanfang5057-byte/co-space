@@ -1,5 +1,16 @@
 import { spawnSync } from 'node:child_process';
-import { access, copyFile, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import {
+  access,
+  copyFile,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +22,7 @@ const serverName = 'cospace-browser-test';
 const debugEntry = path.join(root, 'apps/agent-co-space/bin/cospace-agent-space.ts');
 const debugRuntime = path.join(root, 'apps/agent-co-space/dist/mcp-entry.mjs');
 const debugHost = path.join(root, 'apps/agent-co-space/dist/native-host/host.mjs');
+const extensionManifest = path.join(root, 'apps/browser-extension/manifest.json');
 const hostHome = path.join(os.homedir(), '.cospace-browser-bridge/native-host');
 const minimumVersion: [number, number, number] = [22, 22, 2];
 
@@ -85,18 +97,18 @@ async function updateConfig() {
   await access(debugEntry);
   await access(debugRuntime);
   await access(debugHost);
-  let source;
+  let source: string;
   let currentStat;
   try {
     [source, currentStat] = await Promise.all([readFile(configPath, 'utf8'), stat(configPath)]);
   } catch (error: unknown) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      console.warn(
-        '[dev:browser-extension] Workbuddy mcp.json was not found; skipping local MCP registration.',
-      );
-      return null;
+      await mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
+      source = '{\n  "mcpServers": {}\n}\n';
+      currentStat = { mode: 0o600 };
+    } else {
+      throw error;
     }
-    throw error;
   }
 
   let config: Record<string, unknown>;
@@ -107,9 +119,13 @@ async function updateConfig() {
   }
   if (!config || typeof config !== 'object' || Array.isArray(config))
     throw new Error('Workbuddy mcp.json must contain a JSON object.');
-  const servers = config.mcpServers;
-  if (!servers || typeof servers !== 'object' || Array.isArray(servers))
-    throw new Error('Workbuddy mcp.json has no mcpServers object; left it unchanged.');
+  const serversValue = config.mcpServers;
+  if (
+    serversValue !== undefined &&
+    (!serversValue || typeof serversValue !== 'object' || Array.isArray(serversValue))
+  )
+    throw new Error('Workbuddy mcp.json has an invalid mcpServers value; left it unchanged.');
+  const servers = serversValue ?? {};
 
   const entries = servers as Record<string, Record<string, unknown> | undefined>;
   const previous = entries[serverName];
@@ -189,34 +205,41 @@ async function refreshNativeHost(command: string): Promise<void> {
     );
     return;
   }
-  let manifest;
+  let manifest: Record<string, unknown>;
   try {
-    manifest = JSON.parse(await readFile(registrationPath, 'utf8'));
+    const source = await readFile(registrationPath, 'utf8');
+    const parsed: unknown = JSON.parse(source);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+    manifest = parsed as Record<string, unknown>;
   } catch (error: unknown) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      console.warn(
-        '[dev:browser-extension] Chrome Native Messaging Host is not registered; run install-host once from the extension settings page.',
-      );
-      return;
+      manifest = {};
+    } else {
+      throw new Error('Chrome Native Messaging Host registration is invalid; left it unchanged.');
     }
-    throw new Error('Chrome Native Messaging Host registration is invalid; left it unchanged.');
   }
   const expectedPath = path.join(hostHome, 'host');
-  if (manifest.name !== NATIVE_HOST_NAME || manifest.path !== expectedPath) {
+  const isManaged = manifest.name === NATIVE_HOST_NAME && manifest.path === expectedPath;
+  if (manifest.name && !isManaged) {
     console.warn(
       '[dev:browser-extension] Chrome Native Messaging registration is not the managed CoSpace host; skipped Host replacement.',
     );
     return;
   }
-  const origins: unknown[] = Array.isArray(manifest.allowed_origins)
-    ? manifest.allowed_origins
-    : [];
-  const extensionId = origins
-    .filter((origin): origin is string => typeof origin === 'string')
-    .map((origin: string) => /^chrome-extension:\/\/([a-p]{32})\/$/.exec(origin)?.[1])
-    .find((id): id is string => Boolean(id));
-  if (!extensionId)
-    throw new Error('Chrome Native Messaging registration has no valid CoSpace extension ID.');
+  const parsedExtensionManifest: unknown = JSON.parse(await readFile(extensionManifest, 'utf8'));
+  if (
+    !parsedExtensionManifest ||
+    typeof parsedExtensionManifest !== 'object' ||
+    Array.isArray(parsedExtensionManifest)
+  )
+    throw new Error('Browser extension manifest is invalid.');
+  const publicKey = (parsedExtensionManifest as Record<string, unknown>).key;
+  if (typeof publicKey !== 'string')
+    throw new Error('Browser extension manifest has no stable development key.');
+  const digest = createHash('sha256').update(Buffer.from(publicKey, 'base64')).digest('hex');
+  const extensionId = digest
+    .slice(0, 32)
+    .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
   const result = spawnSync(command, [debugEntry, 'install-host', extensionId], {
     cwd: root,
     stdio: 'inherit',
@@ -228,7 +251,7 @@ async function refreshNativeHost(command: string): Promise<void> {
       `local Native Messaging Host install exited with ${result.status ?? result.signal}`,
     );
   console.log(
-    '[dev:browser-extension] Chrome Native Messaging Host refreshed from the local debug build; reload CoSpace to reconnect.',
+    `[dev:browser-extension] Chrome Native Messaging Host installed/refreshed for extension ${extensionId}; reload CoSpace to reconnect.`,
   );
 }
 

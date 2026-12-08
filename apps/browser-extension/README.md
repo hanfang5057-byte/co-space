@@ -95,25 +95,30 @@ later release after the compatibility window.
 Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,
 kernel, IndexedDB storage and MCP sources, then rebuilds the unpacked extension
-at `apps/browser-extension/dist/unpacked` and the MCP Companion outputs. When
-the managed Chrome Native Messaging Host is registered, it refreshes that
-installed Host from the debug build as well. On a
-machine with Workbuddy, it also updates only
-the `cospace-browser-test` entry in `~/.workbuddy/mcp.json` to launch this
-workspace's debug build, preserving other MCP entries and creating a backup
-before changing the file. Restart that Workbuddy MCP server after a build so it
-loads the new Companion code. Chrome does not reload an unpacked extension
-automatically: after a successful build, click Reload for CoSpace at
-`chrome://extensions/`, then refresh its review tab so Chrome reconnects to the
-updated Native Messaging Host. If no managed Chrome host registration exists,
-install the host once using the extension ID shown on its settings page:
+at `apps/browser-extension/dist/unpacked`, the packaged ZIP and the MCP
+Companion outputs. It creates or updates only the `cospace-browser-test` entry
+in `~/.workbuddy/mcp.json`, preserving other MCP entries and backing up an
+existing config before changing it. It also installs or refreshes the Chrome
+Native Messaging Host. The development extension ID is stable because its
+public key is included in the manifest, so you can run the script before
+loading the extension. After the first build, load
+`apps/browser-extension/dist/unpacked` in Chrome. Restart the Workbuddy MCP
+server after a build and click Reload for CoSpace at `chrome://extensions/`;
+the watcher updates both the unpacked directory and ZIP, while Chrome still
+requires the reload click to load changed extension code. Refresh the review
+tab so Chrome reconnects to the updated Native Messaging Host. The production
+Chrome Web Store listing keeps its separately assigned extension ID.
+
+The settings page can still install the published Companion for non-debug use.
+If the managed Host needs manual recovery, use the stable development ID shown
+on the extension settings page:
 
 ```sh
 node apps/agent-co-space/bin/cospace-agent-space.ts install-host <extension-id>
 ```
 
-The watcher does not edit MCP configuration or browser data. It reports build
-failures but does not attach to Chrome DevTools or collect browser logs.
+The watcher does not edit browser data. It reports build failures but does not
+attach to Chrome DevTools or collect browser logs.
 
 ### Trace a runtime failure
 
