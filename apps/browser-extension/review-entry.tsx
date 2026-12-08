@@ -123,6 +123,7 @@ const adapter = {
       return () => chrome.runtime.onMessage.removeListener(receive);
     },
   }),
+  prompts: {},
   diagnostics: { host: 'browser-extension', version: BROWSER_EXTENSION_VERSION },
   profileBackup: {
     export: async (): Promise<string> => {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Copy, Settings } from 'lucide-react';
+import { Copy, Link2 } from 'lucide-react';
 import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
@@ -177,6 +177,8 @@ function PopupApp() {
     });
   }
 
+  const bridgeUnavailable = bridge === 'offline' || bridge === 'attention';
+
   return (
     <main className="extension-popup" aria-labelledby="popup-title">
       <header className="popup-header">
@@ -203,16 +205,30 @@ function PopupApp() {
           <p className="eyebrow">COSPACE</p>
           <h1 id="popup-title">{settingsOpen ? 'Agent 配置' : '智联文档空间'}</h1>
         </div>
-        {!settingsOpen && (
+        {!settingsOpen && bridge === 'online' && (
           <button
-            className="icon-button"
+            className="connect-agent-button"
             type="button"
-            aria-label="打开设置"
-            title="设置"
+            aria-label="连接你的 Agent"
             onClick={() => setSettingsOpen(true)}
           >
-            <Settings size={18} strokeWidth={1.9} aria-hidden="true" />
+            <Link2 size={15} strokeWidth={1.9} aria-hidden="true" />
+            <span>连接你的 Agent</span>
           </button>
+        )}
+        {!settingsOpen && bridgeUnavailable && (
+          <div
+            className={`header-bridge-status ${bridge}`}
+            title={bridgeDetail}
+            aria-label={bridgeDetail}
+            aria-live="polite"
+          >
+            <span className={`signal-light ${bridge}`} aria-hidden="true" />
+            <span>{bridge === 'attention' ? '需更新' : '未连接'}</span>
+            <button type="button" aria-label="重新检查桥接" onClick={() => void checkBridge()}>
+              重试
+            </button>
+          </div>
         )}
       </header>
 
@@ -243,30 +259,6 @@ function PopupApp() {
         </section>
       ) : (
         <>
-          <section className={`status-strip ${bridge}`} aria-live="polite">
-            <span className={`signal-light ${bridge}`} aria-hidden="true" />
-            <span className="status-title">
-              {bridge === 'online'
-                ? '桥接已连接'
-                : bridge === 'checking'
-                  ? '正在检查桥接'
-                  : bridge === 'attention'
-                    ? '桥接需要更新'
-                    : '桥接未连接'}
-            </span>
-            <span className="status-detail">{bridgeDetail}</span>
-            {bridge !== 'online' && (
-              <button
-                className="quiet-button"
-                type="button"
-                aria-label="重新检查桥接"
-                onClick={() => void checkBridge()}
-              >
-                重试
-              </button>
-            )}
-          </section>
-
           <section className="recent-section" aria-labelledby="recent-title">
             <div className="section-heading">
               <div>

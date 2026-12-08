@@ -44,7 +44,7 @@ body { min-block-size: 100vh; margin: 0; }
   padding: 16px;
   background: var(--popup-surface);
 }
-.popup-header { display: flex; min-block-size: 46px; align-items: center; gap: 11px; }
+.popup-header { display: flex; min-block-size: 46px; align-items: center; gap: 9px; }
 .brand-logo { display:block; inline-size:40px; block-size:40px; flex:0 0 40px; border-radius:10px; object-fit:contain; }
 .brand-copy { min-inline-size: 0; flex: 1; }
 .brand-copy .eyebrow { margin: 0 0 2px; color: var(--popup-blue); font-size: 9px; font-weight: 800; letter-spacing: .16em; }
@@ -67,6 +67,48 @@ body { min-block-size: 100vh; margin: 0; }
 }
 .icon-button:hover, .back-button:hover { border-color: #c9d3e2; background: var(--popup-canvas); color: var(--popup-ink); }
 .icon-button svg, .back-button svg { inline-size: 18px; block-size: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+.connect-agent-button {
+  box-sizing: border-box;
+  appearance: none;
+  display: inline-flex;
+  min-block-size: 36px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--popup-border);
+  border-radius: 9px;
+  background: var(--popup-surface);
+  color: var(--popup-blue);
+  font-size: 10px !important;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+.connect-agent-button:hover { border-color: #c9d3e2; background: var(--popup-blue-soft); color: var(--popup-blue-dark); }
+.connect-agent-button svg { inline-size: 14px; block-size: 14px; flex: 0 0 auto; }
+.header-bridge-status {
+  box-sizing: border-box;
+  display: flex;
+  min-block-size: 34px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--popup-border);
+  border-radius: 9px;
+  color: var(--popup-muted);
+  font-size: 10px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+.header-bridge-status.offline { border-color: #f0d4d2; background: var(--popup-red-soft); color: var(--popup-red); }
+.header-bridge-status.attention { border-color: #f1dfbd; background: var(--popup-amber-soft); color: var(--popup-amber); }
+.header-bridge-status .signal-light { inline-size: 7px; block-size: 7px; }
+.header-bridge-status button { padding: 2px 0 2px 3px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.header-bridge-status button:hover { text-decoration: underline; text-underline-offset: 2px; }
 .status-strip {
   display: flex;
   min-block-size: 38px;
@@ -215,5 +257,5 @@ body { min-block-size: 100vh; margin: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .icon-button, .back-button, .document-row, .primary-button, .copy-prompt-button { transition: none; }
+  .icon-button, .back-button, .connect-agent-button, .document-row, .primary-button, .copy-prompt-button { transition: none; }
 }

@@ -2041,7 +2041,7 @@ export function SpaceAgentPromptDialog({
   const promptText = task
     ? task.docId
       ? autonomousReviewPrompt(`space:${encodeURIComponent(task.docId)}`)
-      : '请根据我的要求，通过 CoSpace MCP 创建一份新文档并提交完整初稿。'
+      : '请在 CoSpace 中新建一份文档，并根据我的要求撰写完整初稿。'
     : '';
   const copy = async () => {
     try {
@@ -4347,8 +4347,8 @@ function SpaceAppContent({
                         <Sparkles size={20} />
                       </span>
                       <span>
-                        <strong>让 Agent 起草</strong>
-                        <small>从当前对话开始整理思路</small>
+                        <strong>让 Agent 创建</strong>
+                        <small>在 CoSpace 中创建并撰写文档</small>
                       </span>
                     </button>
                   )}
