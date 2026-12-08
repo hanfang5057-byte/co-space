@@ -1,3 +1,4 @@
+import { COMMENT_STATUSES, SUGGESTION_STATUSES } from '@cospace/review-core';
 import type {
   ReviewDocument,
   ReviewTree,
@@ -15,8 +16,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const isNonNegativeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const suggestionStatuses = new Set(['pending', 'accepted', 'rejected', 'conflicted']);
-const commentStatuses = new Set(['pending', 'sending', 'sent', 'failed', 'unknown', 'processed']);
+const suggestionStatuses: ReadonlySet<string> = new Set(SUGGESTION_STATUSES);
+const commentStatuses: ReadonlySet<string> = new Set(COMMENT_STATUSES);
 const isSuggestion = (value: unknown): value is ReviewDocument['suggestions'][number] =>
   isRecord(value) &&
   typeof value.id === 'string' &&

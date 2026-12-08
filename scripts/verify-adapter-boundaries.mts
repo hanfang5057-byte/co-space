@@ -91,6 +91,15 @@ assert.match(
 );
 assert.match(sqliteStorage, /assertReviewStorage\(this\)/);
 assert.match(indexedDbStorage, /transactDocument/);
+for (const product of ['adapters', 'apps']) {
+  for (const [file, source] of await sourceFiles(product)) {
+    assert.doesNotMatch(
+      source,
+      /(?:from\s*|import\s*\()["'][^"']*storage-sqlite\/src\/(?:space-service|space-repository|review-core|comments)\.ts["']|\bnew\s+SpaceService\b/,
+      `${file} must use the shared ReviewKernel runtime instead of legacy SQLite services`,
+    );
+  }
+}
 assert.match(
   await readFile(path.join(root, 'packages/adapter-contract/src/review-api.ts'), 'utf8'),
   /REVIEW_API_METHODS/,
@@ -178,7 +187,7 @@ const allowed: Record<string, string[]> = {
   'agent-contract': [],
   'review-core': [],
   'storage-sqlite': ['diagnostics', 'review-core'],
-  'storage-indexeddb': [],
+  'storage-indexeddb': ['review-core'],
   profile: [],
   'adapter-contract': ['agent-contract'],
   'host-api': ['adapter-contract', 'review-core'],

@@ -35,4 +35,5 @@ export { updateCollaborationInstructions } from './src/collaboration.ts';
 export { ReviewKernel } from './src/kernel.ts';
 export { dispatchReviewApi, dispatchAgentKernelCall } from './src/review-api.ts';
 export { REVIEW_STORAGE_CONTRACT, assertReviewStorage } from './src/storage-contract.ts';
+export { COMMENT_PROCESSING_STATUSES, COMMENT_STATUSES, SUGGESTION_STATUSES } from './src/model.ts';
 export type * from './src/model.ts';

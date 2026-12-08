@@ -2,12 +2,18 @@ import { safeErrorCode, safeFaultDomain } from '../../../diagnostics/src/index.t
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import {
+  COMMENT_PROCESSING_STATUSES,
+  COMMENT_STATUSES,
+  SUGGESTION_STATUSES,
+} from '@cospace/review-core';
 import { DATA_LAYOUT_VERSION } from '../data-layout.ts';
 
 const REVIEW_SCHEMA = 'markdown-text-v4';
 const DATA_LAYOUT = DATA_LAYOUT_VERSION;
 const MIGRATION_ID = 'sqlite-schema-v4';
 const LEGACY_COLLABORATION_ID = 'legacy-collaboration-v1';
+const sqlValues = (values: readonly string[]) => values.map((value) => `'${value}'`).join(',');
 type MigrationDiagnosticSink = (event: string, fields?: Record<string, unknown>) => void;
 // Legacy database rows are untrusted values at the migration boundary. They are
 // validated before any row is copied into the current schema.
@@ -34,6 +40,10 @@ const fail = (code: string, message: string, details: Record<string, unknown> = 
 };
 const safeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value);
+const includesStatus = <T extends readonly string[]>(
+  statuses: T,
+  value: string,
+): value is T[number] => statuses.some((status) => status === value);
 const requiredString = (value: SQLOutputValue | undefined): string => {
   if (typeof value !== 'string') return fail('DATA_MIGRATION_INVALID', 'Expected a text value');
   return value;
@@ -62,6 +72,9 @@ function rows(db: DatabaseSync, name: string): MigrationRow[] {
 }
 
 function schema(db: DatabaseSync): void {
+  const suggestionStatuses = sqlValues(SUGGESTION_STATUSES);
+  const commentStatuses = sqlValues(COMMENT_STATUSES);
+  const commentProcessingStatuses = sqlValues(COMMENT_PROCESSING_STATUSES);
   db.exec(`
     CREATE TABLE review_documents (
       id TEXT PRIMARY KEY, version INTEGER NOT NULL CHECK(typeof(version)='integer' AND version >= 0), content TEXT NOT NULL,
@@ -71,7 +84,7 @@ function schema(db: DatabaseSync): void {
     CREATE TABLE review_suggestions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       doc_id TEXT NOT NULL REFERENCES review_documents(id) ON DELETE CASCADE,
-      status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','conflicted')),
+      status TEXT NOT NULL CHECK(status IN (${suggestionStatuses})),
       base_version INTEGER NOT NULL CHECK(typeof(base_version)='integer' AND base_version >= 0),
       from_pos INTEGER NOT NULL CHECK(typeof(from_pos)='integer' AND from_pos >= 0), to_pos INTEGER NOT NULL CHECK(typeof(to_pos)='integer' AND to_pos >= from_pos),
       expected TEXT NOT NULL, replacement TEXT NOT NULL,
@@ -92,7 +105,7 @@ function schema(db: DatabaseSync): void {
       quote TEXT NOT NULL CHECK(length(quote) > 0), body TEXT NOT NULL CHECK(length(body) > 0),
       from_pos INTEGER NOT NULL CHECK(typeof(from_pos)='integer' AND from_pos >= 0), to_pos INTEGER NOT NULL CHECK(typeof(to_pos)='integer' AND to_pos > from_pos),
       doc_version INTEGER NOT NULL CHECK(typeof(doc_version)='integer' AND doc_version >= 0),
-      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sending','sent','failed','unknown','processed')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN (${commentStatuses})),
       request_id TEXT REFERENCES space_comment_sends(id) ON DELETE SET NULL,
       context_before TEXT NOT NULL DEFAULT '', context_after TEXT NOT NULL DEFAULT '', created_at TEXT,
       UNIQUE(id, doc_id)
@@ -110,7 +123,7 @@ function schema(db: DatabaseSync): void {
     CREATE TABLE space_comment_results (
       comment_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL,
       suggestion_ids TEXT NOT NULL, operation_id TEXT NOT NULL, updated_at TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'processed' CHECK(status IN ('pending','processed','needs_clarification')),
+      status TEXT NOT NULL DEFAULT 'processed' CHECK(status IN (${commentProcessingStatuses})),
       reason TEXT,
       FOREIGN KEY(comment_id, doc_id) REFERENCES space_comments(id, doc_id) ON DELETE CASCADE,
       FOREIGN KEY(doc_id) REFERENCES review_documents(id) ON DELETE CASCADE
@@ -198,7 +211,7 @@ function verifySource(db: DatabaseSync, sourceVersion: string, snapshot: Migrati
     checkDoc('review_suggestions', row);
     if (
       typeof row.status !== 'string' ||
-      !['pending', 'accepted', 'rejected', 'conflicted'].includes(row.status) ||
+      !includesStatus(SUGGESTION_STATUSES, row.status) ||
       !safeInteger(row.base_version) ||
       row.base_version < 0 ||
       !safeInteger(row.from_pos) ||
@@ -234,7 +247,7 @@ function verifySource(db: DatabaseSync, sourceVersion: string, snapshot: Migrati
     checkDoc('space_comments', row);
     if (
       typeof row.status !== 'string' ||
-      !['pending', 'sending', 'sent', 'failed', 'unknown', 'processed'].includes(row.status) ||
+      !includesStatus(COMMENT_STATUSES, row.status) ||
       !safeInteger(row.from_pos) ||
       row.from_pos < 0 ||
       !safeInteger(row.to_pos) ||
@@ -276,8 +289,7 @@ function verifySource(db: DatabaseSync, sourceVersion: string, snapshot: Migrati
     validateSuggestionIds(requiredString(row.suggestion_ids), { commentId: row.comment_id });
     if (
       row.status !== undefined &&
-      (typeof row.status !== 'string' ||
-        !['pending', 'processed', 'needs_clarification'].includes(row.status))
+      (typeof row.status !== 'string' || !includesStatus(COMMENT_PROCESSING_STATUSES, row.status))
     )
       fail('DATA_MIGRATION_INVALID', 'Invalid comment processing status', {
         commentId: row.comment_id,

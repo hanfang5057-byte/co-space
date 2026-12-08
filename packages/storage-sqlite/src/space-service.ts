@@ -32,6 +32,7 @@ export function documentWithTitle(title: string) {
   return normalizeDocumentContent({ title });
 }
 
+/** Legacy SQLite service retained for migration tooling and compatibility tests. */
 export class SpaceService {
   home: string;
   repository: SpaceRepository;

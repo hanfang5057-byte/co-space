@@ -37,6 +37,7 @@ const json = JSON.stringify,
 const validId = (x: unknown): x is string =>
   typeof x === 'string' && x.length > 0 && x.length <= 200;
 const fingerprint = (x: unknown) => createHash('sha256').update(json(x)).digest('hex');
+/** Legacy SQLite review service retained for migration tooling and compatibility tests. */
 export class ReviewStore {
   db: DatabaseSync;
   diagnostics: (event: string, fields?: Record<string, unknown>) => void;

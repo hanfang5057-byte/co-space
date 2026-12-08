@@ -1,7 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { REVIEW_STORAGE_CONTRACT, assertReviewStorage } from '@cospace/review-core';
+import {
+  COMMENT_STATUSES,
+  REVIEW_STORAGE_CONTRACT,
+  SUGGESTION_STATUSES,
+  assertReviewStorage,
+} from '@cospace/review-core';
 import { safeErrorCode, safeFaultDomain } from '@cospace/diagnostics';
 import type {
   ReviewDocument,
@@ -32,8 +37,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const isNonNegativeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const suggestionStatuses = new Set(['pending', 'accepted', 'rejected', 'conflicted']);
-const commentStatuses = new Set(['pending', 'sending', 'sent', 'failed', 'unknown', 'processed']);
+const suggestionStatuses: ReadonlySet<string> = new Set(SUGGESTION_STATUSES);
+const commentStatuses: ReadonlySet<string> = new Set(COMMENT_STATUSES);
 const isPersistedDocument = (value: unknown): value is ReviewDocument => {
   if (
     !isRecord(value) ||

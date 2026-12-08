@@ -1,6 +1,20 @@
-export type SuggestionStatus = 'pending' | 'accepted' | 'rejected' | 'conflicted';
-export type CommentStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' | 'processed';
-export type CommentProcessingStatus = 'pending' | 'processed' | 'needs_clarification';
+/** Persisted states available to suggestion workflows and storage adapters. */
+export const SUGGESTION_STATUSES = ['pending', 'accepted', 'rejected', 'conflicted'] as const;
+/** Persisted states available to comment send workflows and storage adapters. */
+export const COMMENT_STATUSES = [
+  'pending',
+  'sending',
+  'sent',
+  'failed',
+  'unknown',
+  'processed',
+] as const;
+/** Persisted outcomes for agent processing of comments. */
+export const COMMENT_PROCESSING_STATUSES = ['pending', 'processed', 'needs_clarification'] as const;
+
+export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
+export type CommentStatus = (typeof COMMENT_STATUSES)[number];
+export type CommentProcessingStatus = (typeof COMMENT_PROCESSING_STATUSES)[number];
 
 export interface Suggestion {
   id: string;

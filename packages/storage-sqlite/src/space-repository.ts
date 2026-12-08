@@ -36,7 +36,7 @@ const batchOperationId = (kind: string, docId: string, commentId: string, operat
     .digest('hex')
     .slice(0, 48)}`;
 
-/** Persistence boundary for document review data. All SQL stays behind this class. */
+/** Legacy persistence boundary retained for migration tooling and compatibility tests. */
 export class SpaceRepository {
   store: ReviewStore;
   comments: CommentStore;
