@@ -83,7 +83,8 @@ assert.match(
 );
 assert.match(dshRuntime, /new ReviewKernel\(storage/);
 assert.doesNotMatch(dshRuntime, /SpaceService|CollaborationStore|local-server-client/);
-assert.match(browserWorker, /new ReviewKernel\(\s*new IndexedDbReviewStorage/);
+assert.match(browserWorker, /const reviewStorage = new IndexedDbReviewStorage/);
+assert.match(browserWorker, /new ReviewKernel\(reviewStorage\)/);
 assert.match(
   await readFile(path.join(root, 'apps/browser-extension/review-entry.tsx'), 'utf8'),
   /reviewApi: createReviewApi/,

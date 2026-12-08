@@ -10,6 +10,7 @@ const output = path.join(root, 'dist/site');
 
 await rm(output, { recursive: true, force: true });
 await mkdir(path.join(output, 'assets'), { recursive: true });
+await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true });
 await Promise.all([
   cp(path.join(root, 'apps/site/styles.css'), path.join(output, 'styles.css')),
   cp(path.join(root, brand.icon), path.join(output, 'assets/cospace-icon.svg')),
@@ -17,6 +18,10 @@ await Promise.all([
   cp(
     path.join(root, 'assets/preview-desktop.png'),
     path.join(output, 'assets/preview-desktop.png'),
+  ),
+  cp(
+    path.join(root, 'apps/site/privacy-browser-extension.html'),
+    path.join(output, 'privacy/browser-extension/index.html'),
   ),
 ]);
 await build({
