@@ -25,7 +25,7 @@ existing DSH package is not changed.
 ## Try it (Chromium, developer mode)
 
 1. Run `node apps/browser-extension/scripts/build.mts`.
-2. Load this directory as an unpacked extension and copy its extension ID.
+2. Load `apps/browser-extension/dist/unpacked` as an unpacked extension and copy its extension ID.
 3. Run `npx -y @hanfang5057/agent-co-space install-host <extension-id>` (Linux
    and macOS).
 4. Reload the extension, open its options page, and use “Check bridge”.
@@ -93,10 +93,11 @@ later release after the compatibility window.
 ## Debug the unpacked extension
 
 Run `npm run dev:browser-extension` from the repository root while debugging.
-It watches the extension and its shared UI, contract, diagnostics, kernel,
-IndexedDB storage and MCP sources, then rebuilds both the unpacked extension
-and MCP Companion outputs. When the managed Chrome Native Messaging Host is
-registered, it refreshes that installed Host from the debug build as well. On a
+It watches the extension sources and its shared UI, contract, diagnostics,
+kernel, IndexedDB storage and MCP sources, then rebuilds the unpacked extension
+at `apps/browser-extension/dist/unpacked` and the MCP Companion outputs. When
+the managed Chrome Native Messaging Host is registered, it refreshes that
+installed Host from the debug build as well. On a
 machine with Workbuddy, it also updates only
 the `cospace-browser-test` entry in `~/.workbuddy/mcp.json` to launch this
 workspace's debug build, preserving other MCP entries and creating a backup

@@ -53,7 +53,7 @@ jobs:
         id: version
         run: |
           expected="$(node -p "require('./release/npm-version.json').version")"
-          staged="$(node -p "require('./dist/dsh-plugin/package.json').version")"
+          staged="$(node -p "require('./adapters/dsh/dist/package.json').version")"
           manifest="$(node -p "require('./adapters/dsh/package.json').version")"
           if [ "$expected" != "$staged" ] || [ "$expected" != "$manifest" ]; then
             echo "::error::Release version sources disagree: release/npm-version.json=$expected staged=$staged adapters/dsh/package.json=$manifest"
@@ -67,7 +67,7 @@ jobs:
         env:
           NPM_PACKAGE: dsh-plugin-space
           NPM_VERSION: ${{ steps.version.outputs.version }}
-          NPM_TARBALL: dist/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
         run: node scripts/npm-release.mts prepare
       - name: Export DSH release channel
         env:
@@ -76,7 +76,7 @@ jobs:
       - name: Publish with Trusted Publisher
         if: steps.registry.outputs.publish == 'true'
         env:
-          NPM_TARBALL: dist/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
         run: npm publish "$NPM_TARBALL" --tag "$DSH_DIST_TAG"
       - name: Verify the published version
         env:
@@ -89,7 +89,7 @@ jobs:
         shell: bash
         run: |
           version="${{ steps.version.outputs.version }}"
-          tarball="dist/npm-packages/dsh-plugin-space-$version.tgz"
+          tarball="artifacts/npm-packages/dsh-plugin-space-$version.tgz"
           if [ ! -s "$tarball" ]; then
             echo "::error::The staged DSH tarball is missing or empty: $tarball"
             exit 1

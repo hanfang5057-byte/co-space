@@ -53,7 +53,7 @@ jobs:
       - name: Assemble Pages artifact
         run: |
           mkdir -p _site/market
-          cp -R dist/site/. _site/
+          cp -R apps/site/dist/. _site/
           cp market/index.json _site/market/index.json
           cp -R market/icons _site/market/icons
           touch _site/.nojekyll

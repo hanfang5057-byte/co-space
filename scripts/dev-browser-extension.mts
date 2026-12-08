@@ -9,13 +9,6 @@ const root = path.resolve(import.meta.dirname, '..');
 const extension = path.join(root, 'apps/browser-extension');
 const command = process.argv[2] || 'watch';
 const ignoredParts = new Set(['node_modules', 'dist', '.git']);
-const generated = new Set([
-  'background.bundle.js',
-  'review.bundle.js',
-  'review.bundle.js.map',
-  'review.bundle.css',
-  'review.bundle.css.map',
-]);
 const watched = [
   'packages/review-ui/src',
   'packages/diagnostics/src',
@@ -32,7 +25,7 @@ function shouldRebuild(filename: string): boolean {
   const normalized = filename.replaceAll('\\', '/');
   const parts = normalized.split('/');
   return (
-    !parts.some((part: string) => ignoredParts.has(part) || generated.has(part)) &&
+    !parts.some((part: string) => ignoredParts.has(part)) &&
     /\.(js|jsx|mjs|ts|tsx|mts|cts|css|html|json|svg|png|webp)$/i.test(normalized)
   );
 }
@@ -180,7 +173,7 @@ async function watchAndBuild() {
   }
   console.log(`[dev:browser-extension] watching ${watched.join(', ')}`);
   console.log(
-    '[dev:browser-extension] each successful rebuild updates the unpacked extension, Companion build, Workbuddy MCP config and managed Chrome Host; reload CoSpace and restart its Workbuddy MCP server to load changes.',
+    '[dev:browser-extension] each successful rebuild updates apps/browser-extension/dist/unpacked, the Companion build, Workbuddy MCP config and managed Chrome Host; reload the unpacked extension and restart its Workbuddy MCP server to load changes.',
   );
   console.log(
     '[dev:browser-extension] page diagnostics are in “排障信息”; use chrome://extensions/ → CoSpace → Inspect views → service worker for background runtime errors.',

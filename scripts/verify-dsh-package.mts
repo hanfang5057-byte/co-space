@@ -12,7 +12,7 @@ import { inspectTarball } from './verify-tarball.mts';
 import type { DshContext } from '../adapters/dsh/index.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
-const packageRoot = path.join(root, 'dist/dsh-plugin');
+const packageRoot = path.join(root, 'adapters/dsh/dist');
 const manifest = JSON.parse(await readFile(path.join(packageRoot, 'package.json'), 'utf8'));
 assert.equal(manifest.name, 'dsh-plugin-space');
 assert.equal(manifest.description, brand.description.en);
@@ -218,7 +218,7 @@ execFileSync(process.execPath, ['scripts/sync-install-commands.mts', '--check'],
 // workflow), prove it is a readable archive before it can be uploaded.
 const stagedTarball = path.join(
   root,
-  'dist/npm-packages',
+  'artifacts/npm-packages',
   `${manifest.name}-${manifest.version}.tgz`,
 );
 if (existsSync(stagedTarball)) {

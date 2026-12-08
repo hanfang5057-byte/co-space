@@ -52,7 +52,7 @@ npm run dev:browser-extension
 
 Use `npm run check` for type checking, linting, formatting, and the full test suite.
 
-For DSH, link the profile to `dist/dsh-plugin`. See the [browser extension guide](apps/browser-extension/README.md) for extension development.
+For DSH, link the profile to `adapters/dsh/dist`. See the [browser extension guide](apps/browser-extension/README.md) for extension development.
 
 Build and verify each product from its own staging directory; the root workspace is private and must not be published. Executable release checks are maintained by npm scripts and GitHub Actions workflows.
 

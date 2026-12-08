@@ -131,7 +131,7 @@ async function main() {
   process.once('SIGTERM', stop);
 
   console.log(
-    '[dev:dsh] save a source file to rebuild dist/dsh-plugin; reload the linked plugin in DSH if needed',
+    '[dev:dsh] save a source file to rebuild adapters/dsh/dist; reload the linked plugin in DSH if needed',
   );
 }
 

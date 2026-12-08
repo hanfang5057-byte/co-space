@@ -1,5 +1,8 @@
 node_modules/
-dist/
+/dist/
+/artifacts/
+adapters/dsh/dist/
+apps/site/dist/
 .client-build.cjs
 *.log
 .DS_Store

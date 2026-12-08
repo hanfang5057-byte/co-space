@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const execFileAsync = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
+const unpacked = path.join(dist, 'unpacked');
 await mkdir(dist, { recursive: true });
 const archive = path.join(dist, 'cospace-browser-extension.zip');
 await rm(archive, { force: true });
@@ -33,7 +34,7 @@ try {
   for (const file of files) {
     const staged = path.join(staging, file);
     await mkdir(path.dirname(staged), { recursive: true });
-    await copyFile(path.join(root, file), staged);
+    await copyFile(path.join(unpacked, file), staged);
     await utimes(staged, zipEpoch, zipEpoch);
   }
   await execFileAsync('zip', ['-X', '-q', archive, ...files], {

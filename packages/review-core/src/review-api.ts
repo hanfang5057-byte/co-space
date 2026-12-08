@@ -121,6 +121,7 @@ export function dispatchAgentKernelCall(
       'createDocument',
       'readReviewDocument',
       'readInstructions',
+      'getTreeSnapshot',
       'listSuggestions',
       'propose',
       'proposeWithComment',
@@ -133,7 +134,12 @@ export function dispatchAgentKernelCall(
       faultDomain: 'edge',
     });
   }
-  const target = method === 'readDocument' ? 'readReviewDocument' : method;
+  const target =
+    method === 'readDocument'
+      ? 'readReviewDocument'
+      : method === 'getTreeSnapshot'
+        ? 'readTree'
+        : method;
   const methods = kernel as unknown as Record<string, unknown>;
   const handler = methods[target];
   if (typeof handler !== 'function' || !Array.isArray(args) || args.length > 4) {

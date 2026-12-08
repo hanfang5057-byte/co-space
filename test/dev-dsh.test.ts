@@ -14,7 +14,7 @@ test('dev watcher rebuilds for plugin sources and copied resources', () => {
 
 test('dev watcher ignores generated output, dependencies and unrelated paths', () => {
   assert.equal(shouldRebuild('adapters/dsh/client.js'), false);
-  assert.equal(shouldRebuild('dist/dsh-plugin/client.js'), false);
+  assert.equal(shouldRebuild('adapters/dsh/dist/client.js'), false);
   assert.equal(shouldRebuild('packages/review-ui/node_modules/react/index.js'), false);
   assert.equal(shouldRebuild('package.json'), false);
   assert.equal(shouldRebuild('scripts/build-client.mts'), false);

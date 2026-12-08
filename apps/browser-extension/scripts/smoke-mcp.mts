@@ -10,7 +10,8 @@ import { BRIDGE_PROTOCOL_VERSION } from '../../agent-co-space/native-host-config
 
 const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const companionDist = path.resolve(app, '../agent-co-space/dist');
-const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-extension-mcp-'));
+const tempRoot = process.platform === 'win32' ? os.tmpdir() : '/tmp';
+const home = await mkdtemp(path.join(tempRoot, 'cospace-extension-mcp-'));
 const env = { ...process.env, HOME: home };
 const host = spawn(
   process.execPath,

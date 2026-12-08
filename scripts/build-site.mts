@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { npmLatest, renderStableSite, validateStableSite } from './site-install-policy.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const output = path.join(root, 'dist/site');
+const output = path.join(root, 'apps/site/dist');
 
 await rm(output, { recursive: true, force: true });
 await mkdir(path.join(output, 'assets'), { recursive: true });

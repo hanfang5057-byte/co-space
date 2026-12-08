@@ -52,7 +52,7 @@ npm run dev:browser-extension
 
 `npm run check` 运行类型检查、lint、格式检查及完整测试。
 
-DSH 调试需要将 DSH profile 链接到 `dist/dsh-plugin`；浏览器扩展开发命令见 [扩展说明](apps/browser-extension/README.md)。
+DSH 调试需要将 DSH profile 链接到 `adapters/dsh/dist`；浏览器扩展开发命令见 [扩展说明](apps/browser-extension/README.md)。
 
 发布包和安装器应从各自的暂存目录构建、验证；根目录 workspace 是私有的，不可直接发布。可执行发布检查由 npm scripts 和 GitHub Actions 工作流维护。
 

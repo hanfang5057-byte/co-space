@@ -9,7 +9,7 @@ const release = JSON.parse(await readFile(path.join(repoDir, 'release/npm-versio
 const manifestPath = path.join(repoDir, 'adapters/dsh/package.json');
 const adapterPath = path.join(repoDir, 'adapters/dsh/adapter.json');
 const lockPath = path.join(repoDir, 'package-lock.json');
-const packDir = path.join(repoDir, 'dist/npm-packages');
+const packDir = path.join(repoDir, 'artifacts/npm-packages');
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(release.version)) {
   throw new Error(`Invalid npm release version: ${release.version}`);
 }
@@ -45,7 +45,7 @@ run(process.execPath, ['scripts/build-dsh.mts']);
 run(process.execPath, ['scripts/verify-dsh-package.mts']);
 await mkdir(packDir, { recursive: true });
 await rm(path.join(packDir, `dsh-plugin-space-${release.version}.tgz`), { force: true });
-run('npm', ['pack', './dist/dsh-plugin', '--pack-destination', packDir]);
+run('npm', ['pack', './adapters/dsh/dist', '--pack-destination', packDir]);
 
 // Validate the bytes we are about to publish, not just the package directory:
 // a truncated tar stream still produces a matching `dist.integrity` on the

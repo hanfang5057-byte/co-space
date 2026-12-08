@@ -4,6 +4,7 @@ export const MCP_KERNEL_METHODS = Object.freeze([
   'createDocument',
   'readReviewDocument',
   'readInstructions',
+  'getTreeSnapshot',
   'listSuggestions',
   'propose',
   'proposeWithComment',

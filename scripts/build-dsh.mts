@@ -5,7 +5,7 @@ import brand from '../packages/brand/metadata.json' with { type: 'json' };
 
 const root = path.resolve(import.meta.dirname, '..');
 const adapter = path.join(root, 'adapters/dsh');
-const output = path.join(root, 'dist/dsh-plugin');
+const output = path.join(adapter, 'dist');
 await rm(output, { recursive: true, force: true });
 await Promise.all([
   mkdir(path.join(output, 'locale'), { recursive: true }),
