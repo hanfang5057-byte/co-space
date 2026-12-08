@@ -38,6 +38,7 @@ type SpaceToken = Token & {
         spaceAfterCodeHtml?: string;
         spaceAutolink?: boolean;
         spaceLinkOpen?: number;
+        spaceTaskChecked?: boolean;
       })
     | null;
   children: Token[] | null;
@@ -52,6 +53,7 @@ interface SpaceMeta {
   spaceAfterCodeHtml?: string;
   spaceAutolink?: boolean;
   spaceLinkOpen?: number;
+  spaceTaskChecked?: boolean;
 }
 const spaceMeta = (token: Token): SpaceMeta => (token.meta ?? {}) as SpaceMeta;
 type ProjectionEdit = MarkdownSuggestion & {
@@ -86,8 +88,50 @@ type ProjectionRenderEnv = MarkdownRenderEnv & {
   insertedEdits: Set<string>;
 };
 
-const markdown = new MarkdownIt({ html: false, linkify: false, breaks: false });
+const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false });
 const deletedMarkdown = new MarkdownIt({ html: false, linkify: false, breaks: false });
+
+/** Preserve Milkdown's serialized line breaks without enabling arbitrary HTML. */
+function allowSafeBreaks(parser: InstanceType<typeof MarkdownIt>) {
+  parser.inline.ruler.before('text', 'space_safe_break', (state, silent) => {
+    const match = state.src.slice(state.pos).match(/^<br\s*\/?>/i);
+    if (!match) return false;
+    if (!silent) {
+      const token = state.push('html_inline', '', 0);
+      token.content = match[0];
+    }
+    state.pos += match[0].length;
+    return true;
+  });
+  parser.renderer.rules.html_inline = (tokens, index) => {
+    const content = requiredAt(tokens, index).content;
+    const value = typeof content === 'string' ? content : '';
+    return /^<br\s*\/?>$/i.test(value) ? '<br>' : escapeHtml(value);
+  };
+}
+
+allowSafeBreaks(markdown);
+allowSafeBreaks(deletedMarkdown);
+
+markdown.core.ruler.after('inline', 'space_task_list', (state) => {
+  for (let index = 2; index < state.tokens.length; index += 1) {
+    const token = requiredAt(state.tokens, index) as SpaceToken;
+    if (
+      token.type !== 'inline' ||
+      requiredAt(state.tokens, index - 2).type !== 'list_item_open' ||
+      requiredAt(state.tokens, index - 1).type !== 'paragraph_open'
+    )
+      continue;
+    const first = token.children?.[0] as SpaceToken | undefined;
+    const task = first?.type === 'text' ? first.content.match(/^\[([ xX])\][ \t]+/) : null;
+    if (!first || !task) continue;
+    const checkbox = new state.Token('space_task_checkbox', 'input', 0) as SpaceToken;
+    checkbox.meta = { spaceTaskChecked: task[1]?.toLowerCase() === 'x' };
+    requiredAt(state.tokens, index - 2).attrJoin('class', 'task-list-item');
+    first.content = first.content.slice(task[0].length);
+    token.children?.unshift(checkbox);
+  }
+});
 function requiredAt<T>(items: ArrayLike<T>, index: number): T {
   const item = items[index];
   if (item === undefined) throw new RangeError(`Expected an item at index ${index}.`);
@@ -98,6 +142,11 @@ deletedMarkdown.renderer.rules.link_open = () => '';
 deletedMarkdown.renderer.rules.link_close = () => '';
 deletedMarkdown.renderer.rules.image = (tokens: Token[], index: number) =>
   escapeHtml(requiredAt(tokens, index).content);
+
+markdown.renderer.rules.space_task_checkbox = (tokens: Token[], index: number) => {
+  const checked = spaceMeta(requiredAt(tokens, index)).spaceTaskChecked;
+  return `<input class="space-task-checkbox" type="checkbox" disabled${checked ? ' checked' : ''}>`;
+};
 
 const clamp = (value: number, minimum: number, maximum: number) =>
   Math.max(minimum, Math.min(maximum, value));
@@ -662,7 +711,16 @@ function createReviewProjection(
       projectedCursor += text.length;
     }
     const previewFrom = projectedCursor;
-    const replacement = item.replacement || '';
+    const rawReplacement = item.replacement || '';
+    const lineStart = source.lastIndexOf('\n', Math.max(0, item.from - 1)) + 1;
+    const listItemPrefix = source
+      .slice(lineStart, item.from)
+      .match(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+$/);
+    const repeatedListMarker = rawReplacement.match(/^(?:[-+*]|\d+[.)])[ \t]+/);
+    const replacement =
+      listItemPrefix && repeatedListMarker
+        ? rawReplacement.slice(repeatedListMarker[0].length)
+        : rawReplacement;
     // If the source already ends with an empty ordered-list marker, the model
     // may include that marker again in its insertion. Keep the existing marker
     // as the list structure and project only the new item text; duplicating it

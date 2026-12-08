@@ -22,7 +22,7 @@ In the first day after a release, an install that uses the floating `latest` tag
 
 ## Development
 
-Run `npm run dev:dsh` at the workspace root to watch and rebuild `adapters/dsh/dist`. Link the DSH development profile to that staged package and reload the plugin as needed. DSH uses an isolated `cospace-dsh-dev` data profile by default; `COSPACE_DEV_HOME` selects an explicit development profile.
+Run `npm run dev:dsh` at the workspace root to watch and rebuild `adapters/dsh/dist`. The watcher reports whether a DSH profile loads that build; `--profile <name>` selects the profile, and `--install` installs the staged package into it when it is missing, through `dsh plugin add` or a direct profile link when no CLI can be found. Restart DSH after a new install and reload the plugin after later rebuilds. DSH uses an isolated `cospace-dsh-dev` data profile by default; `COSPACE_DEV_HOME` selects an explicit development profile.
 
 ## Data
 

@@ -914,17 +914,22 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet svg { display:none; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet::before { inline-size:5px; block-size:5px; border-radius:50%; background:var(--cospace-text-secondary); content:""; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children { min-inline-size:0; }
-.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children > p { margin-block:0; padding-block:0; }
+.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children > p,
+.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > p { margin-block:0; padding-block:0; }
+.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ul,
+.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ol { margin-block-end:0; }
 .space-app .space-milkdown-root .milkdown .ProseMirror blockquote { box-sizing:border-box; margin:.85em 0; padding:.45em .85em .45em 1em; border-inline-start:3px solid var(--cospace-border-strong); border-radius:0 8px 8px 0; background:color-mix(in srgb,var(--cospace-text-primary) 4%,transparent); color:color-mix(in srgb,var(--cospace-text-primary) 82%,var(--cospace-text-secondary)); }
 .space-app .space-milkdown-root .milkdown .ProseMirror blockquote::before { display:none; content:none; }
 .space-app .space-milkdown-root .milkdown .ProseMirror blockquote > :last-child { margin-block-end:0; }
 .space-app .space-milkdown-root .milkdown .ProseMirror blockquote blockquote { margin-block:.8em; background:color-mix(in srgb,var(--cospace-text-primary) 3%,transparent); }
-.space-app .space-milkdown-root .milkdown .ProseMirror code { padding:.14em .36em; border-radius:4px; background:color-mix(in srgb,var(--cospace-text-primary) 8%,transparent); color:var(--cospace-text-primary); font-family:var(--crepe-font-code); font-size:.87em; }
-.space-app .space-milkdown-root .milkdown .milkdown-code-block { max-inline-size:100%; margin:.9em 0; padding:12px 14px; border:1px solid var(--cospace-border); border-radius:10px; background:color-mix(in srgb,var(--cospace-text-primary) 6%,var(--cospace-surface-paper)); box-shadow:inset 0 1px 0 color-mix(in srgb,var(--cospace-surface-paper) 70%,transparent); overflow:auto; overscroll-behavior-inline:contain; line-height:1.55; tab-size:2; scrollbar-width:thin; }
+.space-app .space-milkdown-root .milkdown .ProseMirror code { display:inline-block; padding:.14em .36em; border-radius:4px; background:color-mix(in srgb,var(--cospace-text-primary) 8%,transparent); color:var(--cospace-text-primary); font-family:var(--crepe-font-code); font-size:.87em; line-height:1.24; }
+.space-app .space-milkdown-root .milkdown .ProseMirror pre,
+.space-app .space-milkdown-root .milkdown .milkdown-code-block { max-inline-size:100%; margin:.9em 0; padding:12px 14px; border:1px solid var(--cospace-border); border-radius:10px; background:color-mix(in srgb,var(--cospace-text-primary) 6%,var(--cospace-surface-paper)); box-shadow:inset 0 1px 0 color-mix(in srgb,var(--cospace-surface-paper) 70%,transparent); overflow:auto; overscroll-behavior-inline:contain; line-height:1.55; tab-size:2; scrollbar-width:thin; white-space:pre; }
+.space-app .space-milkdown-root .milkdown .ProseMirror pre > code { display:block; padding:0; background:transparent; font-size:inherit; line-height:inherit; }
 .space-app .space-milkdown-root .milkdown .milkdown-code-block .cm-editor,
 .space-app .space-milkdown-root .milkdown .milkdown-code-block .cm-gutters { background:transparent; }
 .space-app .space-milkdown-root .milkdown .milkdown-table-block { max-inline-size:100%; margin:.9em 0; border:1px solid var(--cospace-border); border-radius:10px; background:var(--cospace-surface-raised); overflow:auto; overscroll-behavior-inline:contain; scrollbar-width:thin; }
-.space-app .space-milkdown-root .milkdown .milkdown-table-block table { inline-size:100%; min-inline-size:100%; margin:0; border:0; border-collapse:collapse; font-size:.95em; line-height:1.5; }
+.space-app .space-milkdown-root .milkdown .milkdown-table-block table { inline-size:100%; min-inline-size:100%; margin:0; border:0; border-collapse:collapse; font-size:.95em; line-height:1.7; }
 .space-app .space-milkdown-root .milkdown .milkdown-table-block th,
 .space-app .space-milkdown-root .milkdown .milkdown-table-block td { padding:7px 10px; border:0; border-block-end:1px solid var(--cospace-border); text-align:start; vertical-align:top; }
 .space-app .space-milkdown-root .milkdown .milkdown-table-block th { background:color-mix(in srgb,var(--cospace-text-primary) 5%,var(--cospace-surface-raised)); color:var(--cospace-text-primary); font-weight:600; white-space:nowrap; }
@@ -949,6 +954,53 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-milkdown-root .milkdown .ProseMirror .space-suggestion-source-diff { display:inline; margin-inline:.2em; padding:1px 3px; border-radius:4px; background:transparent; }
 .space-app .space-milkdown-root .milkdown .ProseMirror tr.space-suggestion-insert-row { color:var(--cospace-success); background:color-mix(in srgb,var(--cospace-success) 8%,transparent); }
 .space-app .space-milkdown-root .milkdown .ProseMirror :focus-visible { outline:2px solid color-mix(in srgb,var(--cospace-accent) 40%,transparent); outline-offset:2px; }
+.space-app .space-markdown-review { box-sizing: border-box; min-block-size: 1123px; border: 1px solid var(--cospace-border); border-radius: 12px; background: var(--cospace-surface-paper); color: var(--cospace-text-primary); font-family: var(--cospace-font-reading); font-size: var(--cospace-font-size); line-height: 1.7; box-shadow: 0 1px 2px color-mix(in srgb, var(--cospace-shadow) 4%, transparent), 0 20px 48px color-mix(in srgb, var(--cospace-shadow) 6%, transparent); }
+.space-app .space-markdown-review-content { box-sizing: border-box; min-block-size: 1121px; padding: 72px 68px; overflow-wrap: anywhere; }
+.space-app .space-markdown-review-content > :first-child { margin-block-start: 0; }
+.space-app .space-markdown-review-content > :last-child { margin-block-end: 0; }
+.space-app .space-markdown-review-content h1, .space-app .space-markdown-review-content h2, .space-app .space-markdown-review-content h3, .space-app .space-markdown-review-content h4, .space-app .space-markdown-review-content h5, .space-app .space-markdown-review-content h6 { margin: 1.15em 0 0.4em; padding-block-start: 2px; color: var(--cospace-text-primary); font-family: var(--cospace-font-reading); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; text-wrap: balance; }
+.space-app .space-markdown-review-content h1 { margin-block-start: 0; padding-block-end: 0.32em; border-block-end: 1px solid var(--cospace-border); font-size: clamp(1.625rem, calc(1.5rem + 0.5vw), 1.9375rem); }
+.space-app .space-markdown-review-content h2 { padding-block-end: 0.24em; border-block-end: 1px solid var(--cospace-border); font-size: 1.4375rem; }
+.space-app .space-markdown-review-content h3 { font-size: 1.1875rem; }
+.space-app .space-markdown-review-content h4 { font-size: 1.0625rem; }
+.space-app .space-markdown-review-content h5 { font-size: 0.9375rem; }
+.space-app .space-markdown-review-content h6 { color: var(--cospace-text-secondary); font-size: 0.8125rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.space-app .space-markdown-review-content p { margin: 0 0 0.55em; padding: 0; line-height: 1.7; text-wrap: pretty; }
+.space-app .space-markdown-review-content strong, .space-app .space-markdown-review-content b { color: var(--cospace-text-primary); font-weight: 650; }
+.space-app .space-markdown-review-content em, .space-app .space-markdown-review-content i { font-style: italic; }
+.space-app .space-markdown-review-content del { color: var(--cospace-text-secondary); text-decoration-thickness: 1.5px; }
+.space-app .space-markdown-review-content a { color: var(--cospace-accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.space-app .space-markdown-review-content a:hover { text-decoration-thickness: 2px; }
+.space-app .space-markdown-review-content ul, .space-app .space-markdown-review-content ol { margin: 0 0 0.6em; padding-inline-start: 1.6em; }
+.space-app .space-markdown-review-content li.task-list-item { position: relative; list-style: none; }
+.space-app .space-markdown-review-content li { margin-block: 0; padding-inline-start: 0.15em; }
+.space-app .space-markdown-review-content li > p { margin-block: 0; padding-block: 0; }
+.space-app .space-markdown-review-content .space-task-checkbox { position: absolute; inset-block-start: 0.5em; inset-inline-start: -1.3em; inline-size: 14px; block-size: 14px; margin: 0; accent-color: var(--cospace-accent); pointer-events: none; }
+.space-app .space-markdown-review-content blockquote { box-sizing: border-box; margin: 0.85em 0; padding: 0.45em 0.85em 0.45em 1em; border-inline-start: 3px solid var(--cospace-border-strong); border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--cospace-text-primary) 4%, transparent); color: color-mix(in srgb, var(--cospace-text-primary) 82%, var(--cospace-text-secondary)); }
+.space-app .space-markdown-review-content blockquote > :last-child { margin-block-end: 0; }
+.space-app .space-markdown-review-content blockquote blockquote { margin-block: 0.8em; background: color-mix(in srgb, var(--cospace-text-primary) 3%, transparent); }
+.space-app .space-markdown-review-content code { display: inline-block; padding: 0.14em 0.36em; border-radius: 4px; background: color-mix(in srgb, var(--cospace-text-primary) 8%, transparent); color: var(--cospace-text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.87em; line-height: 1.24; }
+.space-app .space-markdown-review-content .space-code-block { max-inline-size: 100%; margin: 0.9em 0; padding: 12px 14px; border: 1px solid var(--cospace-border); border-radius: 10px; background: color-mix(in srgb, var(--cospace-text-primary) 6%, var(--cospace-surface-paper)); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--cospace-surface-paper) 70%, transparent); overflow: auto; overscroll-behavior-inline: contain; line-height: 1.55; tab-size: 2; scrollbar-width: thin; }
+.space-app .space-markdown-review-content .space-code-block code { padding: 0; background: transparent; font-size: inherit; line-height: inherit; }
+.space-app .space-markdown-review-content .milkdown-table-block { max-inline-size: 100%; margin: 0.9em 0; border: 1px solid var(--cospace-border); border-radius: 10px; background: var(--cospace-surface-raised); overflow: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
+.space-app .space-markdown-review-content .milkdown-table-block table { inline-size: 100%; min-inline-size: 100%; margin: 0; border: 0; border-collapse: collapse; table-layout: fixed; font-size: 0.95em; line-height: 1.7; }
+.space-app .space-markdown-review-content .milkdown-table-block th, .space-app .space-markdown-review-content .milkdown-table-block td { padding: 7px 10px; border: 0; border-block-end: 1px solid var(--cospace-border); text-align: start; vertical-align: top; }
+.space-app .space-markdown-review-content .milkdown-table-block th { background: color-mix(in srgb, var(--cospace-text-primary) 5%, var(--cospace-surface-raised)); color: var(--cospace-text-primary); font-weight: 600; white-space: nowrap; }
+.space-app .space-markdown-review-content .milkdown-table-block tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--cospace-text-primary) 2.5%, transparent); }
+.space-app .space-markdown-review-content .milkdown-table-block tbody tr:last-child td { border-block-end: 0; }
+.space-app .space-markdown-review-content .milkdown-table-block th > :first-child, .space-app .space-markdown-review-content .milkdown-table-block td > :first-child { margin-block-start: 0; }
+.space-app .space-markdown-review-content .milkdown-table-block th > :last-child, .space-app .space-markdown-review-content .milkdown-table-block td > :last-child { margin-block-end: 0; }
+.space-app .space-markdown-review-content hr { height: 1px; margin: 1.4em 0; padding: 0; border: 0; background: var(--cospace-border); }
+.space-app .space-markdown-review-content img { display: block; max-inline-size: 100%; block-size: auto; margin: 0.9em auto; border-radius: 8px; }
+.space-app .space-markdown-review-content kbd { display: inline-block; padding: 0.1em 0.4em; border: 1px solid var(--cospace-border-strong); border-block-end-width: 2px; border-radius: 5px; background: var(--cospace-surface-raised); font-family: var(--cospace-font-ui); font-size: 0.78em; line-height: 1.5; }
+.space-app .space-markdown-review-content del.space-suggestion-delete, .space-app .space-markdown-review-content .space-suggestion-delete { color: var(--cospace-danger); background: color-mix(in srgb, var(--cospace-danger) 9%, transparent); text-decoration: line-through; text-decoration-thickness: 1.5px; text-decoration-color: var(--cospace-danger); }
+.space-app .space-markdown-review-content del.space-suggestion-delete * { color: inherit; }
+.space-app .space-markdown-review-content ins.space-suggestion-insert, .space-app .space-markdown-review-content .space-suggestion-insert { color: var(--cospace-success); background: color-mix(in srgb, var(--cospace-success) 10%, transparent); text-decoration: none; border-radius: 2px; box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--cospace-success) 58%, transparent); white-space: pre-wrap; }
+.space-app .space-markdown-review-content .space-suggestion-insert * { color: inherit; }
+.space-app .space-markdown-review-content .space-suggestion-source-diff { display: inline; margin-inline: 0.2em; padding: 1px 3px; border-radius: 4px; background: transparent; }
+.space-app .space-markdown-review-content tr.space-suggestion-insert-row { color: var(--cospace-success); background: color-mix(in srgb, var(--cospace-success) 8%, transparent); }
+.space-app .space-markdown-review-content :focus-visible { outline: 2px solid color-mix(in srgb, var(--cospace-accent) 40%, transparent); outline-offset: 2px; }
+
 .space-app .space-milkdown-root.is-readonly .milkdown-block-handle,
 .space-app .space-milkdown-root.is-readonly .milkdown-slash-menu,
 .space-app .space-milkdown-root.is-readonly .milkdown-link-edit,

@@ -1,5 +1,6 @@
 node_modules/
 /dist/
+/.pnpm-store/
 /artifacts/
 adapters/dsh/dist/
 apps/site/dist/

@@ -67,6 +67,35 @@ test('Markdown escapes raw HTML and maps escaped/entity text back to source', ()
   );
 });
 
+test('Markdown preserves editor line breaks while escaping other raw HTML', () => {
+  const html = renderMarkdown('第一行\n\n<br />\n\n第二行\n\n<b>原始 HTML</b>');
+  assert.match(html, /<p><span class="space-src"[^>]*>第一行<\/span><\/p>/);
+  assert.match(html, /<p><br><\/p>/);
+  assert.match(html, /<p><span class="space-src"[^>]*>第二行<\/span><\/p>/);
+  assert.match(html, /&lt;b&gt;原始 HTML&lt;\/b&gt;/);
+  assert.doesNotMatch(html, /<b>原始 HTML<\/b>/);
+});
+
+test('Markdown renders GFM task-list markers and bare URL autolinks', () => {
+  const source = '- [x] 已完成\n- [ ] 待办\n\n裸链接 https://example.com/path\n';
+  const html = renderMarkdown(source);
+
+  assert.match(
+    html,
+    /<li class="task-list-item"><input class="space-task-checkbox" type="checkbox" disabled checked>/,
+  );
+  assert.match(
+    html,
+    /<li class="task-list-item"><input class="space-task-checkbox" type="checkbox" disabled>/,
+  );
+  assert.doesNotMatch(html, /\[[ xX]\] (?:已完成|待办)/);
+  assert.match(
+    html,
+    /<a href="https:\/\/example\.com\/path"><span class="space-src" data-src-from="\d+" data-src-to="\d+">https:\/\/example\.com\/path<\/span><\/a>/,
+  );
+  assert.match(html, /data-src-from="\d+" data-src-to="\d+">https:\/\/example\.com\/path<\/span>/);
+});
+
 test('suggestions whose ranges include Markdown structure attach to block tokens', () => {
   const listSource = '- old\n- keep\n';
   const listHtml = renderMarkdown(listSource, [
@@ -97,6 +126,29 @@ test('suggestions whose ranges include Markdown structure attach to block tokens
   ]);
   assert.match(tableHtml, /<td><del[^>]*>\| x \| y \|\n<\/del><ins[^>]*>p<\/ins><\/td>/);
   assert.match(tableHtml, /<td><ins[^>]*>q<\/ins><\/td>/);
+});
+
+test('replacement text inside an existing list item does not create a second list item', () => {
+  const source = '- 内容：写入简短验证文字\n- 后续：按轮次提交建议并逐条核验状态\n';
+  const expected = '内容：写入简短验证文字';
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(source, [
+    {
+      id: 'list-item-replacement',
+      status: 'pending',
+      order: 0,
+      from,
+      to: from + expected.length,
+      expected,
+      replacement: '- 内容：写入可核验的简短验证文字',
+    },
+  ]);
+
+  assert.match(
+    html,
+    /<li><del[^>]*>内容：写入简短验证文字<\/del><ins[^>]*>内容：写入可核验的简短验证文字<\/ins><\/li>/,
+  );
+  assert.equal((html.match(/<li>/g) || []).length, 2);
 });
 
 test('a table-row insertion at the next heading boundary stays inside the table', () => {

@@ -43,6 +43,7 @@ import { errorText, translate, zh } from './locale.ts';
 import { displayBuildVersion } from './build-version.ts';
 import { useDocumentChangeSync } from './use-document-change-sync.ts';
 import { MarkdownEditor } from './markdown-editor.tsx';
+import { MarkdownReview } from './MarkdownReview.tsx';
 import { annotationTone, suggestionVisuals } from './annotation-tone.ts';
 import {
   capturePreviewSelection,
@@ -2979,19 +2980,27 @@ export function SpaceReviewSurface({
           className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/, '').trim() ? '' : ' is-empty'}`}
           tabIndex={-1}
         >
-          <MarkdownEditor
-            key={editing ? 'edit' : 'review'}
-            markdown={editing ? (editInitialContent ?? doc.content) : doc.content}
-            toolbarHostRef={editing && dockEditorToolbar ? toolbarHostRef : null}
-            editorRef={editorRef}
-            onChange={markEditDirty}
-            onDecorationsReady={() => setResizeTick((tick) => tick + 1)}
-            onEditorReady={restoreModeScroll}
-            t={t}
-            readOnly={!editing}
-            autoFocus={review.autoFocus}
-            suggestions={suggestions}
-          />
+          {editing ? (
+            <MarkdownEditor
+              key="edit"
+              markdown={editInitialContent ?? doc.content}
+              toolbarHostRef={dockEditorToolbar ? toolbarHostRef : null}
+              editorRef={editorRef}
+              onChange={markEditDirty}
+              onEditorReady={restoreModeScroll}
+              t={t}
+              autoFocus={review.autoFocus}
+            />
+          ) : (
+            <MarkdownReview
+              key="review"
+              markdown={doc.content}
+              suggestions={suggestions}
+              label={t('edit.contentLabel')}
+              onRendered={() => setResizeTick((tick) => tick + 1)}
+              onReady={restoreModeScroll}
+            />
+          )}
         </div>
         <div className="space-anchor-layer" aria-hidden="true">
           {layout.highlights?.map((highlight) => (

@@ -56,7 +56,7 @@ export function readSourceSpans(surface: EditorSurface, markdownSource = ''): So
       (left, right) => left.from - right.from || left.to - right.to || left.order - right.order,
     );
   if (spans.length || !markdownSource || typeof document === 'undefined') return spans;
-  const root = surface.querySelector('.ProseMirror');
+  const root = surface.querySelector('.space-markdown-review-content, .ProseMirror');
   if (!root) return [];
   const cached = surface.__spaceSourceSpans;
   if (cached?.source === markdownSource && cached.root === root) return cached.spans;
