@@ -138,7 +138,7 @@ test('dev watcher treats only a listed, locally linked package as installed', ()
 });
 
 test('dev watcher resolves the DSH profile it should check', async () => {
-  const userHome = path.join(path.sep, 'home', 'me');
+  const userHome = path.resolve(path.sep, 'home', 'me');
   const profiles: readonly ProfileTarget[] = [
     { name: 'web', directory: path.join(userHome, '.dsh', 'profiles', 'web') },
   ];
@@ -157,22 +157,22 @@ test('dev watcher resolves the DSH profile it should check', async () => {
 
   const mounted = await resolveProfileTargets(
     'web',
-    { userHome, profileDirectory: path.join(path.sep, 'mnt', 'web') },
+    { userHome, profileDirectory: path.resolve(path.sep, 'mnt', 'web') },
     discover,
   );
   assert.equal(mounted.source, 'argument');
   assert.deepEqual(mounted.targets, [
-    { name: 'web', directory: path.join(path.sep, 'mnt', 'web') },
+    { name: 'web', directory: path.resolve(path.sep, 'mnt', 'web') },
   ]);
 
   const fromDirectory = await resolveProfileTargets(
     undefined,
-    { userHome, profileDirectory: path.join(path.sep, 'mnt', 'desktop') },
+    { userHome, profileDirectory: path.resolve(path.sep, 'mnt', 'desktop') },
     discover,
   );
   assert.equal(fromDirectory.source, 'environment-directory');
   assert.deepEqual(fromDirectory.targets, [
-    { name: 'desktop', directory: path.join(path.sep, 'mnt', 'desktop') },
+    { name: 'desktop', directory: path.resolve(path.sep, 'mnt', 'desktop') },
   ]);
 
   const fromName = await resolveProfileTargets(
@@ -189,7 +189,7 @@ test('dev watcher resolves the DSH profile it should check', async () => {
 test('dev watcher prints a runnable install command', () => {
   assert.equal(
     installCommand('web', path.join(path.sep, 'repo', 'adapters', 'dsh', 'dist')),
-    `dsh plugin --profile web add ${path.join(path.sep, 'repo', 'adapters', 'dsh', 'dist')}`,
+    `dsh plugin --profile web add ${process.platform === 'win32' ? '"' : ''}${path.join(path.sep, 'repo', 'adapters', 'dsh', 'dist')}${process.platform === 'win32' ? '"' : ''}`,
   );
   assert.equal(
     installCommand('web', path.join(path.sep, 'repo with space', 'adapters', 'dsh', 'dist')),
@@ -255,7 +255,7 @@ test('dev watcher links the staged build into a profile without pnpm', async () 
       '@deepseek-ai/dsh-base',
       'dsh-plugin-space',
     ]);
-    assert.ok(written.includes(`"dsh-plugin-space": "link:${build}"`));
+    assert.ok(written.includes(JSON.stringify(`link:${build}`)));
     assert.equal(
       await realpath(path.join(profileDirectory, 'node_modules', 'dsh-plugin-space')),
       build,
