@@ -69,6 +69,8 @@ body { min-block-size: 100vh; margin: 0; }
 .agent-setup label { display: block; margin-block: 1rem .4rem; font-weight: 650; }
 .agent-setup textarea { box-sizing: border-box; inline-size: 100%; min-block-size: 13rem; padding: .8rem; border: 1px solid var(--settings-border); border-radius: .65rem; background: var(--settings-canvas); color: var(--settings-text); font: .85rem/1.55 ui-monospace, monospace; resize: vertical; }
 .agent-setup button { margin-block-start: .75rem; }
+.agent-setup .backup-file-label { display: block; margin-block: 1rem .4rem; font-weight: 650; }
+.agent-setup input[type="file"] { display: block; max-inline-size: 100%; color: var(--settings-muted); font: inherit; }
 :where(.extension-settings, .extension-popup) :where(code, a) { overflow-wrap: anywhere; }
 :where(.extension-settings, .extension-popup) code { color: inherit; }
 :where(.extension-settings, .extension-popup) .review-link { display: inline-flex; min-block-size: 2.75rem; align-items: center; margin-block-start: .5rem; color: var(--settings-accent); font-weight: 600; text-underline-offset: .18em; }

@@ -22,16 +22,21 @@ const files = [
   'ui.css',
   'review.bundle.js',
   'review.bundle.css',
+  'icons/icon16.png',
+  'icons/icon32.png',
+  'icons/icon48.png',
+  'icons/icon128.png',
 ];
 const staging = await mkdtemp(path.join(os.tmpdir(), 'cospace-browser-extension-'));
 try {
   const zipEpoch = new Date('1980-01-01T00:00:00Z');
   for (const file of files) {
     const staged = path.join(staging, file);
+    await mkdir(path.dirname(staged), { recursive: true });
     await copyFile(path.join(root, file), staged);
     await utimes(staged, zipEpoch, zipEpoch);
   }
-  await execFileAsync('zip', ['-X', '-q', '-j', archive, ...files], {
+  await execFileAsync('zip', ['-X', '-q', archive, ...files], {
     cwd: staging,
     env: { ...process.env, TZ: 'UTC' },
   });

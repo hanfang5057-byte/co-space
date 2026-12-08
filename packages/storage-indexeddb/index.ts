@@ -43,6 +43,10 @@ const isComment = (value: unknown): value is ReviewDocument['comments'][number] 
       value.suggestionIds.every((id) => typeof id === 'string')));
 const DB_NAME = 'cospace-review-prototype';
 const DB_VERSION = 2;
+const BACKUP_FORMAT = 'cospace-browser-backup';
+const BACKUP_FORMAT_VERSION = 1;
+const BACKUP_STORES = ['documents', 'folders', 'meta', 'operations'] as const;
+const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
 const fail = (code: string, message: string): never => {
   throw Object.assign(new Error(message), { code, faultDomain: 'core' });
 };
@@ -132,6 +136,106 @@ function requestValue<T>(request: IDBRequest<T>): Promise<T> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+}
+
+type BackupStores = Record<(typeof BACKUP_STORES)[number], unknown[]>;
+
+function isJsonValue(value: unknown, depth = 0): boolean {
+  if (depth > 64) return false;
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value))
+    return value.length <= 1_000_000 && value.every((item) => isJsonValue(item, depth + 1));
+  if (!isRecord(value)) return false;
+  return Object.entries(value).every(
+    ([key, item]) =>
+      !['__proto__', 'prototype', 'constructor'].includes(key) && isJsonValue(item, depth + 1),
+  );
+}
+
+function validateBackup(value: unknown): BackupStores {
+  if (
+    !isRecord(value) ||
+    value.format !== BACKUP_FORMAT ||
+    value.formatVersion !== BACKUP_FORMAT_VERSION ||
+    value.databaseVersion !== DB_VERSION ||
+    !isRecord(value.stores)
+  )
+    fail('INVALID_INPUT', 'This backup format is not supported.');
+  const backupRecord = value as Record<string, unknown>;
+  const entries = backupRecord.stores as Record<string, unknown>;
+  if (
+    Object.keys(entries).length !== BACKUP_STORES.length ||
+    BACKUP_STORES.some((name) => !Array.isArray(entries[name]))
+  )
+    fail('INVALID_INPUT', 'The backup does not contain all required data stores.');
+  if (!isJsonValue(entries)) fail('INVALID_INPUT', 'The backup contains invalid data.');
+
+  for (const name of BACKUP_STORES) {
+    const records = entries[name] as unknown[];
+    if (records.length > 100_000)
+      fail('LIMIT_EXCEEDED', `The ${name} data exceeds the backup record limit.`);
+    const keys = new Set<string>();
+    for (const record of records) {
+      if (!isRecord(record)) fail('INVALID_INPUT', `The ${name} data contains an invalid record.`);
+      const recordValue = record as Record<string, unknown>;
+      const key = name === 'meta' ? recordValue.key : recordValue.id;
+      if (typeof key !== 'string' || !key || keys.has(key))
+        fail('INVALID_INPUT', `The ${name} data contains an invalid or duplicate record.`);
+      keys.add(key as string);
+    }
+  }
+
+  const folders = new Map<string, string | null>();
+  for (const value of entries.folders as unknown[]) {
+    if (
+      !isRecord(value) ||
+      typeof value.name !== 'string' ||
+      (value.parentId != null && typeof value.parentId !== 'string') ||
+      (value.sortOrder != null && !isNonNegativeInteger(value.sortOrder))
+    )
+      fail('INVALID_INPUT', 'The backup contains an invalid folder.');
+    const folder = value as Record<string, unknown>;
+    folders.set(folder.id as string, typeof folder.parentId === 'string' ? folder.parentId : null);
+  }
+  const folderState = new Map<string, number>();
+  for (const [id, parentId] of folders) {
+    if (parentId !== null && !folders.has(parentId))
+      fail('INVALID_INPUT', 'The backup contains a folder with a missing parent.');
+    const path: string[] = [];
+    let current: string | null = id;
+    while (current !== null && folderState.get(current) !== 2) {
+      if (folderState.get(current) === 1)
+        fail('INVALID_INPUT', 'The backup contains a folder cycle.');
+      folderState.set(current, 1);
+      path.push(current);
+      current = folders.get(current) || null;
+    }
+    for (const folderId of path) folderState.set(folderId, 2);
+  }
+  for (const value of entries.documents as unknown[]) {
+    const document = canonical(value);
+    if (!document || (document.parentId != null && !folders.has(document.parentId)))
+      fail('INVALID_INPUT', 'The backup contains an invalid document.');
+  }
+  for (const value of entries.operations as unknown[]) {
+    if (
+      !isRecord(value) ||
+      typeof value.fingerprint !== 'string' ||
+      !Object.hasOwn(value, 'result')
+    )
+      fail('INVALID_INPUT', 'The backup contains an invalid operation record.');
+  }
+  const treeRevision = (entries.meta as unknown[]).find(
+    (value) => isRecord(value) && value.key === 'treeRevision',
+  );
+  if (
+    isRecord(treeRevision) &&
+    treeRevision.value !== undefined &&
+    !isNonNegativeInteger(treeRevision.value)
+  )
+    fail('INVALID_INPUT', 'The backup contains an invalid tree revision.');
+  return entries as BackupStores;
 }
 
 export class IndexedDbReviewStorage implements ReviewStorage {
@@ -230,6 +334,89 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     } finally {
       db.close();
     }
+  }
+  async exportBackupText(): Promise<string> {
+    const db = await this.#open();
+    try {
+      const tx = db.transaction([...BACKUP_STORES], 'readonly');
+      const stores = Object.fromEntries(
+        await Promise.all(
+          BACKUP_STORES.map(async (name) => [
+            name,
+            await requestValue(tx.objectStore(name).getAll()),
+          ]),
+        ),
+      ) as BackupStores;
+      const text = JSON.stringify({
+        format: BACKUP_FORMAT,
+        formatVersion: BACKUP_FORMAT_VERSION,
+        databaseVersion: DB_VERSION,
+        exportedAt: new Date().toISOString(),
+        stores,
+      });
+      if (new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES)
+        fail('RESULT_TOO_LARGE', 'The browser profile is too large to export as one backup file.');
+      return text;
+    } finally {
+      db.close();
+    }
+  }
+  async restoreBackupText(text: string): Promise<{ documents: number; folders: number }> {
+    if (new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES)
+      fail('LIMIT_EXCEEDED', 'The backup file is too large.');
+    let backup: unknown;
+    try {
+      backup = JSON.parse(text);
+    } catch {
+      fail('INVALID_INPUT', 'The backup file is not valid JSON.');
+    }
+    const stores = validateBackup(backup);
+    const db = await this.#open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([...BACKUP_STORES], 'readwrite');
+      const counts: number[] = [];
+      let remaining = BACKUP_STORES.length;
+      let failure: unknown = null;
+      const abort = (error: unknown) => {
+        failure = error;
+        try {
+          tx.abort();
+        } catch {}
+      };
+      for (const name of BACKUP_STORES) {
+        const request = tx.objectStore(name).count();
+        request.onsuccess = () => {
+          counts.push(request.result);
+          if (--remaining !== 0) return;
+          if (counts.some((count) => count !== 0)) {
+            abort(
+              Object.assign(new Error('Restore requires an empty CoSpace browser profile.'), {
+                code: 'ALREADY_EXISTS',
+                faultDomain: 'core',
+              }),
+            );
+            return;
+          }
+          try {
+            for (const storeName of BACKUP_STORES) {
+              const store = tx.objectStore(storeName);
+              for (const record of stores[storeName]) store.add(record);
+            }
+          } catch (error) {
+            abort(error);
+          }
+        };
+        request.onerror = () => abort(request.error);
+      }
+      tx.oncomplete = () => {
+        db.close();
+        resolve({ documents: stores.documents.length, folders: stores.folders.length });
+      };
+      tx.onabort = tx.onerror = () => {
+        db.close();
+        reject(failure || tx.error || new Error('IndexedDB backup restore failed'));
+      };
+    });
   }
   async transactDocument<T>(
     id: string,
