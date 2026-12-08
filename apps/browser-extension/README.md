@@ -2,7 +2,7 @@
 
 The Chromium Manifest V3 extension owns its review data in IndexedDB and reuses
 the shared `packages/review-ui` surface. It connects to the standalone
-`@hanfang5057/agent-co-space` MCP Companion through Native Messaging. It is
+`agent-co-space` MCP Companion through Native Messaging. It is
 independent from DSH.
 
 ## Current scope
@@ -29,13 +29,13 @@ existing DSH package is not changed.
 2. Load `apps/browser-extension/dist/unpacked` as an unpacked extension and copy its extension ID.
 3. From the repository root, run
    `node apps/agent-co-space/bin/cospace-agent-space.ts install-host <extension-id>`
-   (Linux and macOS). The Companion is not published on npm yet, so build it
-   from this repository; after its first release the equivalent command is
-   `npx -y @hanfang5057/agent-co-space install-host <extension-id>`.
+   (Linux and macOS). The current Companion build is not published yet, so
+   build it from this repository; after version 0.3.1 is published the command is
+   `npx -y agent-co-space install-host <extension-id>`.
 4. The extension opens the bridge automatically after installation. The popup
    shows bridge availability and provides a retry control.
 5. Add the MCP entry below to the Agent's MCP configuration. For WorkBuddy, run
-   `npx --prefer-online -y @hanfang5057/agent-co-space install-skill --agent workbuddy`.
+   `npx --prefer-online -y agent-co-space install-skill --agent workbuddy`.
    For another Agent, copy the CoSpace skill from extension settings and install
    it in that Agent's local skills directory.
 6. Restart the Agent and connect the bridge from extension settings.
@@ -175,7 +175,7 @@ page only and clears when that page closes.
   "mcpServers": {
     "cospace-browser": {
       "command": "npx",
-      "args": ["--prefer-online", "-y", "@hanfang5057/agent-co-space", "mcp"]
+      "args": ["--prefer-online", "-y", "agent-co-space", "mcp"]
     }
   }
 }
@@ -188,7 +188,7 @@ same OS user.
 The package installer supports per-user Chrome registration on Linux and macOS.
 It writes a small launcher bound to the Node executable used during install;
 rerun the installer if that Node executable moves. Windows and other browsers
-need their own registration adapters. Run `npx -y @hanfang5057/agent-co-space
+need their own registration adapters. Run `npx -y agent-co-space
 uninstall-host` to remove the host without touching browser review data.
 
 Removing the extension or clearing Chrome site data removes its IndexedDB

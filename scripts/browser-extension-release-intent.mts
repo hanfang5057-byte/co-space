@@ -41,8 +41,11 @@ async function plan(version: string): Promise<Edit[]> {
   const packageJson = await read(packagePath);
   const companionPackageJson = await read(companionPackagePath);
   const companionName = JSON.parse(companionPackageJson).name;
-  if (typeof companionName !== 'string' || !/^@[a-z0-9-]+\/[a-z0-9-]+$/.test(companionName)) {
-    throw new Error(`${companionPackagePath}: expected a scoped npm package name`);
+  if (
+    typeof companionName !== 'string' ||
+    !/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/.test(companionName)
+  ) {
+    throw new Error(`${companionPackagePath}: expected a valid npm package name`);
   }
   return [
     [
@@ -105,7 +108,14 @@ async function check() {
 }
 
 async function sync(version?: string): Promise<void> {
-  version ??= await marker();
+  if (version === undefined) {
+    try {
+      version = await marker();
+    } catch (error: unknown) {
+      if (!isMissingFile(error)) throw error;
+      version = await packagedVersion();
+    }
+  }
   const edits = await plan(version);
   for (const [relative, contents] of edits) {
     if ((await read(relative)) === contents) continue;

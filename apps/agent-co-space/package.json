@@ -1,5 +1,5 @@
 {
-  "name": "@hanfang5057/agent-co-space",
+  "name": "agent-co-space",
   "version": "0.3.1",
   "description": "MCP companion for the CoSpace browser extension",
   "type": "module",

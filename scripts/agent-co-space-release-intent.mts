@@ -30,6 +30,18 @@ async function marker() {
   return validVersion(parsed.version);
 }
 
+function isMissingFile(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+async function packagedVersion(): Promise<string> {
+  const parsed: unknown = JSON.parse(await read(packagePath));
+  if (parsed === null || typeof parsed !== 'object' || !('version' in parsed)) {
+    throw new Error(`${packagePath}: expected a version field`);
+  }
+  return validVersion(parsed.version);
+}
+
 async function plan(version: string): Promise<Edit[]> {
   const packageJson = await read(packagePath);
   return [
@@ -67,7 +79,15 @@ async function check() {
 
 async function setVersion(next: string): Promise<void> {
   validVersion(next);
-  const current = await marker();
+  let current: string;
+  let initializing = false;
+  try {
+    current = await marker();
+  } catch (error: unknown) {
+    if (!isMissingFile(error)) throw error;
+    current = await packagedVersion();
+    initializing = true;
+  }
   if (compareVersions(next, current) < 0) {
     throw new Error(
       `refusing to move the MCP Companion release intent backwards from ${current} to ${next}`,
@@ -80,9 +100,11 @@ async function setVersion(next: string): Promise<void> {
     if ((await read(relative)) !== contents) await writeFile(path.join(root, relative), contents);
   }
   console.log(
-    next === current
-      ? `MCP Companion release intent remains ${next}; package surfaces synchronized.`
-      : `MCP Companion release intent ${current} -> ${next}; package surfaces synchronized.`,
+    initializing
+      ? `MCP Companion release intent initialized at ${next}; package surfaces synchronized.`
+      : next === current
+        ? `MCP Companion release intent remains ${next}; package surfaces synchronized.`
+        : `MCP Companion release intent ${current} -> ${next}; package surfaces synchronized.`,
   );
 }
 

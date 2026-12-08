@@ -6,12 +6,15 @@ on:
       - main
     paths:
       - 'release/agent-co-space-version.json'
-      - '.github/workflows/publish-agent-co-space.yml'
+      - '.github/workflows/publish-local-server.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
   id-token: write
+
+# Keep this filename stable: npm Trusted Publishing is bound to the existing
+# agent-co-space publisher identity and workflow path.
 
 concurrency:
   group: publish-agent-co-space

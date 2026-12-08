@@ -1,16 +1,16 @@
-# @hanfang5057/agent-co-space
+# agent-co-space
 
 MCP companion for the CoSpace browser extension. The extension owns review data in browser IndexedDB; this package supplies the stdio MCP server and Chrome Native Messaging Host installer. It does not run a review daemon or local website.
 
 ## Install
 
 1. Install and load the CoSpace browser extension. Copy its ID from the extension settings page.
-2. Run `npx -y @hanfang5057/agent-co-space install-host <extension-id>` once for the current OS user.
+2. Run `npx -y agent-co-space install-host <extension-id>` once for the current OS user.
 3. Install the CoSpace skill into WorkBuddy, or choose a skill directory used by another Agent:
 
 ```sh
-npx --prefer-online -y @hanfang5057/agent-co-space install-skill --agent workbuddy
-# Or: npx --prefer-online -y @hanfang5057/agent-co-space install-skill --path <absolute skill directory>
+npx --prefer-online -y agent-co-space install-skill --agent workbuddy
+# Or: npx --prefer-online -y agent-co-space install-skill --path <absolute skill directory>
 ```
 
 4. Configure the Agent MCP server:
@@ -20,7 +20,7 @@ npx --prefer-online -y @hanfang5057/agent-co-space install-skill --agent workbud
   "mcpServers": {
     "cospace": {
       "command": "npx",
-      "args": ["--prefer-online", "-y", "@hanfang5057/agent-co-space", "mcp"]
+      "args": ["--prefer-online", "-y", "agent-co-space", "mcp"]
     }
   }
 }
@@ -48,7 +48,7 @@ This package has an independent release intent at
 `release/agent-co-space-version.json`. Use
 `npm run bump:browser-companion` to advance its patch version, or
 `npm run version:browser-companion -- <version>` to set one explicitly. Merging
-that marker to `main` triggers `.github/workflows/publish-agent-co-space.yml`,
+that marker to `main` triggers `.github/workflows/publish-local-server.yml`,
 which publishes this package to npm with Trusted Publishing and verifies the
 registry result. Check npm before sharing an install command; a version marker
 alone does not mean publication completed.
