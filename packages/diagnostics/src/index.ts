@@ -100,14 +100,11 @@ const operations = new Set([
   'listSuggestions',
   'space_document_create',
   'space_document_read',
-  'space_document_outline',
-  'space_document_read_range',
   'space_document_find',
   'space_comment_list',
   'space_suggest',
   'space_suggestion_list',
   'space_suggest_batch',
-  'space_suggestion_get',
   'other',
 ]);
 const safeCodes = new Set([

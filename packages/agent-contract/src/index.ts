@@ -2,14 +2,11 @@
 export const TOOL_NAMES = Object.freeze([
   'space_document_create',
   'space_document_read',
-  'space_document_outline',
-  'space_document_read_range',
   'space_document_find',
   'space_comment_list',
   'space_suggest',
   'space_suggest_batch',
   'space_suggestion_list',
-  'space_suggestion_get',
 ]);
 export const RULES = Object.freeze({
   scope:
@@ -41,5 +38,5 @@ export function cospaceReviewSkill() {
     .map((rule) => `- ${rule}`)
     .join(
       '\n',
-    )}\n- CoSpace document operations are tools, not MCP document resources. Use a user-provided space:<docId> reference.\n- Discover available tools. For long documents use the outline, range and find tools when available; fall back to space_document_read when unavailable. Outline includes style preferences. All ranges are absolute UTF-16 offsets at the returned version.\n- For comment-based revision read selected comment IDs and their latest status. Submit locatable requests as suggestions, passing commentId to space_suggest or space_suggest_batch when they answer a comment. Use batch for multiple edits answering one comment. Suggestions and comment association commit atomically: all succeed or all are rolled back. Leave unclear or unlocated comments pending. A comment can require multiple independent suggestions.\n- For multiple independent edits use space_suggest_batch when available; otherwise use space_suggest. Retry a failed batch with the same item operation IDs and arguments after correcting the cause.\n- Read the latest version before proposing. Check space_suggestion_list or space_suggestion_get for user decisions. Never send comments on the user's behalf.\n`;
+    )}\n- CoSpace document operations are tools, not MCP document resources. Use a user-provided space:<docId> reference.\n- Discover available tools. space_document_read returns the full accepted Markdown and style preferences; pass from/to together with version for a UTF-16 half-open slice when the document is large. space_document_find locates literal matches and exact offsets. All ranges are absolute UTF-16 offsets at the returned version.\n- For comment-based revision read selected comment IDs and their latest status. Submit locatable requests as suggestions, passing commentId to space_suggest or space_suggest_batch when they answer a comment. Use batch for multiple edits answering one comment. Suggestions and comment association commit atomically: all succeed or all are rolled back. Leave unclear or unlocated comments pending. A comment can require multiple independent suggestions.\n- For multiple independent edits use space_suggest_batch when available; otherwise use space_suggest. Retry a failed batch with the same item operation IDs and arguments after correcting the cause.\n- Read the latest version before proposing. Check space_suggestion_list for user decisions; pass suggestionId to inspect one suggestion. Never send comments on the user's behalf.\n`;
 }

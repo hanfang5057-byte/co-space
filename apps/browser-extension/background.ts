@@ -215,7 +215,7 @@ function connectHost() {
               error: {
                 code: 'RESULT_TOO_LARGE',
                 message:
-                  'This result exceeds the browser bridge message limit. Use outline or range reads for large documents.',
+                  'This result exceeds the browser bridge message limit. Use space_document_read with version and from/to for large documents.',
               },
             });
           } else port?.postMessage({ id: message.id, result });
@@ -346,8 +346,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           body: message.text,
           anchor: message.anchor,
         });
-      else if (message.type === 'bridge-ping')
-        result = await pingHost();
+      else if (message.type === 'bridge-ping') result = await pingHost();
       else if (message.type === 'bridge-state-query') result = { connected: Boolean(port) };
       else throw new Error('Unknown extension request');
       sendResponse({ ok: true, result });

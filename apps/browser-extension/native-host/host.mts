@@ -175,6 +175,7 @@ process.stdin.on('data', (chunk) => {
       if (!request) throw new Error('Invalid message');
       if (request.method === 'ping') {
         const payload = request.payload;
+        if (!payload) throw new Error('Invalid ping payload');
         const extensionProtocol =
           payload.minSupportedProtocolVersion !== undefined &&
           payload.maxSupportedProtocolVersion !== undefined &&

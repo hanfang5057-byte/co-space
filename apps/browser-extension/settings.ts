@@ -2,7 +2,6 @@ import {
   BROWSER_EXTENSION_VERSION,
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
-  BRIDGE_PROTOCOL_VERSION,
   MCP_COMPANION_PACKAGE_NAME,
 } from './version.ts';
 
@@ -41,12 +40,11 @@ required<HTMLButtonElement>('#check').addEventListener('click', async () => {
       status.textContent = `桥接已连接（扩展 ${BROWSER_EXTENSION_VERSION} · Companion ${companionVersion} · 协议 ${negotiated}）。`;
     }
   } else if (result?.code === 'UPDATE_EXTENSION') {
-    status.textContent = '当前 Native Host 需要更新版扩展。请在 chrome://extensions 更新或重新加载 CoSpace 扩展后重试。';
-  } else if (
-    result?.code === 'UPDATE_COMPANION' ||
-    result?.code === 'BRIDGE_PROTOCOL_MISMATCH'
-  ) {
-    status.textContent = '扩展需要更新版 MCP Companion / Native Host。请从此页复制提示，重新运行安装命令后重启 Agent。';
+    status.textContent =
+      '当前 Native Host 需要更新版扩展。请在 chrome://extensions 更新或重新加载 CoSpace 扩展后重试。';
+  } else if (result?.code === 'UPDATE_COMPANION' || result?.code === 'BRIDGE_PROTOCOL_MISMATCH') {
+    status.textContent =
+      '扩展需要更新版 MCP Companion / Native Host。请从此页复制提示，重新运行安装命令后重启 Agent。';
   } else {
     status.textContent = `桥接不可用：${result?.error || '请检查 Native Host 安装'}`;
   }

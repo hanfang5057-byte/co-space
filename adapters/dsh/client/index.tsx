@@ -378,7 +378,7 @@ export function apply(ctx: DshContext): void {
       },
     },
   };
-  registerSpaceToolViews(ctx);
+  registerSpaceToolViews(ctx, adapter);
   registerSpaceTabMenu(ctx, adapter);
   ctx.inject(['actionCards'], (scope) => {
     const cards = scope.actionCards;

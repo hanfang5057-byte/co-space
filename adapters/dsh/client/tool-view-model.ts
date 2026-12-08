@@ -8,9 +8,19 @@
 
 const PENDING = new Set(['pending', 'conflicted']);
 type JsonRecord = Record<string, unknown>;
-interface ToolModel {
+interface CardChange {
+  expected: string | null;
+  replacement: string | null;
+  explanation: string | null;
+}
+interface CardQuote {
+  quote: string;
+  body: string;
+}
+export interface ToolModel {
   kind: string;
   titleKey: string;
+  size?: 'large';
   failed?: boolean;
   docId?: string | null;
   title?: string | null;
@@ -21,6 +31,10 @@ interface ToolModel {
   expected?: string | null;
   replacement?: string | null;
   suggestionId?: string | null;
+  preview?: string | null;
+  changes?: CardChange[];
+  quotes?: CardQuote[];
+  count?: number | null;
 }
 
 /**
@@ -60,6 +74,8 @@ export function toolArgs(argsRaw: unknown): JsonRecord | null {
 
 const visibleText = (value: unknown): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+const isRecord = (value: unknown): value is JsonRecord =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
 const pendingCount = (value: unknown): number | null =>
   Array.isArray(value)
     ? value.filter(
@@ -69,6 +85,28 @@ const pendingCount = (value: unknown): number | null =>
     : null;
 const versionOf = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
+const previewOf = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  // A created document's first heading is already the card subtitle; preview
+  // the body instead of repeating the title. A heading-only document keeps its
+  // heading as the preview.
+  const body = value.replace(/^\s*#{1,6}[ \t]+[^\n]*(?:\r?\n|$)/, '');
+  const source = body.trim() === '' ? value.replace(/^#{1,6}[ \t]+/, '') : body;
+  const text = source
+    .replace(/^#{1,6}[ \t]+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text === '') return null;
+  return text.length > 180 ? `${text.slice(0, 180)}…` : text;
+};
+const changeOf = (value: unknown): CardChange | null => {
+  if (!isRecord(value)) return null;
+  return {
+    expected: typeof value.expected === 'string' ? value.expected : null,
+    replacement: typeof value.replacement === 'string' ? value.replacement : null,
+    explanation: typeof value.explanation === 'string' ? value.explanation : null,
+  };
+};
 
 /**
  * Build a card's meta chips in display order.
@@ -110,7 +148,12 @@ export function readDocumentCard({
   isError?: boolean;
 }): ToolModel {
   if (isError) return { kind: 'document', titleKey: 'tool.read.failed', failed: true };
-  const docId = visibleText(args?.docId) ?? visibleText(payload?.id) ?? null;
+  const docId =
+    visibleText(args?.docId) ??
+    visibleText(payload?.docId) ??
+    visibleText(payload?.id) ??
+    visibleText(args?.id) ??
+    null;
   return {
     kind: 'document',
     titleKey: 'tool.read.title',
@@ -175,13 +218,105 @@ export function suggestionListCard({
   };
 }
 
+/**
+ * Read a create-document result into the large document-event card.
+ * @param {{args: object|null, payload: object|null, isError?: boolean}} input - call data.
+ * @returns {object} card model.
+ */
+export function createDocumentCard({
+  args,
+  payload,
+  isError = false,
+}: {
+  args: JsonRecord | null;
+  payload: JsonRecord | null;
+  isError?: boolean;
+}): ToolModel {
+  if (isError) return { kind: 'document-create', titleKey: 'tool.create.failed', failed: true };
+  const created = typeof payload?.id === 'string' && payload.id !== '';
+  return {
+    kind: 'document-create',
+    size: 'large',
+    titleKey: created ? 'tool.create.doneTitle' : 'tool.create.title',
+    docId: visibleText(payload?.id) ?? null,
+    title: visibleText(payload?.title) ?? null,
+    version: versionOf(payload?.version),
+    preview: previewOf(payload?.content) ?? previewOf(args?.text),
+  };
+}
+
+/**
+ * Read a batch suggestion result into the large change-list card.
+ * @param {{args: object|null, payload: object|null, isError?: boolean}} input - call data.
+ * @returns {object} card model.
+ */
+export function suggestionBatchCard({
+  args,
+  payload,
+  isError = false,
+}: {
+  args: JsonRecord | null;
+  payload: JsonRecord | null;
+  isError?: boolean;
+}): ToolModel {
+  if (isError) return { kind: 'suggestion-batch', titleKey: 'tool.batch.failed', failed: true };
+  const results = Array.isArray(payload?.results) ? payload.results : [];
+  const submitted = results.map((result) => (isRecord(result) ? result.suggestion : null));
+  const source =
+    submitted.length > 0 ? submitted : Array.isArray(args?.suggestions) ? args.suggestions : [];
+  const changes = source.map(changeOf).filter((change): change is CardChange => change !== null);
+  return {
+    kind: 'suggestion-batch',
+    size: 'large',
+    titleKey: 'tool.batch.title',
+    docId: visibleText(payload?.docId) ?? visibleText(args?.docId) ?? null,
+    version: versionOf(payload?.baseVersion) ?? versionOf(args?.baseVersion),
+    count: source.length,
+    changes,
+  };
+}
+
+/**
+ * Read a comment-list result into the large comment card.
+ * @param {{args: object|null, payload: object|null, isError?: boolean}} input - call data.
+ * @returns {object} card model.
+ */
+export function commentListCard({
+  args,
+  payload,
+  isError = false,
+}: {
+  args: JsonRecord | null;
+  payload: JsonRecord | null;
+  isError?: boolean;
+}): ToolModel {
+  if (isError) return { kind: 'comment-list', titleKey: 'tool.comments.failed', failed: true };
+  const items = Array.isArray(payload?.items) ? payload.items.filter(isRecord) : [];
+  return {
+    kind: 'comment-list',
+    size: 'large',
+    titleKey: 'tool.comments.title',
+    docId: visibleText(payload?.docId) ?? visibleText(args?.docId) ?? null,
+    version: versionOf(payload?.version),
+    count: items.length,
+    pending: pendingCount(items),
+    quotes: items.slice(0, 2).map((item) => ({
+      quote: typeof item.quote === 'string' ? item.quote : '',
+      body: typeof item.body === 'string' ? item.body : '',
+    })),
+  };
+}
+
 const BY_TOOL: Record<
   string,
   (input: { args: JsonRecord | null; payload: JsonRecord | null; isError: boolean }) => ToolModel
 > = {
+  space_document_create: createDocumentCard,
   space_document_read: readDocumentCard,
   space_suggest: suggestCard,
+  space_suggest_batch: suggestionBatchCard,
   space_suggestion_list: suggestionListCard,
+  space_comment_list: commentListCard,
 };
 
 /**

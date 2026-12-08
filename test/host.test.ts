@@ -497,7 +497,14 @@ test('client bundle registers Space panel, picker action, and reference serializ
     registrations
       .filter((x) => mockField<RegistrationOptions>(x, 'options').name === 'tool.call.toolview')
       .map((x) => mockField<RegistrationOptions>(x, 'options').key),
-    ['space_document_read', 'space_suggest', 'space_suggestion_list'],
+    [
+      'space_document_create',
+      'space_document_read',
+      'space_suggest',
+      'space_suggest_batch',
+      'space_suggestion_list',
+      'space_comment_list',
+    ],
   );
   assert.deepEqual(
     registrations
@@ -582,12 +589,9 @@ test('plugin registers native agent tools and the web route against the same hom
         'space_comment_list',
         'space_document_create',
         'space_document_find',
-        'space_document_outline',
         'space_document_read',
-        'space_document_read_range',
         'space_suggest',
         'space_suggest_batch',
-        'space_suggestion_get',
         'space_suggestion_list',
       ],
     );

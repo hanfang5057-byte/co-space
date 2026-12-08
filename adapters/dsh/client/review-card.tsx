@@ -1,21 +1,13 @@
 /** Body of the CoSpace review decision card rendered under an answer. */
 import { useEffect, useState } from 'react';
-import { brandIcon } from '../../../packages/brand/brand.ts';
-import { themeRootProps } from '../../../packages/review-ui/src/theme/index.ts';
 import type { SpaceAdapter } from '../../../packages/review-ui/src/SpaceApp.tsx';
+import { SpaceLargeCard, clipCardText } from './large-card.tsx';
 
 /** Kind id shared with the host registration. */
 export const REVIEW_CARD_ACTION = 'cospace-review';
 
 const MAX_CHANGES = 3;
-const MAX_LINE = 90;
-
-const clip = (value: unknown): string => {
-  const text = String(value ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return text.length > MAX_LINE ? `${text.slice(0, MAX_LINE)}…` : text;
-};
+const CARD_CLIP = 90;
 
 /**
  * Build the body component so it closes over the host adapter and translator.
@@ -87,7 +79,7 @@ export function createReviewCardBody({
     }, [adapter, details.docId]);
 
     const doc = docState.doc;
-    const title = doc?.title || details.docId;
+    const title = doc?.title || details.docId || t('header.untitled');
     const matched = (docState.status === 'ready' ? (docState.doc.suggestions ?? []) : []).filter(
       (suggestion) => suggestionIds.includes(String(suggestion.id)),
     );
@@ -107,83 +99,71 @@ export function createReviewCardBody({
       }
     };
 
+    const subtitle =
+      docState.status === 'loading'
+        ? t('card.loading')
+        : count > 0
+          ? t('card.count', { count })
+          : t('card.none');
     return (
-      <div {...themeRootProps('inline', { className: 'space-review-card' })}>
-        <header className="space-review-card-head">
-          <img className="space-review-card-logo" src={brandIcon} alt="" aria-hidden="true" />
-          <div className="space-review-card-heading">
-            <strong className="space-review-card-title" title={title}>
-              {title}
-            </strong>
-            <span className="space-review-card-subtitle">
-              {docState.status === 'loading'
-                ? t('card.loading')
-                : count > 0
-                  ? t('card.count', { count })
-                  : t('card.none')}
-            </span>
-          </div>
-        </header>
-
-        {docState.status === 'loading' && (
-          <p className="space-review-card-note">{t('card.loading')}</p>
-        )}
-        {docState.status === 'unavailable' && (
-          <p className="space-review-card-note">
-            {t('card.docHint', { count: suggestionIds.length })}
-          </p>
-        )}
+      <SpaceLargeCard
+        title={title}
+        subtitle={subtitle}
+        note={
+          docState.status === 'unavailable'
+            ? t('card.docHint', { count: suggestionIds.length })
+            : null
+        }
+        error={error !== '' ? error : null}
+        actions={[
+          {
+            key: 'accept',
+            label: busy
+              ? t('card.accepting')
+              : t('card.acceptCount', { count: suggestionIds.length }),
+            primary: true,
+            disabled: busy || phase !== undefined,
+            onClick: () => {
+              void acceptAll();
+            },
+          },
+          {
+            key: 'view',
+            label: t('card.view'),
+            onClick: () => {
+              if (!details.docId) return;
+              void Promise.resolve(adapter.navigation?.openDocument?.(details.docId)).catch(
+                () => {},
+              );
+            },
+          },
+        ]}
+      >
         {changes.length > 0 && (
-          <ul className="space-review-card-changes">
+          <ul className="space-card-large-changes">
             {changes.map((change) => (
-              <li key={change.id} className="space-review-card-change">
+              <li key={change.id} className="space-card-large-change">
                 {change.explanation && (
-                  <p className="space-review-card-why">{clip(change.explanation)}</p>
+                  <p className="space-card-large-why">
+                    {clipCardText(change.explanation, CARD_CLIP)}
+                  </p>
                 )}
-                <div className="space-review-card-diff">
-                  <span className="is-removed">{clip(change.expected) || t('card.insert')}</span>
-                  <span className="is-added">{clip(change.replacement)}</span>
+                <div className="space-card-large-diff">
+                  <span className="is-removed">
+                    {clipCardText(change.expected, CARD_CLIP) || t('card.insert')}
+                  </span>
+                  <span className="is-added">{clipCardText(change.replacement, CARD_CLIP)}</span>
                 </div>
               </li>
             ))}
             {count > changes.length && (
-              <li className="space-review-card-more">
+              <li className="space-card-large-more">
                 {t('card.more', { count: count - changes.length })}
               </li>
             )}
           </ul>
         )}
-
-        <footer className="space-review-card-foot">
-          <button
-            type="button"
-            className="space-review-card-primary"
-            disabled={busy || phase !== undefined}
-            onClick={() => {
-              void acceptAll();
-            }}
-          >
-            {busy ? t('card.accepting') : t('card.acceptCount', { count: suggestionIds.length })}
-          </button>
-          <button
-            type="button"
-            className="space-review-card-secondary"
-            onClick={() => {
-              if (details.docId)
-                void Promise.resolve(adapter.navigation?.openDocument?.(details.docId)).catch(
-                  () => {},
-                );
-            }}
-          >
-            {t('card.view')}
-          </button>
-          {error !== '' && (
-            <span className="space-review-card-error" role="alert">
-              {error}
-            </span>
-          )}
-        </footer>
-      </div>
+      </SpaceLargeCard>
     );
   };
 }

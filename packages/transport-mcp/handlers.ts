@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { safeErrorCode, safeFaultDomain, isKnownReviewError } from '../diagnostics/src/index.ts';
 import { COMMON_INSTRUCTIONS, TOOL_NAMES } from '../agent-contract/src/index.ts';
 import { validateReviewApiResult } from '../adapter-contract/src/review-api.ts';
-import { requireVersion, page, outline, readRange, findMatches } from './document-tools.ts';
+import { requireVersion, page, readRange, findMatches } from './document-tools.ts';
 
 const READ_ONLY = Object.freeze({
   readOnlyHint: true,
@@ -127,14 +127,14 @@ const opId = z
   .min(1)
   .max(200)
   .optional()
-  .describe(
-    'Optional stable idempotency key. CoSpace generates one when omitted. Supply an ID only when you need to replay an uncertain operation, and reuse the same ID and arguments.',
-  );
+  .describe('Optional idempotency key; reuse it only to replay an uncertain operation.');
 const status = z
   .enum(['all', 'pending', 'accepted', 'rejected', 'conflicted'])
   .optional()
-  .describe('Decision status to return; omit or use "all" for the complete history.');
+  .describe('Decision status; omit or use "all" for history.');
 const id = z.string().min(1).max(200);
+const docId = id.describe('space:<docId> reference or decoded document ID.');
+const version = z.number().int().nonnegative();
 
 function documentFromMarkdown(text: unknown): string {
   if (typeof text !== 'string')
@@ -150,7 +150,7 @@ function documentFromMarkdown(text: unknown): string {
 export const TOOL_GUIDANCE = [
   `CoSpace document operations are tools, not MCP document resources. Available tools: ${TOOL_NAMES.join(', ')}. Call these tools directly; do not search for documents through other tools.`,
   COMMON_INSTRUCTIONS,
-  'For long documents use outline, range reads and literal search when available. The outline supplies style preferences. For multiple independent changes use space_suggest_batch when available. A batch is atomic: all suggestions commit together or none do. If it fails, retry with the same item operation IDs and arguments after correcting the cause.',
+  'For large documents pass from/to together with version to space_document_read for a range read, and use space_document_find for literal matches and exact offsets. Style preferences are returned by the full space_document_read. For multiple independent changes use space_suggest_batch when available. A batch is atomic: all suggestions commit together or none do. If it fails, retry with the same item operation IDs and arguments after correcting the cause.',
   'For any operation on an existing document, require the user to identify it with a space:<docId> reference. Never enumerate, search, or choose documents. The document tools accept either that reference or its decoded document ID. If the user asks to work on an existing document but provides no reference, ask them to provide one. Creating a new document is different: call space_document_create only when the user explicitly asks you to create one; no existing-document reference is needed.',
   'When a tool returns a host-specific reviewUrl or documentLink, include that exact link in your reply so the user can open the document directly. Keep the space:<docId> reference for future tool calls; never invent a link when no link field is returned.',
   'When calling space_suggest, set author to your Agent identity; the tool schema lists the accepted values, and agent is the fallback when none matches. Include a brief explanation (up to 200 characters) describing why the change is useful; keep it concise and specific.',
@@ -160,7 +160,7 @@ export const TOOL_GUIDANCE = [
   'For comment-based revision, read the specified document first and note its current version. Use the latest read statuses to determine scope; never process accepted, rejected, or already processed comments. Interpret each requested comment together with its quoted text and anchor; for example, “remove this” requests deletion of the quoted text. Submit one space_suggest per independent change even when a comment is ordinary feedback rather than a system-generated pending suggestion, passing commentId when the suggestion answers that comment. For several edits answering one comment, use space_suggest_batch with that commentId. Suggestions and comment association commit atomically. If a comment is genuinely unclear, cannot be safely located, or requests no change, explain the specific reason and ask for clarification when needed; leave it pending.',
   'from/to are UTF-16 half-open source offsets into the exact Markdown content returned by space_document_read. expected must equal content.slice(from, to); use empty expected for insertion and empty replacement for deletion.',
   'Existing documents are never edited directly. Only the user accepts or rejects suggestions in the Space UI; never claim a change was applied until space_suggestion_list or space_document_read reports it.',
-  'Use space_suggestion_list to see which suggestions were accepted, rejected, or conflicted. Do not write the Space database or document files directly.',
+  'Use space_suggestion_list to see which suggestions were accepted, rejected, or conflicted; pass suggestionId to inspect one. Do not write the Space database or document files directly.',
 ].join('\n');
 
 /**
@@ -275,27 +275,41 @@ export function createToolSpecs(
   specs.set('space_document_read', {
     annotations: READ_ONLY,
     description:
-      'CoSpace: read the specified document only. Returns its accepted Markdown source, current version, pending suggestions, and concise comments with quoted text, body, anchor, and status. This does not authorize processing comments. Offsets are UTF-16 code units into markdown. Use space_suggestion_list for decided suggestions.',
+      'CoSpace: read the specified document only. By default returns its accepted Markdown source, current version, pending suggestions, and concise comments with quoted text, body, anchor, and status. Pass from/to with version (UTF-16 half-open offsets) to read only that slice and fail if the document changed. Reading does not authorize processing comments. Use space_suggestion_list for decided suggestions.',
     inputSchema: {
-      id: id.describe('The user-provided space:<docId> reference or its decoded document ID.'),
+      id: docId,
+      from: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('Range start (UTF-16); requires to and version.'),
+      to: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('Range end; requires from and version.'),
+      version: version.optional().describe('Version to verify; required with from/to.'),
     },
     async execute(args) {
-      const document = validateReviewApiResult(
-        'readDocument',
-        await invokeService(
-          service,
-          typeof Reflect.get(service, 'readReviewDocument') === 'function'
-            ? 'readReviewDocument'
-            : 'readDocument',
-          [resolveSpaceRef(requiredString(args, 'id'))],
-        ),
-      );
-      if (!document)
-        throw Object.assign(new Error('Document not found'), {
-          code: 'DOCUMENT_NOT_FOUND',
-          faultDomain: 'core',
-        });
-      const docId = resolveSpaceRef(requiredString(args, 'id'));
+      const rawId = requiredString(args, 'id');
+      const from = optionalNumber(args, 'from');
+      const to = optionalNumber(args, 'to');
+      if ((from === undefined) !== (to === undefined)) return invalidInput();
+      const requestedVersion = optionalNumber(args, 'version');
+      if (from !== undefined && requestedVersion === undefined) return invalidInput();
+      const document = await readTarget(rawId, requestedVersion);
+      const docId = resolveSpaceRef(rawId);
+      if (from !== undefined && to !== undefined) {
+        return {
+          docId,
+          version: document.version,
+          from,
+          to,
+          content: readRange(document.content, from, to),
+        };
+      }
       const preferences = await readPreferences(docId);
       return {
         ...document,
@@ -317,67 +331,12 @@ export function createToolSpecs(
     limit: z.number().int().min(1).max(100).optional(),
     cursor: z.string().max(1000).optional(),
   };
-  const version = z.number().int().nonnegative();
-  specs.set('space_document_outline', {
-    annotations: READ_ONLY,
-    description:
-      'Read the heading outline of the specified document, with absolute UTF-16 ranges and style preferences. Use the returned version for range reads.',
-    inputSchema: { docId: id, ...paging },
-    async execute(args) {
-      const rawDocId = requiredString(args, 'docId');
-      const document = await readTarget(rawDocId);
-      const preferences = await readPreferences(resolveSpaceRef(rawDocId));
-      const docId = rawDocId;
-      const rest = { limit: optionalNumber(args, 'limit'), cursor: optionalString(args, 'cursor') };
-      return {
-        docId: resolveSpaceRef(docId),
-        version: document.version,
-        ...page(outline(document.content), rest, [docId, document.version, 'outline']),
-        collaboration: preferences
-          ? {
-              instructions: [
-                isRecord(preferences.global) ? preferences.global.content : undefined,
-                isRecord(preferences.document) ? preferences.document.content : undefined,
-              ]
-                .filter(Boolean)
-                .join('\n\n'),
-            }
-          : null,
-      };
-    },
-  });
-  specs.set('space_document_read_range', {
-    annotations: READ_ONLY,
-    description:
-      'Read a specified UTF-16 half-open range of accepted Markdown at the requested version; offsets are absolute in the full document.',
-    inputSchema: {
-      docId: id,
-      version,
-      from: z.number().int().nonnegative(),
-      to: z.number().int().nonnegative(),
-    },
-    async execute(args) {
-      const rawDocId = requiredString(args, 'docId');
-      const document = await readTarget(rawDocId, requiredNumber(args, 'version'));
-      return {
-        docId: resolveSpaceRef(rawDocId),
-        version: document.version,
-        from: requiredNumber(args, 'from'),
-        to: requiredNumber(args, 'to'),
-        content: readRange(
-          document.content,
-          requiredNumber(args, 'from'),
-          requiredNumber(args, 'to'),
-        ),
-      };
-    },
-  });
   specs.set('space_document_find', {
     annotations: READ_ONLY,
     description:
       'Find literal non-overlapping matches in the specified accepted document at the given version. Returns absolute UTF-16 offsets and bounded context.',
     inputSchema: {
-      docId: id,
+      docId,
       version,
       query: z.string().min(1).max(1000),
       caseSensitive: z.boolean().optional(),
@@ -449,7 +408,7 @@ export function createToolSpecs(
     description:
       'Read selected comments in the specified document. Reading does not authorize processing comments.',
     inputSchema: {
-      docId: id,
+      docId,
       commentIds: z.array(id).max(100).optional(),
       status: z.string().max(40).optional(),
       ...paging,
@@ -479,7 +438,7 @@ export function createToolSpecs(
     description:
       'CoSpace: propose exactly one replacement of expected Markdown source text in the given UTF-16 range. Use empty expected text for insertion and empty replacement for deletion. Submit independent changes as separate suggestions, each read against the current version. Include a concise explanation (max 200 characters) of why the change is useful and identify the calling Agent. CoSpace generates an operation ID when omitted; supply a stable operationId only when you need to replay an uncertain request. This does not change accepted content until the user accepts. Pass commentId when this suggestion answers a specific comment; the suggestion, association, and processed status commit atomically.',
     inputSchema: {
-      docId: id.describe('The user-provided space:<docId> reference or its decoded document ID.'),
+      docId,
       baseVersion: version,
       from: z.number().int().nonnegative(),
       to: z.number().int().nonnegative(),
@@ -525,10 +484,14 @@ export function createToolSpecs(
   specs.set('space_suggestion_list', {
     annotations: READ_ONLY,
     description:
-      'CoSpace: list every suggestion for a document with its decision status (pending, accepted, rejected, conflicted). Use this after the user reviews the document to learn which changes were accepted.',
+      'CoSpace: list suggestions for a document with their decision status (pending, accepted, rejected, conflicted). Pass suggestionId to return only that suggestion in the suggestions array. Use this after the user reviews the document to learn which changes were accepted.',
     inputSchema: {
-      docId: id.describe('The user-provided space:<docId> reference or its decoded document ID.'),
+      docId,
       status,
+      suggestionId: z
+        .union([z.number().int().positive(), id])
+        .optional()
+        .describe('Return only this suggestion.'),
     },
     async execute(args) {
       const status = optionalString(args, 'status') ?? 'all';
@@ -538,8 +501,18 @@ export function createToolSpecs(
         resolveSpaceRef(requiredString(args, 'docId')),
         status,
       ]);
-      if (!isRecord(result) || typeof result.id !== 'string') return invalidInput();
-      return { ...result, reference: referenceFor(result.id) };
+      if (!isRecord(result) || typeof result.id !== 'string' || !Array.isArray(result.suggestions))
+        return invalidInput();
+      const wanted = args.suggestionId;
+      const suggestions =
+        wanted === undefined
+          ? result.suggestions
+          : result.suggestions.filter(
+              (item) => isRecord(item) && String(item.id) === String(wanted),
+            );
+      if (wanted !== undefined && suggestions.length === 0)
+        throw Object.assign(new Error('Suggestion not found'), { code: 'SUGGESTION_NOT_FOUND' });
+      return { ...result, suggestions, reference: referenceFor(result.id) };
     },
   });
   const batchItem = z
@@ -557,7 +530,7 @@ export function createToolSpecs(
     description:
       'Submit independent suggestions as one atomic operation. All suggestions are committed together, or none are. CoSpace generates an operation ID for items where it is omitted; supply stable IDs only when you need to replay an uncertain batch, and reuse the same IDs and arguments. Optionally associate every suggestion with one comment; the comment association and processed status commit in the same transaction.',
     inputSchema: {
-      docId: id,
+      docId,
       baseVersion: version,
       commentId: id
         .optional()
@@ -588,29 +561,6 @@ export function createToolSpecs(
           : 'proposeBatch',
         [input],
       );
-    },
-  });
-  specs.set('space_suggestion_get', {
-    annotations: READ_ONLY,
-    description:
-      'Read one suggestion and its current user decision status for the specified document. suggestionId is an opaque identifier returned by CoSpace and may be a number or string.',
-    inputSchema: { docId: id, suggestionId: z.union([z.number().int().positive(), id]) },
-    async execute(args) {
-      const result = await invokeService(service, 'listSuggestions', [
-        resolveSpaceRef(requiredString(args, 'docId')),
-        'all',
-      ]);
-      if (!isRecord(result) || !Array.isArray(result.suggestions)) return invalidInput();
-      const suggestion = result.suggestions.find(
-        (item) => isRecord(item) && item.id === args.suggestionId,
-      );
-      if (!suggestion)
-        throw Object.assign(new Error('Suggestion not found'), { code: 'SUGGESTION_NOT_FOUND' });
-      return {
-        docId: resolveSpaceRef(requiredString(args, 'docId')),
-        version: result.version,
-        suggestion,
-      };
     },
   });
   // Wrap every body once: enrichment on success, raw rethrow on failure.

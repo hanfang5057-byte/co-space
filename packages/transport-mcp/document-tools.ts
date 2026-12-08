@@ -1,7 +1,5 @@
-import MarkdownIt from 'markdown-it';
 import { createHash } from 'node:crypto';
 
-const markdown = new MarkdownIt('commonmark');
 const fail = (code: string, message: string, details?: unknown): never => {
   throw Object.assign(new Error(message), { code, details });
 };
@@ -67,44 +65,6 @@ export function page<T>(
         }
       : {}),
   };
-}
-
-export function outline(content: string) {
-  const offsets = [0];
-  for (let i = 0; i < content.length; i++) if (content[i] === '\n') offsets.push(i + 1);
-  const tokens = markdown.parse(content, {});
-  const headings = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (!token) continue;
-    if (token.type !== 'heading_open' || !token.map) continue;
-    const [start, end] = token.map;
-    headings.push({
-      title: tokens[i + 1]?.content || '',
-      level: Number(token.tag.slice(1)),
-      from: offsets[start] ?? content.length,
-      headingTo: offsets[end] ?? content.length,
-    });
-  }
-  const nextAtOrAbove = Array(headings.length).fill(content.length);
-  const stack = [];
-  for (let index = headings.length - 1; index >= 0; index -= 1) {
-    const heading = headings[index];
-    if (!heading) continue;
-    while (stack.length) {
-      const parentIndex = stack[stack.length - 1];
-      const parent = parentIndex === undefined ? undefined : headings[parentIndex];
-      if (!parent || parent.level <= heading.level) break;
-      stack.pop();
-    }
-    if (stack.length) {
-      const parentIndex = stack[stack.length - 1];
-      const parent = parentIndex === undefined ? undefined : headings[parentIndex];
-      if (parent) nextAtOrAbove[index] = parent.from;
-    }
-    stack.push(index);
-  }
-  return headings.map((heading, index) => ({ ...heading, to: nextAtOrAbove[index] }));
 }
 
 export function readRange(content: string, from: number, to: number): string {

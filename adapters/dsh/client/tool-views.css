@@ -98,7 +98,8 @@
   font-size: calc(var(--cospace-font-size) * 0.8);
 }
 
-.space-review-card {
+/* Large card: review decisions, document creation, batches and comment lists. */
+.space-card-large {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -112,7 +113,7 @@
   line-height: 1.6;
 }
 
-.space-review-card-head {
+.space-card-large-head {
   display: flex;
   /* Center the logo on the title + status column, not on the title's line box:
      flex-start leaves the 28px mark above the two-line block's optical center. */
@@ -120,7 +121,7 @@
   gap: 10px;
 }
 
-.space-review-card-logo {
+.space-card-large-logo {
   width: 28px;
   height: 28px;
   border-radius: 7px;
@@ -128,12 +129,22 @@
   object-fit: contain;
 }
 
-.space-review-card-note {
+.space-card-large-note {
   margin: 0;
   color: var(--cospace-text-secondary);
 }
 
-.space-review-card-changes {
+.space-card-large-preview {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--cospace-text-secondary);
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.space-card-large-changes {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -142,7 +153,7 @@
   list-style: none;
 }
 
-.space-review-card-change {
+.space-card-large-change {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -151,49 +162,78 @@
   background: var(--cospace-surface-paper);
 }
 
-.space-review-card-why {
+.space-card-large-why {
   margin: 0;
   color: var(--cospace-text-secondary);
   font-size: calc(var(--cospace-font-size) * 0.85);
 }
 
-.space-review-card-diff {
+.space-card-large-diff {
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 
-.space-review-card-diff .is-removed,
-.space-review-card-diff .is-added {
+.space-card-large-diff .is-removed,
+.space-card-large-diff .is-added {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: calc(var(--cospace-font-size) * 0.85);
 }
 
-.space-review-card-diff .is-removed {
+.space-card-large-diff .is-removed {
   color: var(--cospace-danger);
   text-decoration: line-through;
   opacity: 0.7;
 }
 
-.space-review-card-diff .is-added {
+.space-card-large-diff .is-added {
   color: var(--cospace-success);
 }
 
-.space-review-card-more {
+.space-card-large-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.space-card-large-comment {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--cospace-radius-control);
+  background: var(--cospace-surface-paper);
+}
+
+.space-card-large-comment blockquote {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--cospace-border);
+  color: var(--cospace-text-secondary);
+}
+
+.space-card-large-comment p {
+  margin: 0;
+}
+
+.space-card-large-more {
   color: var(--cospace-text-secondary);
   font-size: calc(var(--cospace-font-size) * 0.8);
 }
 
-.space-review-card-foot {
+.space-card-large-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.space-review-card-foot button {
+.space-card-large-foot button {
   height: 30px;
   padding: 0 14px;
   border: 0.5px solid var(--cospace-border);
@@ -205,33 +245,33 @@
   cursor: pointer;
 }
 
-.space-review-card-foot button:hover:not(:disabled) {
+.space-card-large-foot button:hover:not(:disabled) {
   background: var(--cospace-surface-paper);
 }
 
-.space-review-card-foot button:disabled {
+.space-card-large-foot button:disabled {
   cursor: default;
   opacity: 0.6;
 }
 
-.space-review-card-foot .space-review-card-primary {
+.space-card-large-foot .space-card-large-primary {
   border-color: transparent;
   background: var(--cospace-accent);
   color: var(--cospace-text-on-accent);
   font-weight: 600;
 }
 
-.space-review-card-foot .space-review-card-primary:hover:not(:disabled) {
+.space-card-large-foot .space-card-large-primary:hover:not(:disabled) {
   background: var(--cospace-accent);
   opacity: 0.88;
 }
 
-.space-review-card-error {
+.space-card-large-error {
   font-size: calc(var(--cospace-font-size) * 0.8);
   color: var(--cospace-danger);
 }
 
-.space-review-card-heading {
+.space-card-large-heading {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -239,7 +279,7 @@
   flex: 1;
 }
 
-.space-review-card-title {
+.space-card-large-title {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -247,7 +287,7 @@
   font-weight: 600;
 }
 
-.space-review-card-subtitle {
+.space-card-large-subtitle {
   display: block;
   color: var(--cospace-text-secondary);
   font-size: calc(var(--cospace-font-size) * 0.8);

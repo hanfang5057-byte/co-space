@@ -117,7 +117,7 @@ try {
   assert.match(readText, /Smoke/);
   assert.match(readText, /Global style/);
   const suggestion = await client.callTool({
-    name: 'space_suggestion_get',
+    name: 'space_suggestion_list',
     arguments: { docId: 'sample-doc', suggestionId: 'suggestion-smoke' },
   });
   assert.equal(suggestion.isError, undefined);

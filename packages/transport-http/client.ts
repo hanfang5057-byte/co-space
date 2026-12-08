@@ -230,13 +230,20 @@ async function consumeEvents(signal: AbortSignal): Promise<void> {
             if (changeChannel && canShareConnection())
               changeChannel.postMessage({ source: 'cospace', event });
           } else if (
-            (type === 'tree.changed' || type === 'changed') &&
+            (type === 'tree.changed' || type === 'changed' || type === 'document.changed') &&
             id &&
             Number.isSafeInteger(Number(id))
           ) {
             const cursor = Number(id);
             if (cursor > lastCursor) {
-              const event = parseChangeEvent({ ...payload, type, cursor });
+              // The Host names document events `document.changed`; other
+              // transports use the contract's `changed`. Normalize before
+              // parsing so both feeds reach subscribers.
+              const event = parseChangeEvent({
+                ...payload,
+                type: type === 'tree.changed' ? 'tree.changed' : 'changed',
+                cursor,
+              });
               if (!event) continue;
               lastCursor = cursor;
               publishChange(event);

@@ -102,28 +102,22 @@ for (const target of ['direct']) {
         operationId: 'create',
       });
       const docId = fieldString(created, 'reference');
-      const outline = await invoke('space_document_outline', { docId, limit: 1 });
-      assert.equal(fieldString(recordAt(fieldArray(outline, 'items'), 0), 'title'), '一');
-      assert.equal(fieldNumber(recordAt(fieldArray(outline, 'items'), 0), 'to'), content.length);
-      const second = await invoke('space_document_outline', {
-        docId,
-        limit: 1,
-        cursor: fieldString(outline, 'nextCursor'),
-      });
-      assert.equal(fieldString(recordAt(fieldArray(second, 'items'), 0), 'title'), '二');
-      assert.equal(fieldArray(second, 'items').length, 1);
       const from = content.indexOf('hello');
-      const range = await invoke('space_document_read_range', {
-        docId,
+      const range = await invoke('space_document_read', {
+        id: docId,
         version: 0,
         from,
         to: from + 5,
       });
       assert.equal(fieldString(range, 'content'), 'hello');
       assert.equal(
+        fieldErrorCode(await invoke('space_document_read', { id: docId, from, to: from + 5 })),
+        'INVALID_INPUT',
+      );
+      assert.equal(
         fieldErrorCode(
-          await invoke('space_document_read_range', {
-            docId,
+          await invoke('space_document_read', {
+            id: docId,
             version: 0,
             from: content.indexOf('😀') + 1,
             to: from,
@@ -235,22 +229,17 @@ for (const target of ['direct']) {
         (await client!.callTool({ name: 'space_suggest_batch', arguments: invalidBatch })).isError,
         true,
       );
+      const suggestionId = fieldString(fieldRecord(recordAt(batchResults, 0), 'suggestion'), 'id');
       const raw = await client!.callTool({
-        name: 'space_suggestion_get',
-        arguments: {
-          docId,
-          suggestionId: fieldString(fieldRecord(recordAt(batchResults, 0), 'suggestion'), 'id'),
-        },
+        name: 'space_suggestion_list',
+        arguments: { docId, suggestionId },
       });
       assert.equal(
-        fieldString(fieldRecord(record(raw.structuredContent), 'suggestion'), 'id'),
-        fieldString(fieldRecord(recordAt(batchResults, 0), 'suggestion'), 'id'),
+        fieldString(recordAt(fieldArray(record(raw.structuredContent), 'suggestions'), 0), 'id'),
+        suggestionId,
       );
-      const one = await invoke('space_suggestion_get', {
-        docId,
-        suggestionId: fieldString(fieldRecord(recordAt(batchResults, 0), 'suggestion'), 'id'),
-      });
-      assert.equal(fieldString(fieldRecord(one, 'suggestion'), 'status'), 'pending');
+      const one = await invoke('space_suggestion_list', { docId, suggestionId });
+      assert.equal(fieldString(recordAt(fieldArray(one, 'suggestions'), 0), 'status'), 'pending');
       assert.equal(
         new URL(fieldString(one, 'reviewUrl')).searchParams.get('document'),
         fieldString(created, 'id'),
@@ -265,18 +254,18 @@ for (const target of ['direct']) {
       human.close();
       assert.equal(
         fieldErrorCode(
-          await invoke('space_document_read_range', { docId, version: 0, from, to: from + 5 }),
+          await invoke('space_document_read', { id: docId, version: 0, from, to: from + 5 }),
         ),
         'VERSION_CONFLICT',
       );
       assert.equal(
         fieldString(
-          fieldRecord(
-            await invoke('space_suggestion_get', {
-              docId,
-              suggestionId: fieldString(fieldRecord(recordAt(batchResults, 0), 'suggestion'), 'id'),
-            }),
-            'suggestion',
+          recordAt(
+            fieldArray(
+              await invoke('space_suggestion_list', { docId, suggestionId }),
+              'suggestions',
+            ),
+            0,
           ),
           'status',
         ),

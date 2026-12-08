@@ -151,3 +151,107 @@ test('a failed card never renders meta chips', () => {
   const model = toolCardModel('space_document_read', { argsRaw: '{}', isError: true });
   assert.deepEqual(cardMeta(model), []);
 });
+
+test('a range read uses the requested id when the payload omits it', () => {
+  const model = toolCardModel('space_document_read', {
+    argsRaw: JSON.stringify({ id: 'doc-1', from: 0, to: 5 }),
+    content: textBlock({ docId: 'doc-1', version: 1, from: 0, to: 5, content: 'hello' }),
+  });
+  assert.ok(model);
+  assert.equal(model.kind, 'document');
+  assert.equal(model.docId, 'doc-1');
+  assert.equal(model.version, 1);
+});
+
+test('a created document renders the large card with its title and preview', () => {
+  const model = toolCardModel('space_document_create', {
+    argsRaw: JSON.stringify({ text: '# 标题\n\n正文' }),
+    content: textBlock({
+      id: 'doc-1',
+      title: '标题',
+      version: 0,
+      content: '# 标题\n\n正文',
+    }),
+  });
+  assert.deepEqual(model, {
+    kind: 'document-create',
+    size: 'large',
+    titleKey: 'tool.create.doneTitle',
+    docId: 'doc-1',
+    title: '标题',
+    version: 0,
+    preview: '正文',
+  });
+});
+
+test('a creation in progress previews the incoming markdown', () => {
+  const model = toolCardModel('space_document_create', {
+    argsRaw: JSON.stringify({ text: '草稿内容' }),
+  });
+  assert.ok(model);
+  assert.equal(model.kind, 'document-create');
+  assert.equal(model.size, 'large');
+  assert.equal(model.titleKey, 'tool.create.title');
+  assert.equal(model.docId, null);
+  assert.equal(model.version, null);
+  assert.equal(model.preview, '草稿内容');
+});
+
+test('a batch card counts every submitted suggestion and lists its changes', () => {
+  const model = toolCardModel('space_suggest_batch', {
+    argsRaw: JSON.stringify({ docId: 'doc-1', baseVersion: 4, suggestions: [] }),
+    content: textBlock({
+      docId: 'doc-1',
+      baseVersion: 4,
+      results: [
+        {
+          success: true,
+          suggestion: { id: 's1', expected: 'a', replacement: 'b', explanation: 'why' },
+        },
+        { success: true, suggestion: { id: 's2', expected: 'c', replacement: 'd' } },
+      ],
+    }),
+  });
+  assert.ok(model);
+  assert.equal(model.kind, 'suggestion-batch');
+  assert.equal(model.size, 'large');
+  assert.equal(model.count, 2);
+  assert.equal(model.version, 4);
+  assert.deepEqual(model.changes, [
+    { expected: 'a', replacement: 'b', explanation: 'why' },
+    { expected: 'c', replacement: 'd', explanation: null },
+  ]);
+});
+
+test('a comment list card counts open comments and keeps the first two', () => {
+  const model = toolCardModel('space_comment_list', {
+    argsRaw: JSON.stringify({ docId: 'doc-1' }),
+    content: textBlock({
+      docId: 'doc-1',
+      version: 2,
+      items: [
+        { id: 'c1', quote: 'q1', body: 'b1', status: 'pending' },
+        { id: 'c2', quote: 'q2', body: 'b2', status: 'sent' },
+        { id: 'c3', quote: 'q3', body: 'b3', status: 'pending' },
+      ],
+    }),
+  });
+  assert.ok(model);
+  assert.equal(model.kind, 'comment-list');
+  assert.equal(model.size, 'large');
+  assert.equal(model.count, 3);
+  assert.equal(model.pending, 2);
+  assert.deepEqual(model.quotes, [
+    { quote: 'q1', body: 'b1' },
+    { quote: 'q2', body: 'b2' },
+  ]);
+});
+
+test('a failed creation falls back to the compact failure row', () => {
+  const model = toolCardModel('space_document_create', { argsRaw: '{}', isError: true });
+  assert.deepEqual(model, {
+    kind: 'document-create',
+    titleKey: 'tool.create.failed',
+    failed: true,
+  });
+});
