@@ -129,6 +129,7 @@ export function createDocumentChangeSync({
   if (typeof request !== 'function') throw new TypeError('request must be a function');
 
   let started = false;
+  let subscriptionStatusReported = false;
   let unsubscribe: (() => void) | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -310,7 +311,13 @@ export function createDocumentChangeSync({
         syncFromSummaries().catch(() => {});
         syncTree().catch(() => {});
       }
-      delay = Math.min(delay * 2, maxDelayMs);
+      // A subscription without status callbacks is best-effort rather than a
+      // confirmed stream. Keep its recovery interval bounded and predictable;
+      // only transports that report disconnects use exponential backoff.
+      delay =
+        typeof subscribe === 'function' && !subscriptionStatusReported
+          ? delayMs
+          : Math.min(delay * 2, maxDelayMs);
       if (started) scheduleFallback();
     }, delay);
   };
@@ -324,17 +331,22 @@ export function createDocumentChangeSync({
   const start = () => {
     if (started) return;
     started = true;
+    subscriptionStatusReported = false;
     delay = delayMs;
+    let subscriptionConnected = false;
     if (typeof subscribe === 'function') {
       try {
         unsubscribe =
           subscribe(deliver, (status) => {
             if (!started) return;
+            subscriptionStatusReported = true;
             if (status === 'connected') {
+              subscriptionConnected = true;
               clear(fallbackTimer);
               fallbackTimer = null;
               delay = delayMs;
             } else if (status === 'disconnected') {
+              subscriptionConnected = false;
               scheduleFallback();
             }
           }) || null;
@@ -342,7 +354,11 @@ export function createDocumentChangeSync({
         unsubscribe = null;
       }
     }
-    if (typeof unsubscribe !== 'function') scheduleFallback();
+    // A teardown function only proves that a listener was registered. It does
+    // not prove that the transport can deliver every event or recover missed
+    // events (the browser extension uses one-way runtime messages), so keep a
+    // snapshot poll until the adapter explicitly reports a live connection.
+    if (!subscriptionConnected) scheduleFallback();
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
