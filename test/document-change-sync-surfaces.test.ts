@@ -119,6 +119,64 @@ test('without a feed the surface falls back to summary polling', async () => {
   assert.equal(summaryCalls, callsAtStop, 'stop must cancel the fallback timer');
 });
 
+test('a feed without connection status keeps snapshot polling for missed browser messages', async () => {
+  const documents = [
+    { id: 'doc-1', revision: 3 },
+    { id: 'doc-created-by-agent', revision: 0 },
+  ];
+  const reloads: string[] = [];
+  let revision = 2;
+  let summaryCalls = 0;
+  let treeCalls = 0;
+  let refreshedDocuments: Array<{ id: string; revision?: number }> = [];
+  const sync = createDocumentChangeSync({
+    request: async (method) => {
+      if (method === 'getDocumentSummaries') {
+        summaryCalls += 1;
+        return documents;
+      }
+      if (method === 'getTreeSnapshot') {
+        treeCalls += 1;
+        return { treeRevision: 1, documents, nodes: [] };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    // Browser runtime messaging returns an unsubscribe function, but cannot
+    // confirm connection state or replay a message that the page missed.
+    subscribe: () => () => {},
+    getTarget: () => ({
+      docId: 'doc-1',
+      revision,
+      reload: (id) => {
+        reloads.push(id);
+        revision = 3;
+      },
+    }),
+    onListRefresh: async (snapshot) => {
+      if (snapshot) refreshedDocuments = snapshot.documents;
+      return refreshedDocuments;
+    },
+    delayMs: 20,
+    maxDelayMs: 120,
+    isHidden: () => false,
+  });
+  sync.start();
+  await settle(110);
+
+  assert.ok(summaryCalls > 0, 'a listener without connected status must keep polling summaries');
+  assert.ok(treeCalls >= 4, 'the fallback must keep polling at a predictable interval');
+  assert.ok(
+    refreshedDocuments.some((item) => item.id === 'doc-created-by-agent'),
+    'the fallback must reveal documents created while the page missed a message',
+  );
+  assert.deepEqual(
+    reloads,
+    ['doc-1'],
+    'the fallback must reload a document with newer suggestions',
+  );
+  sync.stop();
+});
+
 test('a hidden surface ignores feed events until it is visible again', async () => {
   const reloads: string[] = [];
   let hidden = true;
