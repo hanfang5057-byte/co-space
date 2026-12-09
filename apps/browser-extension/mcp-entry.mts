@@ -7,9 +7,14 @@ import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext
 import { createMcpServer } from '../../packages/transport-mcp/server.ts';
 import { packKernelArguments } from '../../packages/transport-mcp/kernel-bridge.ts';
 import { syncManagedSkill } from '../agent-co-space/skill-lifecycle.ts';
+import { SKILL_AGENTS, skillDirectoryForAgent } from '../agent-co-space/skill-agents.ts';
 import { AGENT_CO_SPACE_VERSION } from '../agent-co-space/version.ts';
 import { createId } from '@cospace/id';
-import { NATIVE_HOST_REQUEST_ID_PATTERN } from '../agent-co-space/native-host-config.ts';
+import {
+  COMPANION_UPDATE_MANIFEST_URL,
+  MCP_STATUS_METHOD,
+  NATIVE_HOST_REQUEST_ID_PATTERN,
+} from '../agent-co-space/native-host-config.ts';
 
 const profile = (process.env.COSPACE_BROWSER_PROFILE || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
 const bridgeDir = path.join(os.homedir(), '.cospace-browser-bridge', profile);
@@ -20,6 +25,7 @@ const socketPath =
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
+const stableVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 await mkdir(bridgeDir, { recursive: true, mode: 0o700 });
 if (process.platform !== 'win32') await chmod(bridgeDir, 0o700);
 
@@ -115,8 +121,16 @@ const embeddedSkill = await readFile(
   new URL('./skills/cospace-review/SKILL.md', import.meta.url),
   'utf8',
 );
-const workBuddySkillDirectory = path.join(os.homedir(), '.workbuddy/skills/cospace-review');
-await syncManagedSkill(workBuddySkillDirectory, embeddedSkill).catch(() => 'skipped');
+const skillDirectories = new Set(SKILL_AGENTS.map((agent) => skillDirectoryForAgent(agent)));
+const skillSyncResults = await Promise.all(
+  [...skillDirectories].map((directory) =>
+    syncManagedSkill(directory, embeddedSkill).catch(() => 'error' as const),
+  ),
+);
+if (skillSyncResults.includes('error'))
+  process.stderr.write(
+    'CoSpace could not refresh one or more managed skills; existing skill files were left unchanged.\n',
+  );
 const skillCatalog = await SkillCatalog.load(
   memorySkillFiles({ 'cospace-review/SKILL.md': embeddedSkill }),
 );
@@ -128,10 +142,50 @@ const handle = serveStdio(
     }),
   { transport: new StdioServerTransport() },
 );
+const mcpInstanceId = createId();
+const latestVersionCache: { checkedAt: number; version?: string } = { checkedAt: 0 };
+async function latestCompanionVersion(): Promise<string | undefined> {
+  if (Date.now() - latestVersionCache.checkedAt < 10 * 60 * 1000) return latestVersionCache.version;
+  latestVersionCache.checkedAt = Date.now();
+  try {
+    const response = await fetch(COMPANION_UPDATE_MANIFEST_URL, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!response.ok) return undefined;
+    const value: unknown = await response.json();
+    if (isRecord(value) && typeof value.companionVersion === 'string') {
+      if (stableVersionPattern.test(value.companionVersion))
+        latestVersionCache.version = value.companionVersion;
+    }
+  } catch {
+    // Update checks are best-effort and must not block the MCP server.
+  }
+  return latestVersionCache.version;
+}
+async function announceMcpVersion(): Promise<void> {
+  try {
+    await call(MCP_STATUS_METHOD, {
+      instanceId: mcpInstanceId,
+      companionVersion: AGENT_CO_SPACE_VERSION,
+      ...(latestVersionCache.version ? { latestVersion: latestVersionCache.version } : {}),
+      running: true,
+    });
+  } catch {
+    // The bridge or extension may not be running yet; the next heartbeat retries.
+  }
+}
+void announceMcpVersion();
+void latestCompanionVersion().then(() => announceMcpVersion());
+const mcpStatusHeartbeat = setInterval(() => {
+  void latestCompanionVersion().then(() => announceMcpVersion());
+}, 60_000);
+mcpStatusHeartbeat.unref();
 let closing: Promise<void> | undefined;
 async function close() {
   if (closing) return closing;
   closing = (async () => {
+    clearInterval(mcpStatusHeartbeat);
     try {
       await handle.close();
     } catch {}

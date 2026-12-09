@@ -27,20 +27,16 @@ existing DSH package is not changed.
 
 ## Try it (Chromium, developer mode)
 
-1. Run `node apps/browser-extension/scripts/build.mts`.
+1. Run `npm run build:browser-extension` and `npm run build:browser-companion`.
 2. Load `apps/browser-extension/dist/unpacked` as an unpacked extension and copy its extension ID.
 3. From the repository root, run
-   `node apps/agent-co-space/bin/cospace-agent-space.ts install-host <extension-id>`
-   (Linux and macOS). The current Companion build is not published yet, so
-   build it from this repository; after version 0.3.0 is published the command is
-   `npx -y agent-co-space install-host <extension-id>`.
+   `node apps/agent-co-space/bin/cospace-agent-space.ts setup --agent <agent> --extension-id <extension-id>`
+   to exercise the unified setup flow with the current build. This development
+   command uses the Node runtime already running the CLI.
 4. The extension opens the bridge automatically after installation. The popup
    shows bridge availability and provides a retry control.
-5. Add the MCP entry below to your AI assistant's MCP configuration. For WorkBuddy, run
-   `npx --prefer-online -y agent-co-space install-skill --agent workbuddy`.
-   Other AI assistants can connect through the MCP configuration above.
-6. Restart the AI assistant and connect the bridge from extension settings.
-7. Open the extension review page. It uses the same shared Space interface.
+5. Restart the AI assistant and connect the bridge from extension settings.
+6. Open the extension review page. It uses the same shared Space interface.
 
 Create the Chrome Web Store upload archive with `npm run build:browser-extension`
 from the repository root. This writes
@@ -99,8 +95,8 @@ update. `UPDATE_EXTENSION` means the installed extension is too old;
 `UPDATE_COMPANION` means the locally installed MCP Companion / Native Host is
 too old. Re-run the install command shown in popup settings to refresh the
 Host. The Companion package includes the generated CoSpace skill and refreshes
-an unchanged WorkBuddy installation when MCP starts; restart the Agent to load
-the new skill. Keep the old protocol in the Companion's
+unchanged, CoSpace-managed installations for supported Agents when MCP starts;
+restart the Agent to load the new skill. Keep the old protocol in the Companion's
 supported range for at least one release after introducing a breaking
 protocol, so users can update either side first. Remove a protocol only in a
 later release after the compatibility window.
@@ -187,11 +183,11 @@ Keep Chrome open and connect the bridge from the extension popup before
 using the MCP tools. The MCP entry and Native Messaging host must run as the
 same OS user.
 
-The package installer supports per-user Chrome registration on Linux and macOS.
-It writes a small launcher bound to the Node executable used during install;
-rerun the installer if that Node executable moves. Windows and other browsers
-need their own registration adapters. Run `npx -y agent-co-space
-uninstall-host` to remove the host without touching browser review data.
+The package installer supports per-user Chrome registration on macOS, Linux,
+and Windows. Release installs use a CoSpace-owned Node.js runtime and a
+versioned Native Messaging Host. Run `cospace-agent-space uninstall-host` to
+remove the CoSpace registration and host runtime without touching browser
+review data.
 
 Removing the extension or clearing Chrome site data removes its IndexedDB
 review data. Export a full backup from the workbench's **数据备份** action before removing

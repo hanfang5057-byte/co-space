@@ -1,5 +1,8 @@
 // Shared with the browser extension's Native Messaging connection.
 export const NATIVE_HOST_NAME = 'com.cospace.review_bridge';
+export const MCP_STATUS_METHOD = 'cospace.runtime_status';
+export const COMPANION_UPDATE_MANIFEST_URL =
+  'https://hanfang5057-byte.github.io/co-space/install/latest.json';
 export const BRIDGE_PROTOCOL_VERSION = 1;
 export const BRIDGE_PROTOCOL_MIN_SUPPORTED = 1;
 export const BRIDGE_PROTOCOL_MAX_SUPPORTED = 1;
