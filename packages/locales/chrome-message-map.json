@@ -1841,10 +1841,6 @@
     "name": "extension_popup_settings_copyPrompt",
     "placeholders": []
   },
-  "extension.popup.settings.copySkill": {
-    "name": "extension_popup_settings_copySkill",
-    "placeholders": []
-  },
   "extension.popup.settings.promptContents": {
     "name": "extension_popup_settings_promptContents",
     "placeholders": []
@@ -1853,16 +1849,8 @@
     "name": "extension_popup_copy_promptCopied",
     "placeholders": []
   },
-  "extension.popup.copy.skillCopied": {
-    "name": "extension_popup_copy_skillCopied",
-    "placeholders": []
-  },
   "extension.popup.copy.failed": {
     "name": "extension_popup_copy_failed",
-    "placeholders": []
-  },
-  "extension.popup.copy.skillUnavailable": {
-    "name": "extension_popup_copy_skillUnavailable",
     "placeholders": []
   },
   "extension.popup.prompt.text": {

@@ -38,8 +38,7 @@ existing DSH package is not changed.
    shows bridge availability and provides a retry control.
 5. Add the MCP entry below to your AI assistant's MCP configuration. For WorkBuddy, run
    `npx --prefer-online -y agent-co-space install-skill --agent workbuddy`.
-   For another AI assistant, copy the CoSpace skill from extension settings and install
-   it in that assistant's local skills directory.
+   Other AI assistants can connect through the MCP configuration above.
 6. Restart the AI assistant and connect the bridge from extension settings.
 7. Open the extension review page. It uses the same shared Space interface.
 

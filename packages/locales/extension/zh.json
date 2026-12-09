@@ -38,14 +38,11 @@
   "popup.settings.connectAgent": "连接你的 AI 助手",
   "popup.settings.connectAgentLabel": "连接你的 AI 助手",
   "popup.settings.promptTitle": "AI 助手配置说明",
-  "popup.settings.promptDescription": "复制配置说明以连接 AI 助手，或将 CoSpace skill 复制到助手的本地 skills 目录。",
+  "popup.settings.promptDescription": "复制配置说明以连接 AI 助手。",
   "popup.settings.promptLabel": "AI 助手配置说明",
   "popup.settings.copyPrompt": "复制提示词",
-  "popup.settings.copySkill": "复制 CoSpace skill",
   "popup.settings.promptContents": "包含 CoSpace Companion 安装命令和 MCP 配置",
   "popup.copy.promptCopied": "安装提示已复制",
-  "popup.copy.skillCopied": "CoSpace skill 已复制",
   "popup.copy.failed": "复制失败，请重试",
-  "popup.copy.skillUnavailable": "CoSpace skill 不可用。请重新安装或更新扩展。",
-  "popup.prompt.text": "请为我配置 CoSpace。\n\n1. 使用 Node.js 22.22.2 或更新版本，运行：npx --prefer-online -y {packageName} install-host {extensionId}\n2. 将以下 MCP server 配置合并到当前 AI 助手的配置中，并保留其他配置：\n{mcpConfig}\n3. 如果使用 WorkBuddy，运行 npx --prefer-online -y {packageName} install-skill --agent workbuddy。使用其他 AI 助手时，可复制 CoSpace skill 并按该助手的说明安装。\n4. 重启 AI 助手。更新 Companion 后重跑 install-host；更新 skill 后，WorkBuddy 重跑 install-skill，其他助手重新复制新版 skill。"
+  "popup.prompt.text": "请为我配置 CoSpace。\n\n1. 使用 Node.js 22.22.2 或更新版本，运行：npx --prefer-online -y {packageName} install-host {extensionId}\n2. 将以下 MCP server 配置合并到当前 AI 助手的配置中，并保留其他配置：\n{mcpConfig}\n3. 如果使用 WorkBuddy，运行 npx --prefer-online -y {packageName} install-skill --agent workbuddy。\n4. 重启 AI 助手。更新 Companion 后重跑 install-host；更新 skill 后，WorkBuddy 重跑 install-skill。"
 }

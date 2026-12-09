@@ -38,14 +38,11 @@
   "popup.settings.connectAgent": "Connect your AI assistant",
   "popup.settings.connectAgentLabel": "Connect your AI assistant",
   "popup.settings.promptTitle": "AI assistant setup instructions",
-  "popup.settings.promptDescription": "Copy these instructions to connect your AI assistant, or copy the CoSpace skill into its local skills directory.",
+  "popup.settings.promptDescription": "Copy these instructions to connect your AI assistant.",
   "popup.settings.promptLabel": "AI assistant setup instructions",
   "popup.settings.copyPrompt": "Copy instructions",
-  "popup.settings.copySkill": "Copy CoSpace skill",
   "popup.settings.promptContents": "Includes the CoSpace Companion install command and MCP configuration",
   "popup.copy.promptCopied": "Setup instructions copied",
-  "popup.copy.skillCopied": "CoSpace skill copied",
   "popup.copy.failed": "Could not copy. Try again.",
-  "popup.copy.skillUnavailable": "The CoSpace skill isn't available. Try reinstalling or updating the extension.",
-  "popup.prompt.text": "Set up CoSpace for me.\n\n1. Use Node.js 22.22.2 or later and run: npx --prefer-online -y {packageName} install-host {extensionId}\n2. Add this MCP server configuration to your AI assistant's existing configuration. Keep all other settings:\n{mcpConfig}\n3. For WorkBuddy, run npx --prefer-online -y {packageName} install-skill --agent workbuddy. For other AI assistants, copy the CoSpace skill and follow the assistant's instructions to install it.\n4. Restart your AI assistant. If you update the Companion, rerun the install-host command. If you update the skill, rerun install-skill for WorkBuddy; for other assistants, reinstall the copied skill."
+  "popup.prompt.text": "Set up CoSpace for me.\n\n1. Use Node.js 22.22.2 or later and run: npx --prefer-online -y {packageName} install-host {extensionId}\n2. Add this MCP server configuration to your AI assistant's existing configuration. Keep all other settings:\n{mcpConfig}\n3. For WorkBuddy, run npx --prefer-online -y {packageName} install-skill --agent workbuddy.\n4. Restart your AI assistant. If you update the Companion, rerun the install-host command. If you update the skill, rerun install-skill for WorkBuddy."
 }
