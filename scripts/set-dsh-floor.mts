@@ -10,10 +10,10 @@
  * surfaces and the changelog's `## Unreleased` section are rewritten.
  *
  * Usage:
- *   npm run bump:dsh -- 0.2.3-alpha.4
- *   npm run bump:dsh -- --installed        # read the DSH installed on this machine
- *   npm run bump:dsh -- --check            # verify consistency, write nothing
- *   npm run bump:dsh -- 0.2.3-alpha.4 --dry-run
+ *   npm run set:dsh-floor -- 0.2.3-alpha.4
+ *   npm run set:dsh-floor -- --installed   # read the DSH installed on this machine
+ *   npm run check:dsh-floor                # verify consistency, write nothing
+ *   npm run set:dsh-floor -- 0.2.3-alpha.4 --dry-run
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -32,8 +32,8 @@ const read = (relative: string): string => readFileSync(absolute(relative), 'utf
 const write = (relative: string, text: string): void => writeFileSync(absolute(relative), text);
 
 function usage(message?: string): never {
-  if (message) console.error(`bump:dsh: ${message}`);
-  console.error('Usage: npm run bump:dsh -- <version>|--installed [--check] [--dry-run]');
+  if (message) console.error(`set:dsh-floor: ${message}`);
+  console.error('Usage: npm run set:dsh-floor -- <version>|--installed [--dry-run]');
   process.exit(2);
 }
 
@@ -128,7 +128,7 @@ function check() {
   if (problems.length > 0) {
     console.error('\nThe live surfaces disagree:');
     for (const problem of problems) console.error(`  - ${problem}`);
-    console.error('\nFix with: npm run bump:dsh -- <version>');
+    console.error('\nFix with: npm run set:dsh-floor -- <version>');
     process.exit(1);
   }
   console.log('\nRun `npm run check` for the semantic assertions.');
@@ -143,7 +143,7 @@ function readInUnreleasedPin(text: string): string | null {
   return match?.[1] ?? null;
 }
 
-function bump(target: string, { dryRun }: { dryRun: boolean }): void {
+function setFloor(target: string, { dryRun }: { dryRun: boolean }): void {
   const manifestText = read(MANIFEST);
   const current = floorVersion(JSON.parse(manifestText).engines?.dsh);
   if (!current)
@@ -243,5 +243,5 @@ if (checkOnly) {
   }
   if (target === undefined) usage('missing version');
   if (!SEMVER.test(target)) usage(`not a semantic version: ${JSON.stringify(target)}`);
-  bump(target, { dryRun: dryRunFlag });
+  setFloor(target, { dryRun: dryRunFlag });
 }
