@@ -13,17 +13,25 @@
 
 ## Development and release
 
-Use Node.js 22.22.2 or later. Run `npm install`, `npm run check`, `npm run build:dsh`, `npm run build:browser-extension`, and `npm run verify:dsh-package`. Run `npm run check:theme` after shared UI style changes. Build the browser Companion with `npm run build:browser-companion` when its entry point changes. Build outputs are scoped to their owning product: the DSH package is `adapters/dsh/dist`, the site is `apps/site/dist`, the unpacked browser extension is `apps/browser-extension/dist/unpacked`, and release tarballs are under `artifacts/npm-packages`. Link a DSH development profile to `adapters/dsh/dist`; do not use the retired root `dist/dsh-plugin` path. Do not edit generated bundles or build output directories by hand, or publish from the private workspace root. Keep product version surfaces aligned; do not describe an unreleased version as published. Preserve user data and previously published packages.
+Use Node.js 22.22.2 or later. Install dependencies only when needed; use `npm ci` for a clean install and `npm install` when intentionally changing dependencies. Choose validation and builds based on the files changed; do not build unrelated products by default. `npm run check` runs the full workspace checks. For targeted product validation:
+
+- DSH development build: `npm run build:dsh`. Package verification: `npm run verify:dsh-package`, which builds DSH as part of verification; do not run both for the same verification pass.
+- Browser extension: `npm run build:browser-extension`.
+- MCP Companion: `npm run build:browser-companion`; run `npm run pack:check --prefix apps/agent-co-space` when validating its package.
+- Site: `npm run build:site` when site sources change.
+- Shared UI styles: `npm run check:theme`.
+
+Build outputs are scoped to their owning product: the DSH package is `adapters/dsh/dist`, the site is `apps/site/dist`, the unpacked browser extension is `apps/browser-extension/dist/unpacked`, and release tarballs are under `artifacts/npm-packages`. Link a DSH development profile to `adapters/dsh/dist`; do not use the retired root `dist/dsh-plugin` path. Do not edit generated bundles or build output directories by hand, or publish from the private workspace root. Keep product version surfaces aligned; do not describe an unreleased version as published. Preserve user data and previously published packages. Do not recreate the repository-root `docs/` directory: keep agent instructions here and product usage information in the relevant `README.md`. The DSH package's `adapters/dsh/package-docs/` is product content and remains in use.
 
 ### Publishing
 
-1. Merge finished feature work into `dev` with a squash PR. Make sure `dev` is up to date and contains all intended changes before starting a release.
-2. Set a product's version on `dev` before publishing; the release workflow does not choose or increment versions. Use `npm run bump:<product>` to advance the product's patch version, or `npm run version:<product> -- <version>` to set an explicit SemVer version. Supported product names are `dsh`, `browser-extension`, and `browser-companion`. These commands update the release marker and that product's version surfaces. A changed marker opts that product into the next publication; unchanged or missing markers do not publish it. Ordinary builds do not require release markers. The DSH host compatibility floor is separate: use `npm run set:dsh-floor -- <version>|--installed` to change it and `npm run check:dsh-floor` to validate it. Do not use DSH floor commands to change the plugin release version.
-3. In GitHub Actions, manually run **Promote and publish release** with the `dev` branch. Do not create a separate promotion PR or publish from the private workspace root.
+1. Merge finished feature work into `dev` through a squash PR. Do not push directly to `dev` or `main`.
+2. If publishing a product, create the version change on a branch based on the current `dev` and merge it to `dev` through a squash PR. The release workflow does not choose or increment versions. Use `npm run bump:dsh`, `npm run bump:browser-extension`, or `npm run bump:browser-companion` to advance a product's patch version. Use `npm run version:dsh -- <version>`, `npm run version:browser-extension -- <version>`, or `npm run version:browser-companion -- <version>` to set an explicit SemVer version. These commands update the release marker and that product's version surfaces. A changed marker opts that product into the next publication; unchanged or missing markers do not publish it. Ordinary builds do not require release markers. The DSH host compatibility floor is separate: use `npm run set:dsh-floor -- <version>` or `npm run set:dsh-floor -- --installed` to change it and `npm run check:dsh-floor` to validate it. Do not use DSH floor commands to change the plugin release version.
+3. In GitHub Actions, manually run **Promote and publish release** with the `dev` branch. The workflow creates and merges its own snapshot PR; do not create a separate promotion PR or publish from the private workspace root.
 4. The workflow verifies the current `dev` SHA, creates a snapshot PR to `main`, waits for the required **Verify workspace (ubuntu-latest, Node 24)** check, and squash-merges it. The main push then starts only the opted-in product publishers. The release run waits for those publisher workflows and reports their results. Treat a product as published only when its publisher succeeds.
 5. Normal promotion makes the `main` and `dev` file trees identical; their commit histories can differ because promotion uses squash merge. Do not merge `main` back to `dev` after a normal release. If a change is made directly on `main`, bring that specific change into `dev` before the next release.
 
-The slower Node 22, Windows, and macOS compatibility checks run weekly and on demand through **CI platform compatibility**; they do not block the release PR. The first publication of an npm package must be done manually because npm Trusted Publishing cannot create a package; after that, its workflow can publish through Trusted Publishing.
+The slower Node 22, Windows, and macOS compatibility checks run weekly and on demand through **CI platform compatibility**; they do not block the release PR. The first publication of an npm package must be done manually because npm Trusted Publishing cannot create a package; after that, its workflow can publish through Trusted Publishing. The browser extension's first Chrome Web Store listing and submission must be completed manually in the Developer Dashboard. Later workflow submissions upload the extension for Google review; the workflow cannot approve or control Google's review and rollout.
 
 Use **squash merge** when merging pull requests into this repository. Do not create merge commits or use rebase merge for PRs.
 
@@ -33,10 +41,7 @@ Apply these rules whenever modifying TypeScript. Follow the repository's existin
 
 ### Configuration
 
-- Keep `strict: true`; never disable `strictNullChecks` or `noImplicitAny`.
-- Enable `noUncheckedIndexedAccess` and handle possible `undefined` when reading `array[i]` or index signatures.
-- Enable `useUnknownInCatchVariables` and treat caught values as `unknown`.
-- For large projects, enable `skipLibCheck: true` to reduce compile time.
+- Keep `strict`, `noUncheckedIndexedAccess`, `useUnknownInCatchVariables`, and `skipLibCheck` enabled; never weaken strict null or implicit-any checks. Handle possible `undefined` when reading `array[i]` or index signatures, and treat caught values as `unknown`.
 - Preserve the repository's module resolution strategy (currently `NodeNext`); do not mix ESM and CommonJS conventions arbitrarily.
 
 ### Type design
@@ -63,14 +68,10 @@ Apply these rules whenever modifying TypeScript. Follow the repository's existin
 - Handle the error path of every asynchronous call; do not leave floating Promises.
 - Prefix genuinely unused parameters with `_`; do not use the prefix to hide a parameter that should be used.
 
-### Tooling and verification
+### Verification and scope
 
-- Use EditorConfig, ESLint with typescript-eslint, and Prettier; keep linting and formatting responsibilities separate, and enable automatic fixes on save where supported.
-- Before committing TypeScript changes, pass `tsc --noEmit`, ESLint, and Prettier checks using the repository's configured commands.
-
-### Agent execution
-
-- After changing TypeScript code, run the type check and lint. Never disable a rule to make an error disappear.
+- Before committing TypeScript changes, pass `npm run typecheck`, `npm run lint`, and `npm run format:check`. The PR workflow runs the full `npm run check` suite.
+- Use EditorConfig, ESLint with typescript-eslint, and Prettier; keep linting and formatting responsibilities separate, and enable automatic fixes on save where supported. Never disable a rule to make an error disappear.
 - Do not add dependencies unless necessary; prefer validation and tooling libraries already in the project.
 - Avoid broad reformatting unrelated files; keep changes focused.
 
