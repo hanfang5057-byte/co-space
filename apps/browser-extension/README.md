@@ -41,12 +41,13 @@ existing DSH package is not changed.
 6. Restart the Agent and connect the bridge from extension settings.
 7. Open the extension review page. It uses the same shared Space interface.
 
-Create the installable extension archive with `npm run build:browser-extension`
+Create the Chrome Web Store upload archive with `npm run build:browser-extension`
 from the repository root. This writes
-`apps/browser-extension/dist/cospace-browser-extension.zip` and uses the system
-`zip` command. The package is a Chrome extension ZIP, not a Web Store
-submission. It uses normalized ZIP
-timestamps so the same source produces the same archive bytes on release reruns.
+`apps/browser-extension/dist/cospace-browser-extension.zip`. The unpacked
+development build keeps the manifest key for a stable local extension ID; the
+upload archive removes that key because the Chrome Web Store rejects it. The ZIP
+uses normalized timestamps so the same source produces the same archive bytes
+on release reruns.
 Merging a version change to `main` creates an extension-specific GitHub Release
 with the extension ZIP and its SHA-256 sidecar through
 `.github/workflows/publish-browser-extension.yml`. The MCP Companion has its
