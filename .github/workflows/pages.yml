@@ -18,6 +18,11 @@ on:
       - 'scripts/sync-market.mts'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Publish MCP Companion
+    types:
+      - completed
 
 permissions:
   contents: read
@@ -31,6 +36,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09

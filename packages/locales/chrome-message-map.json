@@ -1701,6 +1701,22 @@
       "version"
     ]
   },
+  "extension.popup.bridge.versionSummary": {
+    "name": "extension_popup_bridge_versionSummary",
+    "placeholders": [
+      "hostVersion",
+      "mcpVersion",
+      "latestVersion"
+    ]
+  },
+  "extension.popup.bridge.notDetected": {
+    "name": "extension_popup_bridge_notDetected",
+    "placeholders": []
+  },
+  "extension.popup.bridge.latestUnknown": {
+    "name": "extension_popup_bridge_latestUnknown",
+    "placeholders": []
+  },
   "extension.popup.bridge.incompatible": {
     "name": "extension_popup_bridge_incompatible",
     "placeholders": []
@@ -1825,12 +1841,28 @@
     "name": "extension_popup_settings_connectAgentLabel",
     "placeholders": []
   },
+  "extension.popup.settings.updateAssistant": {
+    "name": "extension_popup_settings_updateAssistant",
+    "placeholders": []
+  },
+  "extension.popup.settings.setupAssistant": {
+    "name": "extension_popup_settings_setupAssistant",
+    "placeholders": []
+  },
   "extension.popup.settings.promptTitle": {
     "name": "extension_popup_settings_promptTitle",
     "placeholders": []
   },
   "extension.popup.settings.promptDescription": {
     "name": "extension_popup_settings_promptDescription",
+    "placeholders": []
+  },
+  "extension.popup.settings.updatePromptTitle": {
+    "name": "extension_popup_settings_updatePromptTitle",
+    "placeholders": []
+  },
+  "extension.popup.settings.updatePromptDescription": {
+    "name": "extension_popup_settings_updatePromptDescription",
     "placeholders": []
   },
   "extension.popup.settings.promptLabel": {
@@ -1841,6 +1873,10 @@
     "name": "extension_popup_settings_copyPrompt",
     "placeholders": []
   },
+  "extension.popup.settings.copyUpdatePrompt": {
+    "name": "extension_popup_settings_copyUpdatePrompt",
+    "placeholders": []
+  },
   "extension.popup.settings.promptContents": {
     "name": "extension_popup_settings_promptContents",
     "placeholders": []
@@ -1849,12 +1885,22 @@
     "name": "extension_popup_copy_promptCopied",
     "placeholders": []
   },
+  "extension.popup.copy.updatePromptCopied": {
+    "name": "extension_popup_copy_updatePromptCopied",
+    "placeholders": []
+  },
   "extension.popup.copy.failed": {
     "name": "extension_popup_copy_failed",
     "placeholders": []
   },
   "extension.popup.prompt.text": {
     "name": "extension_popup_prompt_text",
+    "placeholders": [
+      "extensionId"
+    ]
+  },
+  "extension.popup.prompt.updateText": {
+    "name": "extension_popup_prompt_updateText",
     "placeholders": [
       "extensionId"
     ]
