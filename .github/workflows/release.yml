@@ -97,8 +97,8 @@ jobs:
           git switch -c "$release_branch"
           git read-tree --reset -u "$DEV_SHA"
           git add -A
-          git config user.name "$GIT_AUTHOR_NAME"
-          git config user.email "$GIT_AUTHOR_EMAIL"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "release: promote dev snapshot $DEV_SHA"
           release_sha="$(git rev-parse HEAD)"
           git push origin "$release_branch"
