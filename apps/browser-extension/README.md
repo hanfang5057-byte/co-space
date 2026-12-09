@@ -36,8 +36,7 @@ existing DSH package is not changed.
    shows bridge availability and provides a retry control.
 5. Add the MCP entry below to the Agent's MCP configuration. For WorkBuddy, run
    `npx --prefer-online -y agent-co-space install-skill --agent workbuddy`.
-   For another Agent, copy the CoSpace skill from extension settings and install
-   it in that Agent's local skills directory.
+   Other Agents can connect through the MCP configuration above.
 6. Restart the Agent and connect the bridge from extension settings.
 7. Open the extension review page. It uses the same shared Space interface.
 
