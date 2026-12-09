@@ -162,10 +162,12 @@ test('the Pages workflow gates the site command on the published version', () =>
 
 test('the unattended release promotes a verified dev snapshot and routes changed products', () => {
   const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
-  assert.match(workflow, /scripts\/dispatch-workflow\.mjs ci\.yml dev/);
+  assert.match(workflow, /actions\/create-github-app-token/);
   assert.match(workflow, /git read-tree --reset -u "\$DEV_SHA"/);
   assert.match(workflow, /release: promote dev snapshot \$DEV_SHA/);
+  assert.match(workflow, /gh pr checks "\$pr_number".*--watch/);
   assert.match(workflow, /--squash --match-head-commit/);
+  assert.match(workflow, /scripts\/wait-workflow-run\.mjs publish-dsh\.yml main/);
   assert.match(workflow, /release\/npm-version\.json/);
   assert.match(workflow, /release\/browser-extension-version\.json/);
   assert.match(workflow, /release\/agent-co-space-version\.json/);
