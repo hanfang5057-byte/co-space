@@ -127,6 +127,18 @@ jobs:
             echo "::error::The promotion PR head or base changed after snapshot creation. No release was promoted."
             exit 1
           fi
+          # The pull_request event and its CI run are asynchronous. Give the
+          # required check time to appear before asking gh to watch it; an
+          # immediate `gh pr checks` can incorrectly report "no checks".
+          check_attempt=0
+          until [ "$(gh api "repos/$REPOSITORY/commits/$release_sha/check-runs" --jq '[.check_runs[] | select(.name == "Verify workspace (ubuntu-latest, Node 24)")] | length')" -gt 0 ]; do
+            check_attempt=$((check_attempt + 1))
+            if [ "$check_attempt" -ge 30 ]; then
+              echo "::error::The required workspace check did not appear on the promotion PR within 5 minutes."
+              exit 1
+            fi
+            sleep 10
+          done
           GH_TOKEN="${{ github.token }}" gh pr checks "$pr_number" --repo "$REPOSITORY" --watch --interval 10
           git fetch origin main dev
           pr_head="$(GH_TOKEN="${{ github.token }}" gh pr view "$pr_number" --repo "$REPOSITORY" --json headRefOid --jq '.headRefOid')"
