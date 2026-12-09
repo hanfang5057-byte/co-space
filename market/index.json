@@ -79,7 +79,7 @@
           "markdown"
         ],
         "sortKeys": {
-          "npm_weekly_downloads": 939,
+          "npm_weekly_downloads": 1475,
           "github_stars": 0
         }
       },
@@ -222,6 +222,56 @@
           },
           "engines": {
             "dsh": "=0.2.3-alpha.3"
+          }
+        },
+        {
+          "version": "0.2.6-rc.1",
+          "publishTimestamp": 1796444023,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": "=0.2.3-alpha.3"
+          }
+        },
+        {
+          "version": "0.2.6-rc.2",
+          "publishTimestamp": 1796451986,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": "=0.2.3-alpha.3"
+          }
+        },
+        {
+          "version": "0.2.6-rc.3",
+          "publishTimestamp": 1796458664,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": "=0.2.3-alpha.3"
+          }
+        },
+        {
+          "version": "0.3.0-rc.1",
+          "publishTimestamp": 1796566319,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": "=0.2.3-alpha.4"
+          }
+        },
+        {
+          "version": "0.3.0",
+          "publishTimestamp": 1796780456,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.3-alpha.2"
           }
         }
       ]
