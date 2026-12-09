@@ -22,6 +22,16 @@ await build({
   sourcemap: false,
 });
 await build({
+  entryPoints: [path.join(packageRoot, 'bin/cospace-agent-space.ts')],
+  outfile: path.join(dist, 'cospace-agent-space.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  packages: 'external',
+  sourcemap: false,
+});
+await build({
   entryPoints: [path.join(repoRoot, 'apps/browser-extension/native-host/host.mts')],
   outfile: path.join(dist, 'native-host/host.mjs'),
   bundle: true,
@@ -31,4 +41,4 @@ await build({
   packages: 'external',
   sourcemap: false,
 });
-console.log('Built standalone MCP Companion runtime.');
+console.log('Built MCP Companion runtime and CLI.');

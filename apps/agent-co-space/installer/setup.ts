@@ -21,7 +21,7 @@ export async function setupAgent(
   const skillState = await inspectSkillInstall(skillDirectory, skill);
   if (skillState === 'unsafe' || skillState === 'modified')
     throw new Error(`The existing CoSpace skill is ${skillState}; it was left unchanged.`);
-  const companionCli = path.join(companionRoot, 'bin/cospace-agent-space.ts');
+  const companionCli = path.join(companionRoot, 'dist/cospace-agent-space.mjs');
   const runtimeExecutable = process.execPath;
   await validateAgentMcp(agent, runtimeExecutable, companionCli);
   const hostManifest = await installNativeHost(
