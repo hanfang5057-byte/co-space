@@ -174,6 +174,14 @@ test('the unattended release promotes a verified dev snapshot and routes changed
   assert.match(workflow, /release\/agent-co-space-version\.json/);
 });
 
+test('one-command installers invoke the compiled Companion CLI', () => {
+  for (const relative of ['install/install.sh', 'install/install.ps1']) {
+    const installer = readFileSync(path.join(root, relative), 'utf8');
+    assert.match(installer, /dist\/cospace-agent-space\.mjs/);
+    assert.doesNotMatch(installer, /bin\/cospace-agent-space\.ts/);
+  }
+});
+
 test('market mirror checks do not gate Pages deployment', () => {
   const pagesWorkflow = readFileSync(path.join(root, '.github/workflows/pages.yml'), 'utf8');
   const mirrorWorkflow = readFileSync(
