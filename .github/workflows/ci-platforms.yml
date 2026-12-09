@@ -1,0 +1,43 @@
+name: CI platform compatibility
+
+on:
+  schedule:
+    - cron: '30 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify workspace (${{ matrix.os }}, Node ${{ matrix.node-version }})${{ matrix.advisory == true && ' (advisory)' || '' }}
+    continue-on-error: ${{ matrix.advisory == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node-version: 22.22.2
+            advisory: false
+          - os: macos-latest
+            node-version: 22.22.2
+            advisory: true
+          - os: windows-latest
+            node-version: 22.22.2
+            advisory: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=low
+      - run: npm run check
