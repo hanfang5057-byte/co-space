@@ -15,7 +15,7 @@ function Footer({ privacy = false }: { privacy?: boolean }) {
     <footer className="foot">
       <div className="foot-inner">
         <Brand href={home} icon={privacy ? '../../assets/cospace-icon.svg' : undefined} />
-        <span className="foot-note">把文档，留在自己的掌控中。</span>
+        <span className="foot-note">AI 帮你完善文档，采纳与否由你决定。</span>
         {!privacy && (
           <div className="foot-links">
             <a href="privacy/browser-extension/">浏览器插件隐私说明</a>
@@ -83,14 +83,14 @@ export function SiteApp() {
 
       <main id="top">
         <section className="hero">
-          <p className="tag">文档协作空间</p>
+          <p className="tag">智联文档空间 · CoSpace</p>
           <h1>
             和 AI 一起写，
             <br />
             把决定权留给<em>自己</em>。
           </h1>
           <p className="lead">
-            让 Agent 起草、提出修改建议。每一处变化都清晰可见，由你审阅并决定是否接受。
+            让 AI 助手起草并提出修改建议。每一处变化都清晰可见，由你决定是否采纳。
           </p>
           <div className="cta-row">
             <a className="btn primary" href="#dsh">
@@ -107,7 +107,7 @@ export function SiteApp() {
               height="1170"
               alt="CoSpace 文档工作台展示修改建议和评论。"
             />
-            <figcaption>在文档中留下评论，逐条决定是否接受 Agent 的修改。</figcaption>
+            <figcaption>在文档中留下评论，逐条决定是否采纳 AI 助手提出的修改。</figcaption>
           </figure>
         </section>
 
@@ -122,7 +122,9 @@ export function SiteApp() {
                 <span className="mark">DSH 插件</span>
               </div>
               <h3>dsh-plugin-space</h3>
-              <p className="card-lead">在 DSH 对话里引用文档、审阅建议、处理评论。</p>
+              <p className="card-lead">
+                在 DSH 对话中引用文档，让 AI 助手提出修改建议，再逐条决定是否采纳。
+              </p>
               <ol className="steps">
                 <li>
                   打开 DSH 左侧 <b>Plugins</b>，点 <b>Add plugin</b>。
@@ -159,10 +161,10 @@ export function SiteApp() {
                 <span className="mark">浏览器插件</span>
                 <span className="badge">开发者安装</span>
               </div>
-              <h3>CoSpace Browser Extension</h3>
+              <h3>CoSpace：AI 文档协作</h3>
               <p className="card-lead">
-                独立的 Chromium 扩展，通过 Native Messaging 为 Agent 提供 MCP
-                工具。文档和审阅记录保存在当前浏览器的 IndexedDB。
+                独立的 Chromium 浏览器扩展。连接本机 MCP Companion 后，你配置的 AI
+                助手可以读取指定文档并提出修改建议；文档保存在当前浏览器中，由你决定是否采纳。
               </p>
               <ol className="steps">
                 <li>
@@ -192,12 +194,12 @@ export function SiteApp() {
             <li>
               <span>02</span>
               <h3>提出建议</h3>
-              <p>告诉 Agent 你的想法，也可以在文档里留下评论。</p>
+              <p>告诉 AI 助手你的想法，也可以在文档里留下评论。</p>
             </li>
             <li>
               <span>03</span>
               <h3>由你决定</h3>
-              <p>逐条查看修改，接受你认可的内容，其余保持原样。</p>
+              <p>逐条查看修改，采纳你认可的内容，其余保持原样。</p>
             </li>
           </ol>
           <figure className="shot use-shot">
@@ -205,10 +207,10 @@ export function SiteApp() {
               src="assets/preview.png"
               width="2114"
               height="1242"
-              alt="在 DeepSeek Harness 中打开 CoSpace：左侧对话提出修改建议，右侧正文用红绿高亮标出增删改，可逐条接受或拒绝。"
+              alt="在 DeepSeek Harness 中打开 CoSpace：AI 助手提出修改建议，正文标出增删内容，由用户逐条决定是否采纳。"
             />
             <figcaption>
-              同一个流程也在 DSH 里：左侧对话提建议，右侧正文原位标出增删改，你逐条接受或拒绝。
+              同一个流程也在 DSH 里：AI 助手提出建议，正文标出修改位置，你逐条决定是否采纳。
             </figcaption>
           </figure>
           <p className="privacy">
@@ -240,12 +242,16 @@ export function PrivacyPage() {
       </header>
       <main className="privacy-page">
         <p className="tag">隐私与数据</p>
-        <h1>CoSpace Review 浏览器插件隐私说明</h1>
-        <article>
-          <p className="privacy-updated">最后更新：2026 年 12 月 8 日</p>
+        <h1>CoSpace 浏览器扩展隐私说明 / Privacy Notice</h1>
+        <p>
+          <a href="#privacy-zh">简体中文</a> · <a href="#privacy-en">English</a>
+        </p>
+        <article id="privacy-zh" lang="zh-CN">
+          <p className="privacy-updated">最后更新：2026 年 12 月 9 日</p>
           <p>
-            CoSpace Review 是一个本地优先的文档审阅扩展。本文说明扩展保存哪些数据、如何与用户配置的
-            Agent 连接，以及用户如何删除或备份数据。
+            CoSpace（智联文档空间）是一款本地优先的 AI 文档协作扩展。AI
+            助手提出修改建议，由你决定是否采纳。本文说明扩展保存哪些数据、如何连接你配置的 AI
+            助手，以及如何删除或备份数据。
           </p>
           <h2>扩展处理的数据</h2>
           <p>
@@ -256,13 +262,13 @@ export function PrivacyPage() {
           <h2>数据存储与共享</h2>
           <p>
             审阅资料由 Chrome 保存在本机，不会同步到 CoSpace 托管的审阅服务。扩展申请的{' '}
-            <code>nativeMessaging</code> 权限用于连接用户自行安装的 CoSpace MCP Companion。用户在
-            Agent 中发起操作并连接桥接后，Agent 可通过 MCP 工具读取指定的 CoSpace
-            文档及相关评论，并提交修改建议；扩展不会替用户自动接受或拒绝建议，也不会自动发送评论。
+            <code>nativeMessaging</code> 权限用于连接用户自行安装的 CoSpace MCP Companion。用户在 AI
+            助手中发起操作并连接桥接后，AI 助手可通过 MCP 工具读取你指定的 CoSpace
+            文档及相关评论，并提交修改建议；扩展不会替你自动采纳或拒绝建议，也不会自动发送评论。
           </p>
           <p>
-            当用户把文档或评论交给已配置的 Agent 处理时，该 Agent 或其 AI
-            服务可能会依据用户的任务处理这些内容。此类处理受用户所用 Agent 和 AI
+            当你把文档或评论交给已配置的 AI 助手处理时，该助手或其 AI
+            服务可能会依据你的任务处理这些内容。此类处理受你所用 AI 助手和 AI
             服务各自的隐私条款约束；CoSpace 无法控制其保留或使用方式。
           </p>
           <h2>诊断信息</h2>
@@ -281,14 +287,76 @@ export function PrivacyPage() {
           </p>
           <h2>本说明的适用范围</h2>
           <p>
-            本说明适用于 CoSpace Review Chrome 扩展及其本机 MCP Companion 桥接。第三方 Agent、AI
-            服务、Chrome 本身和 Chrome Web Store 的数据处理分别适用其自身政策。
+            本说明适用于 CoSpace（智联文档空间）Chrome 扩展及其本机 MCP Companion 桥接。第三方 AI
+            助手、AI 服务、Chrome 本身和 Chrome Web Store 的数据处理分别适用其自身政策。
           </p>
           <h2>联系支持</h2>
           <p>
             如需反馈隐私或安全问题，请通过{' '}
             <a href="https://github.com/hanfang5057-byte/co-space/issues">CoSpace GitHub Issues</a>{' '}
             联系项目维护者。请不要在公开 issue 中提交文档、评论、备份文件或凭据。
+          </p>
+        </article>
+        <article id="privacy-en" lang="en">
+          <h2>Privacy for the CoSpace Browser Extension</h2>
+          <p className="privacy-updated">Last updated: December 9, 2026</p>
+          <p>
+            CoSpace (智联文档空间) is a local-first workspace for collaborating with an AI assistant
+            on documents. The assistant suggests edits; you decide which changes to keep. This
+            notice explains what the extension stores, how it connects to an AI assistant you
+            configure, and how you can remove or back up your data.
+          </p>
+          <h3>Data the extension handles</h3>
+          <p>
+            The extension stores documents you create or import, along with folders, comments,
+            suggested edits, review decisions, collaboration preferences, and operation records used
+            for safe retries in IndexedDB in your current Chrome profile. It does not read the
+            active webpage and does not require a CoSpace account.
+          </p>
+          <h3>Storage and sharing</h3>
+          <p>
+            Chrome stores this data locally. It is not synced to a CoSpace-hosted review service.
+            The <code>nativeMessaging</code> permission connects to the CoSpace MCP Companion that
+            you install on your computer. After you initiate an action in your AI assistant and
+            connect the bridge, the assistant can use MCP tools to read the CoSpace documents and
+            related comments you specify, then submit suggested edits. The extension never accepts
+            or rejects suggestions for you and does not send comments automatically.
+          </p>
+          <p>
+            When you ask an AI assistant to process a document or comment, that assistant or its AI
+            service may handle the content to fulfill your request. Its own privacy terms apply to
+            that processing; CoSpace cannot control how the service retains or uses the content.
+          </p>
+          <h3>Diagnostics</h3>
+          <p>
+            Diagnostic records stay in the current page's memory and may appear in the local browser
+            developer console. The extension does not upload them automatically. They leave the
+            browser only if you choose to copy or export them. Records are designed to exclude
+            document text, comments, suggestions, prompts, credentials, and raw exception details.
+          </p>
+          <h3>Backups, retention, and deletion</h3>
+          <p>
+            You can export a complete JSON backup from the extension settings. It includes document
+            data and preferences, is not encrypted, and is limited to 32 MB per file. Restore works
+            only in an empty CoSpace browser profile and does not overwrite existing data. Keep
+            backup files somewhere safe.
+          </p>
+          <p>
+            Data remains in your browser until you clear Chrome extension data or remove the
+            extension. Removing the extension or clearing browser data may delete local documents;
+            export a backup first if you want to keep them.
+          </p>
+          <h3>Scope of this notice</h3>
+          <p>
+            This notice covers the CoSpace Chrome extension and its local MCP Companion bridge.
+            Separate privacy terms apply to third-party AI assistants and services, Chrome, and the
+            Chrome Web Store.
+          </p>
+          <h3>Contact</h3>
+          <p>
+            For privacy or security concerns, contact the project maintainers through{' '}
+            <a href="https://github.com/hanfang5057-byte/co-space/issues">CoSpace GitHub Issues</a>.
+            Please do not post documents, comments, backups, or credentials in a public issue.
           </p>
         </article>
       </main>

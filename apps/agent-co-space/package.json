@@ -1,7 +1,7 @@
 {
   "name": "agent-co-space",
   "version": "0.3.0",
-  "description": "MCP companion for the CoSpace browser extension",
+  "description": "MCP Companion connecting AI assistants to CoSpace document collaboration",
   "type": "module",
   "license": "MIT",
   "publishConfig": { "access": "public" },

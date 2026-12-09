@@ -1,19 +1,19 @@
-# agent-co-space
+# CoSpace MCP Companion
 
-MCP companion for the CoSpace browser extension. The extension owns review data in browser IndexedDB; this package supplies the stdio MCP server and Chrome Native Messaging Host installer. It does not run a review daemon or local website.
+The CoSpace MCP Companion connects an AI assistant to CoSpace (智联文档空间), an AI document collaboration workspace. CoSpace stores documents in the browser; you decide whether to keep each suggested edit. This package supplies the MCP server and Chrome Native Messaging Host installer. It does not run a document service or local website.
 
 ## Install
 
 1. Install and load the CoSpace browser extension. Copy its ID from the extension settings page.
 2. Run `npx -y agent-co-space install-host <extension-id>` once for the current OS user.
-3. Install the CoSpace skill into WorkBuddy, or choose a skill directory used by another Agent:
+3. Install the CoSpace skill into WorkBuddy, or choose a skill directory used by another AI assistant:
 
 ```sh
 npx --prefer-online -y agent-co-space install-skill --agent workbuddy
 # Or: npx --prefer-online -y agent-co-space install-skill --path <absolute skill directory>
 ```
 
-4. Configure the Agent MCP server:
+4. Configure the MCP server in your AI assistant:
 
 ```json
 {
@@ -36,7 +36,7 @@ The Native Messaging Host is copied to `~/.cospace-browser-bridge/native-host` (
 - `cospace-agent-space install-host <id>`: install/replace this package's per-user host registration.
 - `cospace-agent-space uninstall-host`: remove the matching registration and installed runtime without changing browser data.
 - `cospace-agent-space install-skill --agent workbuddy`: install or update the WorkBuddy skill.
-- `cospace-agent-space install-skill --path <absolute directory>`: install or update the skill in an Agent-selected directory.
+- `cospace-agent-space install-skill --path <absolute directory>`: install or update the skill in an AI assistant's directory.
 - `cospace-agent-space update-skill ...`: explicit alias for `install-skill`.
 - `cospace-agent-space uninstall-skill ...`: remove only an unchanged CoSpace-managed skill.
 - `cospace-agent-space show-skill`: print the generated skill for manual installation.

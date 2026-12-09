@@ -1,1 +1,1 @@
-![CoSpace open in DeepSeek Harness: the conversation proposes edits on the left, while the document on the right marks each change in red and green for you to accept or reject.](../assets/preview.png)
+![CoSpace open in DeepSeek Harness: the AI assistant proposes edits on the left, while the document on the right marks each change in red and green for you to decide whether to keep.](../assets/preview.png)
