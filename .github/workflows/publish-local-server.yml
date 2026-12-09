@@ -80,7 +80,7 @@ jobs:
           fi
           mkdir -p artifacts/npm-packages
           npm pack ./apps/agent-co-space --pack-destination artifacts/npm-packages --json > "$RUNNER_TEMP/companion-pack.json"
-          tarball_name="$(node -e "const p=JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); process.stdout.write(p[0].filename)" "$RUNNER_TEMP/companion-pack.json")"
+          tarball_name="$(node -e 'const result = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const expectedName = process.argv[2]; const expectedVersion = process.argv[3]; const metadata = Array.isArray(result) ? result[0] : result[expectedName] ?? result; if (!metadata || metadata.name !== expectedName || metadata.version !== expectedVersion || typeof metadata.filename !== "string") throw new Error("npm pack JSON metadata does not match the requested package"); process.stdout.write(metadata.filename);' "$RUNNER_TEMP/companion-pack.json" "$package_name" "$version")"
           tarball="artifacts/npm-packages/$tarball_name"
           if [ ! -s "$tarball" ]; then
             echo "::error::npm pack did not create $tarball"
