@@ -20,7 +20,7 @@ import { NATIVE_HOST_NAME } from '../native-host-config.ts';
 const execFile = promisify(execFileCallback);
 const require = createRequire(import.meta.url);
 const extensionIdPattern = /^[a-p]{32}$/;
-const seaFuse = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:0';
+const seaFuse = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 
 /** Install a versioned Native Messaging Host and register it with Chrome for this user. */
 export async function installNativeHost(
