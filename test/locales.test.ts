@@ -13,11 +13,7 @@ test('canonical locale catalogs generate complete Chrome locales', () => {
   assert.equal(artifacts.messages.en.extension_name?.message, extensionEn.name);
   assert.equal(artifacts.messages.zh_CN.extension_name?.message, extensionZh.name);
   assert.equal(artifacts.messages.en.review_home_documentCount?.message, '$COUNT$ documents');
-  assert.deepEqual(artifacts.map['extension.popup.prompt.text']?.placeholders, [
-    'packageName',
-    'extensionId',
-    'mcpConfig',
-  ]);
+  assert.deepEqual(artifacts.map['extension.popup.prompt.text']?.placeholders, ['extensionId']);
 });
 
 test('catalog generation rejects missing keys and placeholder drift', () => {

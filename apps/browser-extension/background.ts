@@ -3,6 +3,8 @@ import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
   BRIDGE_PROTOCOL_VERSION,
+  MCP_STATUS_METHOD,
+  NATIVE_HOST_REQUEST_ID_PATTERN,
   NATIVE_HOST_NAME,
 } from '../agent-co-space/native-host-config.ts';
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
@@ -74,8 +76,19 @@ type ExtensionRequest =
       anchor: { from: number; to: number; version?: number };
     }
   | { type: 'bridge-ping' }
+  | { type: 'mcp-status-query' }
   | { type: 'bridge-state-query' }
   | { type: 'review-change' | 'bridge-state' };
+
+interface McpRuntimeStatus {
+  instanceId: string;
+  companionVersion: string;
+  latestVersion?: string;
+  lastSeenAt: number;
+}
+
+const stableVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const mcpStatusLifetimeMs = 3 * 60 * 1000;
 
 function parseCommentAnchor(value: unknown): { from: number; to: number; version?: number } | null {
   if (!isRecord(value) || !('from' in value) || !('to' in value)) return null;
@@ -157,6 +170,7 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
   }
   if (
     value.type === 'bridge-ping' ||
+    value.type === 'mcp-status-query' ||
     value.type === 'bridge-state-query' ||
     value.type === 'review-change' ||
     value.type === 'bridge-state'
@@ -167,6 +181,7 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
 let port: chrome.runtime.Port | null = null;
 let nextId = 0;
 const pending = new Map<string, PendingReply>();
+const mcpRuntimeStatuses = new Map<string, McpRuntimeStatus>();
 const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
 let bridgeCheck: Promise<unknown> | null = null;
 
@@ -209,6 +224,10 @@ function connectHost() {
     const message = parseHostReply(raw);
     if (!message) return;
     if (message.kind === 'mcp-request') {
+      if (message.method === MCP_STATUS_METHOD) {
+        recordMcpRuntimeStatus(message);
+        return;
+      }
       void (async () => {
         try {
           const result = await dispatchKernelBridgeCall(
@@ -260,6 +279,45 @@ function connectHost() {
     scheduleBridgeReconnect();
   });
   return port;
+}
+
+function recordMcpRuntimeStatus(message: Extract<HostReply, { kind: 'mcp-request' }>): void {
+  const value = message.args;
+  if (
+    !isRecord(value) ||
+    typeof value.instanceId !== 'string' ||
+    !NATIVE_HOST_REQUEST_ID_PATTERN.test(value.instanceId) ||
+    typeof value.companionVersion !== 'string' ||
+    !stableVersionPattern.test(value.companionVersion) ||
+    (value.latestVersion !== undefined &&
+      (typeof value.latestVersion !== 'string' ||
+        !stableVersionPattern.test(value.latestVersion))) ||
+    value.running !== true
+  ) {
+    port?.postMessage({
+      id: message.id,
+      error: { code: 'INVALID_INPUT', message: safeBridgeErrorMessage },
+    });
+    return;
+  }
+  const status: McpRuntimeStatus = {
+    instanceId: value.instanceId,
+    companionVersion: value.companionVersion,
+    ...(typeof value.latestVersion === 'string' ? { latestVersion: value.latestVersion } : {}),
+    lastSeenAt: Date.now(),
+  };
+  mcpRuntimeStatuses.set(status.instanceId, status);
+  const activeStatuses = getActiveMcpRuntimeStatuses();
+  port?.postMessage({ id: message.id, result: { accepted: true } });
+  void broadcast({ type: 'mcp-status-changed', mcpRuntimes: activeStatuses });
+}
+
+function getActiveMcpRuntimeStatuses(): McpRuntimeStatus[] {
+  const now = Date.now();
+  for (const [instanceId, status] of mcpRuntimeStatuses) {
+    if (now - status.lastSeenAt > mcpStatusLifetimeMs) mcpRuntimeStatuses.delete(instanceId);
+  }
+  return [...mcpRuntimeStatuses.values()];
 }
 
 async function broadcast(message: Record<string, unknown>): Promise<void> {
@@ -394,6 +452,8 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           anchor: message.anchor,
         });
       else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
+      else if (message.type === 'mcp-status-query')
+        result = { mcpRuntimes: getActiveMcpRuntimeStatuses() };
       else if (message.type === 'bridge-state-query') result = { connected: Boolean(port) };
       else throw new Error('Unknown extension request');
       sendResponse({ ok: true, result });

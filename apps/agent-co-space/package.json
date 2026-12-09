@@ -1,21 +1,46 @@
 {
   "name": "agent-co-space",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "MCP Companion connecting AI assistants to CoSpace document collaboration",
   "type": "module",
   "license": "MIT",
-  "publishConfig": { "access": "public" },
+  "publishConfig": {
+    "access": "public"
+  },
   "author": "hanfang",
   "homepage": "https://github.com/hanfang5057-byte/co-space",
-  "repository": { "type": "git", "url": "git+https://github.com/hanfang5057-byte/co-space.git" },
-  "engines": { "node": ">=22.22.2" },
-  "bin": { "cospace-agent-space": "bin/cospace-agent-space.ts" },
-  "files": ["bin/", "dist/", "native-host-config.ts", "skill-lifecycle.ts", "README.md", "LICENSE"],
-  "scripts": { "build": "node scripts/build.mts", "pack:check": "npm run build && npm pack --dry-run" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hanfang5057-byte/co-space.git"
+  },
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "bin": {
+    "cospace-agent-space": "bin/cospace-agent-space.ts"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "installer/",
+    "native-host-config.ts",
+    "native-host-sea-main.cjs",
+    "skill-agents.ts",
+    "skill-lifecycle.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mts",
+    "pack:check": "npm run build && npm pack --dry-run"
+  },
   "dependencies": {
-    "@modelcontextprotocol/server": "^2.4.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "jsonc-parser": "^3.3.1",
     "markdown-it": "^15.0.3",
+    "postject": "^1.0.0-alpha.6",
+    "smol-toml": "^1.9.1",
     "zod": "^4.6.7"
   }
 }
