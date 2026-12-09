@@ -1701,21 +1701,46 @@
       "version"
     ]
   },
-  "extension.popup.bridge.versionSummary": {
-    "name": "extension_popup_bridge_versionSummary",
+  "extension.popup.bridge.status.notConnected": {
+    "name": "extension_popup_bridge_status_notConnected",
+    "placeholders": []
+  },
+  "extension.popup.bridge.status.incompatible": {
+    "name": "extension_popup_bridge_status_incompatible",
+    "placeholders": []
+  },
+  "extension.popup.bridge.status.waitingForAssistant": {
+    "name": "extension_popup_bridge_status_waitingForAssistant",
     "placeholders": [
-      "hostVersion",
-      "mcpVersion",
-      "latestVersion"
+      "version"
     ]
   },
-  "extension.popup.bridge.notDetected": {
-    "name": "extension_popup_bridge_notDetected",
-    "placeholders": []
+  "extension.popup.bridge.status.updateAvailable": {
+    "name": "extension_popup_bridge_status_updateAvailable",
+    "placeholders": [
+      "version"
+    ]
   },
-  "extension.popup.bridge.latestUnknown": {
-    "name": "extension_popup_bridge_latestUnknown",
-    "placeholders": []
+  "extension.popup.bridge.status.versionMismatch": {
+    "name": "extension_popup_bridge_status_versionMismatch",
+    "placeholders": [
+      "hostVersion",
+      "mcpVersion"
+    ]
+  },
+  "extension.popup.bridge.status.upToDate": {
+    "name": "extension_popup_bridge_status_upToDate",
+    "placeholders": [
+      "hostVersion",
+      "mcpVersion"
+    ]
+  },
+  "extension.popup.bridge.status.connectedNoLatest": {
+    "name": "extension_popup_bridge_status_connectedNoLatest",
+    "placeholders": [
+      "hostVersion",
+      "mcpVersion"
+    ]
   },
   "extension.popup.bridge.incompatible": {
     "name": "extension_popup_bridge_incompatible",

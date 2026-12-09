@@ -125,6 +125,7 @@ function PopupApp() {
     setBridge('checking');
     setBridgeDetail(t('popup.bridge.checking'));
     setTrafficIcon('checking');
+    setHostVersion(null);
     try {
       const raw: unknown = await chrome.runtime.sendMessage({ type: 'bridge-ping' });
       const response: Envelope = isRecord(raw) ? raw : {};
@@ -239,6 +240,32 @@ function PopupApp() {
   );
   const updateRequired = bridge === 'attention' || versionMismatch || versionBehind;
   const bridgeUnavailable = bridge === 'offline' || bridge === 'attention';
+  const mcpVersionLabel = mcpVersions.join(', ');
+  const companionStatusMessage =
+    bridge === 'attention'
+      ? t('popup.bridge.status.incompatible')
+      : bridge === 'offline' && !mcpVersions.length
+        ? t('popup.bridge.status.notConnected')
+        : versionBehind && recommendedVersion
+          ? t('popup.bridge.status.updateAvailable', { version: recommendedVersion })
+          : versionMismatch
+            ? t('popup.bridge.status.versionMismatch', {
+                hostVersion: hostVersion ?? '',
+                mcpVersion: mcpVersionLabel,
+              })
+            : hostVersion && !mcpVersions.length
+              ? t('popup.bridge.status.waitingForAssistant', { version: hostVersion })
+              : hostVersion && mcpVersionLabel && recommendedVersion
+                ? t('popup.bridge.status.upToDate', {
+                    hostVersion,
+                    mcpVersion: mcpVersionLabel,
+                  })
+                : hostVersion && mcpVersionLabel
+                  ? t('popup.bridge.status.connectedNoLatest', {
+                      hostVersion,
+                      mcpVersion: mcpVersionLabel,
+                    })
+                  : t('popup.bridge.status.notConnected');
 
   return (
     <main className="extension-popup" aria-labelledby="popup-title">
@@ -303,6 +330,9 @@ function PopupApp() {
 
       {settingsOpen ? (
         <section className="settings-screen" aria-label={t('popup.settings.label')}>
+          <section className="companion-version-status" aria-live="polite">
+            <span>{companionStatusMessage}</span>
+          </section>
           <h2 className="settings-prompt-title">
             {t(updateRequired ? 'popup.settings.updatePromptTitle' : 'popup.settings.promptTitle')}
           </h2>
@@ -334,24 +364,6 @@ function PopupApp() {
         </section>
       ) : (
         <>
-          {hostVersion && (
-            <section className="companion-version-status" aria-live="polite">
-              <span>
-                {t('popup.bridge.versionSummary', {
-                  hostVersion,
-                  mcpVersion: mcpVersions.length
-                    ? mcpVersions.join(', ')
-                    : t('popup.bridge.notDetected'),
-                  latestVersion: recommendedVersion ?? t('popup.bridge.latestUnknown'),
-                })}
-              </span>
-              {updateRequired && (
-                <button type="button" onClick={() => setSettingsOpen(true)}>
-                  {t('popup.settings.updateAssistant')}
-                </button>
-              )}
-            </section>
-          )}
           <section className="recent-section" aria-labelledby="recent-title">
             <div className="section-heading">
               <div>
