@@ -81,14 +81,15 @@ test('the CLI reports whether a tag move is forwards', () => {
   assert.equal(run('not-a-version', '0.2.3'), 2);
 });
 
-test('the DSH publish workflow uses the shared registry and SemVer checks', () => {
+test('the DSH publish workflow uses the release marker and shared SemVer checks', () => {
   const text = readFileSync(path.join(root, '.github/workflows', 'publish-dsh.yml'), 'utf8');
   assert.doesNotMatch(text, /sort -V/);
   assert.match(text, /scripts\/npm-release\.mts prepare/);
   assert.match(text, /scripts\/npm-release\.mts verify/);
   assert.match(text, /contents: write/);
   assert.match(text, /npm publish "\$NPM_TARBALL"/);
-  assert.ok(text.includes("- '.github/workflows/publish-dsh.yml'"));
+  assert.ok(text.includes("- 'release/npm-version.json'"));
+  assert.ok(!text.includes("- '.github/workflows/publish-dsh.yml'"));
   assert.ok(text.includes('git config user.name "github-actions[bot]"'));
   assert.ok(
     text.includes('git config user.email "41898282+github-actions[bot]@users.noreply.github.com"'),

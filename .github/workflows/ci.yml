@@ -24,6 +24,9 @@ on:
       - main
       - dev
       - v2
+  # The unattended promotion workflow runs this same matrix on the exact dev
+  # SHA before it creates and squash-merges the promotion PR.
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -6,7 +6,6 @@ on:
       - main
     paths:
       - 'release/npm-version.json'
-      - '.github/workflows/publish-dsh.yml'
   workflow_dispatch:
 
 # Keep this workflow filename stable: npm trusted publishing on npmjs.com is
@@ -219,6 +218,7 @@ jobs:
           RELEASE_METADATA_FILES='["market/index.json","market/icons"]' \
             node scripts/ensure-metadata-pr.mts
       - name: Refresh the published site and plugin index
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --ref main
