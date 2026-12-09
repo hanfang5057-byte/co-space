@@ -1,0 +1,233 @@
+name: Promote and publish release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: unattended-release
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Verify dev and promote to main
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.promote.outputs.changed }}
+      main_sha: ${{ steps.promote.outputs.main_sha }}
+      dsh: ${{ steps.promote.outputs.dsh }}
+      extension: ${{ steps.promote.outputs.extension }}
+      companion: ${{ steps.promote.outputs.companion }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - name: Require dev and record release inputs
+        id: inputs
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/dev" ]; then
+            echo "::error::Release promotion must be dispatched from dev (received $GITHUB_REF)."
+            exit 1
+          fi
+          git fetch origin main dev
+          dev_sha="$(git rev-parse origin/dev)"
+          main_sha="$(git rev-parse origin/main)"
+          if [ "$(git rev-parse HEAD)" != "$dev_sha" ]; then
+            echo "::error::The workflow checkout is not the current dev head."
+            exit 1
+          fi
+          if git diff --quiet "$main_sha" "$dev_sha"; then
+            echo "No dev changes to promote."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          baseline_line="$(git log origin/main --format='%s' | sed -nE 's/^release: promote dev snapshot ([0-9a-f]{40})( \(#[0-9]+\))?$/\1/p' | head -n 1)"
+          if [ -z "$baseline_line" ] || ! git cat-file -e "$baseline_line^{commit}"; then
+            echo "::error::main has no valid dev-promotion baseline. Bootstrap main with a squash PR titled 'release: promote dev snapshot <full-dev-sha>'."
+            exit 1
+          fi
+
+          export GIT_AUTHOR_NAME="github-actions[bot]"
+          export GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          dev_snapshot="$(git commit-tree "$(git rev-parse "$dev_sha^{tree}")" -p "$baseline_line" -m 'dev release snapshot')"
+          main_snapshot="$(git commit-tree "$(git rev-parse "$main_sha^{tree}")" -p "$baseline_line" -m 'main release snapshot')"
+          if ! merged_tree="$(git merge-tree --write-tree "$dev_snapshot" "$main_snapshot" 2>&1)"; then
+            echo "::error::main and dev have conflicting changes since their last promotion. Reconcile main changes into dev before release."
+            exit 1
+          fi
+          dev_tree="$(git rev-parse "$dev_sha^{tree}")"
+          if [ "$merged_tree" != "$dev_tree" ]; then
+            echo "::error::dev does not include all main changes since the last promotion. Reconcile them into dev before release."
+            exit 1
+          fi
+          echo "dev_sha=$dev_sha" >> "$GITHUB_OUTPUT"
+          echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
+      - name: Verify the exact dev commit
+        if: steps.inputs.outputs.changed != 'false'
+        env:
+          DEV_SHA: ${{ steps.inputs.outputs.dev_sha }}
+        run: node scripts/dispatch-workflow.mjs ci.yml dev "$DEV_SHA"
+      - name: Create and merge the verified snapshot; identify releases
+        id: promote
+        if: steps.inputs.outputs.changed != 'false'
+        env:
+          DEV_SHA: ${{ steps.inputs.outputs.dev_sha }}
+          MAIN_BEFORE: ${{ steps.inputs.outputs.main_sha }}
+        shell: bash
+        run: |
+          git fetch origin main dev
+          if [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ] || [ "$(git rev-parse origin/main)" != "$MAIN_BEFORE" ]; then
+            echo "::error::main or dev moved while CI was running; no release was promoted. Re-run after branches settle."
+            exit 1
+          fi
+
+          release_branch="automation/release-${DEV_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git checkout --detach "$MAIN_BEFORE"
+          git switch -c "$release_branch"
+          git read-tree --reset -u "$DEV_SHA"
+          git add -A
+          git config user.name "$GIT_AUTHOR_NAME"
+          git config user.email "$GIT_AUTHOR_EMAIL"
+          git commit -m "release: promote dev snapshot $DEV_SHA"
+          release_sha="$(git rev-parse HEAD)"
+          git push origin "$release_branch"
+
+          gh pr create --repo "$REPOSITORY" --base main --head "$release_branch" \
+            --title "release: promote dev snapshot $DEV_SHA" \
+            --body "Automated release promotion. This snapshot matches dev commit $DEV_SHA, whose full CI matrix passed before the PR was created."
+          pr_number="$(gh pr list --repo "$REPOSITORY" --base main --head "$release_branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$pr_number" ]; then
+            echo "::error::Could not find the snapshot promotion PR."
+            exit 1
+          fi
+          pr_head="$(gh pr view "$pr_number" --repo "$REPOSITORY" --json headRefOid --jq '.headRefOid')"
+          pr_base="$(gh pr view "$pr_number" --repo "$REPOSITORY" --json baseRefOid --jq '.baseRefOid')"
+          git fetch origin main dev
+          if [ "$pr_head" != "$release_sha" ] || [ "$pr_base" != "$MAIN_BEFORE" ] || [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ] || [ "$(git rev-parse origin/main)" != "$MAIN_BEFORE" ]; then
+            echo "::error::The promotion PR head or base changed after CI. No release was promoted."
+            exit 1
+          fi
+          gh pr merge "$pr_number" --repo "$REPOSITORY" --squash --match-head-commit "$release_sha"
+
+          git fetch origin main dev
+          if [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ]; then
+            echo "::error::dev moved during promotion; release workflows were not started."
+            exit 1
+          fi
+          if [ "$(git rev-parse 'origin/main^{tree}')" != "$(git rev-parse "$DEV_SHA^{tree}")" ]; then
+            echo "::error::main does not match the verified dev snapshot; release workflows were not started."
+            exit 1
+          fi
+
+          main_sha="$(git rev-parse origin/main)"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
+          for entry in "dsh:release/npm-version.json" "extension:release/browser-extension-version.json" "companion:release/agent-co-space-version.json"; do
+            name="${entry%%:*}"
+            marker="${entry#*:}"
+            value=false
+            if [ -f "$marker" ] && ! git diff --quiet "$MAIN_BEFORE" "$DEV_SHA" -- "$marker"; then
+              value=true
+            fi
+            echo "$name=$value" >> "$GITHUB_OUTPUT"
+          done
+  publish-dsh:
+    name: Publish DSH npm release
+    needs: promote
+    if: needs.promote.result == 'success' && needs.promote.outputs.dsh == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.promote.outputs.main_sha }}
+      - run: node scripts/dispatch-workflow.mjs publish-dsh.yml main "${{ needs.promote.outputs.main_sha }}"
+  publish-extension:
+    name: Publish browser extension release
+    needs: promote
+    if: needs.promote.result == 'success' && needs.promote.outputs.extension == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.promote.outputs.main_sha }}
+      - run: node scripts/dispatch-workflow.mjs publish-browser-extension.yml main "${{ needs.promote.outputs.main_sha }}"
+  publish-companion:
+    name: Publish MCP Companion release
+    needs: promote
+    if: needs.promote.result == 'success' && needs.promote.outputs.companion == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.promote.outputs.main_sha }}
+      - run: node scripts/dispatch-workflow.mjs publish-local-server.yml main "${{ needs.promote.outputs.main_sha }}"
+  deploy-site:
+    name: Deploy site after product publishing
+    needs: [promote, publish-dsh, publish-extension, publish-companion]
+    if: always() && needs.promote.result == 'success' && needs.promote.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.promote.outputs.main_sha }}
+      - run: node scripts/dispatch-workflow.mjs pages.yml main "${{ needs.promote.outputs.main_sha }}"
+  summary:
+    name: Summarize release
+    needs: [promote, publish-dsh, publish-extension, publish-companion, deploy-site]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Write release report
+        env:
+          PROMOTION: ${{ needs.promote.result }}
+          MAIN_SHA: ${{ needs.promote.outputs.main_sha }}
+          DSH: ${{ needs.publish-dsh.result }}
+          EXTENSION: ${{ needs.publish-extension.result }}
+          COMPANION: ${{ needs.publish-companion.result }}
+          SITE: ${{ needs.deploy-site.result }}
+        run: |
+          {
+            echo '## Release report'
+            echo
+            echo "Promoted main commit: \`${MAIN_SHA:-not promoted}\`"
+            echo
+            echo '| Stage | Result |'
+            echo '| --- | --- |'
+            echo "| Dev verification and main promotion | $PROMOTION |"
+            echo "| DSH npm release | $DSH |"
+            echo "| Browser extension release | $EXTENSION |"
+            echo "| MCP Companion release | $COMPANION |"
+            echo "| Site deployment | $SITE |"
+          } >> "$GITHUB_STEP_SUMMARY"
