@@ -165,6 +165,7 @@ test('the unattended release promotes a verified dev snapshot and routes changed
   assert.match(workflow, /actions\/create-github-app-token/);
   assert.match(workflow, /git read-tree --reset -u "\$DEV_SHA"/);
   assert.match(workflow, /release: promote dev snapshot \$DEV_SHA/);
+  assert.match(workflow, /check_attempt=0[\s\S]*required workspace check did not appear/);
   assert.match(workflow, /gh pr checks "\$pr_number".*--watch/);
   assert.match(workflow, /--squash --match-head-commit/);
   assert.match(workflow, /scripts\/wait-workflow-run\.mjs publish-dsh\.yml main/);
