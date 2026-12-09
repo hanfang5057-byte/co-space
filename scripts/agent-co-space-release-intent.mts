@@ -2,7 +2,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compareVersions } from './compare-semver.mts';
+import { compareVersions, nextPatchVersion } from './compare-semver.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const markerPath = 'release/agent-co-space-version.json';
@@ -119,28 +119,14 @@ async function sync() {
   console.log(`Synchronized MCP Companion version ${version}.`);
 }
 
-function nextPatch(version: string): string {
-  const [major, minor, patch] = parseVersion(version);
-  return `${major}.${minor}.${patch + 1}`;
-}
-
-function parseVersion(version: string): [number, number, number] {
-  const parts = version.split('.').map(Number);
-  const major = parts[0];
-  const minor = parts[1];
-  const patch = parts[2];
-  if (major === undefined || minor === undefined || patch === undefined)
-    throw new Error('Invalid semantic version');
-  return [major, minor, patch];
-}
-
 try {
   const [command, value, ...extra] = process.argv.slice(2);
   if (extra.length) throw new Error('too many arguments');
   if (command === 'check' && value === undefined) await check();
   else if (command === 'sync' && value === undefined) await sync();
   else if (command === 'set' && value !== undefined) await setVersion(value);
-  else if (command === 'bump' && value === undefined) await setVersion(nextPatch(await marker()));
+  else if (command === 'bump' && value === undefined)
+    await setVersion(nextPatchVersion(await marker()));
   else
     throw new Error(
       'usage: node scripts/agent-co-space-release-intent.mts <check|sync|bump|set VERSION>',

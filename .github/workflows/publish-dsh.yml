@@ -47,7 +47,7 @@ jobs:
       - run: npm install --global npm@12.2.3
       - run: npm ci
       - run: npm run check
-      - run: npm run check:dsh-plugin-version
+      - run: npm run check:dsh-version
       - run: npm run pack:dsh
       - name: Verify staged release version
         id: version

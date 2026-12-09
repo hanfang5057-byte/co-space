@@ -51,7 +51,7 @@ jobs:
       - run: npm audit --audit-level=low
       - run: npm run check
       - run: npm run verify:dsh-package
-      - run: npm run check:dsh-plugin-version
+      - run: npm run check:dsh-version
       # A product without a release intent in main is not released yet, so its
       # version-surface check cannot run. Builds and smoke checks still run:
       # ordinary builds do not depend on a release marker. Presence alone opts

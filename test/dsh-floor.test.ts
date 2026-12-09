@@ -6,13 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * `npm run bump:dsh` moves the supported DSH floor across the manifest, the
+ * `npm run set:dsh-floor` moves the supported DSH floor across the manifest, the
  * engine test constant, and the install surfaces. These checks keep that
  * one-step edit honest: the tree must agree before and after it, and a wrong
  * input must never leave a half-written requirement behind.
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const script = path.join(root, 'scripts/bump-dsh-version.mts');
+const script = path.join(root, 'scripts/set-dsh-floor.mts');
 
 const run = (...args: string[]) =>
   spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8' });
@@ -32,7 +32,7 @@ test('a malformed version is refused before anything is written', () => {
   assert.equal(
     read('adapters/dsh/package.json'),
     manifest,
-    'a refused bump must not touch the manifest',
+    'a refused floor change must not touch the manifest',
   );
 });
 
@@ -49,7 +49,7 @@ test('a dry run reports the planned edits without writing them', () => {
   const before = new Map(files.map((file) => [file, read(file)]));
   const result = run('0.9.9-alpha.1', '--dry-run');
   assert.equal(result.status, 0, result.stderr);
-  // Read the current floor instead of hard-coding it, so a verified bump does
+  // Read the current floor instead of hard-coding it, so a verified change does
   // not break this check on the next release.
   const current = JSON.parse(read('adapters/dsh/package.json')).engines.dsh.replace(/^>=/, '');
   assert.ok(result.stdout.includes(`DSH floor ${current} -> 0.9.9-alpha.1`), result.stdout);
