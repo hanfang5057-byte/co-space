@@ -5,6 +5,7 @@ on:
 
 permissions:
   actions: write
+  checks: read
   contents: write
   pull-requests: write
 
@@ -19,16 +20,29 @@ jobs:
     outputs:
       changed: ${{ steps.promote.outputs.changed }}
       main_sha: ${{ steps.promote.outputs.main_sha }}
+      started_at: ${{ steps.promote.outputs.started_at }}
       dsh: ${{ steps.promote.outputs.dsh }}
       extension: ${{ steps.promote.outputs.extension }}
       companion: ${{ steps.promote.outputs.companion }}
     env:
-      GH_TOKEN: ${{ github.token }}
       REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           fetch-depth: 0
+      - id: release-app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        with:
+          app-id: ${{ vars.COSPACE_RELEASE_APP_ID }}
+          private-key: ${{ secrets.COSPACE_RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: co-space
+      - name: Configure GitHub App credentials
+        env:
+          GH_TOKEN: ${{ steps.release-app.outputs.token }}
+        run: |
+          echo "GH_TOKEN=$GH_TOKEN" >> "$GITHUB_ENV"
+          git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
       - name: Require dev and record release inputs
         id: inputs
         shell: bash
@@ -73,12 +87,7 @@ jobs:
           fi
           echo "dev_sha=$dev_sha" >> "$GITHUB_OUTPUT"
           echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
-      - name: Verify the exact dev commit
-        if: steps.inputs.outputs.changed != 'false'
-        env:
-          DEV_SHA: ${{ steps.inputs.outputs.dev_sha }}
-        run: node scripts/dispatch-workflow.mjs ci.yml dev "$DEV_SHA"
-      - name: Create and merge the verified snapshot; identify releases
+      - name: Create, verify, and merge the snapshot; identify releases
         id: promote
         if: steps.inputs.outputs.changed != 'false'
         env:
@@ -97,15 +106,15 @@ jobs:
           git switch -c "$release_branch"
           git read-tree --reset -u "$DEV_SHA"
           git add -A
-          git config user.name "$GIT_AUTHOR_NAME"
-          git config user.email "$GIT_AUTHOR_EMAIL"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "release: promote dev snapshot $DEV_SHA"
           release_sha="$(git rev-parse HEAD)"
           git push origin "$release_branch"
 
           gh pr create --repo "$REPOSITORY" --base main --head "$release_branch" \
             --title "release: promote dev snapshot $DEV_SHA" \
-            --body "Automated release promotion. This snapshot matches dev commit $DEV_SHA, whose full CI matrix passed before the PR was created."
+            --body "Automated release promotion. This snapshot matches dev commit $DEV_SHA. The required CI gate runs on this exact snapshot before merge."
           pr_number="$(gh pr list --repo "$REPOSITORY" --base main --head "$release_branch" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$pr_number" ]; then
             echo "::error::Could not find the snapshot promotion PR."
@@ -115,9 +124,30 @@ jobs:
           pr_base="$(gh pr view "$pr_number" --repo "$REPOSITORY" --json baseRefOid --jq '.baseRefOid')"
           git fetch origin main dev
           if [ "$pr_head" != "$release_sha" ] || [ "$pr_base" != "$MAIN_BEFORE" ] || [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ] || [ "$(git rev-parse origin/main)" != "$MAIN_BEFORE" ]; then
-            echo "::error::The promotion PR head or base changed after CI. No release was promoted."
+            echo "::error::The promotion PR head or base changed after snapshot creation. No release was promoted."
             exit 1
           fi
+          # The pull_request event and its CI run are asynchronous. Give the
+          # required check time to appear before asking gh to watch it; an
+          # immediate `gh pr checks` can incorrectly report "no checks".
+          check_attempt=0
+          until [ "$(gh api "repos/$REPOSITORY/commits/$release_sha/check-runs" --jq '[.check_runs[] | select(.name == "Verify workspace (ubuntu-latest, Node 24)")] | length')" -gt 0 ]; do
+            check_attempt=$((check_attempt + 1))
+            if [ "$check_attempt" -ge 30 ]; then
+              echo "::error::The required workspace check did not appear on the promotion PR within 5 minutes."
+              exit 1
+            fi
+            sleep 10
+          done
+          GH_TOKEN="${{ github.token }}" gh pr checks "$pr_number" --repo "$REPOSITORY" --watch --interval 10
+          git fetch origin main dev
+          pr_head="$(GH_TOKEN="${{ github.token }}" gh pr view "$pr_number" --repo "$REPOSITORY" --json headRefOid --jq '.headRefOid')"
+          pr_base="$(GH_TOKEN="${{ github.token }}" gh pr view "$pr_number" --repo "$REPOSITORY" --json baseRefOid --jq '.baseRefOid')"
+          if [ "$pr_head" != "$release_sha" ] || [ "$pr_base" != "$MAIN_BEFORE" ] || [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ] || [ "$(git rev-parse origin/main)" != "$MAIN_BEFORE" ]; then
+            echo "::error::main, dev, or the promotion PR changed while CI was running. No release was promoted."
+            exit 1
+          fi
+          started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           gh pr merge "$pr_number" --repo "$REPOSITORY" --squash --match-head-commit "$release_sha"
 
           git fetch origin main dev
@@ -133,6 +163,7 @@ jobs:
           main_sha="$(git rev-parse origin/main)"
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
+          echo "started_at=$started_at" >> "$GITHUB_OUTPUT"
           for entry in "dsh:release/npm-version.json" "extension:release/browser-extension-version.json" "companion:release/agent-co-space-version.json"; do
             name="${entry%%:*}"
             marker="${entry#*:}"
@@ -143,12 +174,12 @@ jobs:
             echo "$name=$value" >> "$GITHUB_OUTPUT"
           done
   publish-dsh:
-    name: Publish DSH npm release
+    name: Wait for DSH npm release
     needs: promote
     if: needs.promote.result == 'success' && needs.promote.outputs.dsh == 'true'
     runs-on: ubuntu-latest
     permissions:
-      actions: write
+      actions: read
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
@@ -156,14 +187,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ needs.promote.outputs.main_sha }}
-      - run: node scripts/dispatch-workflow.mjs publish-dsh.yml main "${{ needs.promote.outputs.main_sha }}"
+      - run: node scripts/wait-workflow-run.mjs publish-dsh.yml main "${{ needs.promote.outputs.main_sha }}" push "${{ needs.promote.outputs.started_at }}"
   publish-extension:
-    name: Publish browser extension release
+    name: Wait for browser extension release
     needs: promote
     if: needs.promote.result == 'success' && needs.promote.outputs.extension == 'true'
     runs-on: ubuntu-latest
     permissions:
-      actions: write
+      actions: read
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
@@ -171,14 +202,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ needs.promote.outputs.main_sha }}
-      - run: node scripts/dispatch-workflow.mjs publish-browser-extension.yml main "${{ needs.promote.outputs.main_sha }}"
+      - run: node scripts/wait-workflow-run.mjs publish-browser-extension.yml main "${{ needs.promote.outputs.main_sha }}" push "${{ needs.promote.outputs.started_at }}"
   publish-companion:
-    name: Publish MCP Companion release
+    name: Wait for MCP Companion release
     needs: promote
     if: needs.promote.result == 'success' && needs.promote.outputs.companion == 'true'
     runs-on: ubuntu-latest
     permissions:
-      actions: write
+      actions: read
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
@@ -186,25 +217,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ needs.promote.outputs.main_sha }}
-      - run: node scripts/dispatch-workflow.mjs publish-local-server.yml main "${{ needs.promote.outputs.main_sha }}"
-  deploy-site:
-    name: Deploy site after product publishing
-    needs: [promote, publish-dsh, publish-extension, publish-companion]
-    if: always() && needs.promote.result == 'success' && needs.promote.outputs.changed == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ needs.promote.outputs.main_sha }}
-      - run: node scripts/dispatch-workflow.mjs pages.yml main "${{ needs.promote.outputs.main_sha }}"
+      - run: node scripts/wait-workflow-run.mjs publish-local-server.yml main "${{ needs.promote.outputs.main_sha }}" push "${{ needs.promote.outputs.started_at }}"
   summary:
     name: Summarize release
-    needs: [promote, publish-dsh, publish-extension, publish-companion, deploy-site]
+    needs: [promote, publish-dsh, publish-extension, publish-companion]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -216,7 +232,6 @@ jobs:
           DSH: ${{ needs.publish-dsh.result }}
           EXTENSION: ${{ needs.publish-extension.result }}
           COMPANION: ${{ needs.publish-companion.result }}
-          SITE: ${{ needs.deploy-site.result }}
         run: |
           {
             echo '## Release report'
@@ -229,5 +244,4 @@ jobs:
             echo "| DSH npm release | $DSH |"
             echo "| Browser extension release | $EXTENSION |"
             echo "| MCP Companion release | $COMPANION |"
-            echo "| Site deployment | $SITE |"
           } >> "$GITHUB_STEP_SUMMARY"

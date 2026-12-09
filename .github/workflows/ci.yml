@@ -24,8 +24,8 @@ on:
       - main
       - dev
       - v2
-  # The unattended promotion workflow runs this same matrix on the exact dev
-  # SHA before it creates and squash-merges the promotion PR.
+  # The unattended promotion workflow runs this same blocking check on the
+  # exact dev SHA before it creates and squash-merges the promotion PR.
   workflow_dispatch:
 
 permissions:
@@ -37,32 +37,15 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify workspace (${{ matrix.os }}, ${{ matrix.node-version }})${{ matrix.advisory == true && ' (advisory)' || '' }}
-    continue-on-error: ${{ matrix.advisory == true }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            node-version: 22.22.2
-            advisory: false
-          - os: ubuntu-latest
-            node-version: 24
-            advisory: false
-          - os: macos-latest
-            node-version: 22.22.2
-            advisory: true
-          - os: windows-latest
-            node-version: 22.22.2
-            advisory: false
-    runs-on: ${{ matrix.os }}
+    name: Verify workspace (ubuntu-latest, Node 24)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           fetch-depth: 0
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=low

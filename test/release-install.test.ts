@@ -162,10 +162,13 @@ test('the Pages workflow gates the site command on the published version', () =>
 
 test('the unattended release promotes a verified dev snapshot and routes changed products', () => {
   const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
-  assert.match(workflow, /scripts\/dispatch-workflow\.mjs ci\.yml dev/);
+  assert.match(workflow, /actions\/create-github-app-token/);
   assert.match(workflow, /git read-tree --reset -u "\$DEV_SHA"/);
   assert.match(workflow, /release: promote dev snapshot \$DEV_SHA/);
+  assert.match(workflow, /check_attempt=0[\s\S]*required workspace check did not appear/);
+  assert.match(workflow, /gh pr checks "\$pr_number".*--watch/);
   assert.match(workflow, /--squash --match-head-commit/);
+  assert.match(workflow, /scripts\/wait-workflow-run\.mjs publish-dsh\.yml main/);
   assert.match(workflow, /release\/npm-version\.json/);
   assert.match(workflow, /release\/browser-extension-version\.json/);
   assert.match(workflow, /release\/agent-co-space-version\.json/);
@@ -179,4 +182,18 @@ test('market mirror checks do not gate Pages deployment', () => {
   );
   assert.doesNotMatch(pagesWorkflow, /Purge CDN and verify market mirrors/);
   assert.match(mirrorWorkflow, /scripts\/verify-market-mirrors\.mjs/);
+});
+
+test('release CI uses one blocking runner and keeps platform checks separate', () => {
+  const ciWorkflow = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  const platformWorkflow = readFileSync(
+    path.join(root, '.github/workflows/ci-platforms.yml'),
+    'utf8',
+  );
+  assert.match(ciWorkflow, /Verify workspace \(ubuntu-latest, Node 24\)/);
+  assert.doesNotMatch(ciWorkflow, /matrix:/);
+  assert.match(platformWorkflow, /schedule:/);
+  assert.match(platformWorkflow, /workflow_dispatch:/);
+  assert.match(platformWorkflow, /windows-latest/);
+  assert.match(platformWorkflow, /macos-latest/);
 });
