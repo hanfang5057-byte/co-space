@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions, parseVersion } from './compare-semver.mts';
@@ -61,7 +62,13 @@ async function check(): Promise<void> {
   const version = await currentVersion();
   const problems = [];
   for (const [relative, expected] of await plan(version)) {
-    if ((await read(relative)) !== expected) problems.push(relative);
+    try {
+      const actualValue: unknown = JSON.parse(await read(relative));
+      const expectedValue: unknown = JSON.parse(expected);
+      if (!isDeepStrictEqual(actualValue, expectedValue)) problems.push(relative);
+    } catch {
+      problems.push(relative);
+    }
   }
   if (problems.length) {
     console.error(`DSH version surfaces disagree with ${markerPath} (${version}):`);
