@@ -30,7 +30,7 @@ try {
   const config = await readFile(setup.mcpConfig, 'utf8');
   assert.ok(config.includes(`command = ${JSON.stringify(process.execPath)}`));
   assert.ok(
-    config.includes(`${JSON.stringify(path.join(packageRoot, 'bin/cospace-agent-space.ts'))}`),
+    config.includes(`${JSON.stringify(path.join(packageRoot, 'dist/cospace-agent-space.mjs'))}`),
   );
 
   const manifest: unknown = JSON.parse(await readFile(setup.hostManifest, 'utf8'));
