@@ -159,3 +159,24 @@ test('the Pages workflow gates the site command on the published version', () =>
   const workflow = readFileSync(path.join(root, '.github/workflows/pages.yml'), 'utf8');
   assert.match(workflow, /verify-site-install-command\.mts --built --wait-for-registry/);
 });
+
+test('the unattended release promotes a verified dev snapshot and routes changed products', () => {
+  const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  assert.match(workflow, /scripts\/dispatch-workflow\.mjs ci\.yml dev/);
+  assert.match(workflow, /git read-tree --reset -u "\$DEV_SHA"/);
+  assert.match(workflow, /release: promote dev snapshot \$DEV_SHA/);
+  assert.match(workflow, /--squash --match-head-commit/);
+  assert.match(workflow, /release\/npm-version\.json/);
+  assert.match(workflow, /release\/browser-extension-version\.json/);
+  assert.match(workflow, /release\/agent-co-space-version\.json/);
+});
+
+test('market mirror checks do not gate Pages deployment', () => {
+  const pagesWorkflow = readFileSync(path.join(root, '.github/workflows/pages.yml'), 'utf8');
+  const mirrorWorkflow = readFileSync(
+    path.join(root, '.github/workflows/verify-market-mirrors.yml'),
+    'utf8',
+  );
+  assert.doesNotMatch(pagesWorkflow, /Purge CDN and verify market mirrors/);
+  assert.match(mirrorWorkflow, /scripts\/verify-market-mirrors\.mjs/);
+});

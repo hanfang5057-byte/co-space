@@ -49,10 +49,26 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          merged_tree="$(git merge-tree --write-tree "$main_sha" "$dev_sha")"
+
+          baseline_line="$(git log origin/main --format='%s' | sed -nE 's/^release: promote dev snapshot ([0-9a-f]{40})( \(#[0-9]+\))?$/\1/p' | head -n 1)"
+          if [ -z "$baseline_line" ] || ! git cat-file -e "$baseline_line^{commit}"; then
+            echo "::error::main has no valid dev-promotion baseline. Bootstrap main with a squash PR titled 'release: promote dev snapshot <full-dev-sha>'."
+            exit 1
+          fi
+
+          export GIT_AUTHOR_NAME="github-actions[bot]"
+          export GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          dev_snapshot="$(git commit-tree "$(git rev-parse "$dev_sha^{tree}")" -p "$baseline_line" -m 'dev release snapshot')"
+          main_snapshot="$(git commit-tree "$(git rev-parse "$main_sha^{tree}")" -p "$baseline_line" -m 'main release snapshot')"
+          if ! merged_tree="$(git merge-tree --write-tree "$dev_snapshot" "$main_snapshot" 2>&1)"; then
+            echo "::error::main and dev have conflicting changes since their last promotion. Reconcile main changes into dev before release."
+            exit 1
+          fi
           dev_tree="$(git rev-parse "$dev_sha^{tree}")"
           if [ "$merged_tree" != "$dev_tree" ]; then
-            echo "::error::dev does not include all main content. Reconcile main-only changes into dev before promotion."
+            echo "::error::dev does not include all main changes since the last promotion. Reconcile them into dev before release."
             exit 1
           fi
           echo "dev_sha=$dev_sha" >> "$GITHUB_OUTPUT"
@@ -62,7 +78,7 @@ jobs:
         env:
           DEV_SHA: ${{ steps.inputs.outputs.dev_sha }}
         run: node scripts/dispatch-workflow.mjs ci.yml dev "$DEV_SHA"
-      - name: Squash-merge dev into main and identify releases
+      - name: Create and merge the verified snapshot; identify releases
         id: promote
         if: steps.inputs.outputs.changed != 'false'
         env:
@@ -76,33 +92,41 @@ jobs:
             exit 1
           fi
 
-          pr_number="$(gh pr list --repo "$REPOSITORY" --base main --head dev --state open --json number --jq '.[0].number // empty')"
+          release_branch="automation/release-${DEV_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git checkout --detach "$MAIN_BEFORE"
+          git switch -c "$release_branch"
+          git read-tree --reset -u "$DEV_SHA"
+          git add -A
+          git config user.name "$GIT_AUTHOR_NAME"
+          git config user.email "$GIT_AUTHOR_EMAIL"
+          git commit -m "release: promote dev snapshot $DEV_SHA"
+          release_sha="$(git rev-parse HEAD)"
+          git push origin "$release_branch"
+
+          gh pr create --repo "$REPOSITORY" --base main --head "$release_branch" \
+            --title "release: promote dev snapshot $DEV_SHA" \
+            --body "Automated release promotion. This snapshot matches dev commit $DEV_SHA, whose full CI matrix passed before the PR was created."
+          pr_number="$(gh pr list --repo "$REPOSITORY" --base main --head "$release_branch" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$pr_number" ]; then
-            gh pr create --repo "$REPOSITORY" --base main --head dev \
-              --title "release: promote dev to main" \
-              --body "Automated release promotion. The full CI matrix passed on dev commit $DEV_SHA before this PR was created."
-            pr_number="$(gh pr list --repo "$REPOSITORY" --base main --head dev --state open --json number --jq '.[0].number // empty')"
-          fi
-          if [ -z "$pr_number" ]; then
-            echo "::error::Could not find the dev-to-main promotion PR."
+            echo "::error::Could not find the snapshot promotion PR."
             exit 1
           fi
           pr_head="$(gh pr view "$pr_number" --repo "$REPOSITORY" --json headRefOid --jq '.headRefOid')"
           pr_base="$(gh pr view "$pr_number" --repo "$REPOSITORY" --json baseRefOid --jq '.baseRefOid')"
           git fetch origin main dev
-          if [ "$pr_head" != "$DEV_SHA" ] || [ "$pr_base" != "$MAIN_BEFORE" ] || [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ] || [ "$(git rev-parse origin/main)" != "$MAIN_BEFORE" ]; then
+          if [ "$pr_head" != "$release_sha" ] || [ "$pr_base" != "$MAIN_BEFORE" ] || [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ] || [ "$(git rev-parse origin/main)" != "$MAIN_BEFORE" ]; then
             echo "::error::The promotion PR head or base changed after CI. No release was promoted."
             exit 1
           fi
-          gh pr merge "$pr_number" --repo "$REPOSITORY" --squash --match-head-commit "$DEV_SHA"
+          gh pr merge "$pr_number" --repo "$REPOSITORY" --squash --match-head-commit "$release_sha"
 
           git fetch origin main dev
           if [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ]; then
             echo "::error::dev moved during promotion; release workflows were not started."
             exit 1
           fi
-          if ! git diff --quiet origin/main origin/dev; then
-            echo "::error::main contains changes not present in dev. Reconcile those changes before publishing."
+          if [ "$(git rev-parse 'origin/main^{tree}')" != "$(git rev-parse "$DEV_SHA^{tree}")" ]; then
+            echo "::error::main does not match the verified dev snapshot; release workflows were not started."
             exit 1
           fi
 
