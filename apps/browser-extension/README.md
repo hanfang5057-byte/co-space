@@ -30,7 +30,7 @@ existing DSH package is not changed.
 3. From the repository root, run
    `node apps/agent-co-space/bin/cospace-agent-space.ts install-host <extension-id>`
    (Linux and macOS). The current Companion build is not published yet, so
-   build it from this repository; after version 0.3.1 is published the command is
+   build it from this repository; after version 0.3.0 is published the command is
    `npx -y agent-co-space install-host <extension-id>`.
 4. The extension opens the bridge automatically after installation. The popup
    shows bridge availability and provides a retry control.
