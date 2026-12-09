@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { copyFile, mkdir, mkdtemp, rm, utimes } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-const execFileAsync = promisify(execFile);
+import { zipSync, type Zippable } from 'fflate';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const unpacked = path.join(dist, 'unpacked');
@@ -26,20 +23,16 @@ const files = [
   'icons/icon48.png',
   'icons/icon128.png',
 ];
-const staging = await mkdtemp(path.join(os.tmpdir(), 'cospace-browser-extension-'));
-try {
-  const zipEpoch = new Date('1980-01-01T00:00:00Z');
-  for (const file of files) {
-    const staged = path.join(staging, file);
-    await mkdir(path.dirname(staged), { recursive: true });
-    await copyFile(path.join(unpacked, file), staged);
-    await utimes(staged, zipEpoch, zipEpoch);
-  }
-  await execFileAsync('zip', ['-X', '-q', archive, ...files], {
-    cwd: staging,
-    env: { ...process.env, TZ: 'UTC' },
-  });
-} finally {
-  await rm(staging, { recursive: true, force: true });
+const entries: Zippable = {};
+for (const file of files) {
+  entries[file] = await readFile(path.join(unpacked, file));
 }
+await writeFile(
+  archive,
+  zipSync(entries, {
+    level: 9,
+    mtime: new Date('1980-01-01T00:00:00.000Z'),
+    os: 0,
+  }),
+);
 console.log(`Packaged Chrome extension: ${archive}`);
