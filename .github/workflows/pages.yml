@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'apps/site/**'
+      - 'install/**'
       - 'assets/**'
       - 'market/**'
       - 'packages/brand/**'
@@ -17,6 +18,11 @@ on:
       - 'scripts/sync-market.mts'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Publish MCP Companion
+    types:
+      - completed
 
 permissions:
   contents: read
@@ -30,6 +36,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -47,6 +54,8 @@ jobs:
         run: |
           mkdir -p _site/market
           cp -R apps/site/dist/. _site/
+          mkdir -p _site/install
+          cp install/install.sh install/install.ps1 _site/install/
           cp market/index.json _site/market/index.json
           cp -R market/icons _site/market/icons
           touch _site/.nojekyll

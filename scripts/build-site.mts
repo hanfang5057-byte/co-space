@@ -58,13 +58,23 @@ try {
     '<div id="root"></div>',
     `<div id="root">${siteMarkup}</div>`,
   );
-  const stableSite = process.argv.includes('--registry-latest')
+  const useRegistryLatest = process.argv.includes('--registry-latest');
+  const stableSite = useRegistryLatest
     ? renderStableSite(siteHtml, npmLatest('dsh-plugin-space'))
     : siteHtml;
   validateStableSite(stableSite);
   if (/\{\{[A-Z_]+\}\}/.test(stableSite))
     throw new Error('The site build left an unresolved placeholder in index.html');
   await writeFile(path.join(output, 'index.html'), stableSite);
+  if (useRegistryLatest) {
+    const latestCompanionVersion = npmLatest('agent-co-space');
+    const installDirectory = path.join(output, 'install');
+    await mkdir(installDirectory, { recursive: true });
+    await writeFile(
+      path.join(installDirectory, 'latest.json'),
+      `${JSON.stringify({ schemaVersion: 1, companionVersion: latestCompanionVersion }, null, 2)}\n`,
+    );
+  }
 
   const privacySource = await readFile(path.join(root, 'apps/site/privacy.html'), 'utf8');
   const privacyHtml = privacySource.replace(

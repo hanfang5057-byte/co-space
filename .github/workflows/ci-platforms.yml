@@ -41,3 +41,7 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=low
       - run: npm run check
+      - if: matrix.os == 'windows-latest'
+        run: npm run build:browser-companion
+      - if: matrix.os == 'windows-latest'
+        run: node apps/agent-co-space/scripts/windows-native-host-acceptance.mts

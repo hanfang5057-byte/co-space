@@ -6,7 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { BRIDGE_PROTOCOL_VERSION } from '../../agent-co-space/native-host-config.ts';
+import {
+  BRIDGE_PROTOCOL_VERSION,
+  MCP_STATUS_METHOD,
+} from '../../agent-co-space/native-host-config.ts';
+import { AGENT_CO_SPACE_VERSION } from '../../agent-co-space/version.ts';
 import { createId } from '@cospace/id';
 
 const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,6 +28,7 @@ const host = spawn(
 );
 let frames = Buffer.alloc(0);
 const pingWaiter: { resolve?: () => void } = {};
+const mcpStatusWaiter: { resolve?: (value: unknown) => void } = {};
 let readyCleanup: (() => void) | undefined;
 let client: Client | undefined;
 host.stdout.on('data', (chunk) => {
@@ -45,7 +50,10 @@ host.stdout.on('data', (chunk) => {
     if (message.kind !== 'mcp-request') continue;
     let result;
     const args = message.args?.kernelArguments || [];
-    if (message.method === 'readReviewDocument' || message.method === 'readDocument')
+    if (message.method === MCP_STATUS_METHOD) {
+      mcpStatusWaiter.resolve?.(message.args);
+      result = { accepted: true };
+    } else if (message.method === 'readReviewDocument' || message.method === 'readDocument')
       result = {
         id: args[0],
         version: 1,
@@ -114,6 +122,11 @@ try {
   await ready;
   readyCleanup?.();
   client = new Client({ name: 'cospace-browser-bridge-smoke', version: '1' });
+  const runtimeStatus = new Promise<unknown>((resolve, reject) => {
+    mcpStatusWaiter.resolve = resolve;
+    const timer = setTimeout(() => reject(new Error('MCP version handshake timed out')), 8_000);
+    readyCleanup = () => clearTimeout(timer);
+  });
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(companionDist, 'mcp-entry.mjs')],
@@ -122,6 +135,11 @@ try {
     stderr: 'inherit',
   });
   await client.connect(transport);
+  const reportedStatus: unknown = await runtimeStatus;
+  readyCleanup?.();
+  assert.ok(isRecord(reportedStatus));
+  assert.equal(reportedStatus.companionVersion, AGENT_CO_SPACE_VERSION);
+  assert.equal(reportedStatus.running, true);
   const listed = await client.listTools();
   assert.ok(listed.tools.some((tool) => tool.name === 'space_document_read'));
   const read = await client.callTool({
@@ -178,4 +196,8 @@ function firstText(result: unknown): string {
   if (!first || typeof first !== 'object' || !('text' in first) || typeof first.text !== 'string')
     throw new Error('MCP response did not contain a text block');
   return first.text;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

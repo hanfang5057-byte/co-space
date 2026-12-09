@@ -109,6 +109,30 @@ body { min-block-size: 100vh; margin: 0; }
 .header-bridge-status .signal-light { inline-size: 7px; block-size: 7px; }
 .header-bridge-status button { padding: 2px 0 2px 3px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .header-bridge-status button:hover { text-decoration: underline; text-underline-offset: 2px; }
+.companion-version-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-start: 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--popup-border);
+  border-radius: 9px;
+  color: var(--popup-muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.companion-version-status button {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  border: 1px solid #f1dfbd;
+  border-radius: 7px;
+  background: var(--popup-amber-soft);
+  color: var(--popup-amber);
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+}
 .status-strip {
   display: flex;
   min-block-size: 38px;

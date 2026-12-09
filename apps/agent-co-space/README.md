@@ -5,44 +5,49 @@ The CoSpace MCP Companion connects an AI assistant to CoSpace (智联文档空�
 ## Install
 
 1. Install and load the CoSpace browser extension. Copy its ID from the extension settings page.
-2. Run `npx -y agent-co-space install-host <extension-id>` once for the current OS user.
-3. Install the CoSpace skill into WorkBuddy, or choose a skill directory used by another AI assistant:
+2. Run the one-line installer for your OS. It downloads a private Node.js runtime and the Companion, then installs the required skill, configures MCP, and registers the Chrome bridge for the selected Agent.
 
 ```sh
-npx --prefer-online -y agent-co-space install-skill --agent workbuddy
-# Or: npx --prefer-online -y agent-co-space install-skill --path <absolute skill directory>
+# macOS or Linux
+curl -fsSL https://hanfang5057-byte.github.io/co-space/install/install.sh | bash -s -- --agent <agent> --extension-id <extension-id>
 ```
 
-4. Configure the MCP server in your AI assistant:
-
-```json
-{
-  "mcpServers": {
-    "cospace": {
-      "command": "npx",
-      "args": ["--prefer-online", "-y", "agent-co-space", "mcp"]
-    }
-  }
-}
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://hanfang5057-byte.github.io/co-space/install/install.ps1'))) -Agent '<agent>' -ExtensionId '<extension-id>'
 ```
 
-5. Keep the browser running and use the extension settings page to connect the bridge.
+Supported Agent names: `workbuddy`, `claude-code`, `codex`, `cursor`, `gemini-cli`, `github-copilot`, `cline`, `windsurf`, and `opencode`. Restart the Agent after setup.
 
-The Native Messaging Host is copied to `~/.cospace-browser-bridge/native-host` (or the equivalent home directory) so it does not depend on the temporary npx cache. The bridge uses a user-only local Unix socket on Unix systems. Native host registration currently supports Chrome on Linux and macOS; Windows and other browsers need their own registration adapters.
+To remove the CoSpace setup from all supported Agents, use the matching bootstrap with `--uninstall` on macOS/Linux or `-Uninstall` on Windows:
+
+```sh
+curl -fsSL https://hanfang5057-byte.github.io/co-space/install/install.sh | bash -s -- --uninstall
+```
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://hanfang5057-byte.github.io/co-space/install/install.ps1'))) -Uninstall
+```
+
+Uninstall removes only CoSpace-owned MCP entries, unchanged managed skills, Chrome registration, and Companion runtimes. An unrecognized MCP entry is left alone and keeps the runtime in place.
+
+The installer downloads Node.js 22.22.2 into a CoSpace-owned user directory; no system Node.js or npm is required. MCP configuration and the Native Messaging Host use that shared runtime. Companion and host launchers are versioned so updates do not overwrite a running process; obsolete host versions are removed after registration switches to the new one. On Windows, the Native Messaging Host is a SEA launcher that uses the shared runtime to start the host script. Chrome registrations are per-user on macOS, Linux, and Windows. The bridge uses a user-only local socket on Unix and a named pipe on Windows.
 
 ## Commands
 
 - `cospace-agent-space mcp`: start the MCP stdio process.
+- `cospace-agent-space setup --agent <agent> --extension-id <id>`: configure MCP, install the required skill, and register the Chrome bridge in one operation.
+- `cospace-agent-space uninstall`: remove CoSpace-owned setup across supported Agents.
 - `cospace-agent-space install-host <id>`: install/replace this package's per-user host registration.
 - `cospace-agent-space uninstall-host`: remove the matching registration and installed runtime without changing browser data.
-- `cospace-agent-space install-skill --agent workbuddy`: install or update the WorkBuddy skill.
+- `cospace-agent-space install-skill --agent <agent|all>`: install or update the skill for one or all supported Agents.
 - `cospace-agent-space install-skill --path <absolute directory>`: install or update the skill in an AI assistant's directory.
-- `cospace-agent-space update-skill ...`: explicit alias for `install-skill`.
-- `cospace-agent-space uninstall-skill ...`: remove only an unchanged CoSpace-managed skill.
+- `cospace-agent-space update-skill --agent <agent|all>`: explicitly update one or all supported Agent skills.
+- `cospace-agent-space uninstall-skill --agent <agent|all>`: remove only unchanged CoSpace-managed skills.
 - `cospace-agent-space show-skill`: print the generated skill for manual installation.
-- `cospace-agent-space doctor`: report local registration/runtime and WorkBuddy skill state (does not prove Chrome is connected).
+- `cospace-agent-space doctor`: report local registration/runtime and supported Agent skill states (does not prove Chrome is connected).
 
-The skill is generated from the shared Agent contract and included in this Companion package. Re-running `install-skill` updates only a skill whose install marker still matches its current contents. When a managed WorkBuddy skill is installed, starting a newer Companion also updates it if it remains unedited; restart WorkBuddy to reload changed instructions. Edited or unmanaged files are left untouched.
+Supported Agent names are `workbuddy`, `claude-code`, `codex`, `cursor`, `gemini-cli`, `github-copilot`, `cline`, `windsurf`, and `opencode`. The skill is generated from the shared Agent contract and included in this Companion package. Re-running `install-skill` or `update-skill` updates only a skill whose install marker still matches its current contents. Starting a newer Companion also updates unchanged, CoSpace-managed skills for any supported Agent; restart the Agent to reload changed instructions. Edited or unmanaged files are left untouched. `--agent all` writes once to each distinct global skills directory.
 
 This package has an independent release intent at
 `release/agent-co-space-version.json`. Use
@@ -52,6 +57,12 @@ that marker to `main` triggers `.github/workflows/publish-local-server.yml`,
 which publishes this package to npm with Trusted Publishing and verifies the
 registry result. Check npm before sharing an install command; a version marker
 alone does not mean publication completed.
+
+The bootstrap scripts are versioned with the Companion. They install the latest
+published Companion version and keep the pinned Node.js runtime in a CoSpace-owned
+per-user directory. Re-running the appropriate script upgrades the selected
+Agent's MCP entry, refreshes only an unchanged managed skill, and updates the
+Chrome host registration.
 
 ## Build and verify locally
 

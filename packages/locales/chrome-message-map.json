@@ -1701,6 +1701,47 @@
       "version"
     ]
   },
+  "extension.popup.bridge.status.notConnected": {
+    "name": "extension_popup_bridge_status_notConnected",
+    "placeholders": []
+  },
+  "extension.popup.bridge.status.incompatible": {
+    "name": "extension_popup_bridge_status_incompatible",
+    "placeholders": []
+  },
+  "extension.popup.bridge.status.waitingForAssistant": {
+    "name": "extension_popup_bridge_status_waitingForAssistant",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "extension.popup.bridge.status.updateAvailable": {
+    "name": "extension_popup_bridge_status_updateAvailable",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "extension.popup.bridge.status.versionMismatch": {
+    "name": "extension_popup_bridge_status_versionMismatch",
+    "placeholders": [
+      "hostVersion",
+      "mcpVersion"
+    ]
+  },
+  "extension.popup.bridge.status.upToDate": {
+    "name": "extension_popup_bridge_status_upToDate",
+    "placeholders": [
+      "hostVersion",
+      "mcpVersion"
+    ]
+  },
+  "extension.popup.bridge.status.connectedNoLatest": {
+    "name": "extension_popup_bridge_status_connectedNoLatest",
+    "placeholders": [
+      "hostVersion",
+      "mcpVersion"
+    ]
+  },
   "extension.popup.bridge.incompatible": {
     "name": "extension_popup_bridge_incompatible",
     "placeholders": []
@@ -1825,12 +1866,28 @@
     "name": "extension_popup_settings_connectAgentLabel",
     "placeholders": []
   },
+  "extension.popup.settings.updateAssistant": {
+    "name": "extension_popup_settings_updateAssistant",
+    "placeholders": []
+  },
+  "extension.popup.settings.setupAssistant": {
+    "name": "extension_popup_settings_setupAssistant",
+    "placeholders": []
+  },
   "extension.popup.settings.promptTitle": {
     "name": "extension_popup_settings_promptTitle",
     "placeholders": []
   },
   "extension.popup.settings.promptDescription": {
     "name": "extension_popup_settings_promptDescription",
+    "placeholders": []
+  },
+  "extension.popup.settings.updatePromptTitle": {
+    "name": "extension_popup_settings_updatePromptTitle",
+    "placeholders": []
+  },
+  "extension.popup.settings.updatePromptDescription": {
+    "name": "extension_popup_settings_updatePromptDescription",
     "placeholders": []
   },
   "extension.popup.settings.promptLabel": {
@@ -1841,12 +1898,20 @@
     "name": "extension_popup_settings_copyPrompt",
     "placeholders": []
   },
+  "extension.popup.settings.copyUpdatePrompt": {
+    "name": "extension_popup_settings_copyUpdatePrompt",
+    "placeholders": []
+  },
   "extension.popup.settings.promptContents": {
     "name": "extension_popup_settings_promptContents",
     "placeholders": []
   },
   "extension.popup.copy.promptCopied": {
     "name": "extension_popup_copy_promptCopied",
+    "placeholders": []
+  },
+  "extension.popup.copy.updatePromptCopied": {
+    "name": "extension_popup_copy_updatePromptCopied",
     "placeholders": []
   },
   "extension.popup.copy.failed": {
@@ -1856,9 +1921,13 @@
   "extension.popup.prompt.text": {
     "name": "extension_popup_prompt_text",
     "placeholders": [
-      "packageName",
-      "extensionId",
-      "mcpConfig"
+      "extensionId"
+    ]
+  },
+  "extension.popup.prompt.updateText": {
+    "name": "extension_popup_prompt_updateText",
+    "placeholders": [
+      "extensionId"
     ]
   }
 }
