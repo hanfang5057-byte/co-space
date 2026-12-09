@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compareVersions, parseVersion } from './compare-semver.mts';
+import { compareVersions, nextPatchVersion, parseVersion } from './compare-semver.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const markerPath = 'release/npm-version.json';
@@ -73,7 +73,7 @@ async function check(): Promise<void> {
   if (problems.length) {
     console.error(`DSH version surfaces disagree with ${markerPath} (${version}):`);
     for (const file of problems) console.error(`  - ${file}`);
-    console.error('\nRun: npm run sync:dsh-plugin-version');
+    console.error('\nRun: npm run sync:dsh-version');
     process.exitCode = 1;
     return;
   }
@@ -105,7 +105,9 @@ try {
   if (command === 'check' && value === undefined) await check();
   else if (command === 'sync' && value === undefined) await sync();
   else if (command === 'set' && value !== undefined) await setVersion(value);
-  else throw new Error('usage: node scripts/dsh-release-intent.mts <check|sync|set VERSION>');
+  else if (command === 'bump' && value === undefined)
+    await setVersion(nextPatchVersion(await currentVersion()));
+  else throw new Error('usage: node scripts/dsh-release-intent.mts <check|sync|bump|set VERSION>');
 } catch (error) {
   console.error(
     `DSH release intent: ${error instanceof Error ? error.message : 'unexpected failure'}`,

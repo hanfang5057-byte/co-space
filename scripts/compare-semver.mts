@@ -46,6 +46,13 @@ export function parseVersion(input: string): ParsedVersion {
   };
 }
 
+/** Return the next stable patch version, promoting a prerelease to its stable version first. */
+export function nextPatchVersion(input: string): string {
+  const version = parseVersion(input);
+  const patch = version.prerelease.length > 0 ? version.patch : version.patch + 1;
+  return `${version.major}.${version.minor}.${patch}`;
+}
+
 /** Numeric identifiers compare numerically and rank below alphanumeric ones; ASCII order otherwise. */
 function compareIdentifiers(left: string, right: string): number {
   const leftNumeric = NUMERIC.test(left);
