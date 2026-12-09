@@ -180,3 +180,17 @@ test('market mirror checks do not gate Pages deployment', () => {
   assert.doesNotMatch(pagesWorkflow, /Purge CDN and verify market mirrors/);
   assert.match(mirrorWorkflow, /scripts\/verify-market-mirrors\.mjs/);
 });
+
+test('release CI uses one blocking runner and keeps platform checks separate', () => {
+  const ciWorkflow = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  const platformWorkflow = readFileSync(
+    path.join(root, '.github/workflows/ci-platforms.yml'),
+    'utf8',
+  );
+  assert.match(ciWorkflow, /Verify workspace \(ubuntu-latest, Node 24\)/);
+  assert.doesNotMatch(ciWorkflow, /matrix:/);
+  assert.match(platformWorkflow, /schedule:/);
+  assert.match(platformWorkflow, /workflow_dispatch:/);
+  assert.match(platformWorkflow, /windows-latest/);
+  assert.match(platformWorkflow, /macos-latest/);
+});
