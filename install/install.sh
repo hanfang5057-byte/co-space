@@ -88,7 +88,7 @@ if [ "$UNINSTALL" = true ]; then
   VERSION=$(cat "$BASE/current-version")
   PACKAGE_DIR=$BASE/versions/$VERSION/node_modules/$PACKAGE_NAME
   [ -f "$PACKAGE_DIR/package.json" ] || { echo 'The installed Companion package is missing.' >&2; exit 1; }
-  "$NODE" "$PACKAGE_DIR/bin/cospace-agent-space.ts" uninstall
+  "$NODE" "$PACKAGE_DIR/dist/cospace-agent-space.mjs" uninstall
   exit $?
 fi
 VERSION=$($NODE "$NPM_CLI" view "$PACKAGE_NAME@latest" version --json | tr -d '"\r\n ')
@@ -110,5 +110,5 @@ fi
 
 printf '%s\n' "$VERSION" > "$BASE/current-version.tmp"
 mv "$BASE/current-version.tmp" "$BASE/current-version"
-"$NODE" "$PACKAGE_DIR/bin/cospace-agent-space.ts" setup --agent "$AGENT" --extension-id "$EXTENSION_ID"
+"$NODE" "$PACKAGE_DIR/dist/cospace-agent-space.mjs" setup --agent "$AGENT" --extension-id "$EXTENSION_ID"
 echo "CoSpace Companion $VERSION is ready. Restart $AGENT to connect it."

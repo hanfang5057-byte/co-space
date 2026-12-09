@@ -66,7 +66,7 @@ if ($Uninstall) {
   if (-not (Test-Path -LiteralPath $currentVersionPath -PathType Leaf)) { throw 'No CoSpace one-command installation was found.' }
   $installedVersion = (Get-Content -LiteralPath $currentVersionPath -Raw).Trim()
   if ($installedVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') { throw 'The CoSpace installation version marker is invalid.' }
-  $installedCli = Join-Path $base "versions/$installedVersion/node_modules/$packageName/bin/cospace-agent-space.ts"
+  $installedCli = Join-Path $base "versions/$installedVersion/node_modules/$packageName/dist/cospace-agent-space.mjs"
   if (-not (Test-Path -LiteralPath $installedCli -PathType Leaf)) { throw 'The installed Companion package is missing.' }
   & $node $installedCli uninstall
   if ($LASTEXITCODE -ne 0) { throw 'CoSpace uninstall did not complete.' }
@@ -97,6 +97,6 @@ if (-not (Test-Path -LiteralPath $installRoot)) { throw 'The installed Companion
 $versionTemp = Join-Path $base 'current-version.tmp'
 Set-Content -LiteralPath $versionTemp -Value $version -NoNewline
 Move-Item -LiteralPath $versionTemp -Destination (Join-Path $base 'current-version') -Force
-& $node (Join-Path $packageDir 'bin/cospace-agent-space.ts') setup --agent $Agent --extension-id $ExtensionId
+& $node (Join-Path $packageDir 'dist/cospace-agent-space.mjs') setup --agent $Agent --extension-id $ExtensionId
 if ($LASTEXITCODE -ne 0) { throw 'CoSpace setup did not complete.' }
 Write-Output "CoSpace Companion $version is ready. Restart $Agent to connect it."
