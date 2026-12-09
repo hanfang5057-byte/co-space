@@ -93,10 +93,14 @@ jobs:
           echo "asset_name=$asset_name" >> "$GITHUB_OUTPUT"
       - name: Create immutable release tag
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.release.outputs.version }}
           TAG: ${{ steps.release.outputs.tag }}
         shell: bash
         run: |
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
             tag_commit="$(git rev-parse "$TAG^{commit}")"
             if [ "$tag_commit" != "$GITHUB_SHA" ]; then
