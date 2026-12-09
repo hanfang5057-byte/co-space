@@ -88,6 +88,11 @@ test('the DSH publish workflow uses the shared registry and SemVer checks', () =
   assert.match(text, /scripts\/npm-release\.mts verify/);
   assert.match(text, /contents: write/);
   assert.match(text, /npm publish "\$NPM_TARBALL"/);
+  assert.ok(text.includes("- '.github/workflows/publish-dsh.yml'"));
+  assert.ok(text.includes('git config user.name "github-actions[bot]"'));
+  assert.ok(
+    text.includes('git config user.email "41898282+github-actions[bot]@users.noreply.github.com"'),
+  );
   assert.match(text, /git tag -a "\$TAG"/);
   assert.match(text, /gh release create/);
   assert.match(text, /Existing release asset \$asset has different contents/);

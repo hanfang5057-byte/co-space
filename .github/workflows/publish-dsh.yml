@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'release/npm-version.json'
+      - '.github/workflows/publish-dsh.yml'
   workflow_dispatch:
 
 # Keep this workflow filename stable: npm trusted publishing on npmjs.com is
@@ -108,6 +109,8 @@ jobs:
         shell: bash
         run: |
           gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
             tag_commit="$(git rev-parse "$TAG^{commit}")"
             if [ "$tag_commit" != "$GITHUB_SHA" ]; then
