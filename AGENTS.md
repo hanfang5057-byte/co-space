@@ -15,7 +15,15 @@
 
 Use Node.js 22.22.2 or later. Run `npm install`, `npm run check`, `npm run build:dsh`, `npm run build:browser-extension`, and `npm run verify:dsh-package`. Run `npm run check:theme` after shared UI style changes. Build the browser Companion with `npm run build:browser-companion` when its entry point changes. Build outputs are scoped to their owning product: the DSH package is `adapters/dsh/dist`, the site is `apps/site/dist`, the unpacked browser extension is `apps/browser-extension/dist/unpacked`, and release tarballs are under `artifacts/npm-packages`. Link a DSH development profile to `adapters/dsh/dist`; do not use the retired root `dist/dsh-plugin` path. Do not edit generated bundles or build output directories by hand, or publish from the private workspace root. Keep product version surfaces aligned; do not describe an unreleased version as published. Preserve user data and previously published packages.
 
-`release/npm-version.json`, `release/browser-extension-version.json`, and `release/agent-co-space-version.json` are release intents: a marker present on `main` opts that product into publishing, and a missing marker keeps its publish workflow dormant. Ordinary builds must not require a marker, and changing one product's marker must not publish another. npm cannot create a package through Trusted Publishing, so a product's first version is published manually before its workflow takes over.
+### Publishing
+
+1. Merge finished feature work into `dev` with a squash PR. Make sure `dev` is up to date and contains all intended changes before starting a release.
+2. When a product needs a new publication, update only its release marker on `dev` to the intended version: `release/npm-version.json` for DSH, `release/browser-extension-version.json` for the browser extension, and `release/agent-co-space-version.json` for MCP Companion. A changed marker opts that product into the next publication; unchanged or missing markers do not publish it. Ordinary builds do not require release markers.
+3. In GitHub Actions, manually run **Promote and publish release** with the `dev` branch. Do not create a separate promotion PR or publish from the private workspace root.
+4. The workflow verifies the current `dev` SHA, creates a snapshot PR to `main`, waits for the required **Verify workspace (ubuntu-latest, Node 24)** check, and squash-merges it. The main push then starts only the opted-in product publishers. The release run waits for those publisher workflows and reports their results. Treat a product as published only when its publisher succeeds.
+5. Normal promotion makes the `main` and `dev` file trees identical; their commit histories can differ because promotion uses squash merge. Do not merge `main` back to `dev` after a normal release. If a change is made directly on `main`, bring that specific change into `dev` before the next release.
+
+The slower Node 22, Windows, and macOS compatibility checks run weekly and on demand through **CI platform compatibility**; they do not block the release PR. The first publication of an npm package must be done manually because npm Trusted Publishing cannot create a package; after that, its workflow can publish through Trusted Publishing.
 
 Use **squash merge** when merging pull requests into this repository. Do not create merge commits or use rebase merge for PRs.
 
