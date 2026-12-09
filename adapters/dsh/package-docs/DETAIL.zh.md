@@ -1,1 +1,1 @@
-![在 DeepSeek Harness 中打开 CoSpace：左侧对话提出修改建议，右侧正文用红绿高亮标出增删改，可逐条接受或拒绝。](../assets/preview.png)
+![在 DeepSeek Harness 中打开 CoSpace：AI 助手提出修改建议，正文标出增删内容，由用户逐条决定是否采纳。](../assets/preview.png)

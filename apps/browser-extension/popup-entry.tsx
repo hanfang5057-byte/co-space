@@ -192,16 +192,6 @@ function PopupApp() {
     await copyText(agentPrompt(), t('popup.copy.promptCopied'));
   }
 
-  async function copyAgentSkill() {
-    try {
-      const response = await fetch(chrome.runtime.getURL('skills/cospace-review/SKILL.md'));
-      if (!response.ok) throw new Error('Skill unavailable');
-      await copyText(await response.text(), t('popup.copy.skillCopied'));
-    } catch {
-      setCopyStatus(t('popup.copy.skillUnavailable'));
-    }
-  }
-
   function openDocument(id: string) {
     void chrome.tabs.create({
       url: chrome.runtime.getURL(`review.html?id=${encodeURIComponent(id)}`),
@@ -289,14 +279,6 @@ function PopupApp() {
           >
             <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
             {t('popup.settings.copyPrompt')}
-          </button>
-          <button
-            className="copy-prompt-button copy-skill-button"
-            type="button"
-            onClick={() => void copyAgentSkill()}
-          >
-            <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
-            {t('popup.settings.copySkill')}
           </button>
           <p className="action-status" role="status" aria-live="polite">
             {copyStatus || t('popup.settings.promptContents')}

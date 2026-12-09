@@ -1,23 +1,23 @@
 # CoSpace (智联文档空间)
 
-Let agents help draft and revise documents while you decide which changes take effect.
+Let an AI assistant help draft and revise documents. You decide which suggested changes to keep.
 
 English | [中文](README.md)
 
-CoSpace is a workspace for agents and personal documents. An agent can read documents you name, create a new document, or propose versioned edits at specific text ranges. Existing documents change only after you accept a suggestion. Overlapping edits are rejected to protect concurrent work.
+CoSpace is an AI document collaboration workspace. Your AI assistant can read documents you select, create new documents, or propose versioned edits to specific passages. Existing documents change only when you accept a suggestion. Conflicting edits are rejected to protect your work.
 
 [![CoSpace document review](assets/preview.png)](assets/preview.png)
 
-*Review agent suggestions locally.*
+_Review suggested edits from your AI assistant locally and decide which to keep._
 
 ## Get started
 
 CoSpace has two product entry points. Check the [website](https://hanfang5057-byte.github.io/co-space/) for current availability and installation instructions:
 
-| Entry point | Use case | Installation and status |
-| --- | --- | --- |
-| DSH plugin | Reference documents and review suggestions in DSH conversations | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; requires DSH `0.2.3-alpha.2` or later (verified on `0.2.3-alpha.2`–`0.2.3-alpha.4`; later releases load as well). Install the stable release with `dsh plugin add dsh-plugin-space@0.3.0` (`0.2.5` supports only `0.2.3-alpha.3`). |
-| Browser extension | Manage documents and review suggestions locally in a browser | Uses an independent IndexedDB profile, separate from DSH data. |
+| Entry point       | Use case                                                                                  | Installation and status                                                                                                                                                                                                                                                                                                         |
+| ----------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DSH plugin        | Reference documents in DSH conversations, then decide whether to keep each suggested edit | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; requires DSH `0.2.3-alpha.2` or later (verified on `0.2.3-alpha.2`–`0.2.3-alpha.4`; later releases load as well). Install the stable release with `dsh plugin add dsh-plugin-space@0.3.1` (`0.2.5` supports only `0.2.3-alpha.3`). |
+| Browser extension | Manage documents locally and decide which suggested edits to keep                         | Uses an independent IndexedDB profile, separate from DSH data.                                                                                                                                                                                                                                                                  |
 
 To discover the DSH plugin in its market, add the [market index](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json) to DSH's Custom plugin indexes.
 
@@ -27,7 +27,7 @@ In DSH, the same review looks like this:
 
 ## How it works
 
-CoSpace stores documents as Markdown. Agents propose versioned text replacements to existing documents; you review and accept or reject each one. Users can create a blank document, and agents can create documents with initial content. Comments are user-authored context and are sent to an agent only after the user explicitly asks it to handle them.
+CoSpace stores documents as Markdown. Your AI assistant can propose versioned text replacements to existing documents; you decide whether to accept or reject each one. You can create a blank document, or ask the assistant to draft a new one. Comments stay with the document and are shared with the assistant only after you ask it to handle them.
 
 DSH documents and review records are stored in local SQLite. The browser extension stores data in its own IndexedDB profile. Import legacy data only with the dedicated migration script, which preserves source data and validates the target.
 

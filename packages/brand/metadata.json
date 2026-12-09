@@ -4,8 +4,8 @@
     "en": "CoSpace"
   },
   "description": {
-    "zh": "跟你的 Agent 一起写文档：它提修改建议，你逐条决定。",
-    "en": "Write documents with your agent: it proposes edits, and you decide each one."
+    "zh": "和 AI 助手一起完善文档：逐条查看修改建议，由你决定是否采纳。",
+    "en": "Work on documents with an AI assistant. Choose which suggested edits to keep."
   },
   "icon": "assets/cospace-icon.svg"
 }

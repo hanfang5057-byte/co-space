@@ -4,39 +4,65 @@ Keep this copy aligned with the shipped build. Confirm the data-use declarations
 
 ## Basic details
 
-- Product name: **CoSpace Review**
-- Short description: **在浏览器本地管理文档与评论，让 Agent 提交修改建议，由你逐条审阅并决定是否接受。**
+- Product name: **CoSpace：AI 文档协作**
+- English name: **CoSpace: AI Document Workspace**
+- Short description: **在浏览器中整理文档并与 AI 助手协作；逐条查看修改建议，由你决定是否采纳。**
 - Category: **Productivity**
 - Language: **Chinese (Simplified)**
 - Support URL: `https://github.com/hanfang5057-byte/co-space/issues`
 - Privacy policy URL: `https://hanfang5057-byte.github.io/co-space/privacy/browser-extension/`
+- English privacy section: `https://hanfang5057-byte.github.io/co-space/privacy/browser-extension/#privacy-en`
 - Extension ID: fill from the Chrome Web Store listing after it is created.
 
 ## Full description
 
-CoSpace Review 是一个本地优先的文档审阅工作台。你可以在浏览器中整理文档、添加评论，并通过本机 MCP Companion 将指定文档交给已配置的 Agent。Agent 提交的修改会作为建议显示；你逐条审阅并决定是否接受。
+CoSpace（智联文档空间）是一款本地优先的 AI 文档协作工作台。你可以在浏览器中整理文档、添加评论，并通过本机 MCP Companion 将指定文档交给已配置的 AI 助手。助手提出的修改会作为建议显示；你逐条查看并决定是否采纳。
 
 **主要功能**
 
 - 在独立的浏览器工作台管理文档和文件夹。
-- 为文档片段添加评论，并查看关联的修改建议。
-- 逐条接受或拒绝建议；Agent 不会替你作出审阅决定。
+- 为文档片段添加评论，并查看 AI 助手提出的修改建议。
+- 逐条采纳或拒绝建议；AI 助手不会替你作决定。
 - 在工作台中导出完整 JSON 备份，并恢复到空的 CoSpace 浏览器资料库。
 - 通过 Chrome Native Messaging 连接用户安装的本机 MCP Companion。
 
-审阅资料保存在当前 Chrome 用户资料的 IndexedDB 中，与 CoSpace DSH 插件数据分开。扩展不会自动读取当前网页。连接 MCP Companion 后，用户配置的 Agent 可通过 MCP 工具访问其请求处理的 CoSpace 文档及评论。完整数据使用范围见隐私说明。
+文档、评论和修改建议保存在当前 Chrome 用户资料的 IndexedDB 中，与 CoSpace DSH 插件数据分开。扩展不会自动读取当前网页。连接 MCP Companion 后，你配置的 AI 助手可通过 MCP 工具访问你指定处理的 CoSpace 文档及评论。完整数据使用范围见隐私说明。
 
 **系统要求**
 
 - Chrome 浏览器。
-- Agent 桥接需要 Node.js 22.22.2 或更新版本，以及本机 MCP Companion。
+- AI 助手连接需要 Node.js 22.22.2 或更新版本，以及本机 MCP Companion。
 - Native Messaging Host 安装程序目前支持 Linux 和 macOS。其他浏览器和 Windows 桥接暂未提供。
 
 重要资料请定期导出备份。备份 JSON 未加密，单个文件上限为 32 MB；卸载扩展或清除 Chrome 扩展数据可能删除本机资料。
 
+### English (United States)
+
+- Product name: **CoSpace: AI Document Workspace**
+- Short description: **Work on documents with an AI assistant. Choose which suggested edits to keep.**
+
+CoSpace is a local-first workspace for collaborating with an AI assistant on documents. Organize documents and folders in Chrome, add comments to specific passages, and connect the local MCP Companion to share selected documents with an assistant you configure. Suggested edits appear in the document for you to review. You decide which changes to keep.
+
+**Features**
+
+- Organize documents and folders in a dedicated browser workspace.
+- Comment on specific passages and see related suggested edits.
+- Keep or reject each suggestion yourself; the AI assistant never makes that decision for you.
+- Export a complete JSON backup and restore it to an empty CoSpace browser profile.
+- Connect the separately installed MCP Companion through Chrome Native Messaging.
+
+Documents, comments, and suggestions are stored in IndexedDB in your current Chrome profile, separately from CoSpace DSH data. The extension does not automatically read the active webpage. After you connect the MCP Companion, your configured AI assistant can use MCP tools to access the CoSpace documents and comments involved in its requested operations. See the privacy policy for details.
+
+**Requirements and data notes**
+
+- Chrome is required.
+- Connecting an AI assistant requires Node.js 22.22.2 or later and the local MCP Companion.
+- The Native Messaging Host installer currently supports macOS and Linux. Windows bridging is not available yet.
+- JSON backups are not encrypted and are limited to 32 MB per file. Uninstalling the extension or clearing Chrome extension data may remove local data; export important documents regularly.
+
 ## Permission justification
 
-- `nativeMessaging`: Connects to the separately installed, user-local CoSpace MCP Companion so a user-configured Agent can access CoSpace review data. The extension does not declare broad host access or read the active webpage.
+- `nativeMessaging`: Connects to the separately installed, user-local CoSpace MCP Companion so the AI assistant configured by the user can access selected CoSpace documents and comments. The extension does not declare broad host access or read the active webpage.
 
 ## Store assets to capture from a real Chrome build
 

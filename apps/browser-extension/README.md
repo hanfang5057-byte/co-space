@@ -1,5 +1,7 @@
 # CoSpace Browser Extension
 
+CoSpace (智联文档空间) is an AI document collaboration workspace: your AI assistant suggests edits, and you decide which changes to keep.
+
 The Chromium Manifest V3 extension owns its review data in IndexedDB and reuses
 the shared `packages/review-ui` surface. It connects to the standalone
 `agent-co-space` MCP Companion through Native Messaging. It is
@@ -12,9 +14,9 @@ independent from DSH.
   `SpaceApp` and styles.
 - IndexedDB stores documents, comments, suggestions, decisions and operation
   results; the extension service worker is the only writer.
-- Agent MCP tools reach the extension through the Native Messaging host and a
+- The AI assistant reaches the extension through the Native Messaging host and a
   per-user Unix socket. The host runs only while the extension connects.
-- Popup settings provide the Agent install prompt. The workbench's **数据备份**
+- Popup settings provide AI assistant setup instructions. The workbench's **数据备份**
   action exports and restores the local browser profile.
 
 Browser storage belongs to the Chrome profile and is independent from DSH
@@ -34,11 +36,10 @@ existing DSH package is not changed.
    `npx -y agent-co-space install-host <extension-id>`.
 4. The extension opens the bridge automatically after installation. The popup
    shows bridge availability and provides a retry control.
-5. Add the MCP entry below to the Agent's MCP configuration. For WorkBuddy, run
+5. Add the MCP entry below to your AI assistant's MCP configuration. For WorkBuddy, run
    `npx --prefer-online -y agent-co-space install-skill --agent workbuddy`.
-   For another Agent, copy the CoSpace skill from extension settings and install
-   it in that Agent's local skills directory.
-6. Restart the Agent and connect the bridge from extension settings.
+   Other AI assistants can connect through the MCP configuration above.
+6. Restart the AI assistant and connect the bridge from extension settings.
 7. Open the extension review page. It uses the same shared Space interface.
 
 Create the Chrome Web Store upload archive with `npm run build:browser-extension`
@@ -157,12 +158,12 @@ attach to Chrome DevTools or collect browser logs.
    CoSpace card at `chrome://extensions/` for host launch or registration
    failures.
 4. **MCP request path:** confirm the bridge is connected, then reproduce from
-   the Agent. Keep MCP protocol stdout clean; inspect the Agent's MCP server
+   the Agent. Keep MCP protocol stdout clean; inspect the AI assistant's MCP server
    stderr/log panel for Companion startup errors. The bridge and extension
    service worker can be inspected separately using the steps above.
 
 The diagnostics report is intentionally page-local. It cannot bundle service
-worker, Native Messaging Host or Agent logs; collect those from their respective
+worker, Native Messaging Host or AI assistant logs; collect those from their respective
 DevTools/log panels and correlate with the report's request ID and timestamp.
 
 Run `npm run check:browser-extension` for the targeted review synchronization
