@@ -21,6 +21,7 @@ import {
   newRequestId,
 } from '../../packages/diagnostics/src/browser.ts';
 import '../../packages/review-ui/src/space.css';
+import { translateExtension, translateReview } from './i18n.ts';
 import './ui.css';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -188,4 +189,6 @@ const adapter = {
 };
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing review root element');
-createRoot(root).render(<SpaceApp adapter={adapter} />);
+document.documentElement.lang = translateExtension('htmlLang');
+document.title = translateExtension('name');
+createRoot(root).render(<SpaceApp adapter={adapter} t={translateReview} />);

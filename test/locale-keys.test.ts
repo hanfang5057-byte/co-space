@@ -3,27 +3,13 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import en from '../packages/locales/review/en.json' with { type: 'json' };
+import zh from '../packages/locales/review/zh.json' with { type: 'json' };
+import extensionEn from '../packages/locales/extension/en.json' with { type: 'json' };
+import extensionZh from '../packages/locales/extension/zh.json' with { type: 'json' };
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const localeSource = await readFile(path.join(root, 'packages/review-ui/src/locale.ts'), 'utf8');
-
-/**
- * Collect the literal keys of one exported dictionary in `locale.ts`.
- * @param {string} name - exported dictionary name, `zh` or `en`.
- * @returns {Set<string>} keys declared in that dictionary.
- */
-function dictionaryKeys(name: string): Set<string> {
-  const start = localeSource.indexOf(`export const ${name} = {`);
-  assert.notEqual(start, -1, `${name} dictionary is declared`);
-  const end = localeSource.indexOf('\n};', start);
-  assert.notEqual(end, -1, `${name} dictionary is closed`);
-  const keys = new Set<string>();
-  for (const match of localeSource.slice(start, end).matchAll(/^\s*['"]([^'"]+)['"]:/gm)) {
-    const key = match[1];
-    if (key !== undefined) keys.add(key);
-  }
-  return keys;
-}
+const dictionaryKeys = (dictionary: Record<string, string>) => new Set(Object.keys(dictionary));
 
 /**
  * List TypeScript sources below a directory.
@@ -41,11 +27,14 @@ async function sourceFiles(dir: string): Promise<string[]> {
 }
 
 test('every literal translation key in the client UI exists in both dictionaries', async () => {
-  const zh = dictionaryKeys('zh');
-  const en = dictionaryKeys('en');
+  const chineseKeys = dictionaryKeys(zh);
+  const englishKeys = dictionaryKeys(en);
+  const extensionChineseKeys = dictionaryKeys(extensionZh);
+  const extensionEnglishKeys = dictionaryKeys(extensionEn);
   const files = [
     ...(await sourceFiles(path.join(root, 'adapters/dsh/client'))),
     ...(await sourceFiles(path.join(root, 'packages/review-ui/src'))),
+    ...(await sourceFiles(path.join(root, 'apps/browser-extension'))),
   ];
   const missing: string[] = [];
   let checked = 0;
@@ -55,7 +44,13 @@ test('every literal translation key in the client UI exists in both dictionaries
       const key = match[1];
       if (key === undefined) continue;
       checked += 1;
-      if (!zh.has(key) || !en.has(key)) missing.push(`${key} (${path.relative(root, file)})`);
+      const isReviewKey = chineseKeys.has(key) || englishKeys.has(key);
+      const isExtensionKey = extensionChineseKeys.has(key) || extensionEnglishKeys.has(key);
+      if (!isReviewKey && !isExtensionKey) missing.push(`${key} (${path.relative(root, file)})`);
+      if (isReviewKey && (!chineseKeys.has(key) || !englishKeys.has(key)))
+        missing.push(`${key} (review locale pair, ${path.relative(root, file)})`);
+      if (isExtensionKey && (!extensionChineseKeys.has(key) || !extensionEnglishKeys.has(key)))
+        missing.push(`${key} (extension locale pair, ${path.relative(root, file)})`);
     }
   }
   // A translator falls back to printing the raw key, so an unknown key ships as visible UI text.
@@ -64,14 +59,14 @@ test('every literal translation key in the client UI exists in both dictionaries
 });
 
 test('the zh and en dictionaries define the same keys', () => {
-  const zh = dictionaryKeys('zh');
-  const en = dictionaryKeys('en');
+  const chineseKeys = dictionaryKeys(zh);
+  const englishKeys = dictionaryKeys(en);
   assert.deepEqual(
-    [...zh].filter((key) => !en.has(key)),
+    [...chineseKeys].filter((key) => !englishKeys.has(key)),
     [],
   );
   assert.deepEqual(
-    [...en].filter((key) => !zh.has(key)),
+    [...englishKeys].filter((key) => !chineseKeys.has(key)),
     [],
   );
 });

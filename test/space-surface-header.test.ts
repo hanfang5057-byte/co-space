@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import en from '../packages/locales/review/en.json' with { type: 'json' };
+import zh from '../packages/locales/review/zh.json' with { type: 'json' };
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = (relative: string) => readFile(path.join(root, relative), 'utf8');
-const [app, sidebar, locale] = await Promise.all([
+const chineseReviewCatalog: Record<string, string> = zh;
+const [app, sidebar] = await Promise.all([
   source('packages/review-ui/src/SpaceApp.tsx'),
   source('packages/review-ui/src/SpaceSidebar.tsx'),
-  source('packages/review-ui/src/locale.ts'),
 ]);
 
 test('both review surfaces render the one shared header', () => {
@@ -110,8 +112,8 @@ test('document preferences run through one shared controller', () => {
 });
 
 test('the shared header copy is localized in both dictionaries', () => {
-  assert.match(locale, /'toolbar\.openPage': '在页面中打开'/);
-  assert.match(locale, /'toolbar\.openPage': 'Open in page'/);
+  assert.equal(zh['toolbar.openPage'], '在页面中打开');
+  assert.equal(en['toolbar.openPage'], 'Open in page');
 });
 
 test('the switch thumb reports the save state, in sight and to a screen reader', () => {
@@ -131,10 +133,6 @@ test('the switch thumb reports the save state, in sight and to a screen reader',
   assert.match(block, /space-visually-hidden" role="status"/);
 
   // Every reported state has a dictionary entry for the icon's tooltip and label.
-  const zhBlock = locale.slice(
-    locale.indexOf('export const zh'),
-    locale.indexOf('export const en'),
-  );
   for (const key of [
     'status.readonly',
     'status.editing',
@@ -143,9 +141,8 @@ test('the switch thumb reports the save state, in sight and to a screen reader',
     'edit.saved',
     'edit.autoSaveFailedShort',
   ]) {
-    const escaped = key.replace('.', '\\.');
     assert.ok(
-      new RegExp(`'${escaped}': '([^']+)'`).test(zhBlock),
+      typeof chineseReviewCatalog[key] === 'string' && chineseReviewCatalog[key]!.length > 0,
       `${key} is missing from the Chinese dictionary`,
     );
   }

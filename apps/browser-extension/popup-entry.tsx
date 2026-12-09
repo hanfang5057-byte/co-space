@@ -7,6 +7,7 @@ import {
   MCP_COMPANION_PACKAGE_NAME,
 } from './version.ts';
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
+import { translateExtension } from './i18n.ts';
 import './ui.css';
 
 type BridgeStatus = 'checking' | 'online' | 'offline' | 'attention';
@@ -20,8 +21,25 @@ interface Envelope {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const extensionId = chrome.runtime.id;
+const t = translateExtension;
 let iconUpdate = 0;
-const agentPrompt = `请为我配置 CoSpace。\n\n1. 使用 Node.js 22.22.2 或更新版本，运行：npx --prefer-online -y ${MCP_COMPANION_PACKAGE_NAME} install-host ${extensionId}\n2. 将以下 MCP server 配置合并到当前 Agent 配置，保留其他配置：\n${JSON.stringify({ mcpServers: { cospace: { command: 'npx', args: ['--prefer-online', '-y', MCP_COMPANION_PACKAGE_NAME, 'mcp'] } } }, null, 2)}\n3. 如果使用 WorkBuddy，运行 npx --prefer-online -y ${MCP_COMPANION_PACKAGE_NAME} install-skill --agent workbuddy。其他 Agent 可复制 CoSpace skill，并按本地 skill 规则安装。\n4. 重启 Agent。更新 Companion 后重跑 install-host；更新 skill 后，WorkBuddy 重跑 install-skill，其他 Agent 重新复制新版 skill。`;
+const agentPrompt = () =>
+  t('popup.prompt.text', {
+    packageName: MCP_COMPANION_PACKAGE_NAME,
+    extensionId,
+    mcpConfig: JSON.stringify(
+      {
+        mcpServers: {
+          cospace: {
+            command: 'npx',
+            args: ['--prefer-online', '-y', MCP_COMPANION_PACKAGE_NAME, 'mcp'],
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  });
 
 function setTrafficIcon(status: BridgeStatus): void {
   const color =
@@ -61,9 +79,11 @@ function formatDate(value: unknown): string {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const day = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const daysAgo = Math.round((today - day) / 86_400_000);
-  if (daysAgo === 0) return '今天';
-  if (daysAgo === 1) return '昨天';
-  return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' }).format(date);
+  if (daysAgo === 0) return t('popup.recent.today');
+  if (daysAgo === 1) return t('popup.recent.yesterday');
+  return new Intl.DateTimeFormat(t('formatLocale'), { month: 'numeric', day: 'numeric' }).format(
+    date,
+  );
 }
 
 async function readDocuments(): Promise<ReviewDocumentSummary[]> {
@@ -90,7 +110,7 @@ async function readDocuments(): Promise<ReviewDocumentSummary[]> {
 
 function PopupApp() {
   const [bridge, setBridge] = useState<BridgeStatus>('checking');
-  const [bridgeDetail, setBridgeDetail] = useState('正在检查本机连接');
+  const [bridgeDetail, setBridgeDetail] = useState(t('popup.bridge.checking'));
   const [documents, setDocuments] = useState<ReviewDocumentSummary[]>([]);
   const [documentsLoaded, setDocumentsLoaded] = useState(false);
   const [documentsError, setDocumentsError] = useState(false);
@@ -99,7 +119,7 @@ function PopupApp() {
 
   async function checkBridge() {
     setBridge('checking');
-    setBridgeDetail('正在检查本机连接');
+    setBridgeDetail(t('popup.bridge.checking'));
     setTrafficIcon('checking');
     try {
       const raw: unknown = await chrome.runtime.sendMessage({ type: 'bridge-ping' });
@@ -114,12 +134,12 @@ function PopupApp() {
           protocol <= BRIDGE_PROTOCOL_MAX_SUPPORTED
         ) {
           setBridge('online');
-          setBridgeDetail(`Companion ${result.companionVersion}`);
+          setBridgeDetail(t('popup.bridge.companionVersion', { version: result.companionVersion }));
           setTrafficIcon('online');
           return;
         }
         setBridge('attention');
-        setBridgeDetail('桥接版本不兼容，请更新 Companion');
+        setBridgeDetail(t('popup.bridge.incompatible'));
         setTrafficIcon('attention');
         return;
       }
@@ -129,16 +149,16 @@ function PopupApp() {
         response.code === 'BRIDGE_PROTOCOL_MISMATCH'
       ) {
         setBridge('attention');
-        setBridgeDetail('扩展与 Companion 版本不兼容');
+        setBridgeDetail(t('popup.bridge.extensionMismatch'));
         setTrafficIcon('attention');
         return;
       }
       setBridge('offline');
-      setBridgeDetail('本机 Companion 未连接');
+      setBridgeDetail(t('popup.bridge.disconnected'));
       setTrafficIcon('offline');
     } catch {
       setBridge('offline');
-      setBridgeDetail('无法连接本机桥接');
+      setBridgeDetail(t('popup.bridge.unreachable'));
       setTrafficIcon('offline');
     }
   }
@@ -164,21 +184,21 @@ function PopupApp() {
       area.select();
       const copied = document.execCommand('copy');
       area.remove();
-      setCopyStatus(copied ? successMessage : '复制失败，请重试');
+      setCopyStatus(copied ? successMessage : t('popup.copy.failed'));
     }
   }
 
   async function copyAgentPrompt() {
-    await copyText(agentPrompt, '安装提示已复制');
+    await copyText(agentPrompt(), t('popup.copy.promptCopied'));
   }
 
   async function copyAgentSkill() {
     try {
       const response = await fetch(chrome.runtime.getURL('skills/cospace-review/SKILL.md'));
       if (!response.ok) throw new Error('Skill unavailable');
-      await copyText(await response.text(), 'CoSpace skill 已复制');
+      await copyText(await response.text(), t('popup.copy.skillCopied'));
     } catch {
-      setCopyStatus('无法读取 CoSpace skill，请重新构建扩展');
+      setCopyStatus(t('popup.copy.skillUnavailable'));
     }
   }
 
@@ -197,7 +217,7 @@ function PopupApp() {
           <button
             className="back-button"
             type="button"
-            aria-label="返回最近文档"
+            aria-label={t('popup.settings.back')}
             onClick={() => setSettingsOpen(false)}
           >
             <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -214,17 +234,19 @@ function PopupApp() {
         )}
         <div className="brand-copy">
           <p className="eyebrow">COSPACE</p>
-          <h1 id="popup-title">{settingsOpen ? 'Agent 配置' : '智联文档空间'}</h1>
+          <h1 id="popup-title">
+            {settingsOpen ? t('popup.agentSettingsTitle') : t('popup.workspaceTitle')}
+          </h1>
         </div>
         {!settingsOpen && bridge === 'online' && (
           <button
             className="connect-agent-button"
             type="button"
-            aria-label="连接你的 Agent"
+            aria-label={t('popup.settings.connectAgentLabel')}
             onClick={() => setSettingsOpen(true)}
           >
             <Link2 size={15} strokeWidth={1.9} aria-hidden="true" />
-            <span>连接你的 Agent</span>
+            <span>{t('popup.settings.connectAgent')}</span>
           </button>
         )}
         {!settingsOpen && bridgeUnavailable && (
@@ -235,26 +257,30 @@ function PopupApp() {
             aria-live="polite"
           >
             <span className={`signal-light ${bridge}`} aria-hidden="true" />
-            <span>{bridge === 'attention' ? '需更新' : '未连接'}</span>
-            <button type="button" aria-label="重新检查桥接" onClick={() => void checkBridge()}>
-              重试
+            <span>
+              {bridge === 'attention' ? t('popup.bridge.needsUpdate') : t('popup.bridge.offline')}
+            </span>
+            <button
+              type="button"
+              aria-label={t('popup.bridge.retryLabel')}
+              onClick={() => void checkBridge()}
+            >
+              {t('popup.bridge.retry')}
             </button>
           </div>
         )}
       </header>
 
       {settingsOpen ? (
-        <section className="settings-screen" aria-label="扩展设置">
-          <h2 className="settings-prompt-title">Agent 安装提示</h2>
-          <p className="settings-prompt-description">
-            复制提示词配置连接；也可复制 CoSpace skill，安装到 Agent 的本地 skills 目录。
-          </p>
+        <section className="settings-screen" aria-label={t('popup.settings.label')}>
+          <h2 className="settings-prompt-title">{t('popup.settings.promptTitle')}</h2>
+          <p className="settings-prompt-description">{t('popup.settings.promptDescription')}</p>
           <textarea
             className="agent-prompt"
-            aria-label="Agent 安装提示词"
+            aria-label={t('popup.settings.promptLabel')}
             readOnly
             spellCheck={false}
-            value={agentPrompt}
+            value={agentPrompt()}
           />
           <button
             className="copy-prompt-button"
@@ -262,7 +288,7 @@ function PopupApp() {
             onClick={() => void copyAgentPrompt()}
           >
             <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
-            复制提示词
+            {t('popup.settings.copyPrompt')}
           </button>
           <button
             className="copy-prompt-button copy-skill-button"
@@ -270,10 +296,10 @@ function PopupApp() {
             onClick={() => void copyAgentSkill()}
           >
             <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
-            复制 CoSpace skill
+            {t('popup.settings.copySkill')}
           </button>
           <p className="action-status" role="status" aria-live="polite">
-            {copyStatus || '包含 Companion 安装命令和 MCP 配置'}
+            {copyStatus || t('popup.settings.promptContents')}
           </p>
         </section>
       ) : (
@@ -281,22 +307,26 @@ function PopupApp() {
           <section className="recent-section" aria-labelledby="recent-title">
             <div className="section-heading">
               <div>
-                <p className="section-kicker">YOUR SPACE</p>
-                <h2 id="recent-title">最近文档</h2>
+                <p className="section-kicker">{t('popup.recent.eyebrow')}</p>
+                <h2 id="recent-title">{t('popup.recent.title')}</h2>
               </div>
               <span className="document-count">
-                {documentsLoaded ? `${documents.length} 份` : '读取中'}
+                {documentsLoaded
+                  ? t(documents.length === 1 ? 'popup.recent.countOne' : 'popup.recent.countMany', {
+                      count: documents.length,
+                    })
+                  : t('popup.recent.loading')}
               </span>
             </div>
 
             {!documentsLoaded && (
               <p className="empty-state" role="status">
-                正在读取本地资料…
+                {t('popup.recent.loading')}
               </p>
             )}
             {documentsLoaded && documentsError && (
               <p className="empty-state" role="status">
-                暂时无法读取资料库，请打开工作台重试。
+                {t('popup.recent.loadError')}
               </p>
             )}
             {documentsLoaded && !documentsError && documents.length === 0 && (
@@ -307,12 +337,12 @@ function PopupApp() {
                     <path d="M13.5 3.8v4.5H18M9 12h6m-6 3h6" />
                   </svg>
                 </span>
-                <strong>这里还没有文档</strong>
-                <span>打开工作台，开始你的第一次审阅。</span>
+                <strong>{t('popup.recent.emptyTitle')}</strong>
+                <span>{t('popup.recent.emptyDescription')}</span>
               </div>
             )}
 
-            <ul className="document-list" aria-label="最近更新的文档">
+            <ul className="document-list" aria-label={t('popup.recent.listLabel')}>
               {documents.map((item) => {
                 const pendingCount = item.pending ?? 0;
                 const date = formatDate(item.updatedAt ?? item.createdAt);
@@ -330,10 +360,17 @@ function PopupApp() {
                         </svg>
                       </span>
                       <span className="document-copy">
-                        <strong>{item.title || '未命名文档'}</strong>
+                        <strong>{item.title || t('popup.recent.untitled')}</strong>
                         <span className="document-meta">
                           <span className={`review-state ${pendingCount > 0 ? 'pending' : ''}`}>
-                            {pendingCount > 0 ? `${pendingCount} 条待处理` : '无待处理'}
+                            {pendingCount > 0
+                              ? t(
+                                  pendingCount === 1
+                                    ? 'popup.recent.pendingOne'
+                                    : 'popup.recent.pendingMany',
+                                  { count: pendingCount },
+                                )
+                              : t('popup.recent.noPending')}
                           </span>
                           {date && <span className="document-date">{date}</span>}
                         </span>
@@ -353,7 +390,7 @@ function PopupApp() {
             type="button"
             onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('review.html') })}
           >
-            打开工作台
+            {t('popup.workspace.open')}
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="M5 15 15 5M6 5h9v9" />
             </svg>
@@ -365,7 +402,7 @@ function PopupApp() {
                 <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
               </svg>
             </span>
-            <span>资料仅保存在此浏览器</span>
+            <span>{t('popup.privacy.localOnly')}</span>
           </footer>
         </>
       )}
@@ -375,4 +412,6 @@ function PopupApp() {
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing popup root element');
+document.documentElement.lang = t('htmlLang');
+document.title = t('name');
 createRoot(root).render(<PopupApp />);

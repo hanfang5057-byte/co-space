@@ -70,10 +70,6 @@ import type {
   ReviewTreeNode,
   Suggestion,
 } from '../../review-core/src/model.ts';
-import {
-  autonomousReviewPrompt,
-  commentProcessingPrompt,
-} from '../../adapter-contract/src/prompts.ts';
 import { SpaceAlertDialog, SpaceDialog } from './SpaceDialog.tsx';
 import workbuddyAvatar from './assets/avatars/workbuddy.png';
 import claudeAvatar from './assets/avatars/claude.png';
@@ -92,12 +88,12 @@ interface HomeOption<Value extends string = string> {
 type HomeFilter = 'all' | 'pending';
 type HomeSort = 'recent' | 'title';
 const homeFilterOptions: HomeOption<HomeFilter>[] = [
-  { value: 'all', label: '全部文档' },
-  { value: 'pending', label: '待审阅' },
+  { value: 'all', label: 'home.filter.all' },
+  { value: 'pending', label: 'home.filter.pending' },
 ];
 const homeSortOptions: HomeOption<HomeSort>[] = [
-  { value: 'recent', label: '最近更新' },
-  { value: 'title', label: '按标题' },
+  { value: 'recent', label: 'home.sort.recent' },
+  { value: 'title', label: 'home.sort.title' },
 ];
 type SpaceTreeNode = ReviewTreeNode;
 interface HomeDocument {
@@ -235,7 +231,9 @@ const errorHasCode = (value: unknown, code: string): boolean =>
 const documentCardTime = (item: Pick<ReviewDocument, 'updatedAt'>): string | null => {
   const timestamp = item.updatedAt;
   if (!timestamp || !Number.isFinite(Date.parse(timestamp))) return null;
-  const time = new Intl.DateTimeFormat(undefined, {
+  const locale =
+    typeof document === 'undefined' ? undefined : document.documentElement.lang || undefined;
+  const time = new Intl.DateTimeFormat(locale, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -248,7 +246,7 @@ export function renameMarkdownTitle(content: string, title: unknown): string {
   const value = String(title ?? '')
     .trim()
     .slice(0, 100);
-  if (!value) throw Object.assign(new Error('标题不能为空'), { code: 'INVALID_INPUT' });
+  if (!value) throw Object.assign(new Error('Invalid title'), { code: 'INVALID_INPUT' });
   const heading = /^(#{1,6})[ \t]+(.+)$/m.exec(content);
   if (heading)
     return (
@@ -371,7 +369,7 @@ export function ReviewToolsMenu({
         <div id={panelId} className="space-tools-menu-panel">
           {onReview && (
             <button type="button" onClick={() => run(onReview)}>
-              让 Agent 审阅
+              {t('agentPrompt.reviewAction')}
             </button>
           )}
           {onPreferences && (
@@ -448,10 +446,12 @@ function backupErrorCode(error: unknown): string | null {
 
 function SpaceProfileBackupDialog({
   adapter,
+  t,
   open,
   onClose,
 }: {
   adapter: SpaceAdapter;
+  t: Translator;
   open: boolean;
   onClose(): void;
 }) {
@@ -465,7 +465,7 @@ function SpaceProfileBackupDialog({
   const exportBackup = async () => {
     if (!adapter.profileBackup) return;
     setBusy(true);
-    setStatus('正在生成完整资料备份…');
+    setStatus(t('backup.generating'));
     try {
       const backup = await adapter.profileBackup.export();
       const url = URL.createObjectURL(
@@ -476,12 +476,12 @@ function SpaceProfileBackupDialog({
       link.download = `cospace-browser-backup-${new Date().toISOString().slice(0, 10)}.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setStatus('备份已下载。文件未加密，请妥善保存。');
+      setStatus(t('backup.exported'));
     } catch (error: unknown) {
       setStatus(
         backupErrorCode(error) === 'RESULT_TOO_LARGE'
-          ? '资料超过单个备份文件的 32 MB 上限。'
-          : '备份失败，请重试。',
+          ? t('backup.tooLarge')
+          : t('backup.exportFailed'),
       );
     } finally {
       setBusy(false);
@@ -490,21 +490,21 @@ function SpaceProfileBackupDialog({
 
   const restoreBackup = async () => {
     if (!adapter.profileBackup || !selectedFile || selectedFile.size > maxBytes) return;
-    if (!window.confirm('恢复仅适用于空的 CoSpace 浏览器资料库。继续吗？')) return;
+    if (!window.confirm(t('backup.restoreConfirm'))) return;
     setBusy(true);
-    setStatus('正在验证并恢复资料…');
+    setStatus(t('backup.restoring'));
     try {
       const result = await adapter.profileBackup.restore(await selectedFile.text());
-      setStatus(`已恢复 ${result.documents} 份文档和 ${result.folders} 个文件夹。`);
+      setStatus(t('backup.restored', { documents: result.documents, folders: result.folders }));
       setSelectedFile(null);
       if (fileInput.current) fileInput.current.value = '';
     } catch (error: unknown) {
       const messages: Record<string, string> = {
-        ALREADY_EXISTS: '当前资料库已有数据。为防止覆盖，只能恢复到空资料库。',
-        INVALID_INPUT: '备份文件无效或版本不受支持。',
-        LIMIT_EXCEEDED: '备份文件超过 32 MB。',
+        ALREADY_EXISTS: t('backup.restoreExisting'),
+        INVALID_INPUT: t('backup.invalid'),
+        LIMIT_EXCEEDED: t('backup.restoreTooLarge'),
       };
-      setStatus(messages[backupErrorCode(error) ?? ''] ?? '恢复失败，请重试。');
+      setStatus(messages[backupErrorCode(error) ?? ''] ?? t('backup.restoreFailed'));
     } finally {
       setBusy(false);
     }
@@ -515,15 +515,15 @@ function SpaceProfileBackupDialog({
       open={open}
       onClose={onClose}
       labelledBy={titleId}
-      title="浏览器资料备份"
-      closeLabel="关闭"
+      title={t('backup.title')}
+      closeLabel={t('backup.close')}
       closeOnBackdrop
       allowWhenBlocked
       className="space-profile-backup-dialog"
       actions={
         <>
           <button type="button" disabled={busy} onClick={onClose}>
-            关闭
+            {t('backup.close')}
           </button>
           {selectedFile && selectedFile.size <= maxBytes && (
             <button
@@ -532,22 +532,20 @@ function SpaceProfileBackupDialog({
               disabled={busy}
               onClick={() => void restoreBackup()}
             >
-              {busy ? '正在恢复…' : '恢复到空资料库'}
+              {busy ? t('backup.restoring') : t('backup.restore')}
             </button>
           )}
         </>
       }
     >
-      <p className="space-profile-backup-intro">
-        备份包含文档、文件夹、评论、建议和审阅记录。备份文件未加密，单个文件上限为 32 MB。
-      </p>
+      <p className="space-profile-backup-intro">{t('backup.intro')}</p>
       <div className="space-profile-backup-actions">
         <button type="button" disabled={busy} onClick={() => void exportBackup()}>
           <DatabaseBackup size={16} aria-hidden="true" />
-          下载完整备份
+          {t('backup.download')}
         </button>
         <label className="space-profile-backup-file">
-          <span>{selectedFile ? '更换备份文件' : '选择备份文件'}</span>
+          <span>{selectedFile ? t('backup.replaceFile') : t('backup.selectFile')}</span>
           <input
             ref={fileInput}
             type="file"
@@ -558,9 +556,9 @@ function SpaceProfileBackupDialog({
               setSelectedFile(file);
               setStatus(
                 file && file.size > maxBytes
-                  ? '备份文件超过 32 MB。'
+                  ? t('backup.fileTooLarge')
                   : file
-                    ? `已选择 ${file.name}`
+                    ? t('backup.selectedFile', { name: file.name })
                     : '',
               );
             }}
@@ -569,11 +567,11 @@ function SpaceProfileBackupDialog({
       </div>
       {selectedFile && selectedFile.size > maxBytes && (
         <p className="space-profile-backup-error" role="alert">
-          备份文件超过 32 MB，请选择较小的文件。
+          {t('backup.tooLargeHelp')}
         </p>
       )}
       <p className="space-profile-backup-status" role="status" aria-live="polite">
-        {status || '恢复只会写入空资料库，不会覆盖现有资料。'}
+        {status || t('backup.status')}
       </p>
     </SpaceDialog>
   );
@@ -1072,7 +1070,10 @@ export function useSpaceReview(
           throw Object.assign(new Error(t('send.clipboardUnavailable')), {
             code: 'CLIPBOARD_UNAVAILABLE',
           });
-        const text = commentProcessingPrompt(`space:${encodeURIComponent(docId)}`, ids);
+        const text = t('send.commentProcessingPrompt', {
+          documentReference: `space:${encodeURIComponent(docId)}`,
+          commentIds: JSON.stringify(ids),
+        });
         await adapter.clipboard.writeText(text);
         setMessage(t('send.copied'));
         setActiveComment(null);
@@ -1969,9 +1970,11 @@ export function SpaceSurfaceHeader({
 export function useDocumentExport({
   docId,
   adapter,
+  t = defaultT,
 }: {
   docId: string | null;
   adapter: SpaceAdapter;
+  t?: Translator;
 }) {
   const [exporting, setExporting] = useState(false);
   const exportDocument = useCallback(
@@ -1981,7 +1984,11 @@ export function useDocumentExport({
       try {
         const snapshot = await adapter.reviewApi.request('readDocument', { docId });
         if (!snapshot || typeof snapshot.content !== 'string') return false;
-        const filename = exportFileName(snapshot.title || 'document', format);
+        const filename = exportFileName(
+          snapshot.title || t('export.untitled'),
+          format,
+          t('export.untitled'),
+        );
         const file =
           format === 'md'
             ? {
@@ -2009,7 +2016,7 @@ export function useDocumentExport({
         setExporting(false);
       }
     },
-    [docId, adapter],
+    [docId, adapter, t],
   );
   return { exporting, exportDocument };
 }
@@ -2042,8 +2049,10 @@ export function SpaceAgentPromptDialog({
   }, [task]);
   const promptText = task
     ? task.docId
-      ? autonomousReviewPrompt(`space:${encodeURIComponent(task.docId)}`)
-      : '请在 CoSpace 中新建一份文档，并根据我的要求撰写完整初稿。'
+      ? t('agentPrompt.review', {
+          documentReference: `space:${encodeURIComponent(task.docId)}`,
+        })
+      : t('agentPrompt.create')
     : '';
   const copy = async () => {
     try {
@@ -2058,7 +2067,7 @@ export function SpaceAgentPromptDialog({
       open={Boolean(task)}
       onClose={onClose}
       labelledBy={titleId}
-      title="发送给 Agent 的提示词"
+      title={t('agentPrompt.title')}
       closeLabel={t('dialog.close')}
       actions={
         <>
@@ -2066,12 +2075,12 @@ export function SpaceAgentPromptDialog({
             {t('dialog.close')}
           </button>
           <button type="button" className="is-primary" onClick={copy}>
-            {copied ? '已复制' : '复制提示词'}
+            {copied ? t('agentPrompt.copied') : t('agentPrompt.copy')}
           </button>
         </>
       }
     >
-      {adapter.prompts?.mcpReady === false && <p>请先在 Agent 接入设置中配置 CoSpace MCP。</p>}
+      {adapter.prompts?.mcpReady === false && <p>{t('agentPrompt.mcpMissing')}</p>}
       <textarea readOnly rows={8} value={promptText} />
     </SpaceDialog>
   );
@@ -3449,7 +3458,7 @@ export function SpaceDocumentView({
   leading = null,
   busy = false,
 }: SpaceDocumentViewProps) {
-  const { exporting, exportDocument } = useDocumentExport({ docId, adapter });
+  const { exporting, exportDocument } = useDocumentExport({ docId, adapter, t });
   const preferences = useDocumentPreferences({ docId, adapter, t });
   const registerDraftGuard = useContext(DraftGuardContext)?.register;
   const draftState = useRef<{ review: ReviewController; preferences: DocumentPreferences } | null>(
@@ -3811,7 +3820,7 @@ function SpaceAppContent({
       else if (treeDialog.kind === 'renameDocument') {
         const current = await call('readDocument', { docId: treeDialog.doc.id });
         if (!current || !current.editable)
-          throw Object.assign(new Error('此文档已有评论或建议，请先通过审阅流程修改标题'), {
+          throw Object.assign(new Error(t('tree.titleError')), {
             code: 'EDIT_REQUIRES_UNANNOTATED_DOCUMENT',
           });
         await call('updateDocument', {
@@ -3832,7 +3841,7 @@ function SpaceAppContent({
     }
   };
   const deleteFolder = async (node: Extract<SpaceTreeNode, { kind: 'folder' }>) => {
-    if (!window.confirm(`删除空文件夹“${node.name}”？`)) return;
+    if (!window.confirm(t('tree.confirmDeleteFolder', { name: node.name }))) return;
     setBusy(true);
     try {
       await call('deleteFolder', {
@@ -4055,7 +4064,9 @@ function SpaceAppContent({
                   <button
                     type="button"
                     className="space-tree-toggle"
-                    aria-label={expanded[node.id] ? '收起文件夹' : '展开文件夹'}
+                    aria-label={
+                      expanded[node.id] ? t('tree.collapseFolder') : t('tree.expandFolder')
+                    }
                     aria-expanded={Boolean(expanded[node.id])}
                     onClick={() =>
                       setExpanded((value) => ({ ...value, [node.id]: !value[node.id] }))
@@ -4067,7 +4078,7 @@ function SpaceAppContent({
                     type="button"
                     draggable={!busy}
                     className="space-tree-label"
-                    aria-label={`拖动以移动或排序：${label}`}
+                    aria-label={t('tree.reorder', { label })}
                     aria-current={node.id === folderId ? 'page' : undefined}
                     onDragStart={(event) => handleTreeDragStart(event, node)}
                     onDragEnd={() => {
@@ -4083,8 +4094,8 @@ function SpaceAppContent({
                     type="button"
                     className="space-tree-action"
                     onClick={() => void createDocumentAt(node.id)}
-                    aria-label={`在“${node.name}”中新建文档`}
-                    title="新建文档"
+                    aria-label={t('tree.newDocumentInFolder', { name: node.name })}
+                    title={t('tree.createDocument')}
                   >
                     <Plus size={14} />
                   </button>
@@ -4092,8 +4103,8 @@ function SpaceAppContent({
                     type="button"
                     className="space-tree-action"
                     onClick={() => renameFolder(node)}
-                    aria-label="重命名文件夹"
-                    title="重命名文件夹"
+                    aria-label={t('tree.renameFolder')}
+                    title={t('tree.renameFolder')}
                   >
                     <Pencil size={13} />
                   </button>
@@ -4101,8 +4112,8 @@ function SpaceAppContent({
                     type="button"
                     className="space-tree-action"
                     onClick={() => deleteFolder(node)}
-                    aria-label="删除空文件夹"
-                    title="删除文件夹"
+                    aria-label={t('tree.deleteEmptyFolder')}
+                    title={t('tree.deleteFolder')}
                   >
                     <Trash2 size={14} />
                   </button>
@@ -4115,7 +4126,7 @@ function SpaceAppContent({
                     draggable={!busy}
                     className="space-tree-label"
                     title={pathFor(node.id)}
-                    aria-label={`拖动以移动或排序：${label}`}
+                    aria-label={t('tree.reorder', { label })}
                     aria-current={selected ? 'page' : undefined}
                     onDragStart={(event) => handleTreeDragStart(event, node)}
                     onDragEnd={() => {
@@ -4137,8 +4148,8 @@ function SpaceAppContent({
                     type="button"
                     className="space-tree-action"
                     onClick={() => renameDocument(doc!)}
-                    aria-label="重命名文档"
-                    title="重命名文档"
+                    aria-label={t('tree.renameDocument')}
+                    title={t('tree.renameDocument')}
                   >
                     <Pencil size={13} />
                   </button>
@@ -4146,8 +4157,8 @@ function SpaceAppContent({
                     type="button"
                     className="space-tree-action"
                     onClick={() => setDeleteTarget(doc!)}
-                    aria-label="删除文档"
-                    title="删除文档"
+                    aria-label={t('tree.deleteDocument')}
+                    title={t('tree.deleteDocument')}
                   >
                     <Trash2 size={14} />
                   </button>
@@ -4210,42 +4221,42 @@ function SpaceAppContent({
           <button
             type="button"
             className="space-workbench-scrim"
-            aria-label="关闭工作台侧栏"
+            aria-label={t('tree.closeSidebar')}
             onClick={() => setSidebarOpen(false)}
           />
         )}
-        <aside className="space-workbench-sidebar" aria-label="工作台导航">
+        <aside className="space-workbench-sidebar" aria-label={t('tree.workspaceNavigation')}>
           <div className="space-workbench-brand">
             <BrandLockup versionIndicator={versionIndicator} />
             <button
               type="button"
               className="space-workbench-collapse"
               aria-expanded={sidebarOpen}
-              aria-label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
-              title={sidebarOpen ? '收起侧栏' : '展开侧栏'}
+              aria-label={sidebarOpen ? t('tree.collapseSidebar') : t('tree.expandSidebar')}
+              title={sidebarOpen ? t('tree.collapseSidebar') : t('tree.expandSidebar')}
               onClick={() => setSidebarOpen((open) => !open)}
             >
               {sidebarOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
             </button>
           </div>
-          <nav className="space-workbench-primary" aria-label="主要导航">
+          <nav className="space-workbench-primary" aria-label={t('tree.mainNavigation')}>
             <button
               type="button"
-              title="开始"
+              title={t('tree.start')}
               className={workbenchSection === 'home' ? 'is-active' : ''}
               onClick={() => void goToSection('home')}
             >
               <Home size={16} />
-              <span>开始</span>
+              <span>{t('tree.start')}</span>
             </button>
             <button
               type="button"
-              title="待审阅"
+              title={t('tree.pending')}
               className={workbenchSection === 'notes' ? 'is-active' : ''}
               onClick={() => void goToSection('notes', 'pending')}
             >
               <StickyNote size={16} />
-              <span>待审阅</span>
+              <span>{t('tree.pending')}</span>
               <i>{pendingTotal}</i>
             </button>
             <button
@@ -4258,19 +4269,23 @@ function SpaceAppContent({
               <span>{t('diagnostics.title')}</span>
             </button>
             {adapter.profileBackup && (
-              <button type="button" title="数据备份" onClick={() => setProfileBackupOpen(true)}>
+              <button
+                type="button"
+                title={t('tree.backup')}
+                onClick={() => setProfileBackupOpen(true)}
+              >
                 <DatabaseBackup size={16} aria-hidden="true" />
-                <span>数据备份</span>
+                <span>{t('tree.backup')}</span>
               </button>
             )}
             <button
               type="button"
-              title="最近更新"
+              title={t('tree.recent')}
               className={workbenchSection === 'recent' ? 'is-active' : ''}
               onClick={() => void goToSection('recent', 'all', 'recent')}
             >
               <Clock3 size={16} />
-              <span>最近更新</span>
+              <span>{t('tree.recent')}</span>
             </button>
           </nav>
           <div
@@ -4285,13 +4300,13 @@ function SpaceAppContent({
               onClick={() => void goToSection('home')}
             >
               <Library size={14} aria-hidden="true" />
-              <span>空间</span>
+              <span>{t('tree.space')}</span>
             </button>
             <button
               type="button"
               className="space-workbench-add"
-              aria-label="新建文件夹"
-              title="新建文件夹"
+              aria-label={t('tree.newFolder')}
+              title={t('tree.newFolder')}
               onClick={createFolder}
             >
               <Plus size={15} />
@@ -4305,11 +4320,11 @@ function SpaceAppContent({
               <header className="space-home-header">
                 <div>
                   <p className="space-home-eyebrow">{t('home.eyebrow')}</p>
-                  <h1 id="space-home-title">开始</h1>
+                  <h1 id="space-home-title">{t('home.start')}</h1>
                 </div>
               </header>
               <div className="space-home-panel">
-                <section className="space-home-quick-actions" aria-label="快速创建">
+                <section className="space-home-quick-actions" aria-label={t('home.quickCreate')}>
                   <button
                     type="button"
                     className="space-home-action-card is-primary"
@@ -4320,8 +4335,8 @@ function SpaceAppContent({
                       <Plus size={11} />
                     </span>
                     <span>
-                      <strong>新建文档</strong>
-                      <small>创建一篇新的审阅文档</small>
+                      <strong>{t('home.newDocument')}</strong>
+                      <small>{t('home.newDocumentDescription')}</small>
                     </span>
                     <ChevronDown size={15} className="space-action-chevron" />
                   </button>
@@ -4331,8 +4346,8 @@ function SpaceAppContent({
                       <Plus size={11} />
                     </span>
                     <span>
-                      <strong>新建文件夹</strong>
-                      <small>整理工作台中的文档</small>
+                      <strong>{t('home.newFolder')}</strong>
+                      <small>{t('home.newFolderDescription')}</small>
                     </span>
                   </button>
                   {adapter.prompts && (
@@ -4345,8 +4360,8 @@ function SpaceAppContent({
                         <Sparkles size={20} />
                       </span>
                       <span>
-                        <strong>让 Agent 创建</strong>
-                        <small>在 CoSpace 中创建并撰写文档</small>
+                        <strong>{t('home.agentCreate')}</strong>
+                        <small>{t('home.agentCreateDescription')}</small>
                       </span>
                     </button>
                   )}
@@ -4355,13 +4370,13 @@ function SpaceAppContent({
                   <div className="space-home-section-title">
                     <h2>
                       {workbenchSection === 'notes'
-                        ? '待审阅'
+                        ? t('home.sectionPending')
                         : folderId
                           ? tree.nodes.find(
                               (node): node is Extract<SpaceTreeNode, { kind: 'folder' }> =>
                                 node.id === folderId && node.kind === 'folder',
-                            )?.name || '目录'
-                          : '文档'}
+                            )?.name || t('home.sectionDirectory')
+                          : t('home.sectionDocuments')}
                     </h2>
                     <span>{shownDocuments.length}</span>
                     <div className="space-home-list-controls">
@@ -4369,13 +4384,19 @@ function SpaceAppContent({
                         label={t('home.filter')}
                         value={filter}
                         onChange={setFilter}
-                        options={homeFilterOptions}
+                        options={homeFilterOptions.map((option) => ({
+                          ...option,
+                          label: t(option.label),
+                        }))}
                       />
                       <HomeSelect<HomeSort>
                         label={t('home.sort')}
                         value={sort}
                         onChange={setSort}
-                        options={homeSortOptions}
+                        options={homeSortOptions.map((option) => ({
+                          ...option,
+                          label: t(option.label),
+                        }))}
                       />
                     </div>
                   </div>
@@ -4443,9 +4464,9 @@ function SpaceAppContent({
                         <span />
                         <span />
                       </span>
-                      <h2>{folderId ? '此文件夹还没有文档' : t('home.emptyTitle')}</h2>
+                      <h2>{folderId ? t('home.emptyFolderTitle') : t('home.emptyTitle')}</h2>
                       <p>
-                        {folderId ? '在此文件夹中新建文档，开始整理。' : t('home.emptyDescription')}
+                        {folderId ? t('home.emptyFolderDescription') : t('home.emptyDescription')}
                       </p>
                       <button
                         type="button"
@@ -4533,6 +4554,7 @@ function SpaceAppContent({
       {adapter.profileBackup && (
         <SpaceProfileBackupDialog
           adapter={adapter}
+          t={t}
           open={profileBackupOpen}
           onClose={() => setProfileBackupOpen(false)}
         />
@@ -4549,10 +4571,10 @@ function SpaceAppContent({
         labelledBy={treeDialogTitleId}
         title={
           treeDialog?.kind === 'createFolder'
-            ? '新建文件夹'
+            ? t('home.treeDialog.createFolder')
             : treeDialog?.kind === 'renameFolder'
-              ? '重命名文件夹'
-              : '重命名文档'
+              ? t('home.treeDialog.renameFolder')
+              : t('home.treeDialog.renameDocument')
         }
         closeLabel={t('dialog.close')}
         closeOnBackdrop
@@ -4560,7 +4582,7 @@ function SpaceAppContent({
         actions={
           <>
             <button type="button" disabled={busy} onClick={() => setTreeDialog(null)}>
-              取消
+              {t('home.cancel')}
             </button>
             <button
               type="button"
@@ -4568,13 +4590,15 @@ function SpaceAppContent({
               disabled={busy || !treeDialog?.name?.trim()}
               onClick={() => void saveTreeDialog()}
             >
-              {busy ? '处理中…' : '保存'}
+              {busy ? t('home.processing') : t('home.save')}
             </button>
           </>
         }
       >
         <label className="space-tree-dialog-field" htmlFor={treeDialogNameId}>
-          <span>{treeDialog?.kind === 'renameDocument' ? '文档名称' : '文件夹名称'}</span>
+          <span>
+            {treeDialog?.kind === 'renameDocument' ? t('home.documentName') : t('home.folderName')}
+          </span>
           <input
             id={treeDialogNameId}
             autoFocus
@@ -4602,7 +4626,9 @@ function SpaceAppContent({
         </label>
         {treeDialog?.kind === 'createFolder' && (
           <p className="space-tree-dialog-help">
-            创建位置：{treeDialog.parentId ? pathFor(treeDialog.parentId) : '空间根目录'}
+            {t('home.createLocation', {
+              path: treeDialog.parentId ? pathFor(treeDialog.parentId) : t('home.rootLocation'),
+            })}
           </p>
         )}
       </SpaceDialog>

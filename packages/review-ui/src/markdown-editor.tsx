@@ -101,13 +101,17 @@ function serializeBlock(node: ProseNode, schema: Schema) {
   return DOMSerializer.fromSchema(schema).serializeNode(node, { document: globalThis.document });
 }
 
-function suggestionWidget(item: Suggestion, kind: 'inline' | 'block') {
+function suggestionWidget(
+  item: Suggestion,
+  kind: 'inline' | 'block',
+  t: (key: string, vars?: Record<string, string | number>) => string,
+) {
   const widget = document.createElement(kind === 'inline' ? 'span' : 'div');
   // Block previews keep the document's own layout: the wrapper paints nothing
   // and only the text inside is highlighted.
   widget.className = `${kind === 'inline' ? 'space-suggestion-insert' : 'space-suggestion-insert-block'}${item.status === 'conflicted' ? ' is-conflicted' : ''}`;
   widget.dataset.suggestionId = String(item.id);
-  widget.setAttribute('aria-label', `建议新增：${item.replacement}`);
+  widget.setAttribute('aria-label', t('suggestion.addedLabel', { replacement: item.replacement }));
   return widget;
 }
 
@@ -199,7 +203,11 @@ function blockBoundaryPosition(doc: ProseNode, position: number) {
 
 function suggestionPlugin(
   surface: EditorSurface,
-  configRef: MutableRefObject<{ markdown: string; suggestions: Suggestion[] } | null>,
+  configRef: MutableRefObject<{
+    markdown: string;
+    suggestions: Suggestion[];
+    t: (key: string, vars?: Record<string, string | number>) => string;
+  } | null>,
   getParser: () => (source: string) => ProseNode,
   onReady: () => void,
 ) {
@@ -224,7 +232,7 @@ function suggestionPlugin(
   let destroyed = false;
   let attempts = 0;
   const refresh = (view: EditorView) => {
-    const { markdown, suggestions } = configRef.current!;
+    const { markdown, suggestions, t } = configRef.current!;
     // Transactions and decoration updates can replace text nodes while the
     // Markdown source stays the same. Never map against an earlier DOM tree.
     delete surface.__spaceSourceSpans;
@@ -299,14 +307,14 @@ function suggestionPlugin(
       const single = parsed && parsed.childCount === 1 ? (parsed.firstChild ?? null) : null;
       if (!single) {
         if (parsed && parsed.childCount > 1) {
-          const widget = suggestionWidget(item, 'block');
+          const widget = suggestionWidget(item, 'block', t);
           parsed.forEach((block) => widget.append(serializeBlock(block, view.state.schema)));
           highlightInsertedText(widget);
           const position = blockBoundaryPosition(view.state.doc, to);
           next.push(Decoration.widget(position, widget, { key, side: position === to ? 1 : -1 }));
           continue;
         }
-        const widget = suggestionWidget(item, 'block');
+        const widget = suggestionWidget(item, 'block', t);
         widget.textContent = item.replacement;
         next.push(Decoration.widget(to, widget, { key, side: 1 }));
         continue;
@@ -320,7 +328,7 @@ function suggestionPlugin(
       // lands inside a paragraph instead of at a block edge.
       const inline = single.type.name === 'paragraph' && (item.expected ? true : insideTextblock);
       if (inline) {
-        const widget = suggestionWidget(item, 'inline');
+        const widget = suggestionWidget(item, 'inline', t);
         widget.append(serializeInline(single, view.state.schema));
         next.push(Decoration.widget(to, widget, { key, side: 1 }));
         continue;
@@ -389,7 +397,7 @@ function suggestionPlugin(
           listDom.append(block);
           index += 1;
         });
-        const widget = suggestionWidget(item, 'block');
+        const widget = suggestionWidget(item, 'block', t);
         widget.append(listDom);
         highlightInsertedText(widget);
         const position = blockBoundaryPosition(view.state.doc, to);
@@ -398,7 +406,7 @@ function suggestionPlugin(
       }
       // Lists, blockquotes and other blocks keep their own nodes so the preview
       // uses the same schema and styles as the edited document.
-      const widget = suggestionWidget(item, 'block');
+      const widget = suggestionWidget(item, 'block', t);
       widget.append(serializeBlock(single, view.state.schema));
       highlightInsertedText(widget);
       const position = blockBoundaryPosition(view.state.doc, to);
@@ -464,13 +472,17 @@ export function MarkdownEditor({
   autoFocus = false,
 }: MarkdownEditorProps) {
   const rootRef = useRef<EditorSurface | null>(null);
-  const configRef = useRef<{ markdown: string; suggestions: Suggestion[] } | null>(null);
+  const configRef = useRef<{
+    markdown: string;
+    suggestions: Suggestion[];
+    t: MarkdownEditorProps['t'];
+  } | null>(null);
   const syncRef = useRef<((markdown: string) => void) | null>(null);
   const suppressedMarkdownRef = useRef<string | null>(null);
   const callbacksRef = useRef({ onChange, onDecorationsReady, onEditorReady, t });
   callbacksRef.current = { onChange, onDecorationsReady, onEditorReady, t };
   const activeSuggestions = readOnly ? suggestions : NO_SUGGESTIONS;
-  configRef.current = { markdown, suggestions: activeSuggestions };
+  configRef.current = { markdown, suggestions: activeSuggestions, t };
 
   useEffect(() => {
     let cancelled = false;

@@ -7,6 +7,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'dist/unpacked');
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
+await import('../../../scripts/generate-locales.mjs');
 await Promise.all(
   ['manifest.json', 'popup.html', 'review.html', 'ui.css', 'icons'].map((file) =>
     cp(path.join(root, file), path.join(output, file), { recursive: true }),

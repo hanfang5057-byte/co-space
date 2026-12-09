@@ -10,6 +10,8 @@ const archive = path.join(dist, 'cospace-browser-extension.zip');
 await rm(archive, { force: true });
 const files = [
   'manifest.json',
+  '_locales/en/messages.json',
+  '_locales/zh_CN/messages.json',
   'background.bundle.js',
   'popup.html',
   'popup.js',

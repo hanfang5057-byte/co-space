@@ -24,7 +24,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "precheck": "npm run build:client && npm run verify:architecture",
+    "precheck": "npm run generate:locales && npm run check:locales && npm run build:client && npm run verify:architecture",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts",
     "check:kernel": "npm run test --workspace @cospace/review-core",
     "typecheck": "tsc --noEmit",
@@ -32,6 +32,8 @@
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts}\"",
     "build:client": "node scripts/build-client.mts",
+    "check:locales": "node scripts/check-locales.mjs",
+    "generate:locales": "node scripts/generate-locales.mjs",
     "build:market": "node scripts/build-market.mts",
     "build:dsh": "npm run build:client && node scripts/build-dsh.mts && node scripts/build-market.mts",
     "dev:dsh": "node scripts/dev-dsh.mts",

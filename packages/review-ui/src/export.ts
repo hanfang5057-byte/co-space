@@ -59,13 +59,13 @@ const xml = (value: unknown) =>
     (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[char]!,
   );
 
-export function exportFileName(title: string, extension: string) {
+export function exportFileName(title: string, extension: string, untitled = 'Untitled document') {
   const clean =
     String(title || '')
       .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
       .replace(/^[. -]+|[. -]+$/g, '')
       .slice(0, 100)
-      .replace(/^[. -]+|[. -]+$/g, '') || '未命名文档';
+      .replace(/^[. -]+|[. -]+$/g, '') || untitled;
   return `${clean}.${extension}`;
 }
 

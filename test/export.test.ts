@@ -15,7 +15,7 @@ test('export parses common Markdown blocks and keeps filenames safe', () => {
     ['heading', 'paragraph', 'list', 'table'],
   );
   assert.equal(exportFileName('../草稿: 一', 'docx'), '草稿- 一.docx');
-  assert.equal(exportFileName('...', 'docx'), '未命名文档.docx');
+  assert.equal(exportFileName('...', 'docx'), 'Untitled document.docx');
 });
 
 test('DOCX contains valid OOXML parts, safe links and excludes unsafe link targets', async () => {

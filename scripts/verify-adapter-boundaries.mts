@@ -191,7 +191,8 @@ const allowed: Record<string, string[]> = {
   profile: [],
   'adapter-contract': ['agent-contract'],
   'host-api': ['adapter-contract', 'id', 'review-core'],
-  'review-ui': ['adapter-contract', 'brand', 'diagnostics', 'id'],
+  locales: [],
+  'review-ui': ['adapter-contract', 'brand', 'diagnostics', 'id', 'locales'],
   'transport-http': ['diagnostics', 'id'],
   'transport-mcp': ['adapter-contract', 'agent-contract', 'diagnostics', 'id', 'review-core'],
 };
