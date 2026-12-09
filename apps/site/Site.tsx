@@ -135,8 +135,8 @@ export function SiteApp() {
                 </li>
               </ol>
               <div className="command">
-                <code>dsh plugin add dsh-plugin-space@0.3.0</code>
-                <CopyButton command="dsh plugin add dsh-plugin-space@0.3.0" />
+                <code>dsh plugin add dsh-plugin-space@0.3.1</code>
+                <CopyButton command="dsh plugin add dsh-plugin-space@0.3.1" />
               </div>
               <p className="note">
                 支持 DSH <code>0.2.3-alpha.2</code> 及以上（已实测 <code>0.2.3-alpha.2</code>–
