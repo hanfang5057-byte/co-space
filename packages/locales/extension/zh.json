@@ -41,8 +41,8 @@
   "popup.settings.promptDescription": "复制配置说明以连接 AI 助手。",
   "popup.settings.promptLabel": "AI 助手配置说明",
   "popup.settings.copyPrompt": "复制提示词",
-  "popup.settings.promptContents": "包含 CoSpace Companion 安装命令和 MCP 配置",
+  "popup.settings.promptContents": "包含一条安装并配置 CoSpace 的命令",
   "popup.copy.promptCopied": "安装提示已复制",
   "popup.copy.failed": "复制失败，请重试",
-  "popup.prompt.text": "请为我配置 CoSpace。\n\n1. 使用 Node.js 22.22.2 或更新版本，运行：npx --prefer-online -y {packageName} install-host {extensionId}\n2. 将以下 MCP server 配置合并到当前 AI 助手的配置中，并保留其他配置：\n{mcpConfig}\n3. 如果使用 WorkBuddy，运行 npx --prefer-online -y {packageName} install-skill --agent workbuddy。\n4. 重启 AI 助手。更新 Companion 后重跑 install-host；更新 skill 后，WorkBuddy 重跑 install-skill。"
+  "popup.prompt.text": "请一步完成 CoSpace 设置。\n\n浏览器扩展 ID：{extensionId}\n\n先识别当前助手名称（workbuddy、claude-code、codex、cursor、gemini-cli、github-copilot、cline、windsurf、opencode 之一）和电脑系统（macOS/Linux 或 Windows），然后替换 <agent> 并运行对应命令：\n\nmacOS 或 Linux：\ncurl -fsSL https://hanfang5057-byte.github.io/co-space/install/install.sh | bash -s -- --agent <agent> --extension-id {extensionId}\n\nWindows PowerShell：\n& ([scriptblock]::Create((Invoke-RestMethod 'https://hanfang5057-byte.github.io/co-space/install/install.ps1'))) -Agent '<agent>' -ExtensionId '{extensionId}'\n\n命令会安装必需的 CoSpace skill、配置 cospace MCP 服务并连接 Chrome 桥接组件。安装器自带 Node.js 运行时，不需要另外安装 Node.js 或 npm。请保留我的其他设置。完成后告诉我结果；只有需要重启助手或重新加载扩展时再提醒我。"
 }

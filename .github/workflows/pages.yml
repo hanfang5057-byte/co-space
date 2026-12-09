@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'apps/site/**'
+      - 'install/**'
       - 'assets/**'
       - 'market/**'
       - 'packages/brand/**'
@@ -47,6 +48,8 @@ jobs:
         run: |
           mkdir -p _site/market
           cp -R apps/site/dist/. _site/
+          mkdir -p _site/install
+          cp install/install.sh install/install.ps1 _site/install/
           cp market/index.json _site/market/index.json
           cp -R market/icons _site/market/icons
           touch _site/.nojekyll

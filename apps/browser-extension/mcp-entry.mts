@@ -7,6 +7,7 @@ import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext
 import { createMcpServer } from '../../packages/transport-mcp/server.ts';
 import { packKernelArguments } from '../../packages/transport-mcp/kernel-bridge.ts';
 import { syncManagedSkill } from '../agent-co-space/skill-lifecycle.ts';
+import { SKILL_AGENTS, skillDirectoryForAgent } from '../agent-co-space/skill-agents.ts';
 import { AGENT_CO_SPACE_VERSION } from '../agent-co-space/version.ts';
 import { createId } from '@cospace/id';
 import { NATIVE_HOST_REQUEST_ID_PATTERN } from '../agent-co-space/native-host-config.ts';
@@ -115,8 +116,16 @@ const embeddedSkill = await readFile(
   new URL('./skills/cospace-review/SKILL.md', import.meta.url),
   'utf8',
 );
-const workBuddySkillDirectory = path.join(os.homedir(), '.workbuddy/skills/cospace-review');
-await syncManagedSkill(workBuddySkillDirectory, embeddedSkill).catch(() => 'skipped');
+const skillDirectories = new Set(SKILL_AGENTS.map((agent) => skillDirectoryForAgent(agent)));
+const skillSyncResults = await Promise.all(
+  [...skillDirectories].map((directory) =>
+    syncManagedSkill(directory, embeddedSkill).catch(() => 'error' as const),
+  ),
+);
+if (skillSyncResults.includes('error'))
+  process.stderr.write(
+    'CoSpace could not refresh one or more managed skills; existing skill files were left unchanged.\n',
+  );
 const skillCatalog = await SkillCatalog.load(
   memorySkillFiles({ 'cospace-review/SKILL.md': embeddedSkill }),
 );

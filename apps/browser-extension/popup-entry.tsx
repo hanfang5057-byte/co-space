@@ -1,11 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Copy, Link2 } from 'lucide-react';
-import {
-  BRIDGE_PROTOCOL_MAX_SUPPORTED,
-  BRIDGE_PROTOCOL_MIN_SUPPORTED,
-  MCP_COMPANION_PACKAGE_NAME,
-} from './version.ts';
+import { BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED } from './version.ts';
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
 import { translateExtension } from './i18n.ts';
 import './ui.css';
@@ -25,20 +21,7 @@ const t = translateExtension;
 let iconUpdate = 0;
 const agentPrompt = () =>
   t('popup.prompt.text', {
-    packageName: MCP_COMPANION_PACKAGE_NAME,
     extensionId,
-    mcpConfig: JSON.stringify(
-      {
-        mcpServers: {
-          cospace: {
-            command: 'npx',
-            args: ['--prefer-online', '-y', MCP_COMPANION_PACKAGE_NAME, 'mcp'],
-          },
-        },
-      },
-      null,
-      2,
-    ),
   });
 
 function setTrafficIcon(status: BridgeStatus): void {

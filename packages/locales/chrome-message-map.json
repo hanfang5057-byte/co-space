@@ -1856,9 +1856,7 @@
   "extension.popup.prompt.text": {
     "name": "extension_popup_prompt_text",
     "placeholders": [
-      "packageName",
-      "extensionId",
-      "mcpConfig"
+      "extensionId"
     ]
   }
 }

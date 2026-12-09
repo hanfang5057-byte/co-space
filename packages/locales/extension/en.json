@@ -41,8 +41,8 @@
   "popup.settings.promptDescription": "Copy these instructions to connect your AI assistant.",
   "popup.settings.promptLabel": "AI assistant setup instructions",
   "popup.settings.copyPrompt": "Copy instructions",
-  "popup.settings.promptContents": "Includes the CoSpace Companion install command and MCP configuration",
+  "popup.settings.promptContents": "Includes one command to install and configure CoSpace",
   "popup.copy.promptCopied": "Setup instructions copied",
   "popup.copy.failed": "Could not copy. Try again.",
-  "popup.prompt.text": "Set up CoSpace for me.\n\n1. Use Node.js 22.22.2 or later and run: npx --prefer-online -y {packageName} install-host {extensionId}\n2. Add this MCP server configuration to your AI assistant's existing configuration. Keep all other settings:\n{mcpConfig}\n3. For WorkBuddy, run npx --prefer-online -y {packageName} install-skill --agent workbuddy.\n4. Restart your AI assistant. If you update the Companion, rerun the install-host command. If you update the skill, rerun install-skill for WorkBuddy."
+  "popup.prompt.text": "Please set up CoSpace for me in one step.\n\nBrowser extension ID: {extensionId}\n\nIdentify this assistant as one of: workbuddy, claude-code, codex, cursor, gemini-cli, github-copilot, cline, windsurf, opencode. Identify whether this computer uses macOS/Linux or Windows. Then run the matching command below, replacing <agent> with this assistant's name:\n\nmacOS or Linux:\ncurl -fsSL https://hanfang5057-byte.github.io/co-space/install/install.sh | bash -s -- --agent <agent> --extension-id {extensionId}\n\nWindows PowerShell:\n& ([scriptblock]::Create((Invoke-RestMethod 'https://hanfang5057-byte.github.io/co-space/install/install.ps1'))) -Agent '<agent>' -ExtensionId '{extensionId}'\n\nThis installs the required CoSpace skill, configures the cospace MCP server, and connects the Chrome bridge. The installer includes its own Node.js runtime; do not ask me to install Node.js or npm separately. Preserve my other settings. Tell me if setup succeeded and ask me only to restart the assistant or reload the extension if needed."
 }

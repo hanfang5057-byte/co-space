@@ -7,10 +7,12 @@ on:
       - v2
     paths:
       - '.github/workflows/ci.yml'
+      - '.github/workflows/pages.yml'
       - 'adapters/**'
       - 'apps/agent-co-space/**'
       - 'apps/browser-extension/**'
       - 'apps/site/**'
+      - 'install/**'
       - 'assets/**'
       - 'packages/**'
       - 'scripts/**'
