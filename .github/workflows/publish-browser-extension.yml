@@ -6,7 +6,6 @@ on:
       - main
     paths:
       - 'release/browser-extension-version.json'
-      - '.github/workflows/publish-browser-extension.yml'
   workflow_dispatch:
 
 permissions:
@@ -17,9 +16,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A workflow-file change also triggers this workflow. Without a release intent
-  # in main there is nothing to publish, so the preflight keeps the run neutral
-  # instead of failing on missing version surfaces.
+  # The release marker opts the product into publishing. A manual run without
+  # that marker stays neutral instead of failing on missing version surfaces.
   preflight:
     name: Check release intent
     runs-on: ubuntu-latest
@@ -37,6 +35,7 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.present == 'true'
     runs-on: ubuntu-latest
+    environment: chrome-web-store
     permissions:
       contents: write
     steps:
@@ -54,6 +53,14 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Validate Chrome Web Store configuration
+        env:
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: node scripts/publish-chrome-web-store.mts validate
       - run: npm ci
       - run: npm run check
       - run: npm run check:browser-extension-version
@@ -65,7 +72,7 @@ jobs:
         run: |
           version="$(node -p "require('./release/browser-extension-version.json').version")"
           tag="browser-extension-v$version"
-          archive="dist/cospace-browser-extension.zip"
+          archive="apps/browser-extension/dist/cospace-browser-extension.zip"
           if [ ! -s "$archive" ]; then
             echo "::error::The extension archive is missing or empty: $archive"
             exit 1
@@ -122,8 +129,7 @@ jobs:
               --generate-notes
           fi
 
-          release_json="$(gh release view "$TAG" --json databaseId,isDraft,assets)"
-          release_id="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.databaseId))" "$release_json")"
+          release_json="$(gh release view "$TAG" --json isDraft,assets)"
           is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release_json")"
           asset_names="$(node -e "const r=JSON.parse(process.argv[1]); for (const a of r.assets) console.log(a.name)" "$release_json")"
           verify_dir="$RUNNER_TEMP/release-assets"
@@ -154,11 +160,29 @@ jobs:
             fi
           done
 
+      - name: Submit extension to Chrome Web Store
+        env:
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          ASSET_NAME: ${{ steps.release.outputs.asset_name }}
+        run: node scripts/publish-chrome-web-store.mts publish "$RUNNER_TEMP/$ASSET_NAME"
+      - name: Publish GitHub Release after store submission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          release_json="$(gh release view "$TAG" --repo "$REPOSITORY" --json databaseId,isDraft)"
+          release_id="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.databaseId))" "$release_json")"
+          is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release_json")"
           if [ "$is_draft" = "true" ]; then
             gh api "repos/$REPOSITORY/releases/$release_id" -X PATCH -F draft=false >/dev/null
           fi
-
-          final_draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+          final_draft="$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq '.isDraft')"
           if [ "$final_draft" != "false" ]; then
             echo "::error::GitHub Release $TAG did not become public."
             exit 1

@@ -3,7 +3,12 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./index.js",
+  "exports": "./index.ts",
   "description": "Storage- and host-independent CoSpace review business rules",
-  "scripts": { "test": "node --test test/*.test.js" }
+  "devDependencies": {
+    "@cospace/id": "0.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  }
 }

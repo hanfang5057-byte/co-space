@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@cospace/adapter-contract": "0.0.0",
+    "@cospace/id": "0.0.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "markdown-it": "^15.0.3",
     "zod": "^4.6.7"
   },
-  "exports": "./server.js"
+  "exports": "./server.ts"
 }

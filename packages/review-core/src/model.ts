@@ -1,0 +1,226 @@
+/** Persisted states available to suggestion workflows and storage adapters. */
+export const SUGGESTION_STATUSES = ['pending', 'accepted', 'rejected', 'conflicted'] as const;
+/** Persisted states available to comment send workflows and storage adapters. */
+export const COMMENT_STATUSES = [
+  'pending',
+  'sending',
+  'sent',
+  'failed',
+  'unknown',
+  'processed',
+] as const;
+/** Persisted outcomes for agent processing of comments. */
+export const COMMENT_PROCESSING_STATUSES = ['pending', 'processed', 'needs_clarification'] as const;
+
+export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
+export type CommentStatus = (typeof COMMENT_STATUSES)[number];
+export type CommentProcessingStatus = (typeof COMMENT_PROCESSING_STATUSES)[number];
+
+export interface Suggestion {
+  id: string;
+  status: SuggestionStatus;
+  baseVersion: number;
+  from: number;
+  to: number;
+  expected: string;
+  replacement: string;
+  order: number;
+  before?: string;
+  after?: string;
+  author?: string;
+  explanation?: string;
+  createdAt?: string | null;
+}
+
+export interface CommentAnchor {
+  from: number;
+  to: number;
+  version: number;
+}
+export interface CommentSendState {
+  operationId?: string;
+  sessionId?: string | null;
+  status?: CommentStatus;
+  commentIds?: string[];
+  comments?: Array<Record<string, unknown>>;
+  error?: string | null;
+}
+export interface ReviewComment {
+  id: string;
+  docId?: string;
+  quote?: string;
+  body?: string;
+  text?: string;
+  status: CommentStatus;
+  requestId?: string;
+  anchor?: CommentAnchor;
+  from?: number;
+  to?: number;
+  docVersion?: number;
+  contextBefore?: string;
+  contextAfter?: string;
+  context_before?: string;
+  context_after?: string;
+  suggestionIds?: string[];
+  processing?: {
+    status?: CommentProcessingStatus;
+    suggestionIds?: string[];
+    suggestions?: Array<Pick<Suggestion, 'id' | 'status'>>;
+    reason?: string | null;
+    operationId?: string | null;
+    updatedAt?: string | null;
+  };
+  send?: CommentSendState;
+  createdAt?: string | null;
+}
+
+export interface ReviewDocument {
+  id: string;
+  title: string;
+  content: string;
+  version: number;
+  revision?: number;
+  suggestions: Suggestion[];
+  comments: ReviewComment[];
+  parentId?: string | null;
+  sortOrder?: number;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+/** Minimal mutable document state accepted by pure suggestion rules and tests. */
+export type SuggestionDocumentState = Pick<
+  ReviewDocument,
+  'id' | 'content' | 'version' | 'suggestions'
+> &
+  Partial<Pick<ReviewDocument, 'comments' | 'title'>>;
+export type CommentDocumentState = Pick<ReviewDocument, 'id' | 'content' | 'version' | 'comments'> &
+  Partial<Pick<ReviewDocument, 'suggestions' | 'title'>>;
+
+export interface FolderNode {
+  id: string;
+  kind: 'folder';
+  parentId: string | null;
+  name: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface DocumentNode {
+  id: string;
+  kind: 'document';
+  documentId: string;
+  parentId: string | null;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+export type ReviewTreeNode = FolderNode | DocumentNode;
+
+export interface ReviewTree {
+  documents: ReviewDocument[];
+  nodes: ReviewTreeNode[];
+  treeRevision: number;
+  instructions?: Record<string, unknown>;
+}
+export type TreeOrderNode = Pick<ReviewTreeNode, 'parentId' | 'sortOrder'>;
+
+export interface SuggestionInput {
+  docId: string;
+  baseVersion: number;
+  from: number;
+  to: number;
+  expected: string;
+  replacement: string;
+  operationId: string;
+  author?: string;
+  explanation?: string;
+  commentId?: string;
+}
+export interface SuggestionBatchInput {
+  docId: string;
+  baseVersion: number;
+  suggestions: Array<Omit<SuggestionInput, 'docId' | 'baseVersion'>>;
+  commentId?: string;
+}
+export interface DecisionInput {
+  docId: string;
+  suggestionId: string;
+  decision: 'accept' | 'reject';
+  revision?: number;
+  operationId: string;
+}
+export interface CommentInput {
+  docId: string;
+  quote: string;
+  body: string;
+  anchor: CommentAnchor;
+  revision?: number;
+  operationId: string;
+}
+export interface TreeRevisionInput {
+  baseTreeRevision: number;
+  operationId: string;
+}
+export interface TreeMutationInput extends TreeRevisionInput {
+  type: 'moveNode' | 'deleteFolder' | 'renameFolder';
+  nodeId: string;
+  parentId?: string | null;
+  beforeNodeId?: string | null;
+  name?: string;
+}
+export interface CreateDocumentInput extends Omit<TreeRevisionInput, 'baseTreeRevision'> {
+  baseTreeRevision?: number;
+  title?: string;
+  content?: string;
+  parentId?: string | null;
+}
+export interface CreateFolderInput extends TreeRevisionInput {
+  name: string;
+  parentId?: string | null;
+}
+export interface SaveInstructionsInput {
+  scope: 'global' | 'document';
+  docId?: string;
+  content: string;
+  baseVersion: number;
+  operationId: string;
+}
+export interface SendInput {
+  docId: string;
+  commentId?: string;
+  commentIds: string[];
+  operationId: string;
+  sessionId: string;
+  requestId?: string;
+}
+
+export interface ReviewStorage {
+  readDocument(
+    id: string,
+  ): ReviewDocument | null | undefined | Promise<ReviewDocument | null | undefined>;
+  listDocuments(): ReviewDocument[] | Promise<ReviewDocument[]>;
+  readTree(): ReviewTree | Promise<ReviewTree>;
+  readInstructions(
+    scope: 'global' | 'document',
+    docId?: string,
+  ): unknown | null | Promise<unknown | null>;
+  transactDocument<T>(
+    docId: string,
+    revision: number | undefined,
+    operationId: string | undefined,
+    request: unknown,
+    mutate: (document: ReviewDocument) => T,
+  ): T | Promise<T>;
+  transactTree<T>(
+    baseTreeRevision: number | undefined,
+    operationId: string,
+    request: unknown,
+    mutate: (tree: ReviewTree) => T,
+  ): T | Promise<T>;
+  transactInstructions<T>(
+    input: SaveInstructionsInput,
+    request: unknown,
+    mutate: (currentVersion: number) => T,
+  ): T | Promise<T>;
+}

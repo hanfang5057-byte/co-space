@@ -1,0 +1,194 @@
+import { createRoot } from 'react-dom/client';
+import { BROWSER_EXTENSION_VERSION } from './version.ts';
+import { SpaceApp } from '../../packages/review-ui/src/SpaceApp.tsx';
+import {
+  ADAPTER_CONTRACT_VERSION,
+  createReviewApi,
+  resolveAdapterCapabilities,
+  validateReviewChangeEvent,
+  validateReviewApiResult,
+} from '../../packages/adapter-contract/src/index.ts';
+import type {
+  HostCapability,
+  ReviewApiMethod,
+  ReviewApiRequestMap,
+  ReviewApiResultMap,
+} from '../../packages/adapter-contract/src/index.ts';
+import { safeErrorCode, safeOperation } from '../../packages/diagnostics/src/index.ts';
+import {
+  browserDiagnostic,
+  browserDiagnosticsSnapshot,
+  newRequestId,
+} from '../../packages/diagnostics/src/browser.ts';
+import '../../packages/review-ui/src/space.css';
+import { translateExtension, translateReview } from './i18n.ts';
+import './ui.css';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+async function requestProfileBackup(
+  request: { type: 'backup-export' } | { type: 'backup-import'; backupText: string },
+): Promise<unknown> {
+  let raw: unknown;
+  try {
+    raw = await chrome.runtime.sendMessage(request);
+  } catch {
+    throw Object.assign(new Error('Profile backup request failed'), { code: 'REQUEST_FAILED' });
+  }
+  const response = isRecord(raw) ? raw : {};
+  if (response.ok !== true) {
+    throw Object.assign(new Error('Profile backup request failed'), {
+      code: safeErrorCode({ code: response.code }),
+    });
+  }
+  return response.result;
+}
+
+async function request<K extends ReviewApiMethod>(
+  method: K,
+  args: ReviewApiRequestMap[K],
+): Promise<ReviewApiResultMap[K]> {
+  const requestId = newRequestId();
+  const recordFailure = (errorCode: string, phase: string, faultDomain: string = 'unknown') => {
+    browserDiagnostic('request.failure', {
+      level: 'error',
+      operation: safeOperation(method),
+      outcome: 'failure',
+      errorCode,
+      faultDomain,
+      requestId,
+      phase,
+    });
+    const record = browserDiagnosticsSnapshot().at(-1);
+    if (record?.requestId === requestId)
+      console.error('[CoSpace diagnostics] request.failure', record);
+  };
+  let response: unknown;
+  try {
+    response = await chrome.runtime.sendMessage({ type: 'review-api', method, args });
+  } catch {
+    recordFailure('REQUEST_FAILED', 'request-send');
+    throw Object.assign(new Error('Extension request failed'), {
+      code: 'REQUEST_FAILED',
+      requestId,
+    });
+  }
+  const resultEnvelope = isRecord(response) ? response : {};
+  if (resultEnvelope.ok !== true) {
+    const code = safeErrorCode({ code: resultEnvelope.code });
+    recordFailure(
+      code,
+      typeof resultEnvelope.phase === 'string' ? resultEnvelope.phase : 'response-error',
+      typeof resultEnvelope.faultDomain === 'string' ? resultEnvelope.faultDomain : undefined,
+    );
+    throw Object.assign(new Error('Extension operation failed'), { code, requestId });
+  }
+  const payload = isRecord(resultEnvelope.result) ? resultEnvelope.result : {};
+  if (payload.status === 'conflicted' || payload.status === 'already_decided') {
+    browserDiagnostic('request.complete', {
+      level: 'info',
+      operation: safeOperation(method),
+      outcome: 'rejected',
+      errorCode: 'DECISION_CONFLICT',
+      faultDomain: 'core',
+      requestId,
+      ...(method === 'decide' ? { phase: 'decide-write' } : {}),
+    });
+  }
+  return validateReviewApiResult(method, resultEnvelope.result);
+}
+const supports: HostCapability[] = [];
+if (typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function')
+  supports.push('files.export.save');
+if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function')
+  supports.push('clipboard.write');
+supports.push('documents.changes.subscribe');
+const adapter = {
+  reviewApi: createReviewApi({
+    request,
+    subscribeChanges: (listener) => {
+      const receive = (message: unknown) => {
+        if (
+          message !== null &&
+          typeof message === 'object' &&
+          'type' in message &&
+          message.type === 'review-change' &&
+          'event' in message
+        ) {
+          const event = validateReviewChangeEvent(message.event);
+          if (event) listener(event);
+        }
+      };
+      chrome.runtime.onMessage.addListener(receive);
+      return () => chrome.runtime.onMessage.removeListener(receive);
+    },
+  }),
+  prompts: {},
+  diagnostics: { host: 'browser-extension', version: BROWSER_EXTENSION_VERSION },
+  profileBackup: {
+    export: async (): Promise<string> => {
+      const result = await requestProfileBackup({ type: 'backup-export' });
+      if (typeof result !== 'string')
+        throw Object.assign(new Error('Invalid profile backup result'), { code: 'INVALID_INPUT' });
+      return result;
+    },
+    restore: async (backupText: string): Promise<{ documents: number; folders: number }> => {
+      const result = await requestProfileBackup({ type: 'backup-import', backupText });
+      if (
+        !isRecord(result) ||
+        typeof result.documents !== 'number' ||
+        !Number.isSafeInteger(result.documents) ||
+        result.documents < 0 ||
+        typeof result.folders !== 'number' ||
+        !Number.isSafeInteger(result.folders) ||
+        result.folders < 0
+      )
+        throw Object.assign(new Error('Invalid profile restore result'), { code: 'INVALID_INPUT' });
+      return { documents: result.documents, folders: result.folders };
+    },
+  },
+  files: {
+    saveExport: async ({
+      name,
+      type,
+      bytes,
+    }: {
+      name: string;
+      type: string;
+      bytes: Uint8Array;
+    }): Promise<boolean> => {
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return true;
+    },
+  },
+  clipboard: { writeText: (text: string) => navigator.clipboard.writeText(text) },
+  navigation: {
+    getDocumentId: () => new URL(location.href).searchParams.get('id'),
+    setDocumentId: (id: string | null, { replace = false }: { replace?: boolean } = {}) => {
+      const url = new URL(location.href);
+      if (id) url.searchParams.set('id', id);
+      else url.searchParams.delete('id');
+      history[replace ? 'replaceState' : 'pushState']({}, '', url);
+    },
+  },
+  capabilities: resolveAdapterCapabilities(
+    {
+      id: 'cospace-browser-extension',
+      version: BROWSER_EXTENSION_VERSION,
+      contractVersion: ADAPTER_CONTRACT_VERSION,
+      capabilities: supports,
+    },
+    supports,
+  ),
+};
+const root = document.getElementById('root');
+if (!root) throw new Error('Missing review root element');
+document.documentElement.lang = translateExtension('htmlLang');
+document.title = translateExtension('name');
+createRoot(root).render(<SpaceApp adapter={adapter} t={translateReview} />);

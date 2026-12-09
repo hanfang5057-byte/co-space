@@ -3,6 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./index.js",
+  "exports": "./index.ts",
   "description": "IndexedDB persistence adapter for CoSpace review"
 }

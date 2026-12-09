@@ -1,0 +1,623 @@
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
+import { CrepeBuilder } from '@milkdown/crepe/builder';
+import { Plugin, Selection } from '@milkdown/kit/prose/state';
+import { editorViewCtx, parserCtx } from '@milkdown/core';
+import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
+import { DOMSerializer } from '@milkdown/kit/prose/model';
+import { $prose } from '@milkdown/utils';
+import { blockEdit } from '@milkdown/crepe/feature/block-edit';
+import { cursor } from '@milkdown/crepe/feature/cursor';
+import { linkTooltip } from '@milkdown/crepe/feature/link-tooltip';
+import { listItem } from '@milkdown/crepe/feature/list-item';
+import { placeholder } from '@milkdown/crepe/feature/placeholder';
+import { table } from '@milkdown/crepe/feature/table';
+import { topBar } from '@milkdown/crepe/feature/top-bar';
+import '@milkdown/crepe/theme/common/prosemirror.css';
+import '@milkdown/crepe/theme/common/reset.css';
+import '@milkdown/crepe/theme/common/block-edit.css';
+import '@milkdown/crepe/theme/common/cursor.css';
+import '@milkdown/crepe/theme/common/link-tooltip.css';
+import '@milkdown/crepe/theme/common/list-item.css';
+import '@milkdown/crepe/theme/common/placeholder.css';
+import '@milkdown/crepe/theme/common/top-bar.css';
+import '@milkdown/crepe/theme/common/table.css';
+import '@milkdown/crepe/theme/classic.css';
+import { readSourceSpans, sourceRangeToDom } from './markdown-dom.ts';
+import type { SourceSpan } from './markdown-dom.ts';
+import type { Suggestion } from '../../review-core/src/model.ts';
+import type { Node as ProseNode, Schema } from '@milkdown/kit/prose/model';
+import type { EditorView, Decoration as ProseDecoration } from '@milkdown/kit/prose/view';
+import type { MutableRefObject } from 'react';
+
+type EditorSurface = HTMLDivElement & {
+  __spaceSourceSpans?: { source: string; root: Element; spans: SourceSpan[] };
+  __spaceSuggestionRefresh?: () => void;
+};
+interface MilkdownContext {
+  get(slice: typeof editorViewCtx): EditorView;
+  get(slice: typeof parserCtx): (source: string) => ProseNode;
+}
+
+const NO_SUGGESTIONS: Suggestion[] = [];
+
+/**
+ * The suggestion is anchored after the last table row, so the insertion point
+ * still belongs to the table even though it renders between blocks.
+ */
+function isAdjacentToTable(source: string, offset: number) {
+  const previousBlock =
+    source
+      .slice(0, offset)
+      .trimEnd()
+      .split(/\n[ \t]*\n/)
+      .at(-1) || '';
+  const lines = previousBlock
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (
+    lines.length >= 2 &&
+    lines.every((line) => /^\|.*\|$/.test(line)) &&
+    lines.some((line) => /^\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)+\|?$/.test(line))
+  );
+}
+
+/**
+ * A lone `| a | b |` line is a paragraph to Markdown. Give it a header and a
+ * separator so the parser returns the row node the document actually needs.
+ */
+function parseTableRow(
+  parse: (source: string) => ProseNode | null,
+  text: string,
+): ProseNode | null {
+  const lines = String(text)
+    .trim()
+    .split(/\r?\n/)
+    .filter((line) => line.trim());
+  const line = lines[0];
+  if (lines.length !== 1 || !line || !/^\s*\|.*\|\s*$/.test(line)) return null;
+  const cells = line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim());
+  if (cells.length < 2) return null;
+  const header = cells.map((_, index) => `h${index + 1}`).join(' | ');
+  const separator = cells.map(() => '---').join(' | ');
+  const parsed = parse(`| ${header} |\n| ${separator} |\n| ${cells.join(' | ')} |`);
+  const tableNode = parsed?.firstChild;
+  return tableNode?.type.name === 'table' ? tableNode.child(1) : null;
+}
+
+function serializeInline(node: ProseNode, schema: Schema) {
+  return DOMSerializer.fromSchema(schema).serializeFragment(node.content, {
+    document: globalThis.document,
+  });
+}
+
+function serializeBlock(node: ProseNode, schema: Schema) {
+  return DOMSerializer.fromSchema(schema).serializeNode(node, { document: globalThis.document });
+}
+
+function suggestionWidget(
+  item: Suggestion,
+  kind: 'inline' | 'block',
+  t: (key: string, vars?: Record<string, string | number>) => string,
+) {
+  const widget = document.createElement(kind === 'inline' ? 'span' : 'div');
+  // Block previews keep the document's own layout: the wrapper paints nothing
+  // and only the text inside is highlighted.
+  widget.className = `${kind === 'inline' ? 'space-suggestion-insert' : 'space-suggestion-insert-block'}${item.status === 'conflicted' ? ' is-conflicted' : ''}`;
+  widget.dataset.suggestionId = String(item.id);
+  widget.setAttribute('aria-label', t('suggestion.addedLabel', { replacement: item.replacement }));
+  return widget;
+}
+
+/** Highlight inserted text runs so a block preview never paints a second box. */
+function highlightInsertedText(root: HTMLElement) {
+  for (const leaf of root.querySelectorAll('p, td, th, h1, h2, h3, h4, h5, h6, li')) {
+    if (leaf.querySelector('p, ul, ol, blockquote, table')) continue;
+    if (!leaf.textContent.trim() || leaf.querySelector('.space-suggestion-insert')) continue;
+    const span = document.createElement('span');
+    span.className = 'space-suggestion-insert';
+    while (leaf.firstChild) span.append(leaf.firstChild);
+    leaf.append(span);
+  }
+}
+
+/**
+ * Crepe renders list items as flex rows with a label wrapper, so a plain
+ * `<li>` from the serializer would sit on a different indent. Clone the
+ * document's own item shape and swap in the suggested content.
+ */
+function buildListItemBlock(
+  itemNode: ProseNode,
+  schema: Schema,
+  template: Element | null,
+  label: string,
+): HTMLElement {
+  const block = (
+    template ? template.cloneNode(true) : document.createElement('div')
+  ) as HTMLElement;
+  block.classList.add('space-suggestion-insert-item-block');
+  const item = block.querySelector('li') || block.appendChild(document.createElement('li'));
+  item.classList.add('space-suggestion-insert-item');
+  const labelElement = block.querySelector('.label');
+  if (labelElement) labelElement.textContent = label;
+  const content = block.querySelector('.content-dom');
+  if (content) {
+    content.replaceChildren();
+    itemNode.forEach((child) => content.append(serializeBlock(child, schema)));
+  } else {
+    item.replaceChildren();
+    itemNode.forEach((child) => item.append(serializeBlock(child, schema)));
+  }
+  return block;
+}
+
+function labelNumber(item: Element | null | undefined) {
+  const text = item?.querySelector('.label')?.textContent || '';
+  const match = text.match(/(\d+)/);
+  return match ? Number(match[1]) : null;
+}
+
+function findListBefore(
+  doc: ProseNode,
+  position: number,
+  typeName: string,
+): { node: ProseNode; pos: number } | null {
+  let found: { node: ProseNode; pos: number } | null = null;
+  doc.descendants((node, pos) => {
+    if (node.type.name !== typeName) return;
+    if (pos + node.nodeSize - 1 <= position) found = { node, pos };
+  });
+  return found;
+}
+
+function findListAt(
+  doc: ProseNode,
+  position: number,
+  typeName: string,
+): { node: ProseNode; pos: number } | null {
+  const resolved = doc.resolve(position);
+  for (let depth = resolved.depth; depth > 0; depth -= 1) {
+    const node = resolved.node(depth);
+    if (node.type.name === typeName) return { node, pos: resolved.before(depth) };
+  }
+  return null;
+}
+
+/**
+ * Block widgets may only sit between top-level blocks. Pick the nearer edge of
+ * the enclosing block so an insertion keeps its place in the document flow.
+ */
+function blockBoundaryPosition(doc: ProseNode, position: number) {
+  const resolved = doc.resolve(position);
+  if (resolved.depth === 0) return position;
+  const start = resolved.before(1);
+  const end = resolved.after(1);
+  return position - start <= end - position ? start : end;
+}
+
+function suggestionPlugin(
+  surface: EditorSurface,
+  configRef: MutableRefObject<{
+    markdown: string;
+    suggestions: Suggestion[];
+    t: (key: string, vars?: Record<string, string | number>) => string;
+  } | null>,
+  getParser: () => (source: string) => ProseNode,
+  onReady: () => void,
+) {
+  // The editor context resolves the parser only after the document schema exists,
+  // so read it lazily on the first decoration pass instead of at plugin setup.
+  let parser: ((source: string) => ProseNode) | null = null;
+  const parsedDocuments = new Map<string, ProseNode | null>();
+  const parse = (source: string): ProseNode | null => {
+    if (parsedDocuments.has(source)) return parsedDocuments.get(source) ?? null;
+    try {
+      parser ||= getParser();
+      if (typeof parser !== 'function') return null;
+      const parsed = parser(source);
+      parsedDocuments.set(source, parsed);
+      return parsed;
+    } catch {
+      // Keep a malformed replacement from suppressing every other suggestion.
+      return null;
+    }
+  };
+  let decorations = DecorationSet.empty;
+  let destroyed = false;
+  let attempts = 0;
+  const refresh = (view: EditorView) => {
+    const { markdown, suggestions, t } = configRef.current!;
+    // Transactions and decoration updates can replace text nodes while the
+    // Markdown source stays the same. Never map against an earlier DOM tree.
+    delete surface.__spaceSourceSpans;
+    const spans = readSourceSpans(surface, markdown);
+    const next: ProseDecoration[] = [];
+    for (const item of suggestions) {
+      if (!['pending', 'conflicted'].includes(item.status)) continue;
+      const mapped = sourceRangeToDom(spans, item.from, item.to);
+      if (!mapped) continue;
+      let from: number, to: number;
+      try {
+        from = view.posAtDOM(mapped.range.startContainer, mapped.range.startOffset);
+        to = view.posAtDOM(mapped.range.endContainer, mapped.range.endOffset);
+      } catch {
+        continue;
+      }
+      if (item.expected && to > from) {
+        next.push(
+          Decoration.inline(
+            from,
+            to,
+            {
+              class: `space-suggestion-delete${item.status === 'conflicted' ? ' is-conflicted' : ''}`,
+              'data-suggestion-id': String(item.id),
+            },
+            { inclusiveStart: false, inclusiveEnd: false },
+          ),
+        );
+      }
+      if (!item.replacement) continue;
+      const key = `cospace-suggestion-${item.id}`;
+      const rowNode = isAdjacentToTable(markdown, item.from)
+        ? parseTableRow(parse, item.replacement)
+        : null;
+      if (rowNode) {
+        const serializedRow = serializeBlock(rowNode, view.state.schema);
+        if (!(serializedRow instanceof HTMLElement)) continue;
+        const row = serializedRow;
+        row.classList.add('space-suggestion-insert-row');
+        row.dataset.suggestionId = String(item.id);
+        // The insertion sits at the end of a row line, so anchor on the last
+        // character of that line instead of the collapsed position at its end.
+        const rowAnchor =
+          item.from > 0 ? sourceRangeToDom(spans, item.from - 1, item.from) : mapped;
+        const anchorNode = (rowAnchor || mapped).range.startContainer;
+        const anchor =
+          anchorNode.nodeType === 1 ? (anchorNode as Element) : anchorNode.parentElement;
+        const currentRow = anchor?.closest('tr');
+        const followingRow = currentRow?.nextElementSibling;
+        let position: number | null = null;
+        if (followingRow) {
+          // `posAtDOM(row, 0)` is the start of the row's *content*; one position
+          // earlier is the gap between rows, where a row widget belongs.
+          try {
+            position = view.posAtDOM(followingRow, 0) - 1;
+          } catch {
+            position = null;
+          }
+        }
+        if (position === null) {
+          const tableNodes: { node: ProseNode; at: number }[] = [];
+          view.state.doc.descendants((node, at) => {
+            if (node.type.name === 'table' && at < to) tableNodes.push({ node, at });
+          });
+          const tableNode = tableNodes.at(-1);
+          if (tableNode) position = tableNode.at + tableNode.node.nodeSize - 1;
+        }
+        if (position !== null) next.push(Decoration.widget(position, row, { key, side: -1 }));
+        continue;
+      }
+      const parsed = parse(item.replacement);
+      const single = parsed && parsed.childCount === 1 ? (parsed.firstChild ?? null) : null;
+      if (!single) {
+        if (parsed && parsed.childCount > 1) {
+          const widget = suggestionWidget(item, 'block', t);
+          parsed.forEach((block) => widget.append(serializeBlock(block, view.state.schema)));
+          highlightInsertedText(widget);
+          const position = blockBoundaryPosition(view.state.doc, to);
+          next.push(Decoration.widget(position, widget, { key, side: position === to ? 1 : -1 }));
+          continue;
+        }
+        const widget = suggestionWidget(item, 'block', t);
+        widget.textContent = item.replacement;
+        next.push(Decoration.widget(to, widget, { key, side: 1 }));
+        continue;
+      }
+      const resolved = view.state.doc.resolve(to);
+      const insideTextblock =
+        resolved.parent?.isTextblock &&
+        resolved.parentOffset > 0 &&
+        resolved.parentOffset < resolved.parent.content.size;
+      // Text replacements stay inline; a pure insertion only stays inline when it
+      // lands inside a paragraph instead of at a block edge.
+      const inline = single.type.name === 'paragraph' && (item.expected ? true : insideTextblock);
+      if (inline) {
+        const widget = suggestionWidget(item, 'inline', t);
+        widget.append(serializeInline(single, view.state.schema));
+        next.push(Decoration.widget(to, widget, { key, side: 1 }));
+        continue;
+      }
+      const isList = single.type.name === 'ordered_list' || single.type.name === 'bullet_list';
+      if (isList) {
+        const ordered = single.type.name === 'ordered_list';
+        const pureInsertion = !item.expected || !item.expected.trim();
+        // Prefer the list the insertion point already sits in, so a new step
+        // joins that list instead of starting a second one with its own margin.
+        const containing = findListAt(view.state.doc, to, single.type.name);
+        const previous = findListBefore(view.state.doc, to, single.type.name);
+        // Only continue a list that ends at the insertion point; a distant list
+        // earlier in the document must not absorb an unrelated insertion.
+        const adjacent =
+          containing ||
+          (previous && to - (previous.pos + previous.node.nodeSize - 1) <= 2 ? previous : null);
+        // Appending one step continues the existing list, so the number and the
+        // indent come from the document's own item markup.
+        if (pureInsertion && adjacent && single.childCount === 1) {
+          const listDom = view.nodeDOM(adjacent.pos);
+          const listElement = listDom instanceof HTMLElement ? listDom : null;
+          const template =
+            listElement?.querySelector('.milkdown-list-item-block') ||
+            listElement?.querySelector('li') ||
+            null;
+          // Skip our own preview blocks when a later refresh rebuilds the list.
+          const wrappers = listElement
+            ? [...listElement.children].filter(
+                (child) => !child.classList.contains('space-suggestion-insert-item-block'),
+              )
+            : [];
+          const lastItem = wrappers.at(-1)?.querySelector('li') || wrappers.at(-1) || null;
+          const nextLabel = ordered
+            ? `${(labelNumber(lastItem) ?? adjacent.node.childCount) + 1}.`
+            : template?.querySelector('.label')?.textContent || '•';
+          if (!single.firstChild) continue;
+          const block = buildListItemBlock(
+            single.firstChild,
+            view.state.schema,
+            template,
+            nextLabel,
+          );
+          block.dataset.suggestionId = String(item.id);
+          highlightInsertedText(block);
+          next.push(
+            Decoration.widget(adjacent.pos + adjacent.node.nodeSize - 1, block, { key, side: 1 }),
+          );
+          continue;
+        }
+        // A rewritten list becomes its own block, still built from the document's
+        // list item markup so both lists share one indent and label style.
+        const template = view.dom.querySelector(
+          ordered ? '.milkdown-list-item-block' : '.milkdown-list-item-block',
+        );
+        const listDom = document.createElement(ordered ? 'ol' : 'ul');
+        listDom.setAttribute('data-spread', 'false');
+        const start = ordered ? (single.attrs.order ?? 1) : null;
+        let index = 0;
+        single.forEach((itemNode) => {
+          const label = ordered
+            ? `${(start ?? 1) + index}.`
+            : template?.querySelector('.label')?.textContent || '•';
+          const block = buildListItemBlock(itemNode, view.state.schema, template, label);
+          block.dataset.suggestionId = String(item.id);
+          listDom.append(block);
+          index += 1;
+        });
+        const widget = suggestionWidget(item, 'block', t);
+        widget.append(listDom);
+        highlightInsertedText(widget);
+        const position = blockBoundaryPosition(view.state.doc, to);
+        next.push(Decoration.widget(position, widget, { key, side: position === to ? 1 : -1 }));
+        continue;
+      }
+      // Lists, blockquotes and other blocks keep their own nodes so the preview
+      // uses the same schema and styles as the edited document.
+      const widget = suggestionWidget(item, 'block', t);
+      widget.append(serializeBlock(single, view.state.schema));
+      highlightInsertedText(widget);
+      const position = blockBoundaryPosition(view.state.doc, to);
+      next.push(Decoration.widget(position, widget, { key, side: position === to ? 1 : -1 }));
+    }
+    decorations = DecorationSet.create(view.state.doc, next);
+    view.dispatch(view.state.tr.setMeta('cospace-suggestion-decorations', true));
+    delete surface.__spaceSourceSpans;
+    const paper = surface.closest('.space-paper');
+    if (paper) delete (paper as EditorSurface).__spaceSourceSpans;
+    readSourceSpans(surface, markdown);
+    onReady?.();
+  };
+  return new Plugin({
+    props: { decorations: () => decorations },
+    view(view) {
+      const run = () => {
+        if (destroyed) return;
+        // Wait for the schema/parser to be registered before the first pass.
+        if (!parser && attempts < 10) {
+          attempts += 1;
+          setTimeout(run, 16);
+          return;
+        }
+        refresh(view);
+      };
+      queueMicrotask(run);
+      const requestRefresh = () => queueMicrotask(run);
+      surface.__spaceSuggestionRefresh = requestRefresh;
+      return {
+        destroy() {
+          destroyed = true;
+          if (surface.__spaceSuggestionRefresh === requestRefresh)
+            delete surface.__spaceSuggestionRefresh;
+        },
+      };
+    },
+  });
+}
+
+interface MarkdownEditorProps {
+  markdown: string;
+  editorRef: React.MutableRefObject<{ getMarkdown(): string; focus?(): void } | null>;
+  onChange(): void;
+  onDecorationsReady?(): void;
+  onEditorReady?(): void;
+  toolbarHostRef?: React.RefObject<HTMLDivElement | null> | null;
+  t(key: string, vars?: Record<string, string | number>): string;
+  readOnly?: boolean;
+  suggestions?: Suggestion[];
+  autoFocus?: boolean;
+}
+export function MarkdownEditor({
+  markdown,
+  editorRef,
+  onChange,
+  onDecorationsReady,
+  onEditorReady,
+  toolbarHostRef = null,
+  t,
+  readOnly = false,
+  suggestions = [],
+  autoFocus = false,
+}: MarkdownEditorProps) {
+  const rootRef = useRef<EditorSurface | null>(null);
+  const configRef = useRef<{
+    markdown: string;
+    suggestions: Suggestion[];
+    t: MarkdownEditorProps['t'];
+  } | null>(null);
+  const syncRef = useRef<((markdown: string) => void) | null>(null);
+  const suppressedMarkdownRef = useRef<string | null>(null);
+  const callbacksRef = useRef({ onChange, onDecorationsReady, onEditorReady, t });
+  callbacksRef.current = { onChange, onDecorationsReady, onEditorReady, t };
+  const activeSuggestions = readOnly ? suggestions : NO_SUGGESTIONS;
+  configRef.current = { markdown, suggestions: activeSuggestions, t };
+
+  useEffect(() => {
+    let cancelled = false;
+    let ready = false;
+    let created = false;
+    let builder: CrepeBuilder | null = null;
+
+    const initialize = async () => {
+      const initialMarkdown = configRef.current!.markdown;
+      if (!rootRef.current) return;
+      builder = new CrepeBuilder({ root: rootRef.current, defaultValue: initialMarkdown });
+      builder.setReadonly(readOnly);
+      if (readOnly)
+        builder.editor.use(
+          $prose((ctx) =>
+            suggestionPlugin(
+              rootRef.current!,
+              configRef,
+              () => ctx.get(parserCtx),
+              () => callbacksRef.current.onDecorationsReady?.(),
+            ),
+          ),
+        );
+      builder
+        .addFeature(cursor)
+        .addFeature(listItem)
+        .addFeature(linkTooltip)
+        .addFeature(blockEdit)
+        .addFeature(topBar)
+        .addFeature(table)
+        .addFeature(placeholder, {
+          text: callbacksRef.current.t('edit.placeholder'),
+          mode: 'block',
+        });
+      builder.on((listener) =>
+        listener.markdownUpdated((_ctx, next, previous) => {
+          if (!ready || next === previous) return;
+          const suppressed = suppressedMarkdownRef.current;
+          suppressedMarkdownRef.current = null;
+          if (suppressed !== null && next === suppressed) return;
+          callbacksRef.current.onChange();
+        }),
+      );
+      await builder.create();
+      const toolbarElement = rootRef.current?.querySelector('.milkdown-top-bar');
+      if (
+        toolbarElement &&
+        toolbarHostRef?.current &&
+        !toolbarHostRef.current.contains(toolbarElement)
+      )
+        toolbarHostRef.current.append(toolbarElement);
+      created = true;
+      if (cancelled) {
+        await builder.destroy();
+        created = false;
+        return;
+      }
+      if (autoFocus && !readOnly)
+        builder!.editor.action((ctx: MilkdownContext) => {
+          const view = ctx.get(editorViewCtx);
+          const { doc, schema } = view.state;
+          const lastChild = doc.lastChild;
+          const paragraph = schema.nodes.paragraph;
+          if (!lastChild || lastChild.type !== paragraph || lastChild.content.size > 0) {
+            if (!paragraph) throw new Error('The Markdown schema is missing paragraphs.');
+            view.dispatch(view.state.tr.insert(doc.content.size, paragraph.create()));
+          }
+        });
+      ready = true;
+      editorRef.current = builder;
+      const syncDocument = (nextMarkdown: string) => {
+        if (!created || cancelled) return;
+        try {
+          const view = builder!.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
+          const parse = builder!.editor.action((ctx: MilkdownContext) => ctx.get(parserCtx));
+          const nextDoc = parse(nextMarkdown);
+          if (nextDoc) {
+            const currentDoc = view.state.doc;
+            const start = currentDoc.content.findDiffStart(nextDoc.content);
+            if (start !== null) {
+              const end = currentDoc.content.findDiffEnd(nextDoc.content);
+              if (end) {
+                view.dispatch(view.state.tr.replace(start, end.a, nextDoc.slice(start, end.b)));
+                suppressedMarkdownRef.current = builder!.getMarkdown();
+              }
+            }
+          }
+        } catch {
+          // A parser failure leaves the current view intact; the next document
+          // update can retry without destroying the editor instance.
+        } finally {
+          rootRef.current?.__spaceSuggestionRefresh?.();
+        }
+      };
+      syncRef.current = syncDocument;
+      if (configRef.current!.markdown !== initialMarkdown)
+        syncDocument(configRef.current!.markdown);
+      if (autoFocus && !readOnly)
+        builder!.editor.action((ctx: MilkdownContext) => {
+          const view = ctx.get(editorViewCtx);
+          const end = view.state.doc.content.size - 1;
+          view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(end), 1)));
+          view.focus();
+        });
+      callbacksRef.current.onEditorReady?.();
+    };
+
+    initialize().catch((_error) => {
+      if (!cancelled) {
+        browserDiagnostic('ui.editor.failure', {
+          level: 'error',
+          errorCode: 'INTERNAL_ERROR',
+          outcome: 'failure',
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      ready = false;
+      syncRef.current = null;
+      if (editorRef.current === builder) editorRef.current = null;
+      if (builder && created) void builder.destroy();
+    };
+  }, [readOnly, autoFocus]);
+
+  useLayoutEffect(() => {
+    syncRef.current?.(markdown);
+  }, [markdown, activeSuggestions]);
+
+  return (
+    <div
+      ref={rootRef}
+      className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
+      aria-label={t('edit.contentLabel')}
+    />
+  );
+}

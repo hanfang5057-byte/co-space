@@ -1,10 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "CoSpace Review",
-  "version": "0.1.0",
-  "description": "Review CoSpace documents and collaborate with connected agents.",
-  "permissions": ["nativeMessaging"],
+  "default_locale": "en",
+  "name": "__MSG_extension_name__",
+  "version": "0.1.1",
+  "description": "__MSG_extension_description__",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwr7T9syAmXI/wpPj1eSWJEzLqjF3+kS8f14OjOwhtRuRZiK6PAnUvy4vn6ueqvDiNUJ32whIr9WFaPTeozSjuplt5swQrSSA5Pgsrh+QOJKCoI4EX5cAoG330WY2Y8WEaNStcrcZWpyKrYRu0SoNuwe7OGRvuNWf6hXFMg3v2tM7at7TzgG1j8e8FxCRQX3Nj9HX202Zpgz1cXh2JYqwmzJ5FglPjZ9efkpd+e7r1QM4oM2I+Z1hVI3o2zQ9/NIl86NEY8lDTwMe1+7crNSqBNqk7l0zirow1nScf1HbCAngooGU7DTn3G8VzMPDMmSftEgelPE6cPijz1hDQSn6hQIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": ["nativeMessaging", "alarms"],
   "background": { "service_worker": "background.bundle.js" },
-  "action": { "default_title": "Open CoSpace review", "default_popup": "popup.html" },
-  "options_page": "settings.html"
+  "action": { "default_title": "__MSG_extension_actionTitle__", "default_popup": "popup.html" }
 }

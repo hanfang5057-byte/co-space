@@ -7,9 +7,9 @@ Review agent-proposed Markdown edits in DeepSeek Harness: the agent proposes cha
 ## Install
 
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
-- **CLI**: `dsh plugin add dsh-plugin-space@0.3.0-rc.1`
+- **CLI**: `dsh plugin add dsh-plugin-space@0.3.0`
 
-Verified with DSH `0.2.3-alpha.4` and Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Other DSH versions require compatibility verification first. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
+Requires DSH `0.2.3-alpha.2` or later, with Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Verified on `0.2.3-alpha.2` through `0.2.3-alpha.4`; later releases load the same build without a separate declaration. Hosts at or below `0.2.3-alpha.1` remain rejected, because the review API depends on authenticated routes and an admitted Peer. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
 
 In the first day after a release, an install that uses the floating `latest` tag can fail with `ERR_PNPM_TARBALL_EXTRACT`: pnpm's release-age policy resolves such a tag to the oldest published version instead of the new one. Install the exact version above instead of retrying.
 
@@ -22,7 +22,7 @@ In the first day after a release, an install that uses the floating `latest` tag
 
 ## Development
 
-Run `npm run dev:dsh` at the workspace root to watch and rebuild `dist/dsh-plugin`. Link the DSH development profile to that staged package and reload the plugin as needed. DSH uses an isolated `cospace-dsh-dev` data profile by default; `COSPACE_DEV_HOME` selects an explicit development profile.
+Run `npm run dev:dsh` at the workspace root to watch and rebuild `adapters/dsh/dist`. The watcher reports whether a DSH profile loads that build; `--profile <name>` selects the profile, and `--install` installs the staged package into it when it is missing, through `dsh plugin add` or a direct profile link when no CLI can be found. Restart DSH after a new install and reload the plugin after later rebuilds. DSH uses an isolated `cospace-dsh-dev` data profile by default; `COSPACE_DEV_HOME` selects an explicit development profile.
 
 ## Data
 
@@ -32,5 +32,4 @@ Documents, suggestions, comments, and comment-handling results are stored by the
 
 - [Source and documentation](https://github.com/hanfang5057-byte/co-space)
 - [Plugin index](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json)
-- [Review model and limits](https://github.com/hanfang5057-byte/co-space/tree/main/docs)
 - [Security policy](https://github.com/hanfang5057-byte/co-space/blob/main/SECURITY.md)

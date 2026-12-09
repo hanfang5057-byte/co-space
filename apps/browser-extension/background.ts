@@ -1,0 +1,417 @@
+import { createId } from '@cospace/id';
+import {
+  BRIDGE_PROTOCOL_MAX_SUPPORTED,
+  BRIDGE_PROTOCOL_MIN_SUPPORTED,
+  BRIDGE_PROTOCOL_VERSION,
+  NATIVE_HOST_NAME,
+} from '../agent-co-space/native-host-config.ts';
+import { BROWSER_EXTENSION_VERSION } from './version.ts';
+import { ReviewKernel, dispatchReviewApi } from '../../packages/review-core/index.ts';
+import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.ts';
+import {
+  assertReviewApiMethod,
+  createReviewApi,
+  validateReviewApiResult,
+} from '../../packages/adapter-contract/src/index.ts';
+import type {
+  ReviewApiMethod,
+  ReviewApiRequestMap,
+  ReviewApiResultMap,
+} from '../../packages/adapter-contract/src/index.ts';
+import {
+  dispatchKernelBridgeCall,
+  unpackKernelArguments,
+} from '../../packages/transport-mcp/kernel-bridge.ts';
+import { safeErrorCode, safeFaultDomain } from '../../packages/diagnostics/src/index.ts';
+import type { ChangeSet } from '../../packages/transport-http/change-feed.ts';
+const reviewStorage = new IndexedDbReviewStorage({ onCommit: publishCommittedChange });
+const reviewKernel = new ReviewKernel(reviewStorage);
+const reviewApi = createReviewApi({
+  request: async <K extends ReviewApiMethod>(
+    method: K,
+    args: ReviewApiRequestMap[K],
+  ): Promise<ReviewApiResultMap[K]> =>
+    validateReviewApiResult(method, await dispatchReviewApi(reviewKernel, method, args)),
+});
+function responseErrorCode(error: unknown): string {
+  const code = safeErrorCode(error);
+  return code === 'INTERNAL_ERROR' ? 'EXTENSION_OPERATION_FAILED' : code;
+}
+const safeBridgeErrorMessage = 'CoSpace could not complete the operation.';
+// Keep only the active Native Messaging connection and its in-flight replies.
+// The Port is also the intentional service-worker keepalive while the host is online.
+interface HostReplyError {
+  code: string;
+  message: string;
+}
+type HostReply =
+  | { kind: 'mcp-request'; id: string; method: string; args?: unknown }
+  | { kind?: never; id: string; error?: HostReplyError; result?: unknown };
+interface PendingReply {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+}
+type ExtensionRequest =
+  | { type: 'review-api'; method: string; args?: Record<string, unknown> }
+  | { type: 'backup-export' }
+  | { type: 'backup-import'; backupText: string }
+  | { type: 'read-document'; id: string }
+  | {
+      type: 'decide';
+      id: string;
+      revision: number;
+      operationId: string;
+      suggestionId: string | number;
+      decision: 'accept' | 'reject';
+    }
+  | {
+      type: 'comment';
+      id: string;
+      revision: number;
+      operationId?: string;
+      quote: string;
+      text: string;
+      anchor: { from: number; to: number; version?: number };
+    }
+  | { type: 'bridge-ping' }
+  | { type: 'bridge-state-query' }
+  | { type: 'review-change' | 'bridge-state' };
+
+function parseCommentAnchor(value: unknown): { from: number; to: number; version?: number } | null {
+  if (!isRecord(value) || !('from' in value) || !('to' in value)) return null;
+  if (
+    typeof value.from !== 'number' ||
+    !Number.isSafeInteger(value.from) ||
+    value.from < 0 ||
+    typeof value.to !== 'number' ||
+    !Number.isSafeInteger(value.to) ||
+    value.to < 0 ||
+    (value.version !== undefined &&
+      (typeof value.version !== 'number' ||
+        !Number.isSafeInteger(value.version) ||
+        value.version < 0))
+  )
+    return null;
+  return {
+    from: value.from,
+    to: value.to,
+    ...(value.version !== undefined ? { version: value.version } : {}),
+  };
+}
+
+function parseExtensionRequest(value: unknown): ExtensionRequest | null {
+  if (!isRecord(value) || typeof value.type !== 'string') return null;
+  if (value.type === 'backup-export') return { type: value.type };
+  if (value.type === 'backup-import' && typeof value.backupText === 'string')
+    return { type: value.type, backupText: value.backupText };
+  if (value.type === 'review-api') {
+    if (typeof value.method !== 'string') return null;
+    if (value.args !== undefined && !isRecord(value.args)) return null;
+    return {
+      type: 'review-api',
+      method: value.method,
+      ...(isRecord(value.args) ? { args: value.args } : {}),
+    };
+  }
+  if (value.type === 'read-document' && typeof value.id === 'string')
+    return { type: value.type, id: value.id };
+  if (
+    value.type === 'decide' &&
+    typeof value.id === 'string' &&
+    typeof value.revision === 'number' &&
+    Number.isSafeInteger(value.revision) &&
+    value.revision >= 0 &&
+    typeof value.operationId === 'string' &&
+    (typeof value.suggestionId === 'string' || typeof value.suggestionId === 'number') &&
+    (value.decision === 'accept' || value.decision === 'reject')
+  )
+    return {
+      type: value.type,
+      id: value.id,
+      revision: value.revision,
+      operationId: value.operationId,
+      suggestionId: value.suggestionId,
+      decision: value.decision,
+    };
+  if (
+    value.type === 'comment' &&
+    typeof value.id === 'string' &&
+    typeof value.revision === 'number' &&
+    Number.isSafeInteger(value.revision) &&
+    value.revision >= 0 &&
+    typeof value.quote === 'string' &&
+    typeof value.text === 'string' &&
+    (value.operationId === undefined || typeof value.operationId === 'string')
+  ) {
+    const anchor = parseCommentAnchor(value.anchor);
+    if (!anchor) return null;
+    return {
+      type: value.type,
+      id: value.id,
+      revision: value.revision,
+      quote: value.quote,
+      text: value.text,
+      ...(value.operationId !== undefined ? { operationId: value.operationId } : {}),
+      anchor,
+    };
+  }
+  if (
+    value.type === 'bridge-ping' ||
+    value.type === 'bridge-state-query' ||
+    value.type === 'review-change' ||
+    value.type === 'bridge-state'
+  )
+    return { type: value.type };
+  return null;
+}
+let port: chrome.runtime.Port | null = null;
+let nextId = 0;
+const pending = new Map<string, PendingReply>();
+const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
+let bridgeCheck: Promise<unknown> | null = null;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parseHostReply(value: unknown): HostReply | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || value.id.length === 0) return null;
+  if (value.kind === 'mcp-request') {
+    if (typeof value.method !== 'string' || value.method.length === 0) return null;
+    return {
+      kind: 'mcp-request',
+      id: value.id,
+      method: value.method,
+      ...(value.args !== undefined ? { args: value.args } : {}),
+    };
+  }
+  let error: HostReplyError | undefined;
+  if (value.error !== undefined) {
+    if (
+      !isRecord(value.error) ||
+      typeof value.error.code !== 'string' ||
+      typeof value.error.message !== 'string'
+    )
+      return null;
+    error = { code: value.error.code, message: value.error.message };
+  }
+  return {
+    id: value.id,
+    ...(error ? { error } : {}),
+    ...('result' in value ? { result: value.result } : {}),
+  };
+}
+
+function connectHost() {
+  if (port) return port;
+  port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  port.onMessage.addListener((raw: unknown) => {
+    const message = parseHostReply(raw);
+    if (!message) return;
+    if (message.kind === 'mcp-request') {
+      void (async () => {
+        try {
+          const result = await dispatchKernelBridgeCall(
+            reviewKernel,
+            message.method,
+            unpackKernelArguments(message.args),
+          );
+          const response = JSON.stringify({ id: message.id, result });
+          if (new TextEncoder().encode(response).byteLength > 900 * 1024) {
+            port?.postMessage({
+              id: message.id,
+              error: {
+                code: 'RESULT_TOO_LARGE',
+                message:
+                  'This result exceeds the browser bridge message limit. Use space_document_read with version and from/to for large documents.',
+              },
+            });
+          } else port?.postMessage({ id: message.id, result });
+        } catch (error: unknown) {
+          port?.postMessage({
+            id: message.id,
+            error: {
+              code: responseErrorCode(error),
+              message: safeBridgeErrorMessage,
+            },
+          });
+        }
+      })();
+      return;
+    }
+    const waiter = pending.get(message.id);
+    if (!waiter) return;
+    pending.delete(message.id);
+    if (message.error) {
+      waiter.reject(
+        Object.assign(new Error(safeBridgeErrorMessage), {
+          code: responseErrorCode(message.error),
+        }),
+      );
+    } else {
+      waiter.resolve(message.result);
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    port = null;
+    for (const waiter of pending.values()) waiter.reject(new Error('Native bridge disconnected'));
+    pending.clear();
+    void broadcast({ type: 'bridge-state', connected: false });
+    scheduleBridgeReconnect();
+  });
+  return port;
+}
+
+async function broadcast(message: Record<string, unknown>): Promise<void> {
+  try {
+    await chrome.runtime.sendMessage(message);
+  } catch {}
+}
+function publishCommittedChange(change: ChangeSet | null | undefined): void {
+  if (!change) return;
+  for (const item of change?.documentsChanged || []) {
+    void broadcast({
+      type: 'review-change',
+      event: {
+        type: 'changed',
+        documentId: item.id,
+        ...(Number.isInteger(item.revision) ? { revision: item.revision } : {}),
+        ...(item.deleted ? { deleted: true } : {}),
+        kinds: ['document.changed'],
+      },
+    });
+  }
+  if (Number.isInteger(change?.treeRevision))
+    void broadcast({
+      type: 'review-change',
+      event: { type: 'tree.changed', treeRevision: change.treeRevision },
+    });
+}
+
+function hostRequest(method: string, payload: Record<string, unknown> = {}): Promise<unknown> {
+  const active = connectHost();
+  const id = `r${++nextId}`;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    active.postMessage({ id, method, payload });
+  });
+}
+
+async function pingHost(): Promise<unknown> {
+  const payload = {
+    protocolVersion: BRIDGE_PROTOCOL_VERSION,
+    minSupportedProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
+    maxSupportedProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
+    extensionVersion: BROWSER_EXTENSION_VERSION,
+  };
+  try {
+    return await hostRequest('ping', payload);
+  } catch (error: unknown) {
+    // Legacy Hosts only inspect protocolVersion. Probe older versions so a new
+    // extension can still connect when their single version is in our range.
+    if (!isRecord(error) || error.code !== 'BRIDGE_PROTOCOL_MISMATCH') throw error;
+    for (
+      let protocolVersion = BRIDGE_PROTOCOL_MAX_SUPPORTED - 1;
+      protocolVersion >= BRIDGE_PROTOCOL_MIN_SUPPORTED;
+      protocolVersion--
+    ) {
+      try {
+        return await hostRequest('ping', { protocolVersion });
+      } catch (retryError: unknown) {
+        if (!isRecord(retryError) || retryError.code !== 'BRIDGE_PROTOCOL_MISMATCH')
+          throw retryError;
+      }
+    }
+    throw error;
+  }
+}
+
+function scheduleBridgeReconnect(): void {
+  void chrome.alarms.create(bridgeReconnectAlarm, { periodInMinutes: 0.5 });
+}
+
+async function ensureBridgeConnected(): Promise<unknown> {
+  if (bridgeCheck) return bridgeCheck;
+  bridgeCheck = pingHost()
+    .then((result) => {
+      void chrome.alarms.clear(bridgeReconnectAlarm);
+      return result;
+    })
+    .catch((error: unknown) => {
+      scheduleBridgeReconnect();
+      throw error;
+    })
+    .finally(() => {
+      bridgeCheck = null;
+    });
+  return bridgeCheck;
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== bridgeReconnectAlarm) return;
+  void ensureBridgeConnected().catch(() => {});
+});
+chrome.runtime.onInstalled.addListener(() => {
+  void ensureBridgeConnected().catch(() => {});
+});
+chrome.runtime.onStartup.addListener(() => {
+  void ensureBridgeConnected().catch(() => {});
+});
+
+chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
+  const message = parseExtensionRequest(raw);
+  if (!message) return;
+  if (sender.id !== chrome.runtime.id) return;
+  if (message.type === 'review-change' || message.type === 'bridge-state') return;
+  void (async () => {
+    try {
+      let result: unknown;
+      if (message.type === 'review-api') {
+        const method = assertReviewApiMethod(message.method);
+        result = await reviewApi.request(method, message.args || {});
+      } else if (message.type === 'backup-export') result = await reviewStorage.exportBackupText();
+      else if (message.type === 'backup-import') {
+        result = await reviewStorage.restoreBackupText(message.backupText);
+        await broadcast({ type: 'review-change', event: { type: 'reset' } });
+      } else if (message.type === 'read-document')
+        result = await reviewKernel.readReviewDocument(message.id);
+      else if (message.type === 'decide') {
+        const decision = await reviewKernel.decide({
+          docId: message.id,
+          revision: message.revision,
+          operationId: message.operationId,
+          suggestionId: String(message.suggestionId),
+          decision: message.decision,
+        });
+        result = { ...decision, document: await reviewKernel.readReviewDocument(message.id) };
+      } else if (message.type === 'comment')
+        result = await reviewKernel.createComment({
+          docId: message.id,
+          revision: message.revision,
+          operationId: message.operationId || createId(),
+          quote: message.quote,
+          body: message.text,
+          anchor: message.anchor,
+        });
+      else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
+      else if (message.type === 'bridge-state-query') result = { connected: Boolean(port) };
+      else throw new Error('Unknown extension request');
+      sendResponse({ ok: true, result });
+    } catch (error: unknown) {
+      const code = responseErrorCode(error);
+      const faultDomain = safeFaultDomain(error);
+      const phase =
+        error !== null &&
+        typeof error === 'object' &&
+        'phase' in error &&
+        typeof error.phase === 'string'
+          ? error.phase
+          : 'message-handler';
+      sendResponse({ ok: false, code, faultDomain, phase });
+    }
+  })();
+  return true;
+});
+
+// A service worker is recreated after reloads and browser updates.
+void ensureBridgeConnected().catch(() => {});

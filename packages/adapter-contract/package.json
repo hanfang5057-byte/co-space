@@ -1,12 +1,11 @@
 {
   "name": "@cospace/adapter-contract",
   "version": "0.0.0",
-  "types": "./src/index.d.ts",
+  "types": "./src/index.ts",
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.js",
-    "./prompts": "./src/prompts.js",
-    "./index.d.ts": "./src/index.d.ts"
+    ".": "./src/index.ts",
+    "./prompts": "./src/prompts.ts"
   }
 }

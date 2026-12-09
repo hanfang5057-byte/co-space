@@ -1,0 +1,1876 @@
+{
+  "review.service.unavailableTitle": {
+    "name": "review_service_unavailableTitle",
+    "placeholders": []
+  },
+  "review.service.unavailableDescription": {
+    "name": "review_service_unavailableDescription",
+    "placeholders": []
+  },
+  "review.service.checking": {
+    "name": "review_service_checking",
+    "placeholders": []
+  },
+  "review.service.unsavedChanges": {
+    "name": "review_service_unsavedChanges",
+    "placeholders": []
+  },
+  "review.dialog.close": {
+    "name": "review_dialog_close",
+    "placeholders": []
+  },
+  "review.diagnostics.title": {
+    "name": "review_diagnostics_title",
+    "placeholders": []
+  },
+  "review.diagnostics.description": {
+    "name": "review_diagnostics_description",
+    "placeholders": []
+  },
+  "review.diagnostics.copy": {
+    "name": "review_diagnostics_copy",
+    "placeholders": []
+  },
+  "review.diagnostics.copied": {
+    "name": "review_diagnostics_copied",
+    "placeholders": []
+  },
+  "review.diagnostics.failed": {
+    "name": "review_diagnostics_failed",
+    "placeholders": []
+  },
+  "review.dialog.errorTitle": {
+    "name": "review_dialog_errorTitle",
+    "placeholders": []
+  },
+  "review.dialog.dismiss": {
+    "name": "review_dialog_dismiss",
+    "placeholders": []
+  },
+  "review.collab.open": {
+    "name": "review_collab_open",
+    "placeholders": []
+  },
+  "review.collab.globalOpen": {
+    "name": "review_collab_globalOpen",
+    "placeholders": []
+  },
+  "review.collab.title": {
+    "name": "review_collab_title",
+    "placeholders": []
+  },
+  "review.collab.globalTitle": {
+    "name": "review_collab_globalTitle",
+    "placeholders": []
+  },
+  "review.collab.documentTitle": {
+    "name": "review_collab_documentTitle",
+    "placeholders": []
+  },
+  "review.collab.close": {
+    "name": "review_collab_close",
+    "placeholders": []
+  },
+  "review.collab.placeholder": {
+    "name": "review_collab_placeholder",
+    "placeholders": []
+  },
+  "review.collab.save": {
+    "name": "review_collab_save",
+    "placeholders": []
+  },
+  "review.collab.saving": {
+    "name": "review_collab_saving",
+    "placeholders": []
+  },
+  "review.collab.saved": {
+    "name": "review_collab_saved",
+    "placeholders": []
+  },
+  "review.collab.saveError": {
+    "name": "review_collab_saveError",
+    "placeholders": []
+  },
+  "review.collab.loading": {
+    "name": "review_collab_loading",
+    "placeholders": []
+  },
+  "review.collab.backendOutdated": {
+    "name": "review_collab_backendOutdated",
+    "placeholders": []
+  },
+  "review.brand.name": {
+    "name": "review_brand_name",
+    "placeholders": []
+  },
+  "review.brand.nameEnglish": {
+    "name": "review_brand_nameEnglish",
+    "placeholders": []
+  },
+  "review.header.eyebrow": {
+    "name": "review_header_eyebrow",
+    "placeholders": []
+  },
+  "review.header.untitled": {
+    "name": "review_header_untitled",
+    "placeholders": []
+  },
+  "review.header.pick": {
+    "name": "review_header_pick",
+    "placeholders": []
+  },
+  "review.edit.switchLabel": {
+    "name": "review_edit_switchLabel",
+    "placeholders": []
+  },
+  "review.edit.reviewMode": {
+    "name": "review_edit_reviewMode",
+    "placeholders": []
+  },
+  "review.edit.editMode": {
+    "name": "review_edit_editMode",
+    "placeholders": []
+  },
+  "review.edit.autoSaveHint": {
+    "name": "review_edit_autoSaveHint",
+    "placeholders": []
+  },
+  "review.edit.unavailable": {
+    "name": "review_edit_unavailable",
+    "placeholders": []
+  },
+  "review.edit.saveErrorTitle": {
+    "name": "review_edit_saveErrorTitle",
+    "placeholders": []
+  },
+  "review.edit.saveErrorKeepEditing": {
+    "name": "review_edit_saveErrorKeepEditing",
+    "placeholders": []
+  },
+  "review.edit.keepEditing": {
+    "name": "review_edit_keepEditing",
+    "placeholders": []
+  },
+  "review.edit.discardAndReload": {
+    "name": "review_edit_discardAndReload",
+    "placeholders": []
+  },
+  "review.edit.versionConflict": {
+    "name": "review_edit_versionConflict",
+    "placeholders": []
+  },
+  "review.edit.remoteChanged": {
+    "name": "review_edit_remoteChanged",
+    "placeholders": []
+  },
+  "review.edit.keepDraft": {
+    "name": "review_edit_keepDraft",
+    "placeholders": []
+  },
+  "review.edit.loadLatest": {
+    "name": "review_edit_loadLatest",
+    "placeholders": []
+  },
+  "review.edit.unavailableReason": {
+    "name": "review_edit_unavailableReason",
+    "placeholders": []
+  },
+  "review.edit.saving": {
+    "name": "review_edit_saving",
+    "placeholders": []
+  },
+  "review.edit.unsaved": {
+    "name": "review_edit_unsaved",
+    "placeholders": []
+  },
+  "review.edit.saved": {
+    "name": "review_edit_saved",
+    "placeholders": []
+  },
+  "review.edit.autoSaveFailed": {
+    "name": "review_edit_autoSaveFailed",
+    "placeholders": []
+  },
+  "review.edit.autoSaveFailedShort": {
+    "name": "review_edit_autoSaveFailedShort",
+    "placeholders": []
+  },
+  "review.status.readonly": {
+    "name": "review_status_readonly",
+    "placeholders": []
+  },
+  "review.status.editing": {
+    "name": "review_status_editing",
+    "placeholders": []
+  },
+  "review.status.retry": {
+    "name": "review_status_retry",
+    "placeholders": []
+  },
+  "review.edit.editorNotReady": {
+    "name": "review_edit_editorNotReady",
+    "placeholders": []
+  },
+  "review.edit.toolbar": {
+    "name": "review_edit_toolbar",
+    "placeholders": []
+  },
+  "review.edit.contentLabel": {
+    "name": "review_edit_contentLabel",
+    "placeholders": []
+  },
+  "review.edit.bold": {
+    "name": "review_edit_bold",
+    "placeholders": []
+  },
+  "review.edit.italic": {
+    "name": "review_edit_italic",
+    "placeholders": []
+  },
+  "review.edit.heading1": {
+    "name": "review_edit_heading1",
+    "placeholders": []
+  },
+  "review.edit.heading2": {
+    "name": "review_edit_heading2",
+    "placeholders": []
+  },
+  "review.edit.strike": {
+    "name": "review_edit_strike",
+    "placeholders": []
+  },
+  "review.edit.bullets": {
+    "name": "review_edit_bullets",
+    "placeholders": []
+  },
+  "review.edit.numbered": {
+    "name": "review_edit_numbered",
+    "placeholders": []
+  },
+  "review.edit.quote": {
+    "name": "review_edit_quote",
+    "placeholders": []
+  },
+  "review.edit.link": {
+    "name": "review_edit_link",
+    "placeholders": []
+  },
+  "review.edit.code": {
+    "name": "review_edit_code",
+    "placeholders": []
+  },
+  "review.edit.placeholder": {
+    "name": "review_edit_placeholder",
+    "placeholders": []
+  },
+  "review.home.eyebrow": {
+    "name": "review_home_eyebrow",
+    "placeholders": []
+  },
+  "review.home.title": {
+    "name": "review_home_title",
+    "placeholders": []
+  },
+  "review.home.description": {
+    "name": "review_home_description",
+    "placeholders": []
+  },
+  "review.home.documentCount": {
+    "name": "review_home_documentCount",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.home.pendingCount": {
+    "name": "review_home_pendingCount",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.home.openDocument": {
+    "name": "review_home_openDocument",
+    "placeholders": [
+      "title"
+    ]
+  },
+  "review.home.emptyTitle": {
+    "name": "review_home_emptyTitle",
+    "placeholders": []
+  },
+  "review.home.emptyDescription": {
+    "name": "review_home_emptyDescription",
+    "placeholders": []
+  },
+  "review.home.back": {
+    "name": "review_home_back",
+    "placeholders": []
+  },
+  "review.home.updated": {
+    "name": "review_home_updated",
+    "placeholders": [
+      "time"
+    ]
+  },
+  "review.home.titleHeading": {
+    "name": "review_home_titleHeading",
+    "placeholders": []
+  },
+  "review.home.updatedHeading": {
+    "name": "review_home_updatedHeading",
+    "placeholders": []
+  },
+  "review.home.created": {
+    "name": "review_home_created",
+    "placeholders": [
+      "time"
+    ]
+  },
+  "review.home.timeUnknown": {
+    "name": "review_home_timeUnknown",
+    "placeholders": []
+  },
+  "review.home.noPending": {
+    "name": "review_home_noPending",
+    "placeholders": []
+  },
+  "review.home.search": {
+    "name": "review_home_search",
+    "placeholders": []
+  },
+  "review.home.filter": {
+    "name": "review_home_filter",
+    "placeholders": []
+  },
+  "review.home.filterAll": {
+    "name": "review_home_filterAll",
+    "placeholders": []
+  },
+  "review.home.filterPending": {
+    "name": "review_home_filterPending",
+    "placeholders": []
+  },
+  "review.home.sort": {
+    "name": "review_home_sort",
+    "placeholders": []
+  },
+  "review.home.sortRecent": {
+    "name": "review_home_sortRecent",
+    "placeholders": []
+  },
+  "review.home.sortTitle": {
+    "name": "review_home_sortTitle",
+    "placeholders": []
+  },
+  "review.home.sortedRecent": {
+    "name": "review_home_sortedRecent",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.home.sortedTitle": {
+    "name": "review_home_sortedTitle",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.home.noResults": {
+    "name": "review_home_noResults",
+    "placeholders": []
+  },
+  "review.nav.aria": {
+    "name": "review_nav_aria",
+    "placeholders": []
+  },
+  "review.nav.documents": {
+    "name": "review_nav_documents",
+    "placeholders": []
+  },
+  "review.nav.newDocument": {
+    "name": "review_nav_newDocument",
+    "placeholders": []
+  },
+  "review.nav.empty": {
+    "name": "review_nav_empty",
+    "placeholders": []
+  },
+  "review.nav.deleteDocument": {
+    "name": "review_nav_deleteDocument",
+    "placeholders": []
+  },
+  "review.nav.deleteDocumentLabel": {
+    "name": "review_nav_deleteDocumentLabel",
+    "placeholders": [
+      "title"
+    ]
+  },
+  "review.document.deleteTitle": {
+    "name": "review_document_deleteTitle",
+    "placeholders": []
+  },
+  "review.document.deleteDescription": {
+    "name": "review_document_deleteDescription",
+    "placeholders": [
+      "title"
+    ]
+  },
+  "review.document.deleteConfirm": {
+    "name": "review_document_deleteConfirm",
+    "placeholders": []
+  },
+  "review.document.deleteCancel": {
+    "name": "review_document_deleteCancel",
+    "placeholders": []
+  },
+  "review.document.untitled": {
+    "name": "review_document_untitled",
+    "placeholders": []
+  },
+  "review.empty.loading": {
+    "name": "review_empty_loading",
+    "placeholders": []
+  },
+  "review.empty.pick": {
+    "name": "review_empty_pick",
+    "placeholders": []
+  },
+  "review.review.aria": {
+    "name": "review_review_aria",
+    "placeholders": []
+  },
+  "review.annotations.title": {
+    "name": "review_annotations_title",
+    "placeholders": []
+  },
+  "review.annotations.counts": {
+    "name": "review_annotations_counts",
+    "placeholders": [
+      "suggestions",
+      "comments"
+    ]
+  },
+  "review.annotations.suggestions": {
+    "name": "review_annotations_suggestions",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.annotations.comments": {
+    "name": "review_annotations_comments",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.annotations.emptyTitle": {
+    "name": "review_annotations_emptyTitle",
+    "placeholders": []
+  },
+  "review.annotations.emptyHint": {
+    "name": "review_annotations_emptyHint",
+    "placeholders": []
+  },
+  "review.zoom.label": {
+    "name": "review_zoom_label",
+    "placeholders": []
+  },
+  "review.zoom.out": {
+    "name": "review_zoom_out",
+    "placeholders": []
+  },
+  "review.zoom.in": {
+    "name": "review_zoom_in",
+    "placeholders": []
+  },
+  "review.toolbar.more": {
+    "name": "review_toolbar_more",
+    "placeholders": []
+  },
+  "review.toolbar.aria": {
+    "name": "review_toolbar_aria",
+    "placeholders": []
+  },
+  "review.toolbar.openPage": {
+    "name": "review_toolbar_openPage",
+    "placeholders": []
+  },
+  "review.suggestion.badge": {
+    "name": "review_suggestion_badge",
+    "placeholders": []
+  },
+  "review.review.suggestions": {
+    "name": "review_review_suggestions",
+    "placeholders": []
+  },
+  "review.review.comments": {
+    "name": "review_review_comments",
+    "placeholders": []
+  },
+  "review.review.noSuggestions": {
+    "name": "review_review_noSuggestions",
+    "placeholders": []
+  },
+  "review.review.noComments": {
+    "name": "review_review_noComments",
+    "placeholders": []
+  },
+  "review.review.commentCount": {
+    "name": "review_review_commentCount",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.review.toggleShow": {
+    "name": "review_review_toggleShow",
+    "placeholders": []
+  },
+  "review.review.toggleHide": {
+    "name": "review_review_toggleHide",
+    "placeholders": []
+  },
+  "review.review.refresh": {
+    "name": "review_review_refresh",
+    "placeholders": []
+  },
+  "review.export.button": {
+    "name": "review_export_button",
+    "placeholders": []
+  },
+  "review.export.untitled": {
+    "name": "review_export_untitled",
+    "placeholders": []
+  },
+  "review.build.versionTitle": {
+    "name": "review_build_versionTitle",
+    "placeholders": []
+  },
+  "review.export.busy": {
+    "name": "review_export_busy",
+    "placeholders": []
+  },
+  "review.export.note": {
+    "name": "review_export_note",
+    "placeholders": []
+  },
+  "review.export.failed": {
+    "name": "review_export_failed",
+    "placeholders": []
+  },
+  "review.paper.aria": {
+    "name": "review_paper_aria",
+    "placeholders": []
+  },
+  "review.comment.bubble": {
+    "name": "review_comment_bubble",
+    "placeholders": []
+  },
+  "review.comment.author": {
+    "name": "review_comment_author",
+    "placeholders": []
+  },
+  "review.comment.accountUser": {
+    "name": "review_comment_accountUser",
+    "placeholders": []
+  },
+  "review.comment.addTitle": {
+    "name": "review_comment_addTitle",
+    "placeholders": []
+  },
+  "review.comment.selected": {
+    "name": "review_comment_selected",
+    "placeholders": [
+      "quote"
+    ]
+  },
+  "review.comment.label": {
+    "name": "review_comment_label",
+    "placeholders": []
+  },
+  "review.comment.save": {
+    "name": "review_comment_save",
+    "placeholders": []
+  },
+  "review.comment.cancel": {
+    "name": "review_comment_cancel",
+    "placeholders": []
+  },
+  "review.comment.delete": {
+    "name": "review_comment_delete",
+    "placeholders": []
+  },
+  "review.comment.deleteConfirm": {
+    "name": "review_comment_deleteConfirm",
+    "placeholders": []
+  },
+  "review.comment.shortcut": {
+    "name": "review_comment_shortcut",
+    "placeholders": []
+  },
+  "review.comment.submitHint": {
+    "name": "review_comment_submitHint",
+    "placeholders": []
+  },
+  "review.comment.staleGroup": {
+    "name": "review_comment_staleGroup",
+    "placeholders": []
+  },
+  "review.comment.staleHint": {
+    "name": "review_comment_staleHint",
+    "placeholders": []
+  },
+  "review.comment.required": {
+    "name": "review_comment_required",
+    "placeholders": []
+  },
+  "review.comment.stale": {
+    "name": "review_comment_stale",
+    "placeholders": []
+  },
+  "review.comment.staleStatus": {
+    "name": "review_comment_staleStatus",
+    "placeholders": []
+  },
+  "review.suggestion.locate": {
+    "name": "review_suggestion_locate",
+    "placeholders": [
+      "id"
+    ]
+  },
+  "review.suggestion.locateCard": {
+    "name": "review_suggestion_locateCard",
+    "placeholders": [
+      "n"
+    ]
+  },
+  "review.suggestion.kind.delete": {
+    "name": "review_suggestion_kind_delete",
+    "placeholders": []
+  },
+  "review.suggestion.kind.insert": {
+    "name": "review_suggestion_kind_insert",
+    "placeholders": []
+  },
+  "review.suggestion.kind.replace": {
+    "name": "review_suggestion_kind_replace",
+    "placeholders": []
+  },
+  "review.suggestion.kind.unknown": {
+    "name": "review_suggestion_kind_unknown",
+    "placeholders": []
+  },
+  "review.suggestion.conflicted": {
+    "name": "review_suggestion_conflicted",
+    "placeholders": []
+  },
+  "review.suggestion.defaultAuthor": {
+    "name": "review_suggestion_defaultAuthor",
+    "placeholders": []
+  },
+  "review.suggestion.noExplanation": {
+    "name": "review_suggestion_noExplanation",
+    "placeholders": []
+  },
+  "review.agent.agent": {
+    "name": "review_agent_agent",
+    "placeholders": []
+  },
+  "review.agent.workbuddy": {
+    "name": "review_agent_workbuddy",
+    "placeholders": []
+  },
+  "review.agent.claude": {
+    "name": "review_agent_claude",
+    "placeholders": []
+  },
+  "review.agent.codex": {
+    "name": "review_agent_codex",
+    "placeholders": []
+  },
+  "review.agent.deepseek": {
+    "name": "review_agent_deepseek",
+    "placeholders": []
+  },
+  "review.agent.glm": {
+    "name": "review_agent_glm",
+    "placeholders": []
+  },
+  "review.suggestion.unknownTime": {
+    "name": "review_suggestion_unknownTime",
+    "placeholders": []
+  },
+  "review.suggestion.deletedOriginal": {
+    "name": "review_suggestion_deletedOriginal",
+    "placeholders": []
+  },
+  "review.suggestion.insertedContent": {
+    "name": "review_suggestion_insertedContent",
+    "placeholders": []
+  },
+  "review.suggestion.deletedLabel": {
+    "name": "review_suggestion_deletedLabel",
+    "placeholders": []
+  },
+  "review.suggestion.insertedLabel": {
+    "name": "review_suggestion_insertedLabel",
+    "placeholders": []
+  },
+  "review.suggestion.original": {
+    "name": "review_suggestion_original",
+    "placeholders": []
+  },
+  "review.suggestion.replacement": {
+    "name": "review_suggestion_replacement",
+    "placeholders": []
+  },
+  "review.suggestion.unavailable": {
+    "name": "review_suggestion_unavailable",
+    "placeholders": []
+  },
+  "review.suggestion.pendingStatus": {
+    "name": "review_suggestion_pendingStatus",
+    "placeholders": []
+  },
+  "review.suggestion.acceptedStatus": {
+    "name": "review_suggestion_acceptedStatus",
+    "placeholders": []
+  },
+  "review.suggestion.rejectedStatus": {
+    "name": "review_suggestion_rejectedStatus",
+    "placeholders": []
+  },
+  "review.suggestion.conflictedStatus": {
+    "name": "review_suggestion_conflictedStatus",
+    "placeholders": []
+  },
+  "review.comment.relatedSuggestions": {
+    "name": "review_comment_relatedSuggestions",
+    "placeholders": [
+      "states"
+    ]
+  },
+  "review.action.accept": {
+    "name": "review_action_accept",
+    "placeholders": []
+  },
+  "review.action.reject": {
+    "name": "review_action_reject",
+    "placeholders": []
+  },
+  "review.diff.before": {
+    "name": "review_diff_before",
+    "placeholders": []
+  },
+  "review.diff.none": {
+    "name": "review_diff_none",
+    "placeholders": []
+  },
+  "review.status.pending": {
+    "name": "review_status_pending",
+    "placeholders": []
+  },
+  "review.status.sending": {
+    "name": "review_status_sending",
+    "placeholders": []
+  },
+  "review.status.sent": {
+    "name": "review_status_sent",
+    "placeholders": []
+  },
+  "review.status.failed": {
+    "name": "review_status_failed",
+    "placeholders": []
+  },
+  "review.status.unknown": {
+    "name": "review_status_unknown",
+    "placeholders": []
+  },
+  "review.status.processed": {
+    "name": "review_status_processed",
+    "placeholders": []
+  },
+  "review.send.action": {
+    "name": "review_send_action",
+    "placeholders": []
+  },
+  "review.send.buttonHint": {
+    "name": "review_send_buttonHint",
+    "placeholders": []
+  },
+  "review.send.selected": {
+    "name": "review_send_selected",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.send.all": {
+    "name": "review_send_all",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.send.hint": {
+    "name": "review_send_hint",
+    "placeholders": []
+  },
+  "review.send.chooseTitle": {
+    "name": "review_send_chooseTitle",
+    "placeholders": []
+  },
+  "review.send.chooseDescription": {
+    "name": "review_send_chooseDescription",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.send.destination": {
+    "name": "review_send_destination",
+    "placeholders": []
+  },
+  "review.send.currentOption": {
+    "name": "review_send_currentOption",
+    "placeholders": []
+  },
+  "review.send.currentUnavailable": {
+    "name": "review_send_currentUnavailable",
+    "placeholders": []
+  },
+  "review.send.sessionId": {
+    "name": "review_send_sessionId",
+    "placeholders": [
+      "id"
+    ]
+  },
+  "review.send.newOption": {
+    "name": "review_send_newOption",
+    "placeholders": []
+  },
+  "review.send.newOptionHint": {
+    "name": "review_send_newOptionHint",
+    "placeholders": []
+  },
+  "review.send.newUnavailable": {
+    "name": "review_send_newUnavailable",
+    "placeholders": []
+  },
+  "review.send.copyOption": {
+    "name": "review_send_copyOption",
+    "placeholders": []
+  },
+  "review.send.copyOptionHint": {
+    "name": "review_send_copyOptionHint",
+    "placeholders": []
+  },
+  "review.send.confirmTitle": {
+    "name": "review_send_confirmTitle",
+    "placeholders": []
+  },
+  "review.send.confirmDescription": {
+    "name": "review_send_confirmDescription",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.send.confirm": {
+    "name": "review_send_confirm",
+    "placeholders": []
+  },
+  "review.send.copyConfirmTitle": {
+    "name": "review_send_copyConfirmTitle",
+    "placeholders": []
+  },
+  "review.send.copyConfirmDescription": {
+    "name": "review_send_copyConfirmDescription",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.send.copyConfirm": {
+    "name": "review_send_copyConfirm",
+    "placeholders": []
+  },
+  "review.send.newSessionTitle": {
+    "name": "review_send_newSessionTitle",
+    "placeholders": []
+  },
+  "review.send.newSessionDescription": {
+    "name": "review_send_newSessionDescription",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.send.newSessionConfirm": {
+    "name": "review_send_newSessionConfirm",
+    "placeholders": []
+  },
+  "review.send.newSessionHint": {
+    "name": "review_send_newSessionHint",
+    "placeholders": []
+  },
+  "review.send.createUnavailable": {
+    "name": "review_send_createUnavailable",
+    "placeholders": []
+  },
+  "review.send.noSession": {
+    "name": "review_send_noSession",
+    "placeholders": []
+  },
+  "review.send.none": {
+    "name": "review_send_none",
+    "placeholders": []
+  },
+  "review.send.copyHint": {
+    "name": "review_send_copyHint",
+    "placeholders": []
+  },
+  "review.send.copied": {
+    "name": "review_send_copied",
+    "placeholders": []
+  },
+  "review.send.clipboardUnavailable": {
+    "name": "review_send_clipboardUnavailable",
+    "placeholders": []
+  },
+  "review.send.processingPrompt": {
+    "name": "review_send_processingPrompt",
+    "placeholders": []
+  },
+  "review.error.generic": {
+    "name": "review_error_generic",
+    "placeholders": [
+      "message"
+    ]
+  },
+  "review.error.genericAction": {
+    "name": "review_error_genericAction",
+    "placeholders": []
+  },
+  "review.error.requestFailed": {
+    "name": "review_error_requestFailed",
+    "placeholders": []
+  },
+  "review.error.limitExceeded": {
+    "name": "review_error_limitExceeded",
+    "placeholders": []
+  },
+  "review.error.methodNotFound": {
+    "name": "review_error_methodNotFound",
+    "placeholders": []
+  },
+  "review.error.hostOutdated": {
+    "name": "review_error_hostOutdated",
+    "placeholders": []
+  },
+  "review.error.sessionUnavailable": {
+    "name": "review_error_sessionUnavailable",
+    "placeholders": []
+  },
+  "review.error.unauthorized": {
+    "name": "review_error_unauthorized",
+    "placeholders": []
+  },
+  "review.error.forbidden": {
+    "name": "review_error_forbidden",
+    "placeholders": []
+  },
+  "review.error.unavailable": {
+    "name": "review_error_unavailable",
+    "placeholders": []
+  },
+  "review.panel.label": {
+    "name": "review_panel_label",
+    "placeholders": []
+  },
+  "review.card.acceptCount": {
+    "name": "review_card_acceptCount",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.card.view": {
+    "name": "review_card_view",
+    "placeholders": []
+  },
+  "review.card.count": {
+    "name": "review_card_count",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.card.none": {
+    "name": "review_card_none",
+    "placeholders": []
+  },
+  "review.card.loading": {
+    "name": "review_card_loading",
+    "placeholders": []
+  },
+  "review.card.docHint": {
+    "name": "review_card_docHint",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.card.pendingBadge": {
+    "name": "review_card_pendingBadge",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.card.acceptedBadge": {
+    "name": "review_card_acceptedBadge",
+    "placeholders": []
+  },
+  "review.card.partialBadge": {
+    "name": "review_card_partialBadge",
+    "placeholders": []
+  },
+  "review.card.failedBadge": {
+    "name": "review_card_failedBadge",
+    "placeholders": []
+  },
+  "review.card.more": {
+    "name": "review_card_more",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.card.insert": {
+    "name": "review_card_insert",
+    "placeholders": []
+  },
+  "review.menu.copyReference": {
+    "name": "review_menu_copyReference",
+    "placeholders": []
+  },
+  "review.menu.copyLink": {
+    "name": "review_menu_copyLink",
+    "placeholders": []
+  },
+  "review.menu.openInPage": {
+    "name": "review_menu_openInPage",
+    "placeholders": []
+  },
+  "review.menu.exportMarkdown": {
+    "name": "review_menu_exportMarkdown",
+    "placeholders": []
+  },
+  "review.menu.exportWord": {
+    "name": "review_menu_exportWord",
+    "placeholders": []
+  },
+  "review.menu.exporting": {
+    "name": "review_menu_exporting",
+    "placeholders": []
+  },
+  "review.tool.read.title": {
+    "name": "review_tool_read_title",
+    "placeholders": []
+  },
+  "review.tool.read.failed": {
+    "name": "review_tool_read_failed",
+    "placeholders": []
+  },
+  "review.tool.suggest.title": {
+    "name": "review_tool_suggest_title",
+    "placeholders": []
+  },
+  "review.tool.suggest.failed": {
+    "name": "review_tool_suggest_failed",
+    "placeholders": []
+  },
+  "review.tool.list.title": {
+    "name": "review_tool_list_title",
+    "placeholders": []
+  },
+  "review.tool.list.failed": {
+    "name": "review_tool_list_failed",
+    "placeholders": []
+  },
+  "review.tool.create.title": {
+    "name": "review_tool_create_title",
+    "placeholders": []
+  },
+  "review.tool.create.doneTitle": {
+    "name": "review_tool_create_doneTitle",
+    "placeholders": []
+  },
+  "review.tool.create.failed": {
+    "name": "review_tool_create_failed",
+    "placeholders": []
+  },
+  "review.tool.create.pending": {
+    "name": "review_tool_create_pending",
+    "placeholders": []
+  },
+  "review.tool.create.empty": {
+    "name": "review_tool_create_empty",
+    "placeholders": []
+  },
+  "review.tool.batch.title": {
+    "name": "review_tool_batch_title",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.tool.batch.failed": {
+    "name": "review_tool_batch_failed",
+    "placeholders": []
+  },
+  "review.tool.batch.pending": {
+    "name": "review_tool_batch_pending",
+    "placeholders": []
+  },
+  "review.tool.comments.title": {
+    "name": "review_tool_comments_title",
+    "placeholders": []
+  },
+  "review.tool.comments.failed": {
+    "name": "review_tool_comments_failed",
+    "placeholders": []
+  },
+  "review.tool.comments.summary": {
+    "name": "review_tool_comments_summary",
+    "placeholders": [
+      "count",
+      "pending"
+    ]
+  },
+  "review.tool.comments.empty": {
+    "name": "review_tool_comments_empty",
+    "placeholders": []
+  },
+  "review.tool.open": {
+    "name": "review_tool_open",
+    "placeholders": []
+  },
+  "review.tool.more": {
+    "name": "review_tool_more",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.tool.pending": {
+    "name": "review_tool_pending",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.tool.comments": {
+    "name": "review_tool_comments",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.tool.total": {
+    "name": "review_tool_total",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.tool.version": {
+    "name": "review_tool_version",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "review.tool.insert": {
+    "name": "review_tool_insert",
+    "placeholders": []
+  },
+  "review.card.acceptAll": {
+    "name": "review_card_acceptAll",
+    "placeholders": []
+  },
+  "review.card.accepting": {
+    "name": "review_card_accepting",
+    "placeholders": []
+  },
+  "review.card.reviewEach": {
+    "name": "review_card_reviewEach",
+    "placeholders": []
+  },
+  "review.card.summary": {
+    "name": "review_card_summary",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.card.failed": {
+    "name": "review_card_failed",
+    "placeholders": []
+  },
+  "review.card.accepted": {
+    "name": "review_card_accepted",
+    "placeholders": []
+  },
+  "review.card.partial": {
+    "name": "review_card_partial",
+    "placeholders": []
+  },
+  "review.picker.title": {
+    "name": "review_picker_title",
+    "placeholders": []
+  },
+  "review.picker.description": {
+    "name": "review_picker_description",
+    "placeholders": []
+  },
+  "review.picker.documents": {
+    "name": "review_picker_documents",
+    "placeholders": []
+  },
+  "review.picker.empty": {
+    "name": "review_picker_empty",
+    "placeholders": []
+  },
+  "review.picker.cancel": {
+    "name": "review_picker_cancel",
+    "placeholders": []
+  },
+  "review.picker.choose": {
+    "name": "review_picker_choose",
+    "placeholders": []
+  },
+  "review.picker.closed": {
+    "name": "review_picker_closed",
+    "placeholders": []
+  },
+  "review.picker.failed": {
+    "name": "review_picker_failed",
+    "placeholders": []
+  },
+  "review.picker.search": {
+    "name": "review_picker_search",
+    "placeholders": []
+  },
+  "review.picker.noResults": {
+    "name": "review_picker_noResults",
+    "placeholders": []
+  },
+  "review.picker.loading": {
+    "name": "review_picker_loading",
+    "placeholders": []
+  },
+  "review.picker.insert": {
+    "name": "review_picker_insert",
+    "placeholders": []
+  },
+  "review.picker.pending": {
+    "name": "review_picker_pending",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.picker.clear": {
+    "name": "review_picker_clear",
+    "placeholders": []
+  },
+  "review.picker.selected": {
+    "name": "review_picker_selected",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.command.label": {
+    "name": "review_command_label",
+    "placeholders": []
+  },
+  "review.command.description": {
+    "name": "review_command_description",
+    "placeholders": []
+  },
+  "review.reference.card": {
+    "name": "review_reference_card",
+    "placeholders": []
+  },
+  "review.sidebar.title": {
+    "name": "review_sidebar_title",
+    "placeholders": []
+  },
+  "review.home.filter.all": {
+    "name": "review_home_filter_all",
+    "placeholders": []
+  },
+  "review.home.filter.pending": {
+    "name": "review_home_filter_pending",
+    "placeholders": []
+  },
+  "review.home.sort.recent": {
+    "name": "review_home_sort_recent",
+    "placeholders": []
+  },
+  "review.home.sort.title": {
+    "name": "review_home_sort_title",
+    "placeholders": []
+  },
+  "review.backup.generating": {
+    "name": "review_backup_generating",
+    "placeholders": []
+  },
+  "review.backup.exported": {
+    "name": "review_backup_exported",
+    "placeholders": []
+  },
+  "review.backup.tooLarge": {
+    "name": "review_backup_tooLarge",
+    "placeholders": []
+  },
+  "review.backup.exportFailed": {
+    "name": "review_backup_exportFailed",
+    "placeholders": []
+  },
+  "review.backup.restoreConfirm": {
+    "name": "review_backup_restoreConfirm",
+    "placeholders": []
+  },
+  "review.backup.restoring": {
+    "name": "review_backup_restoring",
+    "placeholders": []
+  },
+  "review.backup.restored": {
+    "name": "review_backup_restored",
+    "placeholders": [
+      "documents",
+      "folders"
+    ]
+  },
+  "review.backup.restoreExisting": {
+    "name": "review_backup_restoreExisting",
+    "placeholders": []
+  },
+  "review.backup.invalid": {
+    "name": "review_backup_invalid",
+    "placeholders": []
+  },
+  "review.backup.restoreTooLarge": {
+    "name": "review_backup_restoreTooLarge",
+    "placeholders": []
+  },
+  "review.backup.restoreFailed": {
+    "name": "review_backup_restoreFailed",
+    "placeholders": []
+  },
+  "review.backup.title": {
+    "name": "review_backup_title",
+    "placeholders": []
+  },
+  "review.backup.close": {
+    "name": "review_backup_close",
+    "placeholders": []
+  },
+  "review.backup.restore": {
+    "name": "review_backup_restore",
+    "placeholders": []
+  },
+  "review.backup.intro": {
+    "name": "review_backup_intro",
+    "placeholders": []
+  },
+  "review.backup.download": {
+    "name": "review_backup_download",
+    "placeholders": []
+  },
+  "review.backup.replaceFile": {
+    "name": "review_backup_replaceFile",
+    "placeholders": []
+  },
+  "review.backup.selectFile": {
+    "name": "review_backup_selectFile",
+    "placeholders": []
+  },
+  "review.backup.fileTooLarge": {
+    "name": "review_backup_fileTooLarge",
+    "placeholders": []
+  },
+  "review.backup.selectedFile": {
+    "name": "review_backup_selectedFile",
+    "placeholders": [
+      "name"
+    ]
+  },
+  "review.backup.tooLargeHelp": {
+    "name": "review_backup_tooLargeHelp",
+    "placeholders": []
+  },
+  "review.backup.status": {
+    "name": "review_backup_status",
+    "placeholders": []
+  },
+  "review.agentPrompt.create": {
+    "name": "review_agentPrompt_create",
+    "placeholders": []
+  },
+  "review.agentPrompt.title": {
+    "name": "review_agentPrompt_title",
+    "placeholders": []
+  },
+  "review.agentPrompt.copied": {
+    "name": "review_agentPrompt_copied",
+    "placeholders": []
+  },
+  "review.agentPrompt.copy": {
+    "name": "review_agentPrompt_copy",
+    "placeholders": []
+  },
+  "review.agentPrompt.mcpMissing": {
+    "name": "review_agentPrompt_mcpMissing",
+    "placeholders": []
+  },
+  "review.tree.titleError": {
+    "name": "review_tree_titleError",
+    "placeholders": []
+  },
+  "review.tree.confirmDeleteFolder": {
+    "name": "review_tree_confirmDeleteFolder",
+    "placeholders": [
+      "name"
+    ]
+  },
+  "review.tree.collapseFolder": {
+    "name": "review_tree_collapseFolder",
+    "placeholders": []
+  },
+  "review.tree.expandFolder": {
+    "name": "review_tree_expandFolder",
+    "placeholders": []
+  },
+  "review.tree.reorder": {
+    "name": "review_tree_reorder",
+    "placeholders": [
+      "label"
+    ]
+  },
+  "review.tree.newDocumentInFolder": {
+    "name": "review_tree_newDocumentInFolder",
+    "placeholders": [
+      "name"
+    ]
+  },
+  "review.tree.createDocument": {
+    "name": "review_tree_createDocument",
+    "placeholders": []
+  },
+  "review.tree.renameFolder": {
+    "name": "review_tree_renameFolder",
+    "placeholders": []
+  },
+  "review.tree.deleteEmptyFolder": {
+    "name": "review_tree_deleteEmptyFolder",
+    "placeholders": []
+  },
+  "review.tree.deleteFolder": {
+    "name": "review_tree_deleteFolder",
+    "placeholders": []
+  },
+  "review.tree.renameDocument": {
+    "name": "review_tree_renameDocument",
+    "placeholders": []
+  },
+  "review.tree.deleteDocument": {
+    "name": "review_tree_deleteDocument",
+    "placeholders": []
+  },
+  "review.tree.closeSidebar": {
+    "name": "review_tree_closeSidebar",
+    "placeholders": []
+  },
+  "review.tree.workspaceNavigation": {
+    "name": "review_tree_workspaceNavigation",
+    "placeholders": []
+  },
+  "review.tree.collapseSidebar": {
+    "name": "review_tree_collapseSidebar",
+    "placeholders": []
+  },
+  "review.tree.expandSidebar": {
+    "name": "review_tree_expandSidebar",
+    "placeholders": []
+  },
+  "review.tree.mainNavigation": {
+    "name": "review_tree_mainNavigation",
+    "placeholders": []
+  },
+  "review.tree.start": {
+    "name": "review_tree_start",
+    "placeholders": []
+  },
+  "review.tree.pending": {
+    "name": "review_tree_pending",
+    "placeholders": []
+  },
+  "review.tree.backup": {
+    "name": "review_tree_backup",
+    "placeholders": []
+  },
+  "review.tree.recent": {
+    "name": "review_tree_recent",
+    "placeholders": []
+  },
+  "review.tree.space": {
+    "name": "review_tree_space",
+    "placeholders": []
+  },
+  "review.tree.newFolder": {
+    "name": "review_tree_newFolder",
+    "placeholders": []
+  },
+  "review.home.start": {
+    "name": "review_home_start",
+    "placeholders": []
+  },
+  "review.home.quickCreate": {
+    "name": "review_home_quickCreate",
+    "placeholders": []
+  },
+  "review.home.newDocument": {
+    "name": "review_home_newDocument",
+    "placeholders": []
+  },
+  "review.home.newDocumentDescription": {
+    "name": "review_home_newDocumentDescription",
+    "placeholders": []
+  },
+  "review.home.newFolder": {
+    "name": "review_home_newFolder",
+    "placeholders": []
+  },
+  "review.home.newFolderDescription": {
+    "name": "review_home_newFolderDescription",
+    "placeholders": []
+  },
+  "review.home.agentCreate": {
+    "name": "review_home_agentCreate",
+    "placeholders": []
+  },
+  "review.home.agentCreateDescription": {
+    "name": "review_home_agentCreateDescription",
+    "placeholders": []
+  },
+  "review.home.folder": {
+    "name": "review_home_folder",
+    "placeholders": []
+  },
+  "review.home.document": {
+    "name": "review_home_document",
+    "placeholders": []
+  },
+  "review.home.emptyFolderTitle": {
+    "name": "review_home_emptyFolderTitle",
+    "placeholders": []
+  },
+  "review.home.emptyFolderDescription": {
+    "name": "review_home_emptyFolderDescription",
+    "placeholders": []
+  },
+  "review.home.treeDialog.createFolder": {
+    "name": "review_home_treeDialog_createFolder",
+    "placeholders": []
+  },
+  "review.home.treeDialog.renameFolder": {
+    "name": "review_home_treeDialog_renameFolder",
+    "placeholders": []
+  },
+  "review.home.treeDialog.renameDocument": {
+    "name": "review_home_treeDialog_renameDocument",
+    "placeholders": []
+  },
+  "review.home.cancel": {
+    "name": "review_home_cancel",
+    "placeholders": []
+  },
+  "review.home.processing": {
+    "name": "review_home_processing",
+    "placeholders": []
+  },
+  "review.home.save": {
+    "name": "review_home_save",
+    "placeholders": []
+  },
+  "review.home.documentName": {
+    "name": "review_home_documentName",
+    "placeholders": []
+  },
+  "review.home.folderName": {
+    "name": "review_home_folderName",
+    "placeholders": []
+  },
+  "review.home.createLocation": {
+    "name": "review_home_createLocation",
+    "placeholders": [
+      "path"
+    ]
+  },
+  "review.home.rootLocation": {
+    "name": "review_home_rootLocation",
+    "placeholders": []
+  },
+  "review.home.closeSidebar": {
+    "name": "review_home_closeSidebar",
+    "placeholders": []
+  },
+  "review.home.sidebarNavigation": {
+    "name": "review_home_sidebarNavigation",
+    "placeholders": []
+  },
+  "review.home.quickActions": {
+    "name": "review_home_quickActions",
+    "placeholders": []
+  },
+  "review.home.recentEyebrow": {
+    "name": "review_home_recentEyebrow",
+    "placeholders": []
+  },
+  "review.home.sectionPending": {
+    "name": "review_home_sectionPending",
+    "placeholders": []
+  },
+  "review.home.sectionDirectory": {
+    "name": "review_home_sectionDirectory",
+    "placeholders": []
+  },
+  "review.home.sectionDocuments": {
+    "name": "review_home_sectionDocuments",
+    "placeholders": []
+  },
+  "review.home.deleteFolder": {
+    "name": "review_home_deleteFolder",
+    "placeholders": [
+      "name"
+    ]
+  },
+  "review.edit.titleEmpty": {
+    "name": "review_edit_titleEmpty",
+    "placeholders": []
+  },
+  "review.suggestion.addedLabel": {
+    "name": "review_suggestion_addedLabel",
+    "placeholders": [
+      "replacement"
+    ]
+  },
+  "review.agentPrompt.reviewAction": {
+    "name": "review_agentPrompt_reviewAction",
+    "placeholders": []
+  },
+  "review.agentPrompt.review": {
+    "name": "review_agentPrompt_review",
+    "placeholders": [
+      "documentReference"
+    ]
+  },
+  "review.send.commentProcessingPrompt": {
+    "name": "review_send_commentProcessingPrompt",
+    "placeholders": [
+      "documentReference",
+      "commentIds"
+    ]
+  },
+  "extension.name": {
+    "name": "extension_name",
+    "placeholders": []
+  },
+  "extension.description": {
+    "name": "extension_description",
+    "placeholders": []
+  },
+  "extension.actionTitle": {
+    "name": "extension_actionTitle",
+    "placeholders": []
+  },
+  "extension.htmlLang": {
+    "name": "extension_htmlLang",
+    "placeholders": []
+  },
+  "extension.formatLocale": {
+    "name": "extension_formatLocale",
+    "placeholders": []
+  },
+  "extension.popup.agentSettingsTitle": {
+    "name": "extension_popup_agentSettingsTitle",
+    "placeholders": []
+  },
+  "extension.popup.workspaceTitle": {
+    "name": "extension_popup_workspaceTitle",
+    "placeholders": []
+  },
+  "extension.popup.bridge.checking": {
+    "name": "extension_popup_bridge_checking",
+    "placeholders": []
+  },
+  "extension.popup.bridge.companionVersion": {
+    "name": "extension_popup_bridge_companionVersion",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "extension.popup.bridge.incompatible": {
+    "name": "extension_popup_bridge_incompatible",
+    "placeholders": []
+  },
+  "extension.popup.bridge.extensionMismatch": {
+    "name": "extension_popup_bridge_extensionMismatch",
+    "placeholders": []
+  },
+  "extension.popup.bridge.disconnected": {
+    "name": "extension_popup_bridge_disconnected",
+    "placeholders": []
+  },
+  "extension.popup.bridge.unreachable": {
+    "name": "extension_popup_bridge_unreachable",
+    "placeholders": []
+  },
+  "extension.popup.bridge.needsUpdate": {
+    "name": "extension_popup_bridge_needsUpdate",
+    "placeholders": []
+  },
+  "extension.popup.bridge.offline": {
+    "name": "extension_popup_bridge_offline",
+    "placeholders": []
+  },
+  "extension.popup.bridge.retry": {
+    "name": "extension_popup_bridge_retry",
+    "placeholders": []
+  },
+  "extension.popup.bridge.retryLabel": {
+    "name": "extension_popup_bridge_retryLabel",
+    "placeholders": []
+  },
+  "extension.popup.recent.title": {
+    "name": "extension_popup_recent_title",
+    "placeholders": []
+  },
+  "extension.popup.recent.eyebrow": {
+    "name": "extension_popup_recent_eyebrow",
+    "placeholders": []
+  },
+  "extension.popup.recent.countOne": {
+    "name": "extension_popup_recent_countOne",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.recent.countMany": {
+    "name": "extension_popup_recent_countMany",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.recent.today": {
+    "name": "extension_popup_recent_today",
+    "placeholders": []
+  },
+  "extension.popup.recent.yesterday": {
+    "name": "extension_popup_recent_yesterday",
+    "placeholders": []
+  },
+  "extension.popup.recent.loading": {
+    "name": "extension_popup_recent_loading",
+    "placeholders": []
+  },
+  "extension.popup.recent.loadError": {
+    "name": "extension_popup_recent_loadError",
+    "placeholders": []
+  },
+  "extension.popup.recent.emptyTitle": {
+    "name": "extension_popup_recent_emptyTitle",
+    "placeholders": []
+  },
+  "extension.popup.recent.emptyDescription": {
+    "name": "extension_popup_recent_emptyDescription",
+    "placeholders": []
+  },
+  "extension.popup.recent.listLabel": {
+    "name": "extension_popup_recent_listLabel",
+    "placeholders": []
+  },
+  "extension.popup.recent.untitled": {
+    "name": "extension_popup_recent_untitled",
+    "placeholders": []
+  },
+  "extension.popup.recent.pendingOne": {
+    "name": "extension_popup_recent_pendingOne",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.recent.pendingMany": {
+    "name": "extension_popup_recent_pendingMany",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.recent.noPending": {
+    "name": "extension_popup_recent_noPending",
+    "placeholders": []
+  },
+  "extension.popup.workspace.open": {
+    "name": "extension_popup_workspace_open",
+    "placeholders": []
+  },
+  "extension.popup.privacy.localOnly": {
+    "name": "extension_popup_privacy_localOnly",
+    "placeholders": []
+  },
+  "extension.popup.settings.label": {
+    "name": "extension_popup_settings_label",
+    "placeholders": []
+  },
+  "extension.popup.settings.back": {
+    "name": "extension_popup_settings_back",
+    "placeholders": []
+  },
+  "extension.popup.settings.connectAgent": {
+    "name": "extension_popup_settings_connectAgent",
+    "placeholders": []
+  },
+  "extension.popup.settings.connectAgentLabel": {
+    "name": "extension_popup_settings_connectAgentLabel",
+    "placeholders": []
+  },
+  "extension.popup.settings.promptTitle": {
+    "name": "extension_popup_settings_promptTitle",
+    "placeholders": []
+  },
+  "extension.popup.settings.promptDescription": {
+    "name": "extension_popup_settings_promptDescription",
+    "placeholders": []
+  },
+  "extension.popup.settings.promptLabel": {
+    "name": "extension_popup_settings_promptLabel",
+    "placeholders": []
+  },
+  "extension.popup.settings.copyPrompt": {
+    "name": "extension_popup_settings_copyPrompt",
+    "placeholders": []
+  },
+  "extension.popup.settings.copySkill": {
+    "name": "extension_popup_settings_copySkill",
+    "placeholders": []
+  },
+  "extension.popup.settings.promptContents": {
+    "name": "extension_popup_settings_promptContents",
+    "placeholders": []
+  },
+  "extension.popup.copy.promptCopied": {
+    "name": "extension_popup_copy_promptCopied",
+    "placeholders": []
+  },
+  "extension.popup.copy.skillCopied": {
+    "name": "extension_popup_copy_skillCopied",
+    "placeholders": []
+  },
+  "extension.popup.copy.failed": {
+    "name": "extension_popup_copy_failed",
+    "placeholders": []
+  },
+  "extension.popup.copy.skillUnavailable": {
+    "name": "extension_popup_copy_skillUnavailable",
+    "placeholders": []
+  },
+  "extension.popup.prompt.text": {
+    "name": "extension_popup_prompt_text",
+    "placeholders": [
+      "packageName",
+      "extensionId",
+      "mcpConfig"
+    ]
+  }
+}

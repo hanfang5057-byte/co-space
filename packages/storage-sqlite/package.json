@@ -3,9 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/review-storage.js" },
+  "exports": { ".": "./src/review-storage.ts" },
   "dependencies": {
     "@cospace/diagnostics": "0.0.0",
-    "@cospace/review-core": "0.0.0"
+    "@cospace/review-core": "0.0.0",
+    "@cospace/id": "0.0.0"
   }
 }

@@ -1,0 +1,39 @@
+export {
+  applySuggestionDecision,
+  proposeSuggestion,
+  proposeSuggestions,
+  validateSuggestionBatch,
+  validateDecisionBatch,
+  evaluateSuggestionBatch,
+  normalizeSuggestionMetadata,
+  updateDocumentContent,
+  canEditDocument,
+} from './src/suggestions.ts';
+export {
+  createComment,
+  validateCommentSelection,
+  resolveCommentAnchor,
+  linkSuggestionsToComment,
+  deleteComment,
+  assertDocumentCanBeDeleted,
+  selectSuggestions,
+  prepareCommentSend,
+  finishCommentSend,
+  recoverInterruptedCommentSends,
+} from './src/comments.ts';
+export { applyTreeCommand, validateTreeParent } from './src/tree.ts';
+export { canEditDocument as canEditDocumentState } from './src/suggestions.ts';
+export {
+  normalizeDocumentContent,
+  documentTitle,
+  nextTreeOrder,
+  documentSummary,
+  selectReviewSuggestions,
+  presentReviewDocument,
+} from './src/documents.ts';
+export { updateCollaborationInstructions } from './src/collaboration.ts';
+export { ReviewKernel } from './src/kernel.ts';
+export { dispatchReviewApi, dispatchAgentKernelCall } from './src/review-api.ts';
+export { REVIEW_STORAGE_CONTRACT, assertReviewStorage } from './src/storage-contract.ts';
+export { COMMENT_PROCESSING_STATUSES, COMMENT_STATUSES, SUGGESTION_STATUSES } from './src/model.ts';
+export type * from './src/model.ts';

@@ -1,0 +1,335 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  chooseInstallTarget,
+  evaluateLocalPlugin,
+  installCommand,
+  linkLocalBuild,
+  parseDevOptions,
+  readProfileManifestFacts,
+  resolveProfileTargets,
+  shouldRebuild,
+} from '../scripts/dev-dsh.mts';
+import type { ProfileInspection, ProfileTarget } from '../scripts/dev-dsh.mts';
+
+/** Build one inspection from the fields an install decision reads. */
+function inspectionFor(
+  name: string,
+  linkedDirectory: string | null,
+  localBuildDirectory: string,
+  bundles: readonly string[] = [],
+): ProfileInspection {
+  const evidence = {
+    manifest: { bundles, dependencies: [] },
+    linkedDirectory,
+    localBuildDirectory,
+  };
+  return {
+    target: { name, directory: path.join(path.sep, 'profiles', name) },
+    evidence,
+    status: evaluateLocalPlugin(evidence),
+  };
+}
+
+test('dev watcher rebuilds for plugin sources and copied resources', () => {
+  assert.equal(shouldRebuild('packages/review-ui/src/SpaceApp.tsx'), true);
+  assert.equal(shouldRebuild('packages/review-ui/src/space.css'), true);
+  assert.equal(shouldRebuild('packages/storage-sqlite/src/review-core.ts'), true);
+  assert.equal(shouldRebuild('./adapters/dsh/client/index.tsx'), true);
+  assert.equal(shouldRebuild('adapters/dsh/package.json'), true);
+  assert.equal(shouldRebuild('assets/cospace-icon.svg'), true);
+  assert.equal(shouldRebuild('adapters/dsh/package-docs/DETAIL.zh.md'), true);
+});
+
+test('dev watcher ignores generated output, dependencies and unrelated paths', () => {
+  assert.equal(shouldRebuild('adapters/dsh/client.js'), false);
+  assert.equal(shouldRebuild('adapters/dsh/dist/client.js'), false);
+  assert.equal(shouldRebuild('packages/review-ui/node_modules/react/index.js'), false);
+  assert.equal(shouldRebuild('package.json'), false);
+  assert.equal(shouldRebuild('scripts/build-client.mts'), false);
+  assert.equal(shouldRebuild('packages/review-ui/.DS_Store'), false);
+  assert.equal(shouldRebuild('packages/review-ui/src'), false);
+});
+
+test('dev watcher normalizes Windows separators', () => {
+  assert.equal(shouldRebuild('packages\\review-ui\\src\\locale.ts'), true);
+  assert.equal(shouldRebuild('dist\\dsh-plugin\\client.js'), false);
+});
+
+test('dev watcher parses the profile and install options', () => {
+  assert.deepEqual(parseDevOptions([]), { kind: 'run', options: { install: false } });
+  assert.deepEqual(parseDevOptions(['--profile', 'web']), {
+    kind: 'run',
+    options: { profile: 'web', install: false },
+  });
+  assert.deepEqual(parseDevOptions(['--profile=web', '--install']), {
+    kind: 'run',
+    options: { profile: 'web', install: true },
+  });
+  assert.equal(parseDevOptions(['--help']).kind, 'help');
+  assert.equal(parseDevOptions(['-h']).kind, 'help');
+});
+
+test('dev watcher rejects unusable arguments', () => {
+  assert.equal(parseDevOptions(['--profile']).kind, 'error');
+  assert.equal(parseDevOptions(['--profile', '']).kind, 'error');
+  assert.equal(parseDevOptions(['--profile', '--install']).kind, 'error');
+  assert.equal(parseDevOptions(['--profile', 'node_modules']).kind, 'error');
+  assert.equal(parseDevOptions(['--profile', '../web']).kind, 'error');
+  assert.equal(parseDevOptions(['--profile', 'a/b']).kind, 'error');
+  assert.equal(parseDevOptions(['--profile', 'web', '--profile', 'desktop']).kind, 'error');
+  assert.equal(parseDevOptions(['--unknown']).kind, 'error');
+  assert.equal(parseDevOptions(['web']).kind, 'error');
+});
+
+test('dev watcher reads only a well-formed DSH profile manifest', () => {
+  assert.deepEqual(
+    readProfileManifestFacts({
+      dependencies: { 'dsh-plugin-space': 'link:../dist' },
+      dsh: { profile: { bundles: ['dsh-plugin-space'] } },
+    }),
+    { bundles: ['dsh-plugin-space'], dependencies: ['dsh-plugin-space'] },
+  );
+  assert.equal(readProfileManifestFacts({}), null);
+  assert.equal(readProfileManifestFacts({ dsh: { profile: { bundles: [1] } } }), null);
+  assert.equal(readProfileManifestFacts({ dsh: { profile: {} } }), null);
+  assert.equal(readProfileManifestFacts(null), null);
+});
+
+test('dev watcher treats only a listed, locally linked package as installed', () => {
+  const localBuild = '/repo/adapters/dsh/dist';
+  const manifest = { bundles: ['dsh-plugin-space'], dependencies: ['dsh-plugin-space'] };
+  assert.deepEqual(
+    evaluateLocalPlugin({ manifest, linkedDirectory: localBuild, localBuildDirectory: localBuild }),
+    { installed: true, gaps: [] },
+  );
+  assert.deepEqual(
+    evaluateLocalPlugin({
+      manifest: null,
+      linkedDirectory: localBuild,
+      localBuildDirectory: localBuild,
+    }),
+    { installed: false, gaps: ['missing-manifest'] },
+  );
+  assert.deepEqual(
+    evaluateLocalPlugin({
+      manifest: { bundles: [], dependencies: [] },
+      linkedDirectory: localBuild,
+      localBuildDirectory: localBuild,
+    }),
+    { installed: false, gaps: ['missing-bundle-entry'] },
+  );
+  assert.deepEqual(
+    evaluateLocalPlugin({ manifest, linkedDirectory: null, localBuildDirectory: localBuild }),
+    { installed: false, gaps: ['missing-link'] },
+  );
+  assert.deepEqual(
+    evaluateLocalPlugin({
+      manifest,
+      linkedDirectory:
+        '/repo/node_modules/.pnpm/dsh-plugin-space@0.1.9/node_modules/dsh-plugin-space',
+      localBuildDirectory: localBuild,
+    }),
+    { installed: false, gaps: ['foreign-link'] },
+  );
+});
+
+test('dev watcher resolves the DSH profile it should check', async () => {
+  const userHome = path.resolve(path.sep, 'home', 'me');
+  const profiles: readonly ProfileTarget[] = [
+    { name: 'web', directory: path.join(userHome, '.dsh', 'profiles', 'web') },
+  ];
+  const discover = async () => profiles;
+
+  const scanned = await resolveProfileTargets(undefined, { userHome }, discover);
+  assert.equal(scanned.source, 'home');
+  assert.equal(scanned.home, path.join(userHome, '.dsh'));
+  assert.deepEqual(scanned.targets, profiles);
+
+  const named = await resolveProfileTargets('web', { userHome }, discover);
+  assert.equal(named.source, 'argument');
+  assert.deepEqual(named.targets, [
+    { name: 'web', directory: path.join(userHome, '.dsh', 'profiles', 'web') },
+  ]);
+
+  const mounted = await resolveProfileTargets(
+    'web',
+    { userHome, profileDirectory: path.resolve(path.sep, 'mnt', 'web') },
+    discover,
+  );
+  assert.equal(mounted.source, 'argument');
+  assert.deepEqual(mounted.targets, [
+    { name: 'web', directory: path.resolve(path.sep, 'mnt', 'web') },
+  ]);
+
+  const fromDirectory = await resolveProfileTargets(
+    undefined,
+    { userHome, profileDirectory: path.resolve(path.sep, 'mnt', 'desktop') },
+    discover,
+  );
+  assert.equal(fromDirectory.source, 'environment-directory');
+  assert.deepEqual(fromDirectory.targets, [
+    { name: 'desktop', directory: path.resolve(path.sep, 'mnt', 'desktop') },
+  ]);
+
+  const fromName = await resolveProfileTargets(
+    undefined,
+    { userHome, profileName: 'tui' },
+    discover,
+  );
+  assert.equal(fromName.source, 'environment-name');
+  assert.deepEqual(fromName.targets, [
+    { name: 'tui', directory: path.join(userHome, '.dsh', 'profiles', 'tui') },
+  ]);
+});
+
+test('dev watcher prints a runnable install command', () => {
+  assert.equal(
+    installCommand('web', path.join(path.sep, 'repo', 'adapters', 'dsh', 'dist')),
+    `dsh plugin --profile web add ${process.platform === 'win32' ? '"' : ''}${path.join(path.sep, 'repo', 'adapters', 'dsh', 'dist')}${process.platform === 'win32' ? '"' : ''}`,
+  );
+  assert.equal(
+    installCommand('web', path.join(path.sep, 'repo with space', 'adapters', 'dsh', 'dist')),
+    `dsh plugin --profile web add "${path.join(path.sep, 'repo with space', 'adapters', 'dsh', 'dist')}"`,
+  );
+});
+
+test('dev watcher installs into the profile already linked to this build', () => {
+  const localBuild = path.join(path.sep, 'repo', 'adapters', 'dsh', 'dist');
+  const web = inspectionFor('web', localBuild, localBuild);
+  const desktop = inspectionFor('desktop', path.join(path.sep, 'installed', 'space'), localBuild);
+  assert.deepEqual(chooseInstallTarget([desktop, web]), { chosen: web });
+});
+
+test('dev watcher never auto-targets the Desktop profile', () => {
+  const localBuild = path.join(path.sep, 'repo', 'adapters', 'dsh', 'dist');
+  const web = inspectionFor('web', path.join(path.sep, 'other', 'space'), localBuild);
+  const desktop = inspectionFor('desktop', path.join(path.sep, 'other', 'space'), localBuild);
+  assert.deepEqual(chooseInstallTarget([desktop, web]), { chosen: web });
+});
+
+test('dev watcher reports ambiguous install targets and installed profiles', () => {
+  const localBuild = path.join(path.sep, 'repo', 'adapters', 'dsh', 'dist');
+  const web = inspectionFor('web', localBuild, localBuild);
+  const tui = inspectionFor('tui', localBuild, localBuild);
+  const choice = chooseInstallTarget([tui, web]);
+  assert.ok(choice !== null && 'ambiguous' in choice);
+  if (choice !== null && 'ambiguous' in choice) {
+    assert.deepEqual(
+      choice.ambiguous.map((inspection) => inspection.target.name),
+      ['tui', 'web'],
+    );
+  }
+  const installed = inspectionFor('web', localBuild, localBuild, ['dsh-plugin-space']);
+  assert.equal(chooseInstallTarget([installed]), null);
+});
+
+test('dev watcher links the staged build into a profile without pnpm', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-dsh-'));
+  try {
+    const profileDirectory = path.join(home, 'profiles', 'web');
+    const buildDirectory = path.join(home, 'adapters', 'dsh', 'dist');
+    await mkdir(profileDirectory, { recursive: true });
+    await mkdir(buildDirectory, { recursive: true });
+    const manifestPath = path.join(profileDirectory, 'package.json');
+    await writeFile(
+      manifestPath,
+      `${JSON.stringify(
+        {
+          name: 'dsh-profile-web',
+          private: true,
+          dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const build = await realpath(buildDirectory);
+
+    assert.equal(await linkLocalBuild({ name: 'web', directory: profileDirectory }, build), true);
+    const written = await readFile(manifestPath, 'utf8');
+    assert.deepEqual(readProfileManifestFacts(JSON.parse(written))?.bundles, [
+      '@deepseek-ai/dsh-base',
+      'dsh-plugin-space',
+    ]);
+    assert.ok(written.includes(JSON.stringify(`link:${build}`)));
+    assert.equal(
+      await realpath(path.join(profileDirectory, 'node_modules', 'dsh-plugin-space')),
+      build,
+    );
+
+    // A second run keeps the entry unique and the link in place.
+    assert.equal(await linkLocalBuild({ name: 'web', directory: profileDirectory }, build), true);
+    const again = await readFile(manifestPath, 'utf8');
+    assert.deepEqual(readProfileManifestFacts(JSON.parse(again))?.bundles, [
+      '@deepseek-ai/dsh-base',
+      'dsh-plugin-space',
+    ]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('dev watcher keeps a conflicting profile copy as a backup', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-dsh-'));
+  try {
+    const profileDirectory = path.join(home, 'profiles', 'web');
+    const buildDirectory = path.join(home, 'adapters', 'dsh', 'dist');
+    const installedDirectory = path.join(profileDirectory, 'node_modules', 'dsh-plugin-space');
+    await mkdir(installedDirectory, { recursive: true });
+    await mkdir(buildDirectory, { recursive: true });
+    await writeFile(path.join(installedDirectory, 'index.js'), '// installed copy\n');
+    await writeFile(
+      path.join(profileDirectory, 'package.json'),
+      `${JSON.stringify(
+        {
+          name: 'dsh-profile-web',
+          private: true,
+          dependencies: { 'dsh-plugin-space': '^0.1.9' },
+          dsh: { profile: { bundles: ['dsh-plugin-space'] } },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const build = await realpath(buildDirectory);
+
+    assert.equal(await linkLocalBuild({ name: 'web', directory: profileDirectory }, build), true);
+    const entries = await readdir(path.join(profileDirectory, 'node_modules'));
+    assert.ok(
+      entries.some((entry) => entry.startsWith('dsh-plugin-space.cospace-debug-backup-')),
+      `expected a backup in ${entries.join(', ')}`,
+    );
+    assert.equal(await realpath(installedDirectory), build);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('dev watcher refuses to link a missing build', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-dsh-'));
+  try {
+    const profileDirectory = path.join(home, 'profiles', 'web');
+    await mkdir(profileDirectory, { recursive: true });
+    await writeFile(
+      path.join(profileDirectory, 'package.json'),
+      `${JSON.stringify(
+        { name: 'dsh-profile-web', private: true, dsh: { profile: { bundles: [] } } },
+        null,
+        2,
+      )}\n`,
+    );
+    assert.equal(
+      await linkLocalBuild(
+        { name: 'web', directory: profileDirectory },
+        path.join(home, 'missing-dist'),
+      ),
+      false,
+    );
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
