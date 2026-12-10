@@ -60,21 +60,17 @@ node scripts/build-site.mts --base-url https://<最终域名>/
 
 ## 第 3 步：把域名写回仓库
 
-站点地址在四处出现，必须同一次改完（`npm run check:site-base` 会校验）：
-
-1. `scripts/build-site.mts` 的 `DEFAULT_SITE_BASE_URL`
-2. `install/install.sh` 的 `SITE_BASE` 回退值
-3. `install/install.ps1` 的 `$siteBase` 回退值
-4. `packages/locales/extension/{en,zh}.json` 里弹窗提示中的安装命令
-
-然后：
+站点地址在四处出现，用一条命令同一次改完：
 
 ```bash
+npm run set:site-base -- https://<最终域名>
 npm run generate:locales
 npm run check:site-base
 npm run build:browser-extension      # 弹窗文案与地址进包
 npm run build:site
 ```
+
+`set:site-base` 会改 `scripts/build-site.mts` 的 `DEFAULT_SITE_BASE_URL`、两个安装脚本的回退值、以及 `packages/locales/extension/{en,zh}.json` 里弹窗提示中的安装命令；`check:site-base` 校验四处一致。
 
 **扩展必须重新构建并重新提交商店**：已安装的旧扩展仍指向旧地址，站点换域名无法改变它。
 

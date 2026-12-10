@@ -37,7 +37,8 @@ jobs:
       matrix:
         include:
           # Apple Silicon runner, so aarch64-apple-darwin builds natively.
-          - runner: macos-14
+          # `macos-14` no longer provisions; `macos-15` is the current arm64 label.
+          - runner: macos-15
             platform: darwin-arm64
             target: aarch64-apple-darwin
           # Intel runner. macos-13 was the historical label, but GitHub has

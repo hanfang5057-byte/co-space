@@ -98,16 +98,33 @@ fn fill_random(buffer: &mut [u8]) {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn getrandom_platform(buffer: &mut [u8]) -> Result<bool, ()> {
-    // ProcessPrng is available on every supported Windows release and needs no
-    // extra crate. It is declared here rather than pulling in a dependency for
-    // one call.
-    #[link(name = "bcryptprimitives")]
+    // BCryptGenRandom ships with `bcrypt.lib`, which every Windows SDK provides.
+    // The newer `ProcessPrng` import library is missing from some toolchains
+    // (the Windows Server 2025 runner image links it out), so the classic API
+    // keeps the build portable without adding a dependency.
+    #[link(name = "bcrypt")]
     extern "system" {
-        fn ProcessPrng(buffer: *mut u8, length: usize) -> i32;
+        fn BCryptGenRandom(
+            algorithm: *mut core::ffi::c_void,
+            buffer: *mut u8,
+            length: u32,
+            flags: u32,
+        ) -> i32;
     }
-    // SAFETY: `buffer` is valid for `buffer.len()` writes.
-    let ok = unsafe { ProcessPrng(buffer.as_mut_ptr(), buffer.len()) };
-    Ok(ok != 0)
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    let length = u32::try_from(buffer.len()).map_err(|_| ())?;
+    // SAFETY: `buffer` is valid for `length` writes, and passing a null algorithm
+    // handle together with BCRYPT_USE_SYSTEM_PREFERRED_RNG is the documented way
+    // to use the system RNG.
+    let status = unsafe {
+        BCryptGenRandom(
+            core::ptr::null_mut(),
+            buffer.as_mut_ptr(),
+            length,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    Ok(status == 0)
 }
 
 #[cfg(test)]

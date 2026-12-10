@@ -74,7 +74,8 @@
     "check:theme": "node scripts/check-theme.mts",
     "check:site-base": "node scripts/check-site-base.mts",
     "check:companion-codes": "node scripts/generate-companion-codes.mts --check",
-    "sync:companion-codes": "node scripts/generate-companion-codes.mts"
+    "sync:companion-codes": "node scripts/generate-companion-codes.mts",
+    "set:site-base": "node scripts/set-site-base.mts"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",
