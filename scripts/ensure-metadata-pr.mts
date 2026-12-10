@@ -180,6 +180,14 @@ while (Date.now() < deadline) {
   );
   if (state.mergedAt) {
     console.log(`Merged metadata pull request ${state.url}.`);
+    // The sync branch exists only for this pull request. Remove it once merged so
+    // repeated releases do not leave `automation/*` refs behind; another run
+    // deleting it first is not a failure.
+    try {
+      execFileSync('git', ['push', 'origin', '--delete', branch], { stdio: 'inherit' });
+    } catch {
+      console.log(`Branch ${branch} was already removed.`);
+    }
     process.exit(0);
   }
   if (state.state === 'CLOSED')
