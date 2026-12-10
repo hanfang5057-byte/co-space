@@ -1,10 +1,12 @@
 # 浏览器 Companion：Rust 二进制与国内站点分发方案
 
-> 状态：Phase 0–1 已完成并已验证，Phase 2（Makers 部署）待站点项目就绪。
+> 状态：Phase 0–1 已完成并已验证，Companion Release 已发布；Phase 2（Makers 部署）等待域名。
 >
 > 已完成：`apps/cospace-companion/` 的 Rust 双模式二进制（`mcp` 与 Native Messaging Host），与参考实现的 28 组线上交换逐字段对齐（`contract/` 快照 + `tests/contract.rs` 回放）；浏览器注册覆盖 Chrome/Edge/Brave/Chromium 与 macOS/Linux/Windows；无 Node 安装脚本与版本化资产清单；站点下载卡与构建脚本。
 >
-> 未完成：EdgeOne Makers 项目尚未创建（`teo DescribeZones` 为空），因此没有可验收的线上域名；Makers 对二进制资产的大小、数量、响应头与缓存限制未实测。GitHub Release 仍作为备选源。商店扩展尚未过审，商店 ID 未定，安装脚本要求显式 `--extension-id`。
+> 已发布：`browser-companion-v0.3.4` 包含五个平台归档、`manifest.json`、`latest.json`、`latest.txt`、`SKILL.md` 及全部 `.sha256`；`fetch-companion-assets.mts` 已从该 Release 拉取并通过 `verify-companion-assets.mts` 逐项校验，站点构建与安装脚本也已在本地按发布布局跑通。
+>
+> 未完成：Makers 项目已由用户创建，域名未定，因此站点尚未部署；Makers 对二进制资产的大小、数量、响应头与缓存限制未实测。商店扩展尚未过审，商店 ID 未定，安装脚本要求显式 `--extension-id`。
 >
 > 本文记录目标架构与验证顺序；在 Makers 实测完成前，不宣称“国内站点已是生产默认下载源”。
 >

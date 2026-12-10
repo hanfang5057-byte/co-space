@@ -13,12 +13,15 @@
 
 ## 第 1 步：发布 Release
 
-在仓库根目录，分支已推送的前提下：
+`workflow_dispatch` 要求工作流文件已在默认分支（`main`）上，所以首次发布走发布分支：
 
 ```bash
-gh workflow run build-companion.yml --ref <branch>
+git branch -f release/companion-0.3.4 <reviewed-commit>
+git push origin release/companion-0.3.4
 gh run watch --workflow build-companion.yml
 ```
+
+工作流文件进入 `main` 之后，也可以用 `gh workflow run build-companion.yml --ref main`。
 
 成功后应能看到 tag `browser-companion-v0.3.4`，资产含五个平台归档、`manifest.json`、`latest.json`、`latest.txt`、`SKILL.md` 及各自的 `.sha256`。
 
