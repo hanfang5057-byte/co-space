@@ -365,7 +365,7 @@ function firstDifference(
       const difference = firstDifference(expected[index], actual[index], `${path}[${index}]`);
       if (difference) return difference;
     }
-    return { path, expected: short(expected), actual: short(actual) };
+    return null;
   }
   if (bothObjects && !Array.isArray(expected) && !Array.isArray(actual)) {
     const keys = new Set([
@@ -390,7 +390,25 @@ if (checkOnly) {
     readFile(fixturePath, 'utf8').catch(() => ''),
     readFile(catalogPath, 'utf8').catch(() => ''),
   ]);
-  if (current !== serialized || currentCatalog !== `${JSON.stringify(catalog, null, 2)}\n`) {
+  /** Canonical JSON: key order must not decide whether the fixture is current. */
+  const canonical = (value: unknown): string =>
+    JSON.stringify(value, (_key, item: unknown) => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) return item;
+      const record = item as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.keys(record)
+          .sort()
+          .map((key) => [key, record[key]]),
+      );
+    });
+  const sameFixture = (() => {
+    try {
+      return canonical(JSON.parse(current)) === canonical(fixture);
+    } catch {
+      return false;
+    }
+  })();
+  if (!sameFixture || currentCatalog !== `${JSON.stringify(catalog, null, 2)}\n`) {
     console.error(
       'companion-contract: apps/cospace-companion/contract/contract.json is stale; run `npm run capture:companion-contract` and commit the result.',
     );
