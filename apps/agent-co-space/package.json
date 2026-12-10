@@ -1,6 +1,6 @@
 {
   "name": "agent-co-space",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "MCP Companion connecting AI assistants to CoSpace document collaboration",
   "type": "module",
   "license": "MIT",
