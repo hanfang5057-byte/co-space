@@ -11,6 +11,13 @@ name: Build browser Companion assets
 
 on:
   workflow_dispatch:
+  # `workflow_dispatch` only resolves once this file is on the default branch.
+  # A release branch lets maintainers publish from a reviewed branch before that
+  # merge: push `release/companion-<version>` and the run publishes that version.
+  # The tag guard below still refuses to overwrite an existing release.
+  push:
+    branches:
+      - 'release/companion-*'
 
 permissions:
   contents: read
