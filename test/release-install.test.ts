@@ -170,7 +170,15 @@ test('the unattended release promotes a verified dev snapshot and routes changed
   assert.match(workflow, /--squash --match-head-commit/);
   assert.match(workflow, /scripts\/wait-workflow-run\.mjs publish-dsh\.yml main/);
   assert.match(workflow, /release\/npm-version\.json/);
-  assert.match(workflow, /release\/browser-extension-version\.json/);
+  // Extension uploads are manual while the first listing is under review, so it
+  // must not be a release intent either.
+  assert.doesNotMatch(workflow, /release\/browser-extension-version\.json/);
+  const extensionPublisher = readFileSync(
+    path.join(root, '.github/workflows/publish-browser-extension.yml'),
+    'utf8',
+  );
+  assert.match(extensionPublisher, /workflow_dispatch/);
+  assert.doesNotMatch(extensionPublisher, /^\s{2}push:/m);
   // The Node MCP Companion is no longer an npm product: the Rust binary ships as
   // GitHub Release assets, so the marker must not route a publication and the
   // Trusted Publishing workflow must stay gone.
