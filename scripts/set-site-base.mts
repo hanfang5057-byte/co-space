@@ -25,8 +25,14 @@ const SURFACES = [
   // The instruction embeds `<base>/install/install.sh` and `install.ps1`, so the
   // prefix before that suffix is the base; this also works for a root domain and
   // for switching a second time.
-  { file: 'packages/locales/extension/en.json', pattern: /https:\/\/[^"\s]+?(?=\/install\/install\.(?:sh|ps1))/g },
-  { file: 'packages/locales/extension/zh.json', pattern: /https:\/\/[^"\s]+?(?=\/install\/install\.(?:sh|ps1))/g },
+  {
+    file: 'packages/locales/extension/en.json',
+    pattern: /https:\/\/[^"\s]+?(?=\/install\/install\.(?:sh|ps1))/g,
+  },
+  {
+    file: 'packages/locales/extension/zh.json',
+    pattern: /https:\/\/[^"\s]+?(?=\/install\/install\.(?:sh|ps1))/g,
+  },
 ];
 
 /** Validate and normalise the requested base URL. */
@@ -64,7 +70,7 @@ for (const { file, pattern } of SURFACES) {
   const text = await readFile(absolute, 'utf8');
   const matches = text.match(pattern);
   if (!matches || matches.length === 0) throw new Error(`${file} no longer contains a site base`);
-  const updated = text.replace(pattern, (match) => {
+  const updated = text.replace(pattern, () => {
     if (file.endsWith('build-site.mts')) return `const DEFAULT_SITE_BASE_URL = '${base}'`;
     if (file.endsWith('install.sh')) return `SITE_BASE="${base}"`;
     if (file.endsWith('install.ps1')) return `$siteBase = '${base}'`;
