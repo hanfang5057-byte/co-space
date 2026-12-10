@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -171,7 +171,12 @@ test('the unattended release promotes a verified dev snapshot and routes changed
   assert.match(workflow, /scripts\/wait-workflow-run\.mjs publish-dsh\.yml main/);
   assert.match(workflow, /release\/npm-version\.json/);
   assert.match(workflow, /release\/browser-extension-version\.json/);
-  assert.match(workflow, /release\/agent-co-space-version\.json/);
+  // The Node MCP Companion is no longer an npm product: the Rust binary ships as
+  // GitHub Release assets, so the marker must not route a publication and the
+  // Trusted Publishing workflow must stay gone.
+  assert.doesNotMatch(workflow, /release\/agent-co-space-version\.json/);
+  assert.doesNotMatch(workflow, /publish-local-server\.yml/);
+  assert.equal(existsSync(path.join(root, '.github/workflows/publish-local-server.yml')), false);
 });
 
 test('one-command installers install the Rust Companion without a Node runtime', () => {
