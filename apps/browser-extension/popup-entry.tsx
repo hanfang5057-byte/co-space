@@ -6,6 +6,9 @@ import { BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED } from './
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
 import { translateExtension } from './i18n.ts';
 import { compareCompanionVersions } from './companion-version.ts';
+// The brand master is vector: the popup draws it directly so the mark stays
+// sharp at any device pixel ratio instead of being upscaled from a 32 px PNG.
+import brandIcon from '../../assets/cospace-icon.svg';
 import './ui.css';
 
 type BridgeStatus = 'checking' | 'online' | 'offline' | 'attention';
@@ -44,7 +47,26 @@ function parseMcpRuntimes(value: unknown): McpRuntimeStatus[] {
   });
 }
 
+/** Status dot radius as a fraction of the icon size. */
+const TRAFFIC_DOT_SCALE = 0.19;
+
+/** Status dot inner (coloured) radius as a fraction of the dot radius. */
+const TRAFFIC_DOT_CORE = 0.62;
+
+/** Draw the bridge status onto the action icon, without blocking the caller. */
 function setTrafficIcon(status: BridgeStatus): void {
+  void updateTrafficIcon(status);
+}
+
+/**
+ * Repaint the toolbar icon for the current bridge status.
+ *
+ * Chrome uses the 16 px representation on standard displays and 32 px on
+ * HiDPI ones, so both are drawn from their own raster at 1:1 and handed over
+ * together. Resampling one bitmap into the other is what previously left the
+ * toolbar mark soft, so each size is composited separately.
+ */
+async function updateTrafficIcon(status: BridgeStatus): Promise<void> {
   const color =
     status === 'online'
       ? '#21845a'
@@ -52,26 +74,43 @@ function setTrafficIcon(status: BridgeStatus): void {
         ? '#cc8a12'
         : '#c74640';
   const update = ++iconUpdate;
-  const icon = new Image();
-  icon.onload = () => {
+  const sizes = [16, 32] as const;
+  try {
+    const images = await Promise.all(sizes.map((size) => loadActionIcon(size)));
     if (update !== iconUpdate) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = 32;
-    canvas.height = 32;
-    const context = canvas.getContext('2d');
-    if (!context) return;
-    context.drawImage(icon, 0, 0, 32, 32);
-    context.beginPath();
-    context.arc(25, 25, 7, 0, Math.PI * 2);
-    context.fillStyle = '#fff';
-    context.fill();
-    context.beginPath();
-    context.arc(25, 25, 4.5, 0, Math.PI * 2);
-    context.fillStyle = color;
-    context.fill();
-    void chrome.action.setIcon({ imageData: context.getImageData(0, 0, 32, 32) }).catch(() => {});
-  };
-  icon.src = chrome.runtime.getURL('icons/icon32.png');
+    const imageData: Record<number, ImageData> = {};
+    for (const [index, size] of sizes.entries()) {
+      const image = images[index];
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const context = canvas.getContext('2d');
+      if (!image || !context) continue;
+      context.drawImage(image, 0, 0, size, size);
+      const radius = size * TRAFFIC_DOT_SCALE;
+      const center = size - radius;
+      context.beginPath();
+      context.arc(center, center, radius, 0, Math.PI * 2);
+      context.fillStyle = '#fff';
+      context.fill();
+      context.beginPath();
+      context.arc(center, center, radius * TRAFFIC_DOT_CORE, 0, Math.PI * 2);
+      context.fillStyle = color;
+      context.fill();
+      imageData[size] = context.getImageData(0, 0, size, size);
+    }
+    await chrome.action.setIcon({ imageData });
+  } catch {
+    // The action icon is decoration: never let it break the popup.
+  }
+}
+
+/** Load one generated action icon at its native size. */
+async function loadActionIcon(size: number): Promise<HTMLImageElement> {
+  const image = new Image();
+  image.src = chrome.runtime.getURL(`icons/icon${size}.png`);
+  await image.decode();
+  return image;
 }
 
 function formatDate(value: unknown): string {
@@ -307,12 +346,7 @@ function PopupApp() {
             </svg>
           </button>
         ) : (
-          <img
-            className="brand-logo"
-            src={chrome.runtime.getURL('icons/icon32.png')}
-            alt=""
-            aria-hidden="true"
-          />
+          <img className="brand-logo" src={brandIcon} alt="" aria-hidden="true" />
         )}
         <div className="brand-copy">
           <p className="eyebrow">COSPACE</p>

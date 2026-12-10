@@ -1,11 +1,14 @@
 import { translateExtension as t } from './i18n.ts';
+// Vector master, so the logo stays sharp on HiDPI displays instead of being
+// upscaled from the 32 px PNG raster.
+import brandIcon from '../../assets/cospace-icon.svg';
 
 /** Explain why this browser cannot currently use the workspace. */
 export function ConflictPage({ onRetry, checking }: { onRetry: () => void; checking: boolean }) {
   return (
     <main className="extension-popup conflict-page" aria-labelledby="conflict-title">
       <header className="popup-header conflict-header">
-        <img className="conflict-logo" src={chrome.runtime.getURL('icons/icon32.png')} alt="" />
+        <img className="conflict-logo" src={brandIcon} alt="" />
         <div className="brand-copy">
           <p className="eyebrow">COSPACE</p>
           <p className="conflict-brand">{t('popup.workspaceTitle')}</p>
