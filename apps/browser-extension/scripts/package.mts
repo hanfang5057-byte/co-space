@@ -24,7 +24,6 @@ const files = [
   'ui.css',
   'review.bundle.js',
   'review.bundle.css',
-  'skills/cospace-review/SKILL.md',
   'icons/icon16.png',
   'icons/icon32.png',
   'icons/icon48.png',
