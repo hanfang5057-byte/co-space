@@ -138,6 +138,27 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     assert_eq!(handshake["id"], "handshake");
     assert_eq!(handshake["result"]["negotiatedProtocolVersion"], 1);
     assert_eq!(handshake["result"]["extensionOrigin"], ORIGIN);
+    assert_eq!(handshake["result"]["exclusiveAccess"], true);
+    let mut second = Command::new(env!("CARGO_BIN_EXE_cospace-companion"))
+        .arg(ORIGIN)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("COSPACE_BROWSER_PROFILE", PROFILE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn competing host");
+    let mut header = [0u8; 4];
+    let stdout = second.stdout.as_mut().expect("competing host stdout");
+    stdout
+        .read_exact(&mut header)
+        .expect("conflict frame header");
+    let mut bytes = vec![0; u32::from_le_bytes(header) as usize];
+    stdout.read_exact(&mut bytes).expect("conflict frame body");
+    let conflict: Value = serde_json::from_slice(&bytes).expect("conflict frame JSON");
+    assert_eq!(conflict["kind"], "bridge-in-use");
+    assert!(!second.wait().expect("competing host exit").success());
     assert_eq!(
         handshake["result"]["companionVersion"],
         env!("CARGO_PKG_VERSION")

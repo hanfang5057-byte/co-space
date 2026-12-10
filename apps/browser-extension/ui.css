@@ -283,3 +283,18 @@ body { min-block-size: 100vh; margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   .icon-button, .back-button, .connect-agent-button, .document-row, .primary-button, .copy-prompt-button { transition: none; }
 }
+
+.conflict-page { padding: 16px 24px 12px; min-block-size: 466px; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.conflict-header { padding-block-end: 16px; border-block-end: 1px solid var(--popup-border); }
+.conflict-logo { inline-size: 32px; block-size: 32px; border-radius: 8px; }
+.conflict-brand { margin: 0; font-size: 15px; font-weight: 650; color: var(--popup-ink); }
+.conflict-content { text-align: center; }
+.conflict-illustration { display: block; inline-size: 80px; block-size: 64px; margin: 23px auto 17px; }
+.conflict-content h1 { margin: 0; font-size: 16px; line-height: 1.4; color: var(--popup-ink); }
+.conflict-description { margin: 14px 0 18px; color: var(--popup-muted); font-size: 13px; line-height: 21px; }
+.conflict-steps { display: grid; gap: 16px; margin: 0 0 19px; padding: 15px 14px; list-style: none; border-radius: 10px; background: var(--popup-canvas); text-align: start; color: var(--popup-ink); font-size: 12px; }
+.conflict-steps li { display: flex; align-items: baseline; gap: 12px; }
+.conflict-steps span { color: var(--popup-blue); font-weight: 700; }
+.conflict-retry { inline-size: 100%; justify-content: center; min-block-size: 44px; }
+.conflict-retry:disabled { opacity: .6; cursor: wait; }
+.conflict-privacy { margin: 18px 0 0; color: var(--popup-muted); font-size: 11px; }

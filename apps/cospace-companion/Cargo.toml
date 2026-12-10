@@ -17,6 +17,7 @@ path = "src/lib.rs"
 
 [dependencies]
 base64 = "0.22"
+fs2 = "0.4"
 interprocess = "2"
 regex = "1"
 serde_json = { version = "1", features = ["preserve_order"] }

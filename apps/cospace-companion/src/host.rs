@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
+use fs2::FileExt;
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::ListenerOptions;
 use interprocess::TryClone;
@@ -64,11 +65,33 @@ pub fn serve(extension_origin: &str) -> i32 {
         eprintln!("CoSpace: cannot create the browser bridge directory: {error}");
         return EXIT_BAD_USAGE;
     }
+    let mut lock_options = std::fs::OpenOptions::new();
+    lock_options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        lock_options.mode(0o600);
+    }
+    let lock = match lock_options.open(directory.join("host.lock")) {
+        Ok(file) => file,
+        Err(_) => return EXIT_BAD_USAGE,
+    };
+    if let Err(error) = FileExt::try_lock_exclusive(&lock) {
+        if error.kind() == fs2::lock_contended_error().kind() {
+            report_bridge_in_use();
+        }
+        return EXIT_SOCKET_IN_USE;
+    }
     #[cfg(unix)]
     let socket_path = directory.join("bridge.sock");
     #[cfg(unix)]
     {
         if socket_is_live(&socket_path) {
+            report_bridge_in_use();
             eprintln!("CoSpace bridge socket is already owned by another Native Messaging Host.");
             return EXIT_SOCKET_IN_USE;
         }
@@ -76,6 +99,15 @@ pub fn serve(extension_origin: &str) -> i32 {
         let _ = std::fs::remove_file(&socket_path);
     }
     let Ok(listener) = create_listener(&profile) else {
+        // A second process may have bound the endpoint after the initial probe.
+        #[cfg(unix)]
+        if socket_is_live(&socket_path) {
+            report_bridge_in_use();
+        }
+        #[cfg(windows)]
+        if pipe_is_live(&profile) {
+            report_bridge_in_use();
+        }
         eprintln!("CoSpace: cannot open the browser bridge socket.");
         return EXIT_SOCKET_IN_USE;
     };
@@ -108,6 +140,27 @@ pub fn serve(extension_origin: &str) -> i32 {
     let result = read_browser_frames(&state, &output, extension_origin);
     cleanup(&profile);
     result
+}
+
+fn report_bridge_in_use() {
+    let output = Arc::new(Mutex::new(std::io::stdout()));
+    write_native(&output, &json!({ "kind": "bridge-in-use" }));
+}
+
+#[cfg(windows)]
+fn pipe_is_live(profile: &str) -> bool {
+    use interprocess::local_socket::{ConnectOptions, GenericNamespaced};
+    use interprocess::ConnectWaitMode;
+    use std::time::Duration;
+    let name = paths::bridge_pipe_name(profile);
+    let Ok(name) = name.to_ns_name::<GenericNamespaced>() else {
+        return false;
+    };
+    ConnectOptions::new()
+        .name(name)
+        .wait_mode(ConnectWaitMode::Timeout(Duration::from_millis(250)))
+        .connect_sync()
+        .is_ok()
 }
 
 fn cleanup(profile: &str) {
@@ -279,6 +332,7 @@ fn handle_browser_message(
                     result.insert("extensionVersion".into(), Value::String(version.into()));
                 }
                 result.insert("extensionOrigin".into(), Value::String(origin.into()));
+                result.insert("exclusiveAccess".into(), Value::Bool(true));
                 write_native(
                     output,
                     &json!({ "id": id, "result": Value::Object(result) }),

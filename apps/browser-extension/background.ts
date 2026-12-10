@@ -1,4 +1,5 @@
 import { createId } from '@cospace/id';
+import { hasExclusiveAccess } from './bridge-access.ts';
 import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
@@ -186,6 +187,8 @@ const pending = new Map<string, PendingReply>();
 const mcpRuntimeStatuses = new Map<string, McpRuntimeStatus>();
 const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
 let bridgeCheck: Promise<unknown> | null = null;
+let bridgeInUse = false;
+let bridgeVerified = false;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -223,6 +226,16 @@ function connectHost() {
   if (port) return port;
   port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
   port.onMessage.addListener((raw: unknown) => {
+    if (isRecord(raw) && raw.kind === 'bridge-in-use') {
+      bridgeInUse = true;
+      void chrome.alarms.clear(bridgeReconnectAlarm);
+      for (const waiter of pending.values()) {
+        waiter.reject(Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' }));
+      }
+      pending.clear();
+      void broadcast({ type: 'bridge-state', connected: false, inUse: true });
+      return;
+    }
     const message = parseHostReply(raw);
     if (!message) return;
     if (message.kind === 'mcp-request') {
@@ -232,6 +245,10 @@ function connectHost() {
       }
       void (async () => {
         try {
+          if (!bridgeVerified)
+            throw Object.assign(new Error('Companion must be updated'), {
+              code: 'UPDATE_COMPANION',
+            });
           const result = await dispatchKernelBridgeCall(
             reviewKernel,
             message.method,
@@ -275,10 +292,11 @@ function connectHost() {
   });
   port.onDisconnect.addListener(() => {
     port = null;
+    bridgeVerified = false;
     for (const waiter of pending.values()) waiter.reject(new Error('Native bridge disconnected'));
     pending.clear();
-    void broadcast({ type: 'bridge-state', connected: false });
-    scheduleBridgeReconnect();
+    void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });
+    if (!bridgeInUse) scheduleBridgeReconnect();
   });
   return port;
 }
@@ -352,7 +370,20 @@ function hostRequest(method: string, payload: Record<string, unknown> = {}): Pro
   const active = connectHost();
   const id = `r${++nextId}`;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error('Native bridge timeout'));
+    }, 5000);
+    pending.set(id, {
+      resolve: (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      reject: (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    });
     active.postMessage({ id, method, payload });
   });
 }
@@ -394,11 +425,17 @@ async function ensureBridgeConnected(): Promise<unknown> {
   if (bridgeCheck) return bridgeCheck;
   bridgeCheck = pingHost()
     .then((result) => {
+      if (!hasExclusiveAccess(result)) {
+        throw Object.assign(new Error('Companion must be updated'), { code: 'UPDATE_COMPANION' });
+      }
+      bridgeVerified = true;
+      bridgeInUse = false;
+      void broadcast({ type: 'bridge-state', connected: true, inUse: false });
       void chrome.alarms.clear(bridgeReconnectAlarm);
       return result;
     })
     .catch((error: unknown) => {
-      scheduleBridgeReconnect();
+      if (!bridgeInUse) scheduleBridgeReconnect();
       throw error;
     })
     .finally(() => {
@@ -409,6 +446,7 @@ async function ensureBridgeConnected(): Promise<unknown> {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== bridgeReconnectAlarm) return;
+  if (bridgeInUse) return;
   void ensureBridgeConnected().catch(() => {});
 });
 chrome.runtime.onInstalled.addListener(() => {
@@ -426,6 +464,21 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   void (async () => {
     try {
       let result: unknown;
+      if (
+        [
+          'review-api',
+          'backup-export',
+          'backup-import',
+          'read-document',
+          'decide',
+          'comment',
+        ].includes(message.type)
+      ) {
+        if (bridgeInUse)
+          throw Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' });
+        if (!bridgeVerified) await ensureBridgeConnected();
+        if (!bridgeVerified) throw new Error('Browser bridge unavailable');
+      }
       if (message.type === 'review-api') {
         const method = assertReviewApiMethod(message.method);
         result = await reviewApi.request(method, message.args || {});
@@ -456,14 +509,15 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
       else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
       else if (message.type === 'mcp-status-query')
         result = { mcpRuntimes: getActiveMcpRuntimeStatuses() };
-      else if (message.type === 'bridge-state-query') result = { connected: Boolean(port) };
+      else if (message.type === 'bridge-state-query')
+        result = { connected: bridgeVerified, inUse: bridgeInUse };
       // The document change feed is the runtime message channel itself, so an
       // answer proves the page will receive broadcasts until the worker dies.
       else if (message.type === 'change-feed-ping') result = { connected: true };
       else throw new Error('Unknown extension request');
       sendResponse({ ok: true, result });
     } catch (error: unknown) {
-      const code = responseErrorCode(error);
+      const code = bridgeInUse ? 'BRIDGE_IN_USE' : responseErrorCode(error);
       const faultDomain = safeFaultDomain(error);
       const phase =
         error !== null &&

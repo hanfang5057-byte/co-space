@@ -1929,5 +1929,49 @@
     "placeholders": [
       "extensionId"
     ]
+  },
+  "extension.popup.conflict.title": {
+    "name": "extension_popup_conflict_title",
+    "placeholders": []
+  },
+  "extension.popup.conflict.description": {
+    "name": "extension_popup_conflict_description",
+    "placeholders": []
+  },
+  "extension.popup.conflict.instruction": {
+    "name": "extension_popup_conflict_instruction",
+    "placeholders": []
+  },
+  "extension.popup.conflict.stepOne": {
+    "name": "extension_popup_conflict_stepOne",
+    "placeholders": []
+  },
+  "extension.popup.conflict.stepTwo": {
+    "name": "extension_popup_conflict_stepTwo",
+    "placeholders": []
+  },
+  "extension.popup.conflict.retry": {
+    "name": "extension_popup_conflict_retry",
+    "placeholders": []
+  },
+  "extension.popup.conflict.checking": {
+    "name": "extension_popup_conflict_checking",
+    "placeholders": []
+  },
+  "extension.popup.conflict.privacy": {
+    "name": "extension_popup_conflict_privacy",
+    "placeholders": []
+  },
+  "extension.popup.gate.title": {
+    "name": "extension_popup_gate_title",
+    "placeholders": []
+  },
+  "extension.popup.gate.description": {
+    "name": "extension_popup_gate_description",
+    "placeholders": []
+  },
+  "extension.popup.gate.reviewDescription": {
+    "name": "extension_popup_gate_reviewDescription",
+    "placeholders": []
   }
 }

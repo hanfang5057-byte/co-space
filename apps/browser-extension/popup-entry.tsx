@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Copy, Link2 } from 'lucide-react';
+import { ConflictPage } from './conflict-page.tsx';
 import { BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED } from './version.ts';
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
 import { translateExtension } from './i18n.ts';
@@ -120,6 +121,7 @@ function PopupApp() {
   const [documentsError, setDocumentsError] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
+  const [conflict, setConflict] = useState(false);
 
   async function checkBridge() {
     setBridge('checking');
@@ -139,6 +141,7 @@ function PopupApp() {
           protocol <= BRIDGE_PROTOCOL_MAX_SUPPORTED
         ) {
           setHostVersion(result.companionVersion);
+          setConflict(false);
           setBridge('online');
           setBridgeDetail(t('popup.bridge.companionVersion', { version: result.companionVersion }));
           setTrafficIcon('online');
@@ -149,6 +152,11 @@ function PopupApp() {
         setBridge('attention');
         setBridgeDetail(t('popup.bridge.incompatible'));
         setTrafficIcon('attention');
+        return;
+      }
+      if (response.code === 'BRIDGE_IN_USE') {
+        setConflict(true);
+        setBridge('offline');
         return;
       }
       if (
@@ -184,16 +192,31 @@ function PopupApp() {
     void checkBridge();
     void refreshMcpRuntimes();
     const onRuntimeMessage = (raw: unknown) => {
+      if (isRecord(raw) && raw.type === 'bridge-state' && raw.inUse === true) setConflict(true);
+      if (
+        isRecord(raw) &&
+        raw.type === 'bridge-state' &&
+        raw.connected === false &&
+        raw.inUse !== true
+      )
+        setBridge('offline');
       if (isRecord(raw) && raw.type === 'mcp-status-changed')
         setMcpRuntimes(parseMcpRuntimes({ ok: true, result: raw }));
     };
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
-    void readDocuments()
-      .then((nextDocuments) => setDocuments(nextDocuments))
-      .catch(() => setDocumentsError(true))
-      .finally(() => setDocumentsLoaded(true));
     return () => chrome.runtime.onMessage.removeListener(onRuntimeMessage);
   }, []);
+
+  useEffect(() => {
+    if (bridge !== 'online') return;
+    void readDocuments()
+      .then((nextDocuments) => {
+        setDocuments(nextDocuments);
+        setDocumentsError(false);
+      })
+      .catch(() => setDocumentsError(true))
+      .finally(() => setDocumentsLoaded(true));
+  }, [bridge]);
 
   async function copyText(text: string, successMessage: string) {
     try {
@@ -267,6 +290,8 @@ function PopupApp() {
                     })
                   : t('popup.bridge.status.notConnected');
 
+  if (conflict)
+    return <ConflictPage onRetry={() => void checkBridge()} checking={bridge === 'checking'} />;
   return (
     <main className="extension-popup" aria-labelledby="popup-title">
       <header className="popup-header">
@@ -361,6 +386,20 @@ function PopupApp() {
           <p className="action-status" role="status" aria-live="polite">
             {copyStatus || t('popup.settings.promptContents')}
           </p>
+        </section>
+      ) : bridge !== 'online' ? (
+        <section className="empty-state" role="status">
+          <strong>{t('popup.gate.title')}</strong>
+          <span>
+            {t(bridge === 'checking' ? 'popup.bridge.checking' : 'popup.gate.description')}
+          </span>
+          {bridge !== 'checking' && (
+            <button className="primary-button" type="button" onClick={() => setSettingsOpen(true)}>
+              {t(
+                updateRequired ? 'popup.settings.updateAssistant' : 'popup.settings.setupAssistant',
+              )}
+            </button>
+          )}
         </section>
       ) : (
         <>

@@ -26,9 +26,50 @@ fn run(home: &PathBuf, args: &[&str]) -> std::process::Output {
         .args(args)
         .env("HOME", home)
         .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
         .env_remove("COSPACE_BROWSER_PROFILE")
         .output()
         .expect("run companion")
+}
+
+#[cfg(unix)]
+#[test]
+fn registering_another_browser_preserves_existing_origins() {
+    let home = home().with_file_name(format!("cospace-cli-origins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    #[cfg(target_os = "macos")]
+    let (chrome, edge) = (
+        home.join("Library/Application Support/Google/Chrome"),
+        home.join("Library/Application Support/Microsoft Edge"),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (chrome, edge) = (
+        home.join(".config/google-chrome"),
+        home.join(".config/microsoft-edge"),
+    );
+    std::fs::create_dir_all(&chrome).expect("fake Chrome installation");
+    std::fs::create_dir_all(&edge).expect("fake Edge installation");
+    let second = "ponmlkjihgfedcbaponmlkjihgfedcba";
+    assert!(
+        run(&home, &["install-host", "--extension-id", EXTENSION_ID])
+            .status
+            .success()
+    );
+    assert!(run(&home, &["install-host", "--extension-id", second])
+        .status
+        .success());
+    for browser in [chrome, edge] {
+        let path = browser.join("NativeMessagingHosts/com.cospace.review_bridge.json");
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("registered manifest"))
+                .expect("manifest JSON");
+        let origins = manifest["allowed_origins"].as_array().expect("origins");
+        assert!(origins.contains(&Value::String(format!(
+            "chrome-extension://{EXTENSION_ID}/"
+        ))));
+        assert!(origins.contains(&Value::String(format!("chrome-extension://{second}/"))));
+    }
+    let _ = std::fs::remove_dir_all(home);
 }
 
 fn registered_browser(home: &PathBuf) -> Option<String> {

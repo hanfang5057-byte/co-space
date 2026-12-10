@@ -58,5 +58,16 @@
   "popup.copy.updatePromptCopied": "更新说明已复制",
   "popup.copy.failed": "复制失败，请重试",
   "popup.prompt.text": "请一步完成 CoSpace 设置，不需要安装 Node.js 或 npm。\n\n浏览器扩展 ID：{extensionId}\n\n先判断这台电脑用的是 macOS/Linux 还是 Windows，然后运行对应命令：\n\nmacOS 或 Linux：\ncurl -fsSL https://cospace.hakov.cn/install/install.sh | sh -s -- --extension-id {extensionId}\n\nWindows PowerShell：\n& ([scriptblock]::Create((Invoke-RestMethod 'https://cospace.hakov.cn/install/install.ps1'))) -ExtensionId '{extensionId}'\n\n安装器会下载并校验 CoSpace Companion（单文件，不需要 Node.js），安装 CoSpace skill，为已安装的 Chrome、Edge、Brave、Chromium 登记浏览器桥接，并打印一段 mcpServers 配置。\n\n请把这段 mcpServers 配置合并到你自己的 MCP 设置里，保留其他服务器，然后重启助手。完成后告诉我结果，并提醒我打开 CoSpace 弹窗确认连接状态。",
-  "popup.prompt.updateText": "请一步更新我的 CoSpace 设置，不需要安装 Node.js 或 npm。\n\n浏览器扩展 ID：{extensionId}\n\n先判断这台电脑用的是 macOS/Linux 还是 Windows，然后运行对应命令：\n\nmacOS 或 Linux：\ncurl -fsSL https://cospace.hakov.cn/install/install.sh | sh -s -- --extension-id {extensionId}\n\nWindows PowerShell：\n& ([scriptblock]::Create((Invoke-RestMethod 'https://cospace.hakov.cn/install/install.ps1'))) -ExtensionId '{extensionId}'\n\n安装器会原地升级 CoSpace Companion、重新登记浏览器桥接并更新 CoSpace skill，保留我的其他设置。\n\n如果打印了新的 mcpServers 配置，请合并到你自己的 MCP 设置里，保留其他服务器，然后重启助手。完成后告诉我结果。"
+  "popup.prompt.updateText": "请一步更新我的 CoSpace 设置，不需要安装 Node.js 或 npm。\n\n浏览器扩展 ID：{extensionId}\n\n先判断这台电脑用的是 macOS/Linux 还是 Windows，然后运行对应命令：\n\nmacOS 或 Linux：\ncurl -fsSL https://cospace.hakov.cn/install/install.sh | sh -s -- --extension-id {extensionId}\n\nWindows PowerShell：\n& ([scriptblock]::Create((Invoke-RestMethod 'https://cospace.hakov.cn/install/install.ps1'))) -ExtensionId '{extensionId}'\n\n安装器会原地升级 CoSpace Companion、重新登记浏览器桥接并更新 CoSpace skill，保留我的其他设置。\n\n如果打印了新的 mcpServers 配置，请合并到你自己的 MCP 设置里，保留其他服务器，然后重启助手。完成后告诉我结果。",
+  "popup.conflict.title": "CoSpace 已在其他浏览器中打开",
+  "popup.conflict.description": "一次只能在一个浏览器资料中使用。",
+  "popup.conflict.instruction": "请先退出其他浏览器，再回来重试。",
+  "popup.conflict.stepOne": "退出正在使用 CoSpace 的浏览器",
+  "popup.conflict.stepTwo": "回到这里，点击下方按钮",
+  "popup.conflict.retry": "重新检测",
+  "popup.conflict.checking": "正在检测…",
+  "popup.conflict.privacy": "各浏览器中的文档独立保存在本地",
+  "popup.gate.title": "请先连接 CoSpace",
+  "popup.gate.description": "连接器需要安装或更新后才能使用文档。",
+  "popup.gate.reviewDescription": "请打开 CoSpace 扩展弹窗，安装或更新连接器并重新检测。"
 }

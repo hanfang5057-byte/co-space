@@ -175,7 +175,16 @@ pub fn install(
             ));
         }
     }
-    let origins = allowed_origins(extension_ids);
+    let mut all_ids = extension_ids.to_vec();
+    for browser in browsers {
+        if browser.is_installed() {
+            all_ids.extend(existing_extension_ids(
+                &browser.manifest_path(),
+                executable,
+            )?);
+        }
+    }
+    let origins = allowed_origins(&all_ids);
     if origins.is_empty() {
         return Err(
             "no extension id is known yet; pass --extension-id with the id shown in the extension"
@@ -211,6 +220,76 @@ pub fn install(
     Ok(report)
 }
 
+fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>, String> {
+    use std::io::Read;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("cannot read existing browser registration".to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take(65537)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read existing browser registration")?;
+    if bytes.len() > 65536 {
+        return Err("existing browser registration is too large".to_string());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid existing browser registration")?;
+    if value.get("name").and_then(serde_json::Value::as_str) != Some(NATIVE_HOST_NAME)
+        || value.get("type").and_then(serde_json::Value::as_str) != Some("stdio")
+        || !value
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .map(Path::new)
+            .is_some_and(|old| {
+                owned_executable_path(old, executable, paths::install_root().as_deref())
+            })
+    {
+        return Err(
+            "existing browser registration belongs to a different host; inspect it before retrying"
+                .to_string(),
+        );
+    }
+    let origins = value
+        .get("allowed_origins")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("invalid existing browser registration")?;
+    origins
+        .iter()
+        .map(|origin| {
+            let id = origin
+                .as_str()
+                .and_then(|s| s.strip_prefix("chrome-extension://"))
+                .and_then(|s| s.strip_suffix('/'))
+                .filter(|s| valid_extension_id(s))
+                .ok_or("invalid existing browser registration")?;
+            Ok(id.to_string())
+        })
+        .collect()
+}
+
+fn owned_executable_path(old: &Path, current: &Path, root: Option<&Path>) -> bool {
+    if old == current {
+        return true;
+    }
+    let Some(root) = root else {
+        return false;
+    };
+    let versions = root.join("versions");
+    let expected = if cfg!(windows) {
+        "cospace-companion.exe"
+    } else {
+        "cospace-companion"
+    };
+    old.is_absolute()
+        && current.is_absolute()
+        && old.file_name().is_some_and(|name| name == expected)
+        && current.file_name().is_some_and(|name| name == expected)
+        && old.parent().and_then(Path::parent) == Some(versions.as_path())
+        && current.parent().and_then(Path::parent) == Some(versions.as_path())
+}
+
 /// Remove CoSpace-owned registrations and manifests for the selected browsers.
 ///
 /// # Errors
@@ -230,11 +309,16 @@ pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<InstallRepor
             report.skipped.push(browser.id);
             continue;
         }
-        if browser.unregister(executable)? {
+        let owned = browser.unregister(executable)?;
+        if owned {
             report.registered.push(browser.id);
         }
         let manifest = browser.manifest_path();
-        if std::fs::remove_file(&manifest).is_ok() {
+        #[cfg(windows)]
+        let shared_in_use = BROWSERS.iter().any(|other| other.is_registered());
+        #[cfg(not(windows))]
+        let shared_in_use = false;
+        if owned && !shared_in_use && std::fs::remove_file(&manifest).is_ok() {
             report.manifests.push(manifest);
         }
     }
@@ -355,7 +439,7 @@ impl Browser {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o644));
+            let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
         }
         std::fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
         Ok(path)
@@ -392,13 +476,11 @@ impl Browser {
                 self.windows_key, NATIVE_HOST_NAME
             );
             let current = registry_string(&key);
-            let owned = current
-                .as_deref()
-                .map(|value| Path::new(value) == executable.with_extension("exe"))
-                .unwrap_or(false);
-            if current.is_some() {
+            let owned = current.as_deref().map(Path::new) == Some(self.manifest_path().as_path())
+                && existing_extension_ids(&self.manifest_path(), executable).is_ok();
+            if owned {
                 remove_registry_key(&key)?;
-                return Ok(owned);
+                return Ok(true);
             }
             return Ok(false);
         }
@@ -517,6 +599,26 @@ mod tests {
         assert!(valid_extension_id("abcdefghijklmnopabcdefghijklmnop"));
         assert!(!valid_extension_id("abcdefghijklmnopabcdefghijklmno"));
         assert!(!valid_extension_id("ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP"));
+    }
+
+    #[test]
+    fn versioned_companion_paths_are_owned_only_within_install_root() {
+        let root = Path::new("/tmp/cospace-test");
+        let name = if cfg!(windows) {
+            "cospace-companion.exe"
+        } else {
+            "cospace-companion"
+        };
+        let old = root.join("versions/1.0.0").join(name);
+        let current = root.join("versions/1.0.1").join(name);
+        if root.is_absolute() {
+            assert!(owned_executable_path(&old, &current, Some(root)));
+            assert!(!owned_executable_path(
+                &root.join("other").join(name),
+                &current,
+                Some(root)
+            ));
+        }
     }
 
     #[test]
