@@ -40,6 +40,7 @@ const events = new Set([
   'mcp.heartbeat.recovered',
   'mcp.skill.failure',
   'ui.editor.failure',
+  'sync.failure',
   'diagnostics.dropped',
 ]);
 const components = new Set([

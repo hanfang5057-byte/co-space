@@ -76,6 +76,7 @@ type ExtensionRequest =
       anchor: { from: number; to: number; version?: number };
     }
   | { type: 'bridge-ping' }
+  | { type: 'change-feed-ping' }
   | { type: 'mcp-status-query' }
   | { type: 'bridge-state-query' }
   | { type: 'review-change' | 'bridge-state' };
@@ -170,6 +171,7 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
   }
   if (
     value.type === 'bridge-ping' ||
+    value.type === 'change-feed-ping' ||
     value.type === 'mcp-status-query' ||
     value.type === 'bridge-state-query' ||
     value.type === 'review-change' ||
@@ -455,6 +457,9 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
       else if (message.type === 'mcp-status-query')
         result = { mcpRuntimes: getActiveMcpRuntimeStatuses() };
       else if (message.type === 'bridge-state-query') result = { connected: Boolean(port) };
+      // The document change feed is the runtime message channel itself, so an
+      // answer proves the page will receive broadcasts until the worker dies.
+      else if (message.type === 'change-feed-ping') result = { connected: true };
       else throw new Error('Unknown extension request');
       sendResponse({ ok: true, result });
     } catch (error: unknown) {

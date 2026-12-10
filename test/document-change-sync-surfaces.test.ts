@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createDocumentChangeSync } from '../packages/review-ui/src/document-change-sync.ts';
 import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
+import { createReviewApi } from '../packages/adapter-contract/src/index.ts';
 import type { ReviewChangeEvent } from '../packages/adapter-contract/src/index.ts';
 
 const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -175,6 +176,151 @@ test('a feed without connection status keeps snapshot polling for missed browser
     'the fallback must reload a document with newer suggestions',
   );
   sync.stop();
+});
+
+test('the snapshot poll satisfies the shared Review API argument contract', async () => {
+  // The browser extension cannot report connection state, so the fallback poll is
+  // its only way to catch up after a missed runtime message or a hidden tab. That
+  // poll goes through createReviewApi, which rejects a call with no argument
+  // object; a stub `request` accepts it and hides the break.
+  //
+  // `hostRevision` is what the service holds; `surfaceRevision` is the copy the
+  // open surface has already adopted.
+  let hostRevision = 2;
+  let surfaceRevision = 2;
+  let reloads = 0;
+  const api = createReviewApi({
+    request: (async (method: string) => {
+      const document = { id: 'doc-1', title: 'Doc', version: hostRevision, revision: hostRevision };
+      if (method === 'getDocumentSummaries') return [document];
+      if (method === 'getTreeSnapshot')
+        return { treeRevision: 1, documents: [document], nodes: [] };
+      throw new Error(`unexpected ${method}`);
+    }) as never,
+  });
+  const sync = createDocumentChangeSync({
+    request: (method, args) => api.request(method as never, args as never) as Promise<unknown>,
+    subscribe: () => () => {},
+    getTarget: () => ({
+      docId: 'doc-1',
+      revision: surfaceRevision,
+      reload: () => {
+        reloads += 1;
+        surfaceRevision = hostRevision;
+      },
+    }),
+    delayMs: 10,
+    maxDelayMs: 10,
+    // No visibility listener is available outside a browser: this asserts that
+    // the poll alone recovers the surface.
+    isHidden: () => false,
+  });
+  sync.start();
+  try {
+    hostRevision = 3;
+    await settle(80);
+    assert.ok(reloads >= 1, 'the fallback poll must reach the surface through the validated API');
+  } finally {
+    // The fallback timer reschedules itself; a failed assertion must still
+    // release it or the test process never exits.
+    sync.stop();
+  }
+});
+
+test('a surface reports recovery attempts that fail instead of hiding them', async () => {
+  // A rejected sync call used to disappear here: the surface stopped updating and
+  // nothing recorded why. Both snapshot calls must surface their failure.
+  const failures: Array<{ operation: string; error: unknown }> = [];
+  const sync = createDocumentChangeSync({
+    request: async () => {
+      throw Object.assign(new Error('contract drift'), { code: 'INVALID_INPUT' });
+    },
+    subscribe: () => () => {},
+    getTarget: () => ({ docId: 'doc-1', revision: 1, reload: () => {} }),
+    onFailure: (failure) => failures.push(failure),
+    delayMs: 5,
+    maxDelayMs: 5,
+    isHidden: () => false,
+  });
+  sync.start();
+  try {
+    await settle(30);
+  } finally {
+    sync.stop();
+  }
+  assert.deepEqual(
+    [...new Set(failures.map((failure) => failure.operation))].sort(),
+    ['getDocumentSummaries', 'getTreeSnapshot'],
+    'both recovery reads must report the failure that stopped them',
+  );
+  assert.equal(
+    (failures[0]?.error as { code?: string }).code,
+    'INVALID_INPUT',
+    'the original failure must stay with the report',
+  );
+});
+
+test('a surface reports a reload that cannot complete', async () => {
+  const failures: Array<{ operation: string; error: unknown }> = [];
+  const sync = createDocumentChangeSync({
+    request: async () => ({}),
+    getTarget: () => ({
+      docId: 'doc-1',
+      revision: 1,
+      reload: async () => {
+        throw Object.assign(new Error('unavailable'), { code: 'REQUEST_FAILED' });
+      },
+    }),
+    onFailure: (failure) => failures.push(failure),
+    debounceMs: 0,
+    isHidden: () => false,
+  });
+  sync.start();
+  try {
+    await sync.deliver({ type: 'changed', documentId: 'doc-1', revision: 2 });
+    await settle(0);
+  } finally {
+    sync.stop();
+  }
+  assert.deepEqual(
+    failures.map((failure) => failure.operation),
+    ['readDocument'],
+    'a failed document reload must be reported as a readDocument failure',
+  );
+});
+
+test('a confirmed feed stops the snapshot poll and a disconnect restores it', async () => {
+  // The extension confirms its runtime message channel, so it can drop the poll
+  // the same way the authenticated SSE transport does.
+  let confirmStatus: ((state: string) => void) | undefined;
+  let summaryCalls = 0;
+  const sync = createDocumentChangeSync({
+    request: async () => {
+      summaryCalls += 1;
+      return [{ id: 'doc-1', revision: 1 }];
+    },
+    subscribe: (_listener, onStatus) => {
+      confirmStatus = onStatus;
+      return () => {};
+    },
+    getTarget: () => ({ docId: 'doc-1', revision: 1, reload: () => {} }),
+    delayMs: 10,
+    maxDelayMs: 20,
+    isHidden: () => false,
+  });
+  sync.start();
+  try {
+    assert.equal(typeof confirmStatus, 'function');
+    confirmStatus?.('connected');
+    await settle(60);
+    assert.equal(summaryCalls, 0, 'a confirmed channel must not poll behind the user');
+
+    confirmStatus?.('disconnected');
+    await settle(60);
+    assert.ok(summaryCalls > 0, 'a disconnected channel must resume the snapshot poll');
+  } finally {
+    sync.stop();
+  }
 });
 
 test('a hidden surface ignores feed events until it is visible again', async () => {

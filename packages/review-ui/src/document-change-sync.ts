@@ -60,6 +60,19 @@ const parseTreeSnapshot = (value: unknown): TreeSnapshot | null => {
   return documents ? { treeRevision: value.treeRevision, documents } : null;
 };
 export type Request = (method: string, args?: Record<string, unknown>) => Promise<unknown>;
+/**
+ * One recovery attempt that failed while synchronising a surface.
+ *
+ * Sync failures never block the UI, so without a report they are invisible: a
+ * rejected call used to be swallowed here and the surface simply stopped
+ * updating. Hosts should translate this into a diagnostics event.
+ */
+export interface ChangeSyncFailure {
+  /** Review API method the attempt needed, or `readDocument` for a surface reload. */
+  operation: string;
+  /** Original failure; callers must map it to a safe code before recording it. */
+  error: unknown;
+}
 type Target = {
   docId: string | null;
   revision: number | null;
@@ -83,6 +96,8 @@ interface Options {
   getTarget: () => Target;
   onListRefresh?: (snapshot?: TreeSnapshot) => Promise<Summary[] | void>;
   onDeleted?: (docId: string) => void;
+  /** Receives recovery attempts that failed; reporting is best effort. */
+  onFailure?: (failure: ChangeSyncFailure) => void;
   debounceMs?: number;
   delayMs?: number;
   maxDelayMs?: number;
@@ -107,6 +122,7 @@ const defaultTimers = {
  * @param {() => ({docId: string|null, revision: number|null, reload?: Function}|null)} options.getTarget - active document snapshot.
  * @param {(() => Promise<Array<object>|void>)|undefined} options.onListRefresh - surface list refresh; its result is authoritative when it returns an array.
  * @param {((docId: string) => void)|undefined} options.onDeleted - active document disappeared.
+ * @param {((failure: {operation: string, error: unknown}) => void)|undefined} options.onFailure - receives recovery attempts that failed.
  * @param {number} [options.debounceMs] - coalescing window for feed events.
  * @param {number} [options.delayMs] - first fallback poll interval.
  * @param {number} [options.maxDelayMs] - fallback backoff ceiling.
@@ -120,6 +136,7 @@ export function createDocumentChangeSync({
   getTarget,
   onListRefresh,
   onDeleted,
+  onFailure,
   debounceMs = DEFAULT_DEBOUNCE_MS,
   delayMs = DEFAULT_DELAY_MS,
   maxDelayMs = DEFAULT_MAX_DELAY_MS,
@@ -150,13 +167,24 @@ export function createDocumentChangeSync({
     if (handle !== null && handle !== undefined) timers.clearTimeout(handle);
   };
 
+  const reportFailure = (operation: string, error: unknown) => {
+    try {
+      onFailure?.({ operation, error });
+    } catch {
+      // A reporter that throws must not break synchronisation.
+    }
+  };
+
   const reloadActive = (docId: string) => {
     const active = target();
     if (!active || active.docId !== docId || typeof active.reload !== 'function') return;
     try {
-      Promise.resolve(active.reload(docId)).catch(() => {});
-    } catch {
-      // A surface that cannot reload reports its own failure; sync stays silent.
+      Promise.resolve(active.reload(docId)).catch((error: unknown) =>
+        reportFailure('readDocument', error),
+      );
+    } catch (error: unknown) {
+      // Reload failures never reach the user, so they are reported and dropped.
+      reportFailure('readDocument', error);
     }
   };
 
@@ -183,7 +211,9 @@ export function createDocumentChangeSync({
     if (typeof onListRefresh !== 'function') return undefined;
     try {
       return await onListRefresh(snapshot);
-    } catch {
+    } catch (error: unknown) {
+      // Every current surface refreshes its list from the tree snapshot.
+      reportFailure('getTreeSnapshot', error);
       return undefined;
     }
   };
@@ -209,8 +239,12 @@ export function createDocumentChangeSync({
   const syncFromSummaries = async () => {
     let summaries: unknown;
     try {
-      summaries = await request('getDocumentSummaries');
-    } catch {
+      // These two methods take no arguments, but the shared Review API contract
+      // still requires an argument object; passing `undefined` is rejected as
+      // INVALID_INPUT before the host ever sees the call.
+      summaries = await request('getDocumentSummaries', {});
+    } catch (error: unknown) {
+      reportFailure('getDocumentSummaries', error);
       return;
     }
     const summaryRows = parseSummaries(summaries);
@@ -232,7 +266,7 @@ export function createDocumentChangeSync({
 
   const syncTree = async () => {
     try {
-      const result = await request('getTreeSnapshot');
+      const result = await request('getTreeSnapshot', {});
       const snapshot = parseTreeSnapshot(result);
       if (!snapshot) return null;
       if (treeRevision !== snapshot.treeRevision || summariesChanged) {
@@ -241,7 +275,8 @@ export function createDocumentChangeSync({
         await refreshList(snapshot);
       }
       return snapshot;
-    } catch {
+    } catch (error: unknown) {
+      reportFailure('getTreeSnapshot', error);
       return null;
     }
   };
