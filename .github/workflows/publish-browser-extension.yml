@@ -1,11 +1,11 @@
 name: Publish CoSpace Browser Extension
 
+# Uploads are manual while the first Chrome Web Store listing is under review: a
+# second upload of the version that is already pending would collide with the
+# submission the maintainer made in the dashboard. Restore the push trigger (and
+# the `publish-extension` job in release.yml) once the item is live and automated
+# submissions can be trusted again.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'release/browser-extension-version.json'
   workflow_dispatch:
 
 permissions:
