@@ -31,5 +31,5 @@ Documents, suggestions, comments, and comment-handling results are stored by the
 ## Links
 
 - [Source and documentation](https://github.com/hanfang5057-byte/co-space)
-- [Plugin index](https://cospace.hakov.cn/market/index.json)
+- [Plugin index](https://cospace.hakov.cn/market/index.json) — refreshed on every release; [dsh.so](https://www.dsh.so/) is the broader discovery market
 - [Security policy](https://github.com/hanfang5057-byte/co-space/blob/main/SECURITY.md)

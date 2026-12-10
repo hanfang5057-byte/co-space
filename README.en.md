@@ -19,7 +19,7 @@ CoSpace has two product entry points. Check the [website](https://hanfang5057-by
 | DSH plugin        | Reference documents in DSH conversations, then decide whether to keep each suggested edit | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; requires DSH `0.2.3-alpha.2` or later (verified on `0.2.3-alpha.2`–`0.2.3-alpha.4`; later releases load as well). Install the stable release with `dsh plugin add dsh-plugin-space@0.3.1` (`0.2.5` supports only `0.2.3-alpha.3`). |
 | Browser extension | Manage documents locally and decide which suggested edits to keep                         | Uses an independent IndexedDB profile, separate from DSH data. First use: copy the setup instruction from the extension popup and hand it to your assistant, which installs a single-file local connector (no Node.js).                                                                                                          |
 
-To discover the DSH plugin in its market, add the [market index](https://cospace.hakov.cn/market/index.json) to DSH's Custom plugin indexes.
+To discover the DSH plugin in a market, add [dsh.so](https://www.dsh.so/) (`https://cdn.dsh.so/market/index.json`) — broad coverage with install verification. This project also publishes [its own index](https://cospace.hakov.cn/market/index.json), refreshed on every release, which you can add alongside it for the newest version and metadata; both sources coexist and search merges them.
 
 In DSH, the same review looks like this:
 

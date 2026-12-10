@@ -80,8 +80,34 @@ jobs:
           fi
           dev_tree="$(git rev-parse "$dev_sha^{tree}")"
           if [ "$merged_tree" != "$dev_tree" ]; then
-            echo "::error::dev does not include all main changes since the last promotion. Reconcile them into dev before release."
-            exit 1
+            # The market sync merges its index refresh straight into main, which
+            # would otherwise block every following release until someone folds
+            # that commit into dev by hand. Fold it automatically when the only
+            # thing dev lacks is the generated market index; anything else still
+            # needs a human.
+            missing="$(git diff --name-only "$dev_tree" "$merged_tree")"
+            if [ -z "$missing" ] || printf '%s\n' "$missing" | grep -qv '^market/'; then
+              echo "::error::dev does not include all main changes since the last promotion. Reconcile them into dev before release."
+              exit 1
+            fi
+            echo "main carries market index refreshes only ($(printf '%s\n' "$missing" | tr '\n' ' ')); folding them into dev."
+            git fetch origin dev main
+            git checkout -q -B dev "$dev_sha"
+            if ! git merge --no-edit origin/main >/dev/null 2>&1; then
+              git merge --abort || true
+              echo "::error::main and dev conflict on the market index. Reconcile them by hand."
+              exit 1
+            fi
+            git push origin dev
+            git fetch origin dev
+            dev_sha="$(git rev-parse origin/dev)"
+            dev_snapshot="$(git commit-tree "$(git rev-parse "$dev_sha^{tree}")" -p "$baseline_line" -m 'dev release snapshot')"
+            merged_tree="$(git merge-tree --write-tree "$dev_snapshot" "$main_snapshot")"
+            dev_tree="$(git rev-parse "$dev_sha^{tree}")"
+            if [ "$merged_tree" != "$dev_tree" ]; then
+              echo "::error::folding market refreshes into dev did not converge."
+              exit 1
+            fi
           fi
           echo "dev_sha=$dev_sha" >> "$GITHUB_OUTPUT"
           echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
