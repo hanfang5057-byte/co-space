@@ -6,6 +6,8 @@ import { compareVersions, nextPatchVersion } from './compare-semver.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const markerPath = 'release/agent-co-space-version.json';
+const cargoManifestPath = 'apps/cospace-companion/Cargo.toml';
+const cargoLockPath = 'apps/cospace-companion/Cargo.lock';
 const packagePath = 'apps/agent-co-space/package.json';
 const versionModulePath = 'apps/agent-co-space/version.ts';
 const read = (relative: string): Promise<string> => readFile(path.join(root, relative), 'utf8');
@@ -44,6 +46,8 @@ async function packagedVersion(): Promise<string> {
 
 async function plan(version: string): Promise<Edit[]> {
   const packageJson = await read(packagePath);
+  const crateManifest = await read(cargoManifestPath);
+  const crateLock = await read(cargoLockPath);
   return [
     [
       packagePath,
@@ -57,6 +61,26 @@ async function plan(version: string): Promise<Edit[]> {
     [
       versionModulePath,
       `// Generated from ${markerPath} by the release intent script.\nexport const AGENT_CO_SPACE_VERSION = '${version}';\n`,
+    ],
+    // The crate version is the Companion's user-visible version, so it follows
+    // the marker too; `check:companion-skill` compares the two.
+    [
+      cargoManifestPath,
+      replaceOnce(
+        crateManifest,
+        /^version = "[^"]+"/m.exec(crateManifest)?.[0] ?? '',
+        `version = "${version}"`,
+        cargoManifestPath,
+      ),
+    ],
+    [
+      cargoLockPath,
+      replaceOnce(
+        crateLock,
+        /name = "cospace-companion"\nversion = "[^"]+"/.exec(crateLock)?.[0] ?? '',
+        `name = "cospace-companion"\nversion = "${version}"`,
+        cargoLockPath,
+      ),
     ],
   ];
 }

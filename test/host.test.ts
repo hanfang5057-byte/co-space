@@ -9,6 +9,7 @@ import { createHttpHandler } from '../packages/transport-http/http-handler.ts';
 import type { HttpRequest, HttpResponse } from '../packages/transport-http/http-handler.ts';
 import { SpaceService } from './support/node-services.ts';
 import { isCoSpaceId } from '@cospace/id';
+import { TOOL_GUIDANCE } from '../packages/agent-contract/src/index.ts';
 
 type PromptFunction = NonNullable<Parameters<typeof createHostApi>[0]['prompt']>;
 type PromptRequest = Parameters<PromptFunction>[0];
@@ -667,9 +668,9 @@ test('plugin registers native agent tools and the web route against the same hom
     );
     assert.equal(status, 200);
     assert.equal(JSON.parse(body!).result.content, '# In process');
-    // The behavioral guidance reaches the assembled system prompt.
-    assert.match(mockField<string>(sections[0]!, 'text'), /space_document_create/);
-    assert.match(mockField<string>(sections[0]!, 'text'), /Submit changes as suggestions/);
+    // The behavioral guidance reaches the assembled system prompt verbatim, so
+    // the DSH host and the browser Companion teach the same text.
+    assert.equal(mockField<string>(sections[0]!, 'text'), TOOL_GUIDANCE);
     // The review card kind and its model-only skill are registered on the same
     // document service as the UI API.
     assert.equal(kinds.length, 1);
