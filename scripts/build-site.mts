@@ -154,6 +154,11 @@ await Promise.all([
   ),
 ]);
 await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true });
+// Serve the plugin market from this host as well: the documented index currently
+// lives on raw.githubusercontent.com, which mainland users cannot reach reliably.
+await mkdir(path.join(output, 'market'), { recursive: true });
+await cp(path.join(root, 'market/icons'), path.join(output, 'market/icons'), { recursive: true });
+await cp(path.join(root, 'market/index.json'), path.join(output, 'market/index.json'));
 const companion = await prepareCompanionDownloads(output);
 const installerBase = await publishInstallers(output);
 const companionDefine = {
