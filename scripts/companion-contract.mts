@@ -380,6 +380,7 @@ function firstDifference(
       );
       if (difference) return difference;
     }
+    return null;
   }
   return { path, expected: short(expected), actual: short(actual) };
 }
