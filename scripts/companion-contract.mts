@@ -343,6 +343,47 @@ const fixture = {
 };
 const serialized = `${JSON.stringify(fixture, null, 2)}\n`;
 
+/** Locate the first difference between two JSON values, for the `--check` error. */
+function firstDifference(
+  expected: unknown,
+  actual: unknown,
+  path = '$',
+): { path: string; expected: string; actual: string } | null {
+  const short = (value: unknown) => {
+    const text = JSON.stringify(value) ?? String(value);
+    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+  };
+  if (expected === actual) return null;
+  const bothObjects =
+    typeof expected === 'object' &&
+    expected !== null &&
+    typeof actual === 'object' &&
+    actual !== null;
+  if (Array.isArray(expected) && Array.isArray(actual)) {
+    const length = Math.max(expected.length, actual.length);
+    for (let index = 0; index < length; index += 1) {
+      const difference = firstDifference(expected[index], actual[index], `${path}[${index}]`);
+      if (difference) return difference;
+    }
+    return { path, expected: short(expected), actual: short(actual) };
+  }
+  if (bothObjects && !Array.isArray(expected) && !Array.isArray(actual)) {
+    const keys = new Set([
+      ...Object.keys(expected as Record<string, unknown>),
+      ...Object.keys(actual as Record<string, unknown>),
+    ]);
+    for (const key of keys) {
+      const difference = firstDifference(
+        (expected as Record<string, unknown>)[key],
+        (actual as Record<string, unknown>)[key],
+        `${path}.${key}`,
+      );
+      if (difference) return difference;
+    }
+  }
+  return { path, expected: short(expected), actual: short(actual) };
+}
+
 if (checkOnly) {
   const [current, currentCatalog] = await Promise.all([
     readFile(fixturePath, 'utf8').catch(() => ''),
@@ -352,6 +393,15 @@ if (checkOnly) {
     console.error(
       'companion-contract: apps/cospace-companion/contract/contract.json is stale; run `npm run capture:companion-contract` and commit the result.',
     );
+    try {
+      const difference = firstDifference(JSON.parse(current), fixture);
+      if (difference)
+        console.error(
+          `  first difference at ${difference.path}\n  recorded: ${difference.expected}\n  captured: ${difference.actual}`,
+        );
+    } catch {
+      console.error('  the recorded fixture is not valid JSON; regenerate it');
+    }
     process.exit(1);
   }
   console.log(`companion-contract: ${transcript.length} recorded exchanges are current`);
