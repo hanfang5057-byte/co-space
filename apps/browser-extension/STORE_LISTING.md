@@ -31,8 +31,8 @@ CoSpace（智联文档空间）是一款本地优先的 AI 文档协作工作台
 **系统要求**
 
 - Chrome 浏览器。
-- AI 助手连接需要安装本机 MCP Companion；一键安装器会下载所需的 Node.js 运行时。
-- Native Messaging Host 安装程序目前支持 Linux 和 macOS。其他浏览器和 Windows 桥接暂未提供。
+- AI 助手连接需要安装本机 MCP Companion；安装器提供一个单文件可执行程序，不需要 Node.js 或 npm。
+- 本机连接器支持 macOS、Linux 和 Windows，并为已安装的 Chrome、Edge、Brave、Chromium 注册 Native Messaging Host。
 
 重要资料请定期导出备份。备份 JSON 未加密，单个文件上限为 32 MB；卸载扩展或清除 Chrome 扩展数据可能删除本机资料。
 
@@ -56,8 +56,8 @@ Documents, comments, and suggestions are stored in IndexedDB in your current Chr
 **Requirements and data notes**
 
 - Chrome is required.
-- Connecting an AI assistant requires the local MCP Companion; its one-step installer downloads the required Node.js runtime.
-- The Native Messaging Host installer currently supports macOS and Linux. Windows bridging is not available yet.
+- Connecting an AI assistant requires the local MCP Companion; the installer downloads a single-file executable and needs no Node.js or npm.
+- The local connector supports macOS, Linux and Windows, and registers the Native Messaging Host for every installed Chrome, Edge, Brave or Chromium.
 - JSON backups are not encrypted and are limited to 32 MB per file. Uninstalling the extension or clearing Chrome extension data may remove local data; export important documents regularly.
 
 ## Permission justification

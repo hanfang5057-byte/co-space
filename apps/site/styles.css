@@ -160,6 +160,7 @@
   .card-lead { margin-top: 8px; font-size: 14px; line-height: 1.75; color: var(--body); }
   .version { margin-top: 12px; font-size: 12px; color: var(--muted); }
   .version code { padding: 2px 6px; border-radius: 5px; background: var(--line-soft); color: var(--accent-ink); }
+  .version a { color: var(--accent); }
 
   .downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
   .dl {
@@ -172,6 +173,7 @@
   .dl:hover { border-color: #b9c2e4; background: #f7f8fd; }
   .dl-name { font-size: 13px; font-weight: 600; }
   .dl-meta { font-size: 11px; color: var(--muted); }
+  .dl-name, .dl-meta { overflow-wrap: anywhere; }
   .dl.is-current { border-color: var(--accent); background: #f5f7ff; }
 
   .steps { display: grid; gap: 7px; margin-top: 16px; padding-left: 18px; list-style: decimal; }

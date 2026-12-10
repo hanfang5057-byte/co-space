@@ -1,13 +1,145 @@
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
 import { fileURLToPath } from 'node:url';
+import { readCompanionDownloads } from './build-companion-assets.mts';
+import type { CompanionDownloads } from '../apps/site/companion-downloads.ts';
 import { npmLatest, renderStableSite, validateStableSite } from './site-install-policy.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'apps/site/dist');
+const downloads = path.join(root, 'apps/site/downloads');
+/** Where the published site lives; overridable for an EdgeOne Makers domain. */
+const DEFAULT_SITE_BASE_URL = 'https://hanfang5057-byte.github.io/co-space';
+
+/** Read one `--flag value` or `--flag=value` argument. */
+function optionValue(name: string): string | undefined {
+  const index = process.argv.indexOf(`--${name}`);
+  if (index >= 0) {
+    const value = process.argv[index + 1];
+    if (!value || value.startsWith('--')) throw new Error(`--${name} needs a value`);
+    return value;
+  }
+  return process.argv
+    .find((argument) => argument.startsWith(`--${name}=`))
+    ?.slice(`--${name}=`.length);
+}
+
+/** Absolute base URL used in the copyable Agent install instruction. */
+function siteBaseUrl(): string {
+  const value =
+    optionValue('base-url') ??
+    // `COSPACE_SITE_BASE` is the variable the Node-free installers honor, so a
+    // Makers deployment can point both the page instruction and install.sh at
+    // the same host with one setting.
+    process.env.COSPACE_SITE_BASE_URL ??
+    process.env.COSPACE_SITE_BASE ??
+    DEFAULT_SITE_BASE_URL;
+  let base: URL;
+  try {
+    base = new URL(value.endsWith('/') ? value : `${value}/`);
+  } catch {
+    throw new Error(`The site base URL is not valid: ${JSON.stringify(value)}`);
+  }
+  if (base.protocol !== 'https:' && base.protocol !== 'http:')
+    throw new Error(`The site base URL must use http or https; received ${base.protocol}`);
+  return base.href;
+}
+
+async function fileExists(target: string): Promise<boolean> {
+  return stat(target).then(
+    () => true,
+    (error: unknown) => {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT')
+        return false;
+      throw error;
+    },
+  );
+}
+
+/**
+ * Copy a published downloads tree into the site output and describe it for the
+ * page. Returns null when nothing has been published, which keeps the install
+ * page in its pending state instead of linking to missing files.
+ */
+async function prepareCompanionDownloads(
+  outputDirectory: string,
+): Promise<CompanionDownloads | null> {
+  if (!(await fileExists(downloads))) return null;
+  const companionDirectory = path.join(downloads, 'browser-companion');
+  // A stray empty staging directory is not a publish; only a browser-companion
+  // directory without a manifest is treated as an incomplete publication.
+  if (!(await fileExists(companionDirectory))) return null;
+  const published = await readCompanionDownloads(companionDirectory);
+  if (!published)
+    throw new Error(
+      `${path.relative(root, path.join(companionDirectory, 'latest.json'))} is missing; ` +
+        'run `node scripts/build-companion-assets.mts` or `node scripts/fetch-companion-assets.mts`, or remove apps/site/downloads.',
+    );
+  const versionDirectory = `downloads/browser-companion/${published.version}/`;
+  const base = siteBaseUrl();
+  const view: CompanionDownloads = {
+    companionVersion: published.version,
+    manifestUrl: new URL(`${versionDirectory}manifest.json`, base).href,
+    assets: published.manifest.assets.map((asset) => ({
+      os: asset.os,
+      arch: asset.arch,
+      format: asset.format,
+      file: asset.file,
+      href: `${versionDirectory}${asset.file}`,
+      size: asset.size,
+      sha256: asset.sha256,
+    })),
+  };
+  await cp(downloads, path.join(outputDirectory, 'downloads'), { recursive: true });
+  return view;
+}
+
+/** Token the installers carry until a deployment pins its own host. */
+const SITE_BASE_TOKEN = '__COSPACE_SITE_BASE__';
+
+/**
+ * Publish the Node-free installers beside the page.
+ *
+ * The extension popup tells users to fetch `<site>/install/install.sh`, so a
+ * site built without these files returns 404 for its own instructions. Both
+ * hosts (GitHub Pages and EdgeOne Makers) therefore get the installers from
+ * this build, with the token replaced by the configured site base. The
+ * checked-in sources keep the token for `scripts/check-site-base.mts`.
+ */
+async function publishInstallers(outputDirectory: string): Promise<string> {
+  const base = siteBaseUrl().replace(/\/+$/, '');
+  const directory = path.join(outputDirectory, 'install');
+  await mkdir(directory, { recursive: true });
+  for (const [source, destination, mode] of [
+    ['install/install.sh', 'install.sh', 0o755],
+    ['install/install.ps1', 'install.ps1', 0o644],
+  ] as const) {
+    const text = await readFile(path.join(root, source), 'utf8').catch((error: unknown) => {
+      throw new Error(
+        `Cannot read ${source}, which the published site serves at /install/${path.basename(source)} ` +
+          `(${error instanceof Error ? error.message : String(error)}).`,
+      );
+    });
+    if (!text.includes(SITE_BASE_TOKEN))
+      console.warn(
+        `build-site: ${source} no longer contains ${SITE_BASE_TOKEN}; the published installer keeps its own default host.`,
+      );
+    // Replace only the default-value occurrence. Both installers also compare
+    // against the token as a sentinel for "no site configured", so replacing
+    // every occurrence would make that fallback overwrite the host we just set.
+    const index = text.indexOf(SITE_BASE_TOKEN);
+    const rendered =
+      index < 0
+        ? text
+        : `${text.slice(0, index)}${base}${text.slice(index + SITE_BASE_TOKEN.length)}`;
+    await writeFile(path.join(directory, destination), rendered);
+    await chmod(path.join(directory, destination), mode);
+  }
+  return base;
+}
 
 await rm(output, { recursive: true, force: true });
 await mkdir(path.join(output, 'assets'), { recursive: true });
@@ -22,6 +154,11 @@ await Promise.all([
   ),
 ]);
 await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true });
+const companion = await prepareCompanionDownloads(output);
+const installerBase = await publishInstallers(output);
+const companionDefine = {
+  __COSPACE_COMPANION_DOWNLOADS__: JSON.stringify(companion),
+};
 for (const [entry, outfile] of [
   ['site-entry.tsx', 'site.js'],
   ['privacy-entry.tsx', 'privacy.js'],
@@ -30,6 +167,7 @@ for (const [entry, outfile] of [
     entryPoints: [path.join(root, 'apps/site', entry)],
     outfile: path.join(output, outfile),
     bundle: true,
+    define: companionDefine,
     format: 'esm',
     platform: 'browser',
     target: 'es2022',
@@ -42,6 +180,7 @@ await build({
   entryPoints: [path.join(root, 'apps/site/render-entry.tsx')],
   outfile: rendererPath,
   bundle: true,
+  define: companionDefine,
   external: ['react', 'react-dom'],
   format: 'esm',
   platform: 'node',
@@ -87,3 +226,9 @@ try {
 }
 
 console.log(`Built static site at ${path.relative(root, output)}`);
+console.log(
+  companion
+    ? `Copied Companion ${companion.companionVersion} downloads (${companion.assets.length} platform(s))`
+    : 'No Companion downloads published; the install page shows the pending state.',
+);
+console.log(`Published installers for ${installerBase}`);

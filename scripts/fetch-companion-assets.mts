@@ -1,0 +1,341 @@
+/**
+ * Populate `apps/site/downloads` from a published GitHub Release.
+ *
+ * EdgeOne Makers builds the site without a Rust toolchain, so it cannot run
+ * `cargo`. This script downloads the release for one tag
+ * (`browser-companion-v<version>` by default), verifies every archive against
+ * the release manifest, extracts the binaries, and then runs the same layout
+ * and manifest generation as `build-companion-assets.mts`. The result is the
+ * static tree Makers serves beside the page.
+ *
+ * Usage:
+ *   node scripts/fetch-companion-assets.mts                 # fetch and rebuild
+ *   node scripts/fetch-companion-assets.mts --check         # report availability only
+ *   node scripts/fetch-companion-assets.mts --tag browser-companion-v0.3.4
+ *   node scripts/fetch-companion-assets.mts --base https://mirror.example/companion/v0.3.4
+ *   node scripts/fetch-companion-assets.mts --skills apps/agent-co-space/dist/skills
+ *
+ * The download source must be reachable from the build environment. When
+ * GitHub is not reachable (or is rate limited), pass `--base` with a flat
+ * mirror that serves the release assets, or commit the built tree instead.
+ */
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import {
+  assertCompanionVersion,
+  buildCompanionAssets,
+  COMPANION_PLATFORMS,
+  COMPANION_SKILL_NAME,
+  parseCompanionManifest,
+  readCompanionArchiveBinary,
+  readCompanionVersionMarker,
+  sha256Hex,
+  type CompanionManifest,
+} from './build-companion-assets.mts';
+
+const root = path.resolve(import.meta.dirname, '..');
+/** Repository that publishes the Companion release. */
+const DEFAULT_REPOSITORY = 'hanfang5057-byte/co-space';
+/** Asset name of the flattened skill file inside the release. */
+const RELEASE_SKILL_ASSET = 'SKILL.md';
+const TAG_PREFIX = 'browser-companion-v';
+
+/** One release asset as reported by the GitHub REST API. */
+interface ReleaseAsset {
+  readonly name: string;
+  readonly url: string;
+}
+
+/** A release listing is optional when `--base` names a flat mirror directly. */
+interface Release {
+  readonly tag: string;
+  /** Absolute download base; individual files are addressed as `<base>/<name>`. */
+  readonly base: string;
+  readonly assets?: ReadonlyMap<string, ReleaseAsset>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Include the underlying socket error so a failed download is actionable. */
+function describeError(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message;
+}
+
+function expectString(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.length === 0)
+    throw new Error(`${label} must be a non-empty string`);
+  return value;
+}
+
+function requestHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'cospace-companion-assets',
+  };
+  // Optional: only used to avoid the unauthenticated rate limit.
+  const token = process.env.GITHUB_TOKEN;
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+async function request(url: string, what: string, method = 'GET'): Promise<Response> {
+  try {
+    return await fetch(url, {
+      headers: requestHeaders(),
+      method,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (error) {
+    throw new Error(
+      `cannot reach ${url} while trying to ${what} (${describeError(error)}). ` +
+        'Check the build network, set GITHUB_TOKEN, or pass --base with a reachable mirror.',
+    );
+  }
+}
+
+async function download(url: string, what: string): Promise<Uint8Array> {
+  const response = await request(url, `download ${what}`);
+  if (!response.ok)
+    throw new Error(`HTTP ${response.status} while downloading ${what} from ${url}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+/** Read the release listing for one tag from the GitHub REST API. */
+async function loadRelease(repository: string, tag: string): Promise<Release> {
+  const url = `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`;
+  const response = await request(url, `read release ${tag}`);
+  if (response.status === 404)
+    throw new Error(
+      `Release ${tag} was not found in ${repository} (HTTP 404). Publish it with the "Build browser Companion assets" workflow, or pass --base with a mirror that serves the release assets.`,
+    );
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+  const payload: unknown = JSON.parse(await response.text());
+  if (!isRecord(payload) || !Array.isArray(payload.assets))
+    throw new Error(`${url} did not return a release with an assets array`);
+  const assets = new Map<string, ReleaseAsset>();
+  for (const entry of payload.assets) {
+    if (!isRecord(entry)) throw new Error(`${url} returned a malformed asset entry`);
+    const name = expectString(entry.name, 'release asset name');
+    assets.set(name, {
+      name,
+      url: expectString(entry.browser_download_url, `release asset ${name} download URL`),
+    });
+  }
+  return { tag, base: `https://github.com/${repository}/releases/download/${tag}`, assets };
+}
+
+/** Write one extracted binary where `buildCompanionAssets` expects it. */
+async function stageBinary(
+  directory: string,
+  platform: { os: string; arch: string; binary: string },
+  bytes: Uint8Array,
+): Promise<void> {
+  const target = path.join(directory, `${platform.os}-${platform.arch}`, platform.binary);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, bytes);
+  await chmod(target, 0o755);
+}
+
+/** Download, verify and extract every archive the release manifest lists. */
+async function extractRelease(
+  release: Release,
+  manifest: CompanionManifest,
+  companionDirectory: string,
+): Promise<void> {
+  for (const asset of manifest.assets) {
+    const url = release.assets?.get(asset.file)?.url ?? `${release.base}/${asset.file}`;
+    const bytes = await download(url, asset.file);
+    if (bytes.byteLength !== asset.size)
+      throw new Error(
+        `${asset.file}: released size is ${bytes.byteLength} bytes, manifest says ${asset.size}`,
+      );
+    const digest = sha256Hex(bytes);
+    if (digest !== asset.sha256)
+      throw new Error(`${asset.file}: released sha256 is ${digest}, manifest says ${asset.sha256}`);
+    const platform = COMPANION_PLATFORMS.find(
+      (candidate) =>
+        candidate.os === asset.os &&
+        candidate.arch === asset.arch &&
+        candidate.format === asset.format,
+    );
+    if (!platform) throw new Error(`${asset.file}: unsupported platform in the release`);
+    const binary = readCompanionArchiveBinary(bytes, asset);
+    await stageBinary(companionDirectory, platform, binary);
+    console.log(`extracted ${platform.os}-${platform.arch}/${platform.binary}`);
+  }
+}
+
+/** Fetch the flattened skill asset and verify it against the manifest. */
+async function stageSkill(
+  release: Release,
+  manifest: CompanionManifest,
+  skillsDirectory: string,
+): Promise<void> {
+  const expected = manifest.skills.find((skill) => skill.name === COMPANION_SKILL_NAME);
+  if (!expected)
+    throw new Error(`release manifest does not list the ${COMPANION_SKILL_NAME} skill`);
+  const url =
+    release.assets?.get(RELEASE_SKILL_ASSET)?.url ?? `${release.base}/${RELEASE_SKILL_ASSET}`;
+  const bytes = await download(url, RELEASE_SKILL_ASSET);
+  const digest = sha256Hex(bytes);
+  if (digest !== expected.sha256)
+    throw new Error(
+      `${RELEASE_SKILL_ASSET}: released sha256 is ${digest}, manifest says ${expected.sha256}`,
+    );
+  // `buildCompanionAssets` reads `<skills>/<name>/SKILL.md`; the release asset
+  // is flattened, so stage it back into the directory shape the builder wants.
+  const target = path.join(skillsDirectory, COMPANION_SKILL_NAME, 'SKILL.md');
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, bytes);
+}
+
+/**
+ * Check that a release publishes every file the version manifest needs.
+ *
+ * @returns the missing asset names; empty when the release is complete
+ */
+async function missingReleaseAssets(
+  release: Release,
+  manifest: CompanionManifest,
+): Promise<string[]> {
+  const expected = [
+    'manifest.json',
+    'latest.json',
+    'latest.txt',
+    ...manifest.assets.flatMap((asset) => [asset.file, `${asset.file}.sha256`]),
+    RELEASE_SKILL_ASSET,
+    `${RELEASE_SKILL_ASSET}.sha256`,
+  ];
+  const missing: string[] = [];
+  for (const name of new Set(expected)) {
+    if (release.assets) {
+      if (!release.assets.has(name)) missing.push(name);
+      continue;
+    }
+    const url = `${release.base}/${name}`;
+    let response = await request(url, `check ${name}`, 'HEAD');
+    // Some mirrors or CDNs reject HEAD; fall back to a ranged-free GET.
+    if (response.status === 405 || response.status === 501)
+      response = await request(url, `check ${name}`);
+    if (!response.ok) missing.push(`${name} (HTTP ${response.status})`);
+  }
+  return missing;
+}
+
+async function readManifest(release: Release): Promise<CompanionManifest> {
+  const url = release.assets?.get('manifest.json')?.url ?? `${release.base}/manifest.json`;
+  const bytes = await download(url, 'manifest.json');
+  return parseCompanionManifest(JSON.parse(Buffer.from(bytes).toString('utf8')));
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      tag: { type: 'string' },
+      base: { type: 'string' },
+      repo: { type: 'string' },
+      version: { type: 'string' },
+      skills: { type: 'string' },
+      output: { type: 'string' },
+      check: { type: 'boolean' },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
+
+  let version: string;
+  let tag: string;
+  if (values.tag !== undefined) {
+    if (!values.tag.startsWith(TAG_PREFIX))
+      throw new Error(
+        `--tag must start with ${TAG_PREFIX}; received ${JSON.stringify(values.tag)}`,
+      );
+    const derived = values.tag.slice(TAG_PREFIX.length);
+    version = assertCompanionVersion(values.version ?? derived);
+    if (version !== derived)
+      throw new Error(`--tag ${values.tag} does not match --version ${values.version}`);
+    tag = values.tag;
+  } else {
+    version = assertCompanionVersion(values.version ?? (await readCompanionVersionMarker()));
+    tag = `${TAG_PREFIX}${version}`;
+  }
+
+  const repository = values.repo ?? DEFAULT_REPOSITORY;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository))
+    throw new Error(`--repo must look like owner/name; received ${JSON.stringify(repository)}`);
+  const base = values.base?.replace(/\/+$/, '');
+  const release: Release = base ? { tag, base } : await loadRelease(repository, tag);
+
+  const manifest = await readManifest(release).catch((error: unknown) => {
+    throw new Error(
+      `cannot read manifest.json from release ${tag} (${error instanceof Error ? error.message : String(error)}). ` +
+        'The release must contain the archives, manifest.json, latest.json and ' +
+        `${RELEASE_SKILL_ASSET}.`,
+    );
+  });
+  if (manifest.companionVersion !== version)
+    throw new Error(
+      `release ${tag} publishes ${manifest.companionVersion}, but the requested version is ${version}`,
+    );
+
+  const missing = await missingReleaseAssets(release, manifest);
+  if (values.check) {
+    if (missing.length > 0) {
+      for (const name of missing) console.error(`fetch-companion-assets: missing ${name}`);
+      console.error(
+        `fetch-companion-assets: release ${tag} is incomplete (${missing.length} missing file(s))`,
+      );
+      process.exit(1);
+    }
+    console.log(
+      `Companion ${version} is available as ${tag}: ${manifest.assets.length} archive(s) and ${manifest.skills.length} skill file.`,
+    );
+    return;
+  }
+  if (missing.length > 0)
+    throw new Error(
+      `release ${tag} is missing ${missing.join(', ')}; rebuild the release or pass --base with a complete mirror`,
+    );
+
+  const work = await mkdtemp(path.join(os.tmpdir(), 'cospace-companion-assets-'));
+  try {
+    const companionDirectory = path.join(work, 'companion');
+    const skillsDirectory = values.skills
+      ? path.resolve(root, values.skills)
+      : path.join(work, 'skills');
+    await extractRelease(release, manifest, companionDirectory);
+    if (!values.skills) await stageSkill(release, manifest, skillsDirectory);
+    const result = await buildCompanionAssets({
+      input: companionDirectory,
+      skills: skillsDirectory,
+      version,
+      output: path.resolve(root, values.output ?? 'apps/site/downloads/browser-companion'),
+    });
+    console.log(
+      `Companion ${result.version} assets at ${path.relative(root, result.directory) || result.directory}`,
+    );
+    for (const asset of result.manifest.assets)
+      console.log(`  ${asset.os}-${asset.arch} ${asset.file} ${asset.sha256.slice(0, 16)}`);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(
+      `fetch-companion-assets: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exit(1);
+  }
+}

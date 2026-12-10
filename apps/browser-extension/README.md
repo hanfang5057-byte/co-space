@@ -110,7 +110,8 @@ at `apps/browser-extension/dist/unpacked`, the packaged ZIP and the MCP
 Companion outputs. It creates or updates only the `cospace-browser-test` entry
 in `~/.workbuddy/mcp.json`, preserving other MCP entries and backing up an
 existing config before changing it. It also installs or refreshes the Chrome
-Native Messaging Host. The development extension ID is stable because its
+Native Messaging Host for this debug build (Chrome on Linux/macOS; the shipped
+Rust installer registers every installed Chromium browser on all platforms). The development extension ID is stable because its
 public key is included in the manifest, so you can run the script before
 loading the extension. After the first build, load
 `apps/browser-extension/dist/unpacked` in Chrome. Restart the Workbuddy MCP
@@ -121,8 +122,10 @@ reconnects to the Native Messaging Host automatically after reload or update;
 refresh the review tab to load changed review UI code. The production
 Chrome Web Store listing keeps its separately assigned extension ID.
 
-Popup settings provide the Companion install prompt for non-debug use; until its
-first npm release, use the repository command in the developer steps above.
+Popup settings provide the Companion install prompt for normal use. That prompt
+installs the Rust Companion from the CoSpace site as a single binary, with no
+Node.js or npm; the developer command above keeps the Node.js debug build for
+fast local iteration.
 If the managed Host needs manual recovery, use the stable development ID shown
 in popup settings:
 
@@ -183,11 +186,13 @@ Keep Chrome open and connect the bridge from the extension popup before
 using the MCP tools. The MCP entry and Native Messaging host must run as the
 same OS user.
 
-The package installer supports per-user Chrome registration on macOS, Linux,
-and Windows. Release installs use a CoSpace-owned Node.js runtime and a
-versioned Native Messaging Host. Run `cospace-agent-space uninstall-host` to
-remove the CoSpace registration and host runtime without touching browser
-review data.
+Release installs use the Rust Companion
+([`apps/cospace-companion`](../cospace-companion/README.md)): one binary per
+platform, no Node.js runtime, and per-user registration for every installed
+Chrome, Edge, Brave and Chromium on macOS, Linux and Windows. Run
+`cospace-companion uninstall-host` to remove the CoSpace registration without
+touching browser review data. The legacy Node.js installer is kept only as the
+behavioural reference the Rust build is tested against.
 
 Removing the extension or clearing Chrome site data removes its IndexedDB
 review data. Export a full backup from the workbench's **数据备份** action before removing

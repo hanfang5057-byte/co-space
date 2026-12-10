@@ -1,0 +1,169 @@
+# CoSpace Companion (Rust)
+
+A single-file local connector that lets an AI assistant work on CoSpace documents
+held by the CoSpace browser extension. It replaces the previous Node.js
+companion: no Node.js, npm, or installer runtime is downloaded, and the whole
+program is one ~1.6 MB binary per platform.
+
+The binary has two modes:
+
+```text
+Agent ── MCP over stdio ──▶ cospace-companion mcp ── local socket ──▶
+cospace-companion host ── Native Messaging ──▶ browser extension
+```
+
+- `mcp` is the MCP stdio server an assistant starts.
+- `host` is the same executable launched by Chrome, Edge, Brave or Chromium with
+  the extension origin as its first argument.
+
+All review decisions stay in the extension and its IndexedDB profile. The
+companion validates arguments, forwards kernel calls, and shapes results; it
+never stores documents.
+
+## Install
+
+The supported path is the installer on the CoSpace site, run by the assistant the
+user is connecting:
+
+```sh
+# macOS or Linux
+curl -fsSL <site>/install/install.sh | sh -s -- --extension-id <32 letters a-p>
+```
+
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((Invoke-RestMethod '<site>/install/install.ps1'))) -ExtensionId '<32 letters a-p>'
+```
+
+The installer:
+
+1. Resolves the published version from `latest.txt` and downloads the archive for
+   this OS and CPU.
+2. Verifies the archive against its published SHA-256 sidecar and refuses a
+   mismatch before extracting anything.
+3. Installs to `~/.cospace-companion/versions/<version>/` (macOS/Linux) or
+   `%LOCALAPPDATA%\CoSpace\companion\versions\<version>\` (Windows) and links
+   `bin/cospace-companion`.
+4. Runs `install-host`, which registers every Chromium-based browser that is
+   actually installed.
+5. Installs the CoSpace skill for assistants already present on the computer.
+6. Prints the `mcpServers` snippet for the assistant to merge.
+
+The extension sees its own id at runtime, so the popup always shows the exact
+`--extension-id` value the user needs.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `cospace-companion mcp` | Run the MCP stdio server. |
+| `cospace-companion host <origin>` | Run the browser Native Messaging Host (normally started by the browser). |
+| `cospace-companion install-host [--browser list] [--extension-id id]...` | Register the host with installed browsers and print the MCP snippet. |
+| `cospace-companion repair-host [same options]` | Rebuild registrations after a browser profile reset. |
+| `cospace-companion uninstall-host [--browser list]` | Remove only CoSpace-owned registrations. |
+| `cospace-companion doctor [--json]` | Report installed browsers, manifests, launcher path, bridge endpoint. Exit 1 when nothing is registered. |
+| `cospace-companion show-skill` | Print the bundled CoSpace review skill. |
+| `cospace-companion version` | Print the version. |
+
+`install-host` registers only browsers it can detect:
+
+| Platform | Detection | Manifest |
+| --- | --- | --- |
+| macOS | `/Applications/<Browser>.app`, `~/Applications`, browser support directory | `~/Library/Application Support/<Browser>/NativeMessagingHosts/com.cospace.review_bridge.json` |
+| Linux | `$XDG_CONFIG_HOME/<browser>` or the browser executable on `PATH` | `$XDG_CONFIG_HOME/<browser>/NativeMessagingHosts/com.cospace.review_bridge.json` |
+| Windows | `%LOCALAPPDATA%`/`%PROGRAMFILES%` executable or the browser's `HKCU` key | `%LOCALAPPDATA%\CoSpace\NativeMessagingHosts\com.cospace.review_bridge.json` plus `HKCU\Software\<Vendor>\<Browser>\NativeMessagingHosts\com.cospace.review_bridge` |
+
+Store extension ids are not published yet, so `--extension-id` is required; the
+list lives in `install::STORE_EXTENSION_IDS` and can be filled once the store
+listing is approved without changing any other code.
+
+## MCP configuration
+
+`install-host` prints this; merge it and keep other servers:
+
+```json
+{
+  "mcpServers": {
+    "cospace": {
+      "command": "<install root>/bin/cospace-companion",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The server exposes the same eight tools, the same JSON Schemas, and the same
+CoSpace skill as the previous companion. `apps/cospace-companion/contract/` pins
+that behaviour: the fixture is captured from the reference implementation and
+the Rust tests replay it.
+
+## Bridge protocol
+
+The extension and host speak versioned JSON lines over a per-user endpoint:
+
+- Unix: `~/.cospace-browser-bridge/<profile>/bridge.sock` (0700 directory, 0600 socket).
+- Windows: the named pipe `\\.\pipe\cospace-browser-<profile>`.
+
+`COSPACE_BROWSER_PROFILE` selects a profile and is sanitised to
+`[A-Za-z0-9_-]`, defaulting to `default`. The handshake negotiates
+`minSupportedProtocolVersion`–`maxSupportedProtocolVersion`; an incompatible
+range returns `UPDATE_EXTENSION` or `UPDATE_COMPANION` so the popup can say which
+part is old.
+
+Framing, size limits (1 MiB), request-id shape, and error codes match the
+previous host exactly, which is why the extension needs no changes for the
+transport.
+
+## Build and test
+
+Requires Rust 1.85 or newer.
+
+```sh
+npm run build:companion    # cargo build --release --manifest-path apps/cospace-companion/Cargo.toml
+npm run test:companion     # cargo test --manifest-path apps/cospace-companion/Cargo.toml
+npm run check:companion-skill       # embedded skill + version match the repo markers
+npm run check:companion-contract    # captured reference contract is current
+```
+
+Tests cover:
+
+- `tests/contract.rs` — replays all recorded reference exchanges against the Rust
+  binary with a stub browser and compares every public payload, including paging
+  cursors, version conflicts, validation errors and the skill resources.
+- `tests/host_bridge.rs` — plays the browser: Native Messaging framing,
+  handshake, one relayed kernel call, and clean shutdown.
+- `tests/cli.rs` — isolated-HOME install/doctor/uninstall round trip.
+- Unit tests for UTF-16 slicing, id generation, error mapping, browser list
+  parsing and the skill digest.
+
+Platforms are cross-checked with `cargo check --target x86_64-unknown-linux-gnu`
+and `--target x86_64-pc-windows-gnu`; release assets are built on native runners
+by `.github/workflows/build-companion.yml`.
+
+## Troubleshooting
+
+- `doctor` exits 1 and lists browsers as `not registered`: run `repair-host` with
+  the id from the popup. Browser profile resets drop the registration.
+- The popup says the connector is offline: make sure the assistant was restarted
+  after setup, and that the assistant's MCP config still points at an existing
+  binary (`doctor` prints the path it expects).
+- `BROWSER_PROTOCOL_MISMATCH` or `UPDATE_*`: the extension and companion protocol
+  ranges do not overlap; install the newer companion, or update the extension.
+- A stale socket from a crashed host is removed automatically; if a live host
+  owns it, the new host exits with code 4 instead of fighting over the socket.
+
+## Layout
+
+```text
+apps/cospace-companion/
+  src/main.rs        CLI verbs and host-mode detection
+  src/mcp/           JSON-RPC loop, tool catalog, eight tools, skill resources
+  src/bridge.rs      local socket client with timeout and size limits
+  src/host.rs        Native Messaging host and request relay
+  src/install.rs     browser detection, manifests, Windows registry
+  src/doctor.rs      local diagnostics
+  src/error.rs       public error envelope and fault domains
+  contract/          captured reference contract (generated)
+  skill/             embedded CoSpace skill (generated)
+  tests/             contract, host relay, CLI
+```

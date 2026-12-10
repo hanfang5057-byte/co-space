@@ -247,6 +247,14 @@ const edgeCodes = new Set([
   'PLUGIN_UPGRADE_REQUIRED',
   'HOST_OUTDATED',
 ]);
+/** Stable error-code sets shared with the Rust Companion and other hosts. */
+export const REVIEW_ERROR_CODES = Object.freeze({
+  safe: [...safeCodes].sort(),
+  core: [...coreCodes].sort(),
+  edge: [...edgeCodes].sort(),
+  external: [...externalCodes].sort(),
+});
+
 const recordOf = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
