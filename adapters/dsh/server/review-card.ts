@@ -1,5 +1,3 @@
-import { RULES } from '../../../packages/agent-contract/src/index.ts';
-
 /**
  * Review decision card: the Agent offers one card after finishing a review pass
  * so the user can accept the submitted suggestions without leaving the chat.
@@ -94,7 +92,7 @@ Offer exactly one card by ending the answer with a fenced block:
 \`\`\`
 
 Rules:
-- ${RULES.decisions}
+- Submit changes as suggestions; the user decides. Never claim a suggestion was applied unless the result says so.
 - \`action\` is always \`cospace-review\`.
 - \`docId\` and every \`suggestionIds\` entry come from this turn's tool results; never invent them. Convert numeric suggestion IDs to decimal strings for the card.
 - List at most 50 suggestion ids and only successfully submitted suggestions whose current status is pending or conflicted. Omit failed batch items.
