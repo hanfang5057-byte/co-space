@@ -1,102 +1,164 @@
+# CoSpace Companion installer for 64-bit Windows.
+#
+# Installs the Rust Companion binary and the CoSpace review skill, then registers
+# the browser Native Messaging Host for every Chromium-based browser that is
+# installed. It needs no Node.js, npm or compiler.
+#
+# Usage:
+#   & ([scriptblock]::Create((Invoke-RestMethod '<site>/install/install.ps1'))) -ExtensionId 'abc...' 
+#   .\install.ps1 -ExtensionId abc... [-Browser chrome,edge] [-Version 0.3.4]
+#   .\install.ps1 -Uninstall
+#
+# Every download is pinned to an explicit version and verified against the
+# published SHA-256 sidecar before anything is executed.
 param(
-  [string]$Agent,
-  [string]$ExtensionId,
+  [string[]]$ExtensionId = @(),
+  [string]$Browser,
+  [string]$Version,
   [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
-$nodeVersion = '22.22.2'
-$packageName = 'agent-co-space'
-$supportedAgents = @('workbuddy', 'claude-code', 'codex', 'cursor', 'gemini-cli', 'github-copilot', 'cline', 'windsurf', 'opencode')
-
-if (-not $Uninstall) {
-  if (-not $Agent) { $Agent = Read-Host 'Agent name (workbuddy, claude-code, codex, cursor, gemini-cli, github-copilot, cline, windsurf, opencode)' }
-  if ($supportedAgents -cnotcontains $Agent) { throw 'Choose one of the supported Agent names.' }
-  if (-not $ExtensionId) { $ExtensionId = Read-Host 'CoSpace Chrome extension ID (32 letters a-p)' }
-  if ($ExtensionId -cnotmatch '^[a-p]{32}$') { throw 'The Chrome extension ID must contain 32 letters a-p.' }
-}
-elseif ($Agent -or $ExtensionId) {
-  throw 'Do not pass -Agent or -ExtensionId with -Uninstall.'
-}
-$processorArchitecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-if (-not [Environment]::Is64BitOperatingSystem -or $processorArchitecture -notin @('AMD64', 'ARM64')) {
-  throw 'This installer currently supports 64-bit Windows on x64 or ARM64.'
-}
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$nodeArch = if ($processorArchitecture -eq 'ARM64') { 'arm64' } else { 'x64' }
-$archive = "node-v$nodeVersion-win-$nodeArch.zip"
-$base = Join-Path $env:LOCALAPPDATA 'CoSpace'
-$runtimeDir = Join-Path $base "runtimes/node-v$nodeVersion-win-$nodeArch"
-$node = Join-Path $runtimeDir 'node.exe'
-$npmCli = Join-Path $runtimeDir 'node_modules/npm/bin/npm-cli.js'
-New-Item -ItemType Directory -Path (Join-Path $base 'runtimes') -Force | Out-Null
+$siteBase = $env:COSPACE_SITE_BASE
+if (-not $siteBase) { $siteBase = '__COSPACE_SITE_BASE__' }
+if ($siteBase -eq '__COSPACE_SITE_BASE__') { $siteBase = 'https://hanfang5057-byte.github.io/co-space' }
+$siteBase = $siteBase.TrimEnd('/')
+$downloadBase = "$siteBase/downloads/browser-companion"
 
-if ($Uninstall -and -not (Test-Path -LiteralPath $node -PathType Leaf)) {
-  throw 'The CoSpace runtime is missing; there is no complete one-command installation to remove.'
+if (-not [Environment]::Is64BitOperatingSystem) {
+  throw 'CoSpace Companion currently supports 64-bit Windows only.'
 }
-if (-not (Test-Path -LiteralPath $node -PathType Leaf) -and (Test-Path -LiteralPath $runtimeDir)) {
-  throw 'An incomplete Node.js runtime directory exists; remove it before retrying.'
-}
-if (-not (Test-Path -LiteralPath $node -PathType Leaf)) {
-  $temp = Join-Path ([IO.Path]::GetTempPath()) ("cospace-node-" + [Guid]::NewGuid().ToString('N'))
-  $zip = Join-Path $temp $archive
-  $checksums = Join-Path $temp 'SHASUMS256.txt'
-  New-Item -ItemType Directory -Path $temp | Out-Null
-  try {
-    Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/v$nodeVersion/$archive" -OutFile $zip
-    Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/v$nodeVersion/SHASUMS256.txt" -OutFile $checksums
-    $checksumLine = Get-Content -LiteralPath $checksums | Where-Object { $_ -match "\s+$([regex]::Escape($archive))$" } | Select-Object -First 1
-    if (-not $checksumLine) { throw 'Node.js checksum was not found.' }
-    $expectedHash = ($checksumLine -split '\s+')[0].ToLowerInvariant()
-    $actualHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($expectedHash -ne $actualHash) { throw 'Node.js archive checksum verification failed.' }
-    Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $temp 'expanded')
-    $source = Join-Path (Join-Path $temp 'expanded') "node-v$nodeVersion-win-$nodeArch"
-    Move-Item -LiteralPath $source -Destination $runtimeDir
-  }
-  finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-  }
-}
+
+$installRoot = Join-Path $env:LOCALAPPDATA 'CoSpace\companion'
+$binPath = Join-Path $installRoot 'bin\cospace-companion.exe'
 
 if ($Uninstall) {
-  $currentVersionPath = Join-Path $base 'current-version'
-  if (-not (Test-Path -LiteralPath $currentVersionPath -PathType Leaf)) { throw 'No CoSpace one-command installation was found.' }
-  $installedVersion = (Get-Content -LiteralPath $currentVersionPath -Raw).Trim()
-  if ($installedVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') { throw 'The CoSpace installation version marker is invalid.' }
-  $installedCli = Join-Path $base "versions/$installedVersion/node_modules/$packageName/dist/cospace-agent-space.mjs"
-  if (-not (Test-Path -LiteralPath $installedCli -PathType Leaf)) { throw 'The installed Companion package is missing.' }
-  & $node $installedCli uninstall
-  if ($LASTEXITCODE -ne 0) { throw 'CoSpace uninstall did not complete.' }
+  if (Test-Path -LiteralPath $binPath -PathType Leaf) {
+    if ($Browser) {
+      & $binPath uninstall-host --browser $Browser
+    } else {
+      & $binPath uninstall-host
+    }
+  } else {
+    Write-Warning 'No CoSpace Companion installation was found; browser registration was not changed.'
+  }
+  if (Test-Path -LiteralPath $installRoot) {
+    Remove-Item -LiteralPath $installRoot -Recurse -Force
+  }
+  Write-Output 'CoSpace Companion removed. Your documents stay in the browser extension.'
   exit 0
 }
 
-$versionOutput = & $node $npmCli view "$packageName@latest" version --json
-$version = ($versionOutput | Out-String).Trim().Trim('"')
-if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') { throw 'Could not resolve the latest Companion version from npm.' }
-$installRoot = Join-Path $base "versions/$version"
-$packageDir = Join-Path $installRoot "node_modules/$packageName"
-if (-not (Test-Path -LiteralPath (Join-Path $packageDir 'package.json') -PathType Leaf)) {
-  if (Test-Path -LiteralPath $installRoot) { throw 'An incomplete CoSpace installation exists for this version; remove it before retrying.' }
-  $tempInstall = Join-Path $base ('.install-' + [Guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Path $tempInstall | Out-Null
-  try {
-    & $node $npmCli install --prefix $tempInstall --no-save --omit=dev --ignore-scripts --no-audit --no-fund "$packageName@$version"
-    if ($LASTEXITCODE -ne 0) { throw 'Could not download the CoSpace Companion package.' }
-    New-Item -ItemType Directory -Path (Join-Path $base 'versions') -Force | Out-Null
-    Move-Item -LiteralPath $tempInstall -Destination $installRoot
-  }
-  finally {
-    if (Test-Path -LiteralPath $tempInstall) { Remove-Item -LiteralPath $tempInstall -Recurse -Force -ErrorAction SilentlyContinue }
+function Get-File([string]$Url, [string]$Destination) {
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    try {
+      Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Uri $Url -OutFile $Destination
+      return
+    }
+    catch {
+      if ($attempt -eq 3) {
+        throw "Could not download $Url. Check the network connection and try again."
+      }
+      Start-Sleep -Seconds 2
+    }
   }
 }
 
-if (-not (Test-Path -LiteralPath $installRoot)) { throw 'The installed Companion package is missing.' }
-$versionTemp = Join-Path $base 'current-version.tmp'
-Set-Content -LiteralPath $versionTemp -Value $version -NoNewline
-Move-Item -LiteralPath $versionTemp -Destination (Join-Path $base 'current-version') -Force
-& $node (Join-Path $packageDir 'dist/cospace-agent-space.mjs') setup --agent $Agent --extension-id $ExtensionId
-if ($LASTEXITCODE -ne 0) { throw 'CoSpace setup did not complete.' }
-Write-Output "CoSpace Companion $version is ready. Restart $Agent to connect it."
+$versionValue = $Version
+if (-not $versionValue) {
+  $latestFile = Join-Path ([IO.Path]::GetTempPath()) ('cospace-latest-' + [Guid]::NewGuid().ToString('N'))
+  Get-File "$downloadBase/latest.txt" $latestFile
+  $versionValue = (Get-Content -LiteralPath $latestFile -Raw).Trim()
+  Remove-Item -LiteralPath $latestFile -Force -ErrorAction SilentlyContinue
+}
+if ($versionValue -notmatch '^\d+\.\d+\.\d+$') {
+  throw "The published version '$versionValue' is not a stable release."
+}
+
+$archive = 'cospace-companion-windows-x64.zip'
+$versionRoot = Join-Path $installRoot "versions/$versionValue"
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('cospace-install-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $temp | Out-Null
+try {
+  $zip = Join-Path $temp $archive
+  $checksumFile = Join-Path $temp "$archive.sha256"
+  Get-File "$downloadBase/$versionValue/$archive" $zip
+  Get-File "$downloadBase/$versionValue/$archive.sha256" $checksumFile
+  $expected = ((Get-Content -LiteralPath $checksumFile -TotalCount 1) -split '\s+')[0].ToLowerInvariant()
+  $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+  if (-not $expected) { throw "The checksum file for $archive is empty." }
+  if ($expected -ne $actual) {
+    throw "Checksum mismatch for $archive; the download was rejected."
+  }
+  New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
+  Expand-Archive -LiteralPath $zip -DestinationPath $versionRoot -Force
+  $targetBin = Join-Path $versionRoot 'cospace-companion.exe'
+  if (-not (Test-Path -LiteralPath $targetBin -PathType Leaf)) {
+    throw 'The archive did not contain cospace-companion.exe.'
+  }
+  $binDir = Join-Path $installRoot 'bin'
+  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+  Copy-Item -LiteralPath $targetBin -Destination $binPath -Force
+}
+finally {
+  Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$hostArgs = @('install-host')
+if ($Browser) { $hostArgs += @('--browser', $Browser) }
+foreach ($id in $ExtensionId) { $hostArgs += @('--extension-id', $id) }
+Write-Output ''
+& $binPath @hostArgs
+if ($LASTEXITCODE -ne 0) {
+  throw 'Browser registration failed.'
+}
+
+function Install-Skill {
+  $skillUrl = "$downloadBase/$versionValue/skills/cospace-review/SKILL.md"
+  $skillTemp = Join-Path ([IO.Path]::GetTempPath()) ('cospace-skill-' + [Guid]::NewGuid().ToString('N'))
+  try {
+    Get-File $skillUrl $skillTemp
+    Get-File "$skillUrl.sha256" "$skillTemp.sha256"
+    $expected = ((Get-Content -LiteralPath "$skillTemp.sha256" -TotalCount 1) -split '\s+')[0].ToLowerInvariant()
+    $actual = (Get-FileHash -LiteralPath $skillTemp -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (-not $expected -or $expected -ne $actual) {
+      Write-Warning 'Skipped the CoSpace skill: checksum mismatch.'
+      return
+    }
+    foreach ($agentDir in @('.claude', '.cursor', '.agents', '.workbuddy', '.gemini', '.copilot', '.codeium', '.config\opencode')) {
+      $base = Join-Path $env:USERPROFILE $agentDir
+      if (-not (Test-Path -LiteralPath $base -PathType Container)) { continue }
+      $destination = Join-Path $base 'skills\cospace-review'
+      New-Item -ItemType Directory -Path $destination -Force | Out-Null
+      $existing = Join-Path $destination 'SKILL.md'
+      if ((Test-Path -LiteralPath $existing -PathType Leaf) -and
+          ((Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash.ToLowerInvariant() -ne $actual)) {
+        Write-Warning "Kept your edited skill at $existing"
+        continue
+      }
+      Copy-Item -LiteralPath $skillTemp -Destination $existing -Force
+      Write-Output "  Installed the CoSpace skill for $agentDir"
+    }
+  }
+  finally {
+    Remove-Item -LiteralPath $skillTemp -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$skillTemp.sha256" -Force -ErrorAction SilentlyContinue
+  }
+}
+
+Write-Output ''
+Write-Output "Companion $versionValue is installed at $binPath"
+Install-Skill
+Write-Output ''
+Write-Output @'
+Next steps:
+  1. Merge the MCP configuration printed above into your assistant, keeping other servers.
+  2. Restart the assistant.
+  3. Open the CoSpace popup and confirm the bridge is connected.
+
+Repair later with: install.ps1 -ExtensionId <id>
+Troubleshoot with: & "$env:LOCALAPPDATA\CoSpace\companion\bin\cospace-companion.exe" doctor
+'@

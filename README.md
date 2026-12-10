@@ -17,7 +17,7 @@ CoSpace 提供两个产品入口，当前可用状态和安装方式见[官网](
 | 入口       | 适用场景                                                        | 安装与状态                                                                                                                                                                                                                                              |
 | ---------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | DSH 插件   | 在 DSH 对话中引用文档，让 AI 助手提出修改建议，由你决定是否采纳 | DSH 宿主内运行 MCP 工具、认证 HTTP/SSE 和 SQLite profile；支持 DSH `0.2.3-alpha.2` 及以上（`0.2.3-alpha.2`–`0.2.3-alpha.4` 已实测，后续版本同样加载）。安装稳定版：`dsh plugin add dsh-plugin-space@0.3.1`（旧稳定版 `0.2.5` 仅支持 `0.2.3-alpha.3`）。 |
-| 浏览器扩展 | 在浏览器中本地管理文档和建议，由你逐条决定是否采纳              | 使用扩展自身的 IndexedDB profile，与 DSH 数据相互独立。                                                                                                                                                                                                 |
+| 浏览器扩展 | 在浏览器中本地管理文档和建议，由你逐条决定是否采纳              | 使用扩展自身的 IndexedDB profile，与 DSH 数据相互独立。首次使用：在扩展弹窗复制配置说明，交给 AI 助手安装本机连接器（单文件，不需要 Node.js）。                                                                                                          |
 
 如需从插件市场发现 DSH 插件，可将[市场索引](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json)添加到 DSH 的 Custom plugin indexes。
 
@@ -50,6 +50,13 @@ npm run build:browser-extension
 npm run dev:browser-extension
 ```
 
+浏览器本机连接器用 Rust 编写，需要 Rust 1.85 或更高版本：
+
+```sh
+npm run build:companion
+npm run test:companion
+```
+
 `npm run check` 运行类型检查、lint、格式检查及完整测试。
 
 `npm run dev:dsh` 会检查 DSH profile 是否加载 `adapters/dsh/dist`：`--profile <name>` 指定 profile，缺失时用 `--install` 安装。浏览器扩展开发命令见 [扩展说明](apps/browser-extension/README.md)。
@@ -60,5 +67,6 @@ npm run dev:browser-extension
 
 - [DSH 插件说明](adapters/dsh/README.md)
 - [浏览器扩展说明](apps/browser-extension/README.md)
+- [本机连接器（Rust Companion）](apps/cospace-companion/README.md)
 - [变更记录](CHANGELOG.md)
 - [许可证](LICENSE)：MIT

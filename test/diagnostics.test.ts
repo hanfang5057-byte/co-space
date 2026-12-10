@@ -45,6 +45,41 @@ test('version skew and profile identity stay a closed, path-free vocabulary', ()
   assert.doesNotMatch(JSON.stringify(records), /\/home\/user/);
 });
 
+test('document change sync records failed recovery attempts with the shared vocabulary', () => {
+  const records: DiagnosticRecord[] = [];
+  const log = createDiagnostics({
+    sink: (x) => records.push(x),
+    host: 'browser',
+    component: 'browser',
+    runtimeId: randomUUID(),
+  });
+  // Channel state reuses the stream event the SSE transport already publishes.
+  log('stream.state', { outcome: 'connected' });
+  log('sync.failure', {
+    level: 'warn',
+    outcome: 'failure',
+    operation: 'getDocumentSummaries',
+    errorCode: 'INVALID_INPUT',
+    faultDomain: 'edge',
+  });
+  // Drift is dropped, not recorded: the vocabulary stays closed and safe.
+  log('sync.failure', {
+    level: 'warn',
+    operation: 'not-a-method',
+    errorCode: 'SECRET',
+    message: 'private document',
+  });
+  assert.equal(records.length, 3);
+  assert.equal(records[0]!.event, 'stream.state');
+  assert.equal(records[0]!.outcome, 'connected');
+  assert.equal(records[1]!.event, 'sync.failure');
+  assert.equal(records[1]!.operation, 'getDocumentSummaries');
+  assert.equal(records[1]!.errorCode, 'INVALID_INPUT');
+  assert.equal(records[2]!.operation, undefined);
+  assert.equal(records[2]!.errorCode, undefined);
+  assert.doesNotMatch(JSON.stringify(records), /SECRET|not-a-method|private document/);
+});
+
 test('diagnostics accepts only fixed safe fields and never serializes exceptions', () => {
   const records: DiagnosticRecord[] = [];
   const log = createDiagnostics({

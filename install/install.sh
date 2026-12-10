@@ -1,114 +1,234 @@
 #!/bin/sh
+# CoSpace Companion installer for macOS and Linux.
+#
+# Installs the Rust Companion binary and the CoSpace review skill, then registers
+# the browser Native Messaging Host for every Chromium-based browser that is
+# installed. It needs only curl and tar: no Node.js, no npm, no compiler.
+#
+# Usage:
+#   curl -fsSL <site>/install/install.sh | sh -s -- --extension-id <id>
+#   sh install.sh --extension-id <id> [--browser chrome,edge] [--version <ver>]
+#   sh install.sh --uninstall
+#
+# Every download is pinned to an explicit version and verified against the
+# published SHA-256 sidecar before anything is executed.
 set -eu
 
-NODE_VERSION=22.22.2
-PACKAGE_NAME=agent-co-space
-AGENT=
-EXTENSION_ID=
+SITE_BASE="${COSPACE_SITE_BASE:-__COSPACE_SITE_BASE__}"
+if [ "$SITE_BASE" = "__COSPACE_SITE_BASE__" ]; then
+  SITE_BASE="https://hanfang5057-byte.github.io/co-space"
+fi
+SITE_BASE=${SITE_BASE%/}
+DOWNLOAD_BASE="$SITE_BASE/downloads/browser-companion"
+
+EXTENSION_IDS=""
+BROWSERS=""
+VERSION=""
 UNINSTALL=false
+
+usage() {
+  cat <<'TEXT'
+Install the CoSpace Companion for an AI assistant.
+
+Options:
+  --extension-id <id>   Allow one browser extension id (32 letters a-p).
+                        Repeat for more than one extension.
+  --browser <list>      chrome,edge,brave,chromium or all (default: detected).
+  --version <version>   Install a specific version instead of the latest.
+  --uninstall           Remove the Companion and its browser registration.
+  -h, --help            Show this help.
+
+Environment:
+  COSPACE_SITE_BASE     Override the download site (mirror or enterprise host).
+TEXT
+}
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --agent)
-      [ "$#" -ge 2 ] || { echo 'Missing value for --agent.' >&2; exit 2; }
-      AGENT=$2
+    --extension-id)
+      if [ "$#" -lt 2 ]; then
+        echo 'Missing value for --extension-id.' >&2
+        exit 2
+      fi
+      case "$2" in
+        ''|*[!a-p]*) echo 'A Chrome extension id contains 32 letters a-p.' >&2; exit 2 ;;
+      esac
+      if [ "${#2}" -ne 32 ]; then
+        echo 'A Chrome extension id contains 32 letters a-p.' >&2
+        exit 2
+      fi
+      EXTENSION_IDS="$EXTENSION_IDS $2"
       shift 2
       ;;
-    --extension-id)
-      [ "$#" -ge 2 ] || { echo 'Missing value for --extension-id.' >&2; exit 2; }
-      EXTENSION_ID=$2
+    --browser)
+      if [ "$#" -lt 2 ]; then
+        echo 'Missing value for --browser.' >&2
+        exit 2
+      fi
+      BROWSERS=$2
+      shift 2
+      ;;
+    --version)
+      if [ "$#" -lt 2 ]; then
+        echo 'Missing value for --version.' >&2
+        exit 2
+      fi
+      VERSION=$2
       shift 2
       ;;
     --uninstall)
       UNINSTALL=true
       shift
       ;;
-    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
   esac
 done
 
-if [ "$UNINSTALL" = false ]; then
-case "$AGENT" in
-  workbuddy|claude-code|codex|cursor|gemini-cli|github-copilot|cline|windsurf|opencode) ;;
-  *) echo 'Set --agent to a supported Agent name.' >&2; exit 2 ;;
-esac
-case "$EXTENSION_ID" in
-  ''|*[!a-p]*) echo 'Set --extension-id to the 32-character Chrome extension ID.' >&2; exit 2 ;;
-esac
-[ "${#EXTENSION_ID}" -eq 32 ] || { echo 'Chrome extension ID must contain 32 characters.' >&2; exit 2; }
-else
-  [ -z "$AGENT" ] && [ -z "$EXTENSION_ID" ] || { echo 'Do not pass --agent or --extension-id with --uninstall.' >&2; exit 2; }
-fi
-
-OS=$(uname -s)
-ARCH=$(uname -m)
-case "$OS:$ARCH" in
-  Darwin:x86_64) PLATFORM=darwin-x64; ARCHIVE=node-v${NODE_VERSION}-darwin-x64.tar.xz ;;
-  Darwin:arm64|Darwin:aarch64) PLATFORM=darwin-arm64; ARCHIVE=node-v${NODE_VERSION}-darwin-arm64.tar.xz ;;
-  Linux:x86_64) PLATFORM=linux-x64; ARCHIVE=node-v${NODE_VERSION}-linux-x64.tar.xz ;;
-  Linux:aarch64|Linux:arm64) PLATFORM=linux-arm64; ARCHIVE=node-v${NODE_VERSION}-linux-arm64.tar.xz ;;
-  *) echo "Unsupported platform: $OS $ARCH" >&2; exit 2 ;;
-esac
-
-BASE=${XDG_DATA_HOME:-"$HOME/.local/share"}/cospace
-RUNTIME_DIR=$BASE/runtimes/node-v$NODE_VERSION-$PLATFORM
-mkdir -p "$BASE/runtimes"
-if [ "$UNINSTALL" = true ] && [ ! -x "$RUNTIME_DIR/bin/node" ]; then
-  echo 'The CoSpace runtime is missing; there is no complete one-command installation to remove.' >&2
-  exit 1
-fi
-if [ ! -x "$RUNTIME_DIR/bin/node" ] && [ -e "$RUNTIME_DIR" ]; then
-  echo 'An incomplete Node.js runtime directory exists; remove it before retrying.' >&2
-  exit 1
-fi
-if [ ! -x "$RUNTIME_DIR/bin/node" ]; then
-  TMP=$(mktemp -d "$BASE/runtimes/.node-install.XXXXXX")
-  trap 'rm -rf "$TMP"' EXIT HUP INT TERM
-  curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${ARCHIVE}" -o "$TMP/$ARCHIVE"
-  curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" -o "$TMP/SHASUMS256.txt"
-  EXPECTED=$(awk -v file="$ARCHIVE" '$2 == file { print $1 }' "$TMP/SHASUMS256.txt")
-  [ -n "$EXPECTED" ] || { echo 'Node.js checksum was not found.' >&2; exit 1; }
-  if command -v sha256sum >/dev/null 2>&1; then
-    ACTUAL=$(sha256sum "$TMP/$ARCHIVE" | awk '{ print $1 }')
-  else
-    ACTUAL=$(shasum -a 256 "$TMP/$ARCHIVE" | awk '{ print $1 }')
-  fi
-  [ "$EXPECTED" = "$ACTUAL" ] || { echo 'Node.js archive checksum verification failed.' >&2; exit 1; }
-  mkdir "$TMP/runtime"
-  tar -xJf "$TMP/$ARCHIVE" --strip-components=1 -C "$TMP/runtime"
-  mv "$TMP/runtime" "$RUNTIME_DIR"
-  rm -rf "$TMP"
-  trap - EXIT HUP INT TERM
-fi
-
-NODE=$RUNTIME_DIR/bin/node
-NPM_CLI=$RUNTIME_DIR/lib/node_modules/npm/bin/npm-cli.js
-if [ "$UNINSTALL" = true ]; then
-  [ -f "$BASE/current-version" ] || { echo 'No CoSpace one-command installation was found.' >&2; exit 1; }
-  VERSION=$(cat "$BASE/current-version")
-  PACKAGE_DIR=$BASE/versions/$VERSION/node_modules/$PACKAGE_NAME
-  [ -f "$PACKAGE_DIR/package.json" ] || { echo 'The installed Companion package is missing.' >&2; exit 1; }
-  "$NODE" "$PACKAGE_DIR/dist/cospace-agent-space.mjs" uninstall
-  exit $?
-fi
-VERSION=$($NODE "$NPM_CLI" view "$PACKAGE_NAME@latest" version --json | tr -d '"\r\n ')
-printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$' || {
-  echo 'Could not resolve the latest Companion version from npm.' >&2
+fail() {
+  echo "CoSpace install failed: $1" >&2
   exit 1
 }
-INSTALL_DIR=$BASE/versions/$VERSION
-PACKAGE_DIR=$INSTALL_DIR/node_modules/$PACKAGE_NAME
-if [ ! -f "$PACKAGE_DIR/package.json" ]; then
-  [ ! -e "$INSTALL_DIR" ] || { echo 'An incomplete CoSpace installation exists for this version; remove it before retrying.' >&2; exit 1; }
-  TMP=$(mktemp -d "$BASE/.cospace-install.XXXXXX")
-  trap 'rm -rf "$TMP"' EXIT HUP INT TERM
-  "$NODE" "$NPM_CLI" install --prefix "$TMP" --no-save --omit=dev --ignore-scripts --no-audit --no-fund "$PACKAGE_NAME@$VERSION"
-  mkdir -p "$BASE/versions"
-  mv "$TMP" "$INSTALL_DIR"
-  trap - EXIT HUP INT TERM
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print tolower($1) }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{ print tolower($1) }'
+  else
+    return 1
+  fi
+}
+
+fetch() {
+  # $1 URL, $2 destination. Bounded connect/total time with two retries.
+  curl -fsSL --connect-timeout 8 --max-time 180 --retry 2 --retry-delay 1 \
+    -o "$2" "$1" 2>/dev/null || fail "could not download $1"
+}
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  INSTALL_ROOT="$HOME/.cospace-companion"
+else
+  INSTALL_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/cospace-companion"
+fi
+BIN_LINK="$INSTALL_ROOT/bin/cospace-companion"
+
+if [ "$UNINSTALL" = true ]; then
+  if [ -x "$BIN_LINK" ]; then
+    if [ -n "$BROWSERS" ]; then
+      "$BIN_LINK" uninstall-host --browser "$BROWSERS" || true
+    else
+      "$BIN_LINK" uninstall-host || true
+    fi
+  else
+    echo 'No CoSpace Companion installation was found; browser registration was not changed.' >&2
+  fi
+  rm -rf "$INSTALL_ROOT"
+  echo 'CoSpace Companion removed. Your documents stay in the browser extension.'
+  exit 0
 fi
 
-printf '%s\n' "$VERSION" > "$BASE/current-version.tmp"
-mv "$BASE/current-version.tmp" "$BASE/current-version"
-"$NODE" "$PACKAGE_DIR/dist/cospace-agent-space.mjs" setup --agent "$AGENT" --extension-id "$EXTENSION_ID"
-echo "CoSpace Companion $VERSION is ready. Restart $AGENT to connect it."
+case "$(uname -s):$(uname -m)" in
+  Darwin:x86_64) PLATFORM=darwin-x64 ;;
+  Darwin:arm64|Darwin:aarch64) PLATFORM=darwin-arm64 ;;
+  Linux:x86_64) PLATFORM=linux-x64 ;;
+  Linux:aarch64|Linux:arm64) PLATFORM=linux-arm64 ;;
+  *)
+    fail "this computer ($(uname -s) $(uname -m)) is not a supported platform yet"
+    ;;
+esac
+
+if [ -z "$VERSION" ]; then
+  LATEST_FILE=$(mktemp "${TMPDIR:-/tmp}/cospace-latest.XXXXXX")
+  fetch "$DOWNLOAD_BASE/latest.txt" "$LATEST_FILE"
+  VERSION=$(tr -d ' \t\r\n' < "$LATEST_FILE")
+  rm -f "$LATEST_FILE"
+fi
+printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
+  fail "the published version '$VERSION' is not a stable release"
+
+ARCHIVE="cospace-companion-$PLATFORM.tar.gz"
+VERSION_ROOT="$INSTALL_ROOT/versions/$VERSION"
+TARGET_BIN="$VERSION_ROOT/cospace-companion"
+TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cospace-install.XXXXXX")
+trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
+
+fetch "$DOWNLOAD_BASE/$VERSION/$ARCHIVE" "$TEMP_DIR/$ARCHIVE"
+fetch "$DOWNLOAD_BASE/$VERSION/$ARCHIVE.sha256" "$TEMP_DIR/$ARCHIVE.sha256"
+EXPECTED=$(awk 'NR == 1 { print tolower($1) }' "$TEMP_DIR/$ARCHIVE.sha256")
+ACTUAL=$(sha256_of "$TEMP_DIR/$ARCHIVE") || fail 'no SHA-256 tool is available'
+if [ -z "$EXPECTED" ]; then
+  fail "the checksum file for $ARCHIVE is empty"
+fi
+if [ "$EXPECTED" != "$ACTUAL" ]; then
+  fail "checksum mismatch for $ARCHIVE; the download was rejected"
+fi
+
+mkdir -p "$VERSION_ROOT"
+tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$VERSION_ROOT"
+chmod 755 "$TARGET_BIN"
+if [ ! -x "$TARGET_BIN" ]; then
+  fail 'the archive did not contain cospace-companion'
+fi
+mkdir -p "$INSTALL_ROOT/bin"
+ln -sf "$TARGET_BIN" "$BIN_LINK"
+
+set -- install-host
+if [ -n "$BROWSERS" ]; then
+  set -- "$@" --browser "$BROWSERS"
+fi
+for EXTENSION_ID in $EXTENSION_IDS; do
+  set -- "$@" --extension-id "$EXTENSION_ID"
+done
+echo
+"$BIN_LINK" "$@" || fail 'browser registration failed'
+
+install_skill() {
+  SKILL_URL="$DOWNLOAD_BASE/$VERSION/skills/cospace-review/SKILL.md"
+  SKILL_TEMP="$TEMP_DIR/SKILL.md"
+  fetch "$SKILL_URL" "$SKILL_TEMP" || return 0
+  fetch "$SKILL_URL.sha256" "$TEMP_DIR/SKILL.sha256" || return 0
+  EXPECTED_SKILL=$(awk 'NR == 1 { print tolower($1) }' "$TEMP_DIR/SKILL.sha256")
+  ACTUAL_SKILL=$(sha256_of "$SKILL_TEMP") || return 0
+  if [ "$EXPECTED_SKILL" != "$ACTUAL_SKILL" ]; then
+    echo '  Skipped the CoSpace skill: checksum mismatch.' >&2
+    return 0
+  fi
+  # Only touch assistants that are already on this computer.
+  for AGENT_DIR in .claude .cursor .agents .workbuddy .gemini .copilot .codeium .config/opencode; do
+    BASE="$HOME/$AGENT_DIR"
+    if [ ! -d "$BASE" ]; then
+      continue
+    fi
+    DESTINATION="$BASE/skills/cospace-review"
+    mkdir -p "$DESTINATION"
+    if [ -f "$DESTINATION/SKILL.md" ] && ! cmp -s "$SKILL_TEMP" "$DESTINATION/SKILL.md"; then
+      echo "  Kept your edited skill at $DESTINATION/SKILL.md" >&2
+      continue
+    fi
+    cp "$SKILL_TEMP" "$DESTINATION/SKILL.md"
+    chmod 600 "$DESTINATION/SKILL.md"
+    echo "  Installed the CoSpace skill for $AGENT_DIR"
+  done
+}
+
+echo
+echo "Companion $VERSION is installed at $TARGET_BIN"
+install_skill
+echo
+cat <<TEXT
+Next steps:
+  1. Merge the MCP configuration printed above into your assistant, keeping other servers.
+  2. Restart the assistant.
+  3. Open the CoSpace popup and confirm the bridge is connected.
+
+Repair later with: $BIN_LINK repair-host --extension-id <id>
+Troubleshoot with: $BIN_LINK doctor
+TEXT

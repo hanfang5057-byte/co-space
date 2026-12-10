@@ -174,11 +174,19 @@ test('the unattended release promotes a verified dev snapshot and routes changed
   assert.match(workflow, /release\/agent-co-space-version\.json/);
 });
 
-test('one-command installers invoke the compiled Companion CLI', () => {
+test('one-command installers install the Rust Companion without a Node runtime', () => {
   for (const relative of ['install/install.sh', 'install/install.ps1']) {
     const installer = readFileSync(path.join(root, relative), 'utf8');
-    assert.match(installer, /dist\/cospace-agent-space\.mjs/);
-    assert.doesNotMatch(installer, /bin\/cospace-agent-space\.ts/);
+    // The published archive, its checksum sidecar and the host registration are
+    // the install contract; a missing sidecar would make the download unverified.
+    assert.match(installer, /downloads\/browser-companion/);
+    assert.match(installer, /latest\.txt/);
+    assert.match(installer, /\.sha256/);
+    assert.match(installer, /install-host/);
+    assert.match(installer, /--extension-id/);
+    // The retired Node installer must not come back through this path.
+    assert.doesNotMatch(installer, /cospace-agent-space/);
+    assert.doesNotMatch(installer, /--agent/);
   }
 });
 
