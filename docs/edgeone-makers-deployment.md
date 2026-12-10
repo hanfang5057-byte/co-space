@@ -1,0 +1,109 @@
+# EdgeOne Makers 部署手册
+
+本文只写「谁在什么时候做什么」。设计背景见 [rust-companion-domestic-distribution.md](./rust-companion-domestic-distribution.md) 第 10 节。
+
+## 依赖顺序
+
+必须先有 GitHub Release，Makers 才能取到二进制；域名确定后，扩展弹窗里的安装地址才能定稿。
+
+1. **发布 Companion Release**（`browser-companion-v<version>`）——需要先把这个分支推到 GitHub 并手动触发工作流。
+2. **创建 Makers 项目并绑定域名**。
+3. **把域名写回仓库**（4 处），重建扩展，重新部署站点。
+4. 商店扩展过审后填入 `STORE_EXTENSION_IDS`，重建扩展。
+
+## 第 1 步：发布 Release
+
+在仓库根目录，分支已推送的前提下：
+
+```bash
+gh workflow run build-companion.yml --ref <branch>
+gh run watch --workflow build-companion.yml
+```
+
+成功后应能看到 tag `browser-companion-v0.3.4`，资产含五个平台归档、`manifest.json`、`latest.json`、`latest.txt`、`SKILL.md` 及各自的 `.sha256`。
+
+本地可先自检（不发布，只验证产物）：
+
+```bash
+cargo build --release --manifest-path apps/cospace-companion/Cargo.toml
+mkdir -p artifacts/companion/darwin-arm64 && cp apps/cospace-companion/target/release/cospace-companion artifacts/companion/darwin-arm64/
+node scripts/build-companion-assets.mts && node scripts/verify-companion-assets.mts
+rm -rf artifacts/companion apps/site/downloads
+```
+
+## 第 2 步：创建 Makers 项目
+
+在 EdgeOne 控制台创建项目，按平台能力二选一：
+
+**方式 A：连接 Git 仓库构建**（Makers 提供构建环境时）
+
+| 配置项 | 值 |
+|---|---|
+| 仓库 | `hanfang5057-byte/co-space` |
+| 分支 | 发布分支（通常 `main`） |
+| 构建命令 | `npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts --base-url https://<最终域名>/` |
+| 输出目录 | `apps/site/dist` |
+| Node 版本 | 24 |
+
+要求：构建环境能访问 `api.github.com` 与 `github.com` 的 Release 下载地址。若被墙或限流，改用方式 B，或给 `fetch-companion-assets.mts` 传 `--base https://<镜像>/<tag>`。
+
+**方式 B：上传构建产物**（Makers 只托管静态文件时）
+
+```bash
+npm ci
+node scripts/fetch-companion-assets.mts
+node scripts/build-site.mts --base-url https://<最终域名>/
+# 上传 apps/site/dist 整个目录
+```
+
+两种方式都必须保证 `apps/site/dist/downloads/` 下的非 HTML 文件（`.tar.gz`、`.zip`、`.json`、`.txt`、`.sha256`、`SKILL.md`）原样发布，且不强制改写 `Content-Type`——安装脚本按二进制下载。
+
+## 第 3 步：把域名写回仓库
+
+站点地址在四处出现，必须同一次改完（`npm run check:site-base` 会校验）：
+
+1. `scripts/build-site.mts` 的 `DEFAULT_SITE_BASE_URL`
+2. `install/install.sh` 的 `SITE_BASE` 回退值
+3. `install/install.ps1` 的 `$siteBase` 回退值
+4. `packages/locales/extension/{en,zh}.json` 里弹窗提示中的安装命令
+
+然后：
+
+```bash
+npm run generate:locales
+npm run check:site-base
+npm run build:browser-extension      # 弹窗文案与地址进包
+npm run build:site
+```
+
+**扩展必须重新构建并重新提交商店**：已安装的旧扩展仍指向旧地址，站点换域名无法改变它。
+
+## 第 4 步：验收
+
+```bash
+BASE=https://<最终域名>
+curl -fsS "$BASE/downloads/browser-companion/latest.txt"
+curl -fsS "$BASE/downloads/browser-companion/latest.json" | head -20
+curl -fsSI "$BASE/install/install.sh"
+node scripts/verify-companion-assets.mts --base "$BASE/downloads/browser-companion"
+```
+
+再在一台干净环境跑一次真实安装：
+
+```bash
+curl -fsSL "$BASE/install/install.sh" | sh -s -- --extension-id <32 位扩展 ID>
+~/.cospace-companion/bin/cospace-companion doctor
+```
+
+`doctor` 的 `ready` 应为 `true`，且只列出实际安装过的浏览器。
+
+## 已知未验证项
+
+Makers 侧以下限制尚未实测，首次部署时逐项确认；任一项不满足时保留 GitHub Pages 作为备用源：
+
+- 单文件大小上限（归档约 750 KB–1.6 MB）；
+- 单次发布文件数量上限；
+- 二进制响应的 `Content-Type` / `Content-Disposition`；
+- 静态资源的缓存与回源行为；
+- 构建时长与网络出口（能否访问 GitHub Release）；
+- 是否原样发布 `dist/downloads` 下的非 HTML 文件。

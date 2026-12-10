@@ -1,0 +1,152 @@
+name: Build browser Companion assets
+
+# Builds the Rust CoSpace Companion for every supported target, turns the
+# binaries into the versioned static assets the site serves, and publishes them
+# as an immutable GitHub Release. EdgeOne Makers has no Rust toolchain; it runs
+# scripts/fetch-companion-assets.mts against that release instead.
+#
+# Run this manually after bumping release/agent-co-space-version.json. Bump the
+# version to publish again: published asset directories and releases are
+# immutable, so a rerun for the same version fails on purpose.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-companion-assets
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple Silicon runner, so aarch64-apple-darwin builds natively.
+          - runner: macos-14
+            platform: darwin-arm64
+            target: aarch64-apple-darwin
+          # Intel runner. macos-13 was the historical label, but GitHub has
+          # retired it; macos-15-intel is the current public Intel image.
+          - runner: macos-15-intel
+            platform: darwin-x64
+            target: x86_64-apple-darwin
+          - runner: ubuntu-latest
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-latest
+            platform: linux-arm64
+            target: aarch64-unknown-linux-gnu
+          - runner: windows-latest
+            platform: windows-x64
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Add the Rust target
+        run: rustup target add ${{ matrix.target }}
+      - name: Install the aarch64 Linux linker
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gcc-aarch64-linux-gnu
+      - name: Build the crate
+        shell: bash
+        env:
+          # cross/ld via Cargo's target-specific linker override; no extra action.
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release \
+            --manifest-path apps/cospace-companion/Cargo.toml \
+            --target-dir target \
+            --target ${{ matrix.target }}
+      - name: Stage the binary
+        shell: bash
+        run: |
+          binary=cospace-companion
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then binary="$binary.exe"; fi
+          mkdir -p "artifacts/companion/${{ matrix.platform }}"
+          cp "target/${{ matrix.target }}/release/$binary" \
+            "artifacts/companion/${{ matrix.platform }}/$binary"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: companion-${{ matrix.platform }}
+          path: artifacts/companion/${{ matrix.platform }}
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish Companion assets
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The skill is checked in at apps/cospace-companion/skill and embedded in
+      # the binary (include_str!), so the published copy cannot drift from it.
+      # `npm run check:companion-skill` guards that file against the contract.
+      # actions/download-artifact v6.0.0; the repo already pins
+      # actions/upload-artifact v6.0.0 (b7c566a772e6b6bfb58ed0dc250532a479d7789f).
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: companion-*
+          path: artifacts/downloaded
+          merge-multiple: false
+      - name: Lay the binaries out as <os>-<arch>/cospace-companion
+        shell: bash
+        run: |
+          for directory in artifacts/downloaded/companion-*; do
+            platform="${directory##*/companion-}"
+            mkdir -p "artifacts/companion/$platform"
+            cp "$directory"/* "artifacts/companion/$platform/"
+          done
+      - name: Generate the version manifest and archives
+        run: node scripts/build-companion-assets.mts
+      - name: Verify every archive and skill digest
+        run: node scripts/verify-companion-assets.mts
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: browser-companion-downloads
+          path: apps/site/downloads
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; process.stdout.write(JSON.parse(readFileSync('release/agent-co-space-version.json', 'utf8')).version)")"
+          tag="browser-companion-v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists. Published Companion assets are immutable; bump the version instead."
+            exit 1
+          fi
+          directory="apps/site/downloads/browser-companion/$version"
+          # GitHub release assets cannot contain "/", so the skill is published
+          # under its base name; its sidecar already references that name.
+          cp "$directory/skills/cospace-review/SKILL.md" "$RUNNER_TEMP/SKILL.md"
+          cp "$directory/skills/cospace-review/SKILL.md.sha256" "$RUNNER_TEMP/SKILL.md.sha256"
+          gh release create "$tag" \
+            --target "$GITHUB_SHA" \
+            --title "CoSpace Companion $version" \
+            --notes "Rust CoSpace Companion $version for the browser extension. The site serves the same files under downloads/browser-companion/$version/." \
+            "$directory"/cospace-companion-*.tar.gz \
+            "$directory"/cospace-companion-*.zip \
+            "$directory"/cospace-companion-*.sha256 \
+            "$directory/manifest.json" \
+            apps/site/downloads/browser-companion/latest.json \
+            apps/site/downloads/browser-companion/latest.txt \
+            "$RUNNER_TEMP/SKILL.md" \
+            "$RUNNER_TEMP/SKILL.md.sha256"

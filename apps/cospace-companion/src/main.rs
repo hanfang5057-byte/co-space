@@ -1,0 +1,264 @@
+//! Command-line entry point for the CoSpace Companion.
+//!
+//! One executable serves both roles. A browser launches it with the extension
+//! origin as the first argument (`chrome-extension://…/`); an Agent's MCP
+//! configuration launches it with `mcp`. Every other verb is an explicit
+//! maintenance command a user or Agent can copy from the install guide.
+#![deny(missing_docs)]
+#![deny(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use cospace_companion::mcp::skills::SKILL_MARKDOWN;
+use cospace_companion::version::{BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED};
+use cospace_companion::{doctor, host, install, mcp, version};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = run(&args);
+    std::process::exit(code);
+}
+
+fn run(args: &[String]) -> i32 {
+    let Some(first) = args.first() else {
+        print_usage();
+        return 0;
+    };
+    if first.starts_with("chrome-extension://") {
+        return host::serve(first);
+    }
+    match first.as_str() {
+        "mcp" => mcp::serve(),
+        "host" => match args.get(1) {
+            Some(origin) => host::serve(origin),
+            None => {
+                eprintln!("cospace-companion host requires the extension origin as an argument.");
+                2
+            }
+        },
+        "install-host" | "repair-host" => install_host(&args[1..]),
+        "uninstall-host" => uninstall_host(&args[1..]),
+        "doctor" => doctor_command(&args[1..]),
+        "show-skill" => {
+            print!("{SKILL_MARKDOWN}");
+            0
+        }
+        "version" | "--version" | "-V" => {
+            println!("{}", version::COMPANION_VERSION);
+            0
+        }
+        "--help" | "-h" | "help" => {
+            print_usage();
+            0
+        }
+        _ => {
+            eprintln!("Unknown command: {first}");
+            print_usage();
+            2
+        }
+    }
+}
+
+/// Render a JSON value for display.
+///
+/// `serde_json::Value` serialization cannot fail for the values this CLI builds,
+/// so the fallback keeps the process panic-free without hiding a real error path.
+fn render_json(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn print_usage() {
+    println!(
+        "CoSpace Companion {}\n\n\
+         Usage:\n  \
+         cospace-companion mcp                       Run the MCP stdio server for an Agent\n  \
+         cospace-companion host <extension-origin>   Run the browser Native Messaging Host\n  \
+         cospace-companion install-host [--browser chrome,edge,brave,chromium|all] [--extension-id <id>]...\n  \
+         cospace-companion repair-host [same options]  Rebuild every registration\n  \
+         cospace-companion uninstall-host [--browser ...]\n  \
+         cospace-companion doctor [--json]           Report local registration state\n  \
+         cospace-companion show-skill                Print the CoSpace review skill\n  \
+         cospace-companion version\n\n\
+         Bridge protocol: {}-{}",
+        version::COMPANION_VERSION,
+        BRIDGE_PROTOCOL_MIN_SUPPORTED,
+        BRIDGE_PROTOCOL_MAX_SUPPORTED
+    );
+}
+
+struct InstallOptions {
+    browsers: Option<Vec<install::Browser>>,
+    extension_ids: Vec<String>,
+}
+
+fn parse_install_options(args: &[String]) -> Result<InstallOptions, String> {
+    let mut browsers: Option<Vec<install::Browser>> = None;
+    let mut extension_ids: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--browser" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--browser needs a value".to_string())?;
+                browsers = Some(install::parse_browser_list(value)?);
+                index += 2;
+            }
+            "--extension-id" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--extension-id needs a value".to_string())?;
+                extension_ids.push(value.clone());
+                index += 2;
+            }
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(InstallOptions {
+        browsers,
+        extension_ids,
+    })
+}
+
+fn selected_browsers(requested: Option<Vec<install::Browser>>) -> Vec<install::Browser> {
+    requested.unwrap_or_else(|| {
+        let installed: Vec<install::Browser> = install::BROWSERS
+            .iter()
+            .copied()
+            .filter(install::Browser::is_installed)
+            .collect();
+        if installed.is_empty() {
+            // Never leave a user with no registration at all: Chrome is the
+            // baseline every Chromium user can install afterwards.
+            vec![install::BROWSERS[0]]
+        } else {
+            installed
+        }
+    })
+}
+
+fn install_host(args: &[String]) -> i32 {
+    let options = match parse_install_options(args) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    let executable = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("Cannot resolve the Companion path: {error}");
+            return 1;
+        }
+    };
+    let browsers = selected_browsers(options.browsers);
+    match install::install(&browsers, &options.extension_ids, &executable) {
+        Ok(report) => {
+            for browser in &report.registered {
+                println!("Registered the browser bridge for {browser}.");
+            }
+            for browser in &report.skipped {
+                println!("Skipped {browser}: not installed on this computer.");
+            }
+            if report.registered.is_empty() {
+                eprintln!(
+                    "No installed browser accepted the registration. Install Chrome, Edge, Brave or Chromium and run this command again."
+                );
+                return 1;
+            }
+            println!();
+            println!("Allowed extension origins:");
+            for origin in &report.origins {
+                println!("  {origin}");
+            }
+            println!();
+            println!("Merge this into your Agent's MCP configuration (keep other servers):");
+            println!(
+                "{}",
+                render_json(&serde_json::json!({
+                    "mcpServers": {
+                        "cospace": {
+                            "command": executable.display().to_string(),
+                            "args": ["mcp"],
+                        }
+                    }
+                }))
+            );
+            println!();
+            println!("Restart the AI assistant, then reopen the CoSpace popup to confirm the connection.");
+            0
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
+}
+
+fn uninstall_host(args: &[String]) -> i32 {
+    let options = match parse_install_options(args) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    let executable = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("Cannot resolve the Companion path: {error}");
+            return 1;
+        }
+    };
+    let browsers: Vec<install::Browser> = options
+        .browsers
+        .unwrap_or_else(|| install::BROWSERS.to_vec());
+    match install::uninstall(&browsers, &executable) {
+        Ok(report) => {
+            if report.registered.is_empty() && report.manifests.is_empty() {
+                println!("No CoSpace-owned browser bridge registration was found.");
+            } else {
+                println!("Removed the CoSpace browser bridge registration. Browser data was not changed.");
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
+}
+
+fn doctor_command(args: &[String]) -> i32 {
+    let report = doctor::inspect();
+    if args.iter().any(|argument| argument == "--json") {
+        println!("{}", render_json(&report.to_json()));
+    } else {
+        println!("CoSpace Companion {}", report.version);
+        println!("Platform: {} {}", report.platform, report.architecture);
+        println!("Executable: {}", report.executable);
+        println!("Bridge endpoint: {}", report.bridge_endpoint);
+        for browser in &report.browsers {
+            let state = match (browser.registered, browser.launcher_present) {
+                (true, true) => "registered",
+                (true, false) => "registered, launcher missing",
+                (false, _) => "not registered",
+            };
+            let installed = if browser.installed {
+                ""
+            } else {
+                " (not installed)"
+            };
+            println!("  {}{installed}: {state}", browser.id);
+        }
+        if !report.ready {
+            println!();
+            println!("Run `cospace-companion repair-host --extension-id <id>` to rebuild the registration.");
+        }
+    }
+    if report.ready {
+        0
+    } else {
+        1
+    }
+}

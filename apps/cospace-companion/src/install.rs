@@ -1,0 +1,533 @@
+//! Chrome-family Native Messaging registration.
+//!
+//! The reference installer wrote a single Google Chrome manifest, so Edge,
+//! Brave and Chromium users could never connect. This module registers every
+//! Chromium-based browser that is actually installed, and only those: an absent
+//! browser must not leave files or registry keys behind.
+//!
+//! The manifest points at the Companion binary itself. The browser launches it
+//! with the extension origin as the first argument, which the binary recognises
+//! as host mode, so no wrapper script or extra executable is needed.
+#![deny(missing_docs)]
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use crate::paths;
+
+/// Native Messaging host name shared with the extension.
+pub const NATIVE_HOST_NAME: &str = "com.cospace.review_bridge";
+
+/// Published store extension ids.
+///
+/// The extension has not passed store review yet, so this list is intentionally
+/// empty: the distribution plan forbids inventing an id. Until the store ids are
+/// known, installers pass `--extension-id` explicitly, and the extension builds
+/// that argument from `chrome.runtime.id`.
+pub const STORE_EXTENSION_IDS: &[&str] = &[];
+
+/// One Chromium-based browser this installer knows how to register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Browser {
+    /// Stable command-line name.
+    pub id: &'static str,
+    /// Human-readable browser name used in reports.
+    pub name: &'static str,
+    /// Directory under the platform's application-support/config root.
+    macos_directory: &'static str,
+    /// macOS application bundle used for detection.
+    macos_app: &'static str,
+    /// Linux configuration directory name.
+    linux_directory: &'static str,
+    /// Windows native messaging registry prefix.
+    windows_key: &'static str,
+    /// Windows executable path relative to a program root.
+    windows_executable: &'static str,
+}
+
+/// Browsers registered by default when installed.
+pub const BROWSERS: [Browser; 4] = [
+    Browser {
+        id: "chrome",
+        name: "Chrome",
+        macos_directory: "Google/Chrome",
+        macos_app: "Google Chrome",
+        linux_directory: "google-chrome",
+        windows_key: r"Software\Google\Chrome",
+        windows_executable: r"Google\Chrome\Application\chrome.exe",
+    },
+    Browser {
+        id: "edge",
+        name: "Edge",
+        macos_directory: "Microsoft Edge",
+        macos_app: "Microsoft Edge",
+        linux_directory: "microsoft-edge",
+        windows_key: r"Software\Microsoft\Edge",
+        windows_executable: r"Microsoft\Edge\Application\msedge.exe",
+    },
+    Browser {
+        id: "brave",
+        name: "Brave",
+        macos_directory: "BraveSoftware/Brave-Browser",
+        macos_app: "Brave Browser",
+        linux_directory: "BraveSoftware/Brave-Browser",
+        windows_key: r"Software\BraveSoftware\Brave-Browser",
+        windows_executable: r"BraveSoftware\Brave-Browser\Application\brave.exe",
+    },
+    Browser {
+        id: "chromium",
+        name: "Chromium",
+        macos_directory: "Chromium",
+        macos_app: "Chromium",
+        linux_directory: "chromium",
+        windows_key: r"Software\Chromium",
+        windows_executable: r"Chromium\Application\chromium.exe",
+    },
+];
+
+/// Outcome of one registration run.
+#[derive(Debug)]
+pub struct InstallReport {
+    /// Browsers that now point at this binary.
+    pub registered: Vec<&'static str>,
+    /// Browsers that were requested but are not installed.
+    pub skipped: Vec<&'static str>,
+    /// Manifest files written or replaced.
+    pub manifests: Vec<PathBuf>,
+    /// Extension origins allowed to start the host.
+    pub origins: Vec<String>,
+    /// Absolute binary path the browser will launch.
+    pub executable: PathBuf,
+}
+
+/// Parse a `--browser` value such as `chrome,edge` or `all`.
+///
+/// # Errors
+///
+/// Returns a message naming the unsupported value, or `no browser selected` when
+/// the list contains only separators.
+pub fn parse_browser_list(value: &str) -> Result<Vec<Browser>, String> {
+    let mut selected = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if part == "all" {
+            return Ok(BROWSERS.to_vec());
+        }
+        match BROWSERS.iter().find(|browser| browser.id == part) {
+            Some(browser) if !selected.contains(browser) => selected.push(*browser),
+            Some(_) => {}
+            None => {
+                return Err(format!(
+                    "unsupported browser {part:?}; use chrome, edge, brave, chromium or all"
+                ))
+            }
+        }
+    }
+    if selected.is_empty() {
+        return Err("no browser selected".to_string());
+    }
+    Ok(selected)
+}
+
+/// Validate one extension id: 32 letters in the `a`-`p` Chrome alphabet.
+pub fn valid_extension_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
+}
+
+/// Build the `allowed_origins` list for every known extension id.
+pub fn allowed_origins(extension_ids: &[String]) -> Vec<String> {
+    let mut ids: Vec<String> = STORE_EXTENSION_IDS
+        .iter()
+        .map(|id| (*id).to_string())
+        .chain(extension_ids.iter().cloned())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .map(|id| format!("chrome-extension://{id}/"))
+        .collect()
+}
+
+/// Register the host with the selected browsers.
+///
+/// # Errors
+///
+/// Fails when the executable path is not absolute and existing, when an
+/// extension id is malformed, when no id is known, or when a manifest or
+/// registry entry cannot be written. Browsers that are not installed are skipped
+/// rather than treated as failures.
+pub fn install(
+    browsers: &[Browser],
+    extension_ids: &[String],
+    executable: &Path,
+) -> Result<InstallReport, String> {
+    if !executable.is_absolute() || !executable.exists() {
+        return Err("the Companion executable must be an absolute, existing path".to_string());
+    }
+    for id in extension_ids {
+        if !valid_extension_id(id) {
+            return Err(format!(
+                "{id:?} is not a 32-character Chrome extension id (letters a-p)"
+            ));
+        }
+    }
+    let origins = allowed_origins(extension_ids);
+    if origins.is_empty() {
+        return Err(
+            "no extension id is known yet; pass --extension-id with the id shown in the extension"
+                .to_string(),
+        );
+    }
+    let manifest = json!({
+        "name": NATIVE_HOST_NAME,
+        "description": "CoSpace browser review bridge",
+        "path": executable,
+        "type": "stdio",
+        "allowed_origins": origins,
+    });
+    let mut report = InstallReport {
+        registered: Vec::new(),
+        skipped: Vec::new(),
+        manifests: Vec::new(),
+        origins,
+        executable: executable.to_path_buf(),
+    };
+    for browser in browsers {
+        if !browser.is_installed() {
+            report.skipped.push(browser.id);
+            continue;
+        }
+        let manifest_path = browser.write_manifest(&manifest)?;
+        browser.register(manifest_path.as_path())?;
+        if !report.manifests.contains(&manifest_path) {
+            report.manifests.push(manifest_path);
+        }
+        report.registered.push(browser.id);
+    }
+    Ok(report)
+}
+
+/// Remove CoSpace-owned registrations and manifests for the selected browsers.
+///
+/// # Errors
+///
+/// Fails only when a registration cannot be removed; a missing registration is a
+/// successful no-op.
+pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<InstallReport, String> {
+    let mut report = InstallReport {
+        registered: Vec::new(),
+        skipped: Vec::new(),
+        manifests: Vec::new(),
+        origins: Vec::new(),
+        executable: executable.to_path_buf(),
+    };
+    for browser in browsers {
+        if !browser.is_installed() {
+            report.skipped.push(browser.id);
+            continue;
+        }
+        if browser.unregister(executable)? {
+            report.registered.push(browser.id);
+        }
+        let manifest = browser.manifest_path();
+        if std::fs::remove_file(&manifest).is_ok() {
+            report.manifests.push(manifest);
+        }
+    }
+    Ok(report)
+}
+
+impl Browser {
+    /// Whether this browser appears to be installed on this machine.
+    pub fn is_installed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            return Path::new("/Applications")
+                .join(format!("{}.app", self.macos_app))
+                .exists()
+                || paths::home_directory()
+                    .map(|home| {
+                        home.join("Applications")
+                            .join(format!("{}.app", self.macos_app))
+                            .exists()
+                    })
+                    .unwrap_or(false)
+                || self
+                    .macos_directory_root()
+                    .map(|dir| dir.exists())
+                    .unwrap_or(false);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let configured = self
+                .linux_directory_root()
+                .map(|dir| dir.exists())
+                .unwrap_or(false);
+            return configured || executable_in_path(browser_executable_name(self.id));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            return self
+                .windows_executable_candidates()
+                .iter()
+                .any(|path| path.exists())
+                || registry_key_exists(self.windows_key);
+        }
+        #[allow(unreachable_code)]
+        false
+    }
+
+    /// Directory that receives `NativeMessagingHosts/<name>.json`.
+    fn manifest_directory(&self) -> Result<PathBuf, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let home = paths::home_directory().ok_or("no home directory")?;
+            return Ok(home
+                .join("Library/Application Support")
+                .join(self.macos_directory)
+                .join("NativeMessagingHosts"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let home = paths::home_directory().ok_or("no home directory")?;
+            let base = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"));
+            return Ok(base.join(self.linux_directory).join("NativeMessagingHosts"));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let base = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .or_else(|| paths::home_directory().map(|home| home.join("AppData/Local")))
+                .ok_or("no local application data directory")?;
+            return Ok(base.join("CoSpace").join("NativeMessagingHosts"));
+        }
+        #[allow(unreachable_code)]
+        Err("unsupported platform".to_string())
+    }
+
+    /// Whether this browser currently points at the CoSpace host manifest.
+    ///
+    /// On Windows every browser shares one manifest file, so the registry entry
+    /// is the only per-browser truth. Elsewhere the manifest itself is the
+    /// registration Chrome reads.
+    pub fn is_registered(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            let key = format!(
+                r"{}\NativeMessagingHosts\{}",
+                self.windows_key, NATIVE_HOST_NAME
+            );
+            let manifest = self.manifest_path();
+            return registry_string(&key)
+                .map(|value| std::path::Path::new(&value) == manifest.as_path())
+                .unwrap_or(false);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.manifest_path().exists()
+        }
+    }
+
+    /// Path of this browser's CoSpace host manifest.
+    pub fn manifest_path(&self) -> PathBuf {
+        self.manifest_directory()
+            .map(|directory| directory.join(format!("{NATIVE_HOST_NAME}.json")))
+            .unwrap_or_else(|_| PathBuf::from(format!("{NATIVE_HOST_NAME}.json")))
+    }
+
+    fn write_manifest(&self, manifest: &serde_json::Value) -> Result<PathBuf, String> {
+        let path = self.manifest_path();
+        if let Some(parent) = path.parent() {
+            paths::create_private_directory(parent).map_err(|error| error.to_string())?;
+        }
+        let text = format!(
+            "{}\n",
+            serde_json::to_string_pretty(manifest).unwrap_or_default()
+        );
+        let temporary = path.with_extension("json.tmp");
+        std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o644));
+        }
+        std::fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
+        Ok(path)
+    }
+
+    // The signature is uniform across platforms even though only Windows needs
+    // `self` and can fail: call sites stay cfg-free, and the Unix branch is a
+    // no-op because the manifest file itself is the registration.
+    fn register(&self, manifest_path: &Path) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            set_registry_string(
+                &format!(
+                    r"{}\NativeMessagingHosts\{}",
+                    self.windows_key, NATIVE_HOST_NAME
+                ),
+                manifest_path,
+            )?;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = manifest_path;
+        }
+        Ok(())
+    }
+
+    // See `register`: only the Windows branch can fail, but every platform
+    // reports whether CoSpace owned the registration it removed.
+    fn unregister(&self, executable: &Path) -> Result<bool, String> {
+        #[cfg(target_os = "windows")]
+        {
+            let key = format!(
+                r"{}\NativeMessagingHosts\{}",
+                self.windows_key, NATIVE_HOST_NAME
+            );
+            let current = registry_string(&key);
+            let owned = current
+                .as_deref()
+                .map(|value| Path::new(value) == executable.with_extension("exe"))
+                .unwrap_or(false);
+            if current.is_some() {
+                remove_registry_key(&key)?;
+                return Ok(owned);
+            }
+            return Ok(false);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let manifest = self.manifest_path();
+            let owned = std::fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .map(|value| {
+                    value.get("path").and_then(serde_json::Value::as_str) == executable.to_str()
+                })
+                .unwrap_or(false);
+            if manifest.exists() {
+                return Ok(owned);
+            }
+            Ok(false)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_directory_root(&self) -> Option<PathBuf> {
+        paths::home_directory().map(|home| {
+            home.join("Library/Application Support")
+                .join(self.macos_directory)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_directory_root(&self) -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| paths::home_directory().map(|home| home.join(".config")))?;
+        Some(base.join(self.linux_directory))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn windows_executable_candidates(&self) -> Vec<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join(self.windows_executable));
+        }
+        if let Some(program_files) = std::env::var_os("PROGRAMFILES") {
+            candidates.push(PathBuf::from(program_files).join(self.windows_executable));
+        }
+        if let Some(program_files) = std::env::var_os("PROGRAMFILES(X86)") {
+            candidates.push(PathBuf::from(program_files).join(self.windows_executable));
+        }
+        candidates
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn executable_in_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|directory| directory.join(name).exists()))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn browser_executable_name(id: &str) -> &'static str {
+    match id {
+        "chrome" => "google-chrome",
+        "edge" => "microsoft-edge",
+        "brave" => "brave-browser",
+        _ => "chromium",
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_registry_string(key: &str, manifest_path: &Path) -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+    let key = CURRENT_USER
+        .create(key)
+        .map_err(|error| error.to_string())?;
+    key.set_string("", &manifest_path.to_string_lossy())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn registry_string(key: &str) -> Option<String> {
+    use windows_registry::CURRENT_USER;
+    CURRENT_USER.open(key).ok()?.get_string("").ok()
+}
+
+#[cfg(target_os = "windows")]
+fn registry_key_exists(key: &str) -> bool {
+    use windows_registry::CURRENT_USER;
+    CURRENT_USER.open(key).is_ok()
+}
+
+#[cfg(target_os = "windows")]
+fn remove_registry_key(key: &str) -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+    match CURRENT_USER.remove_tree(key) {
+        Ok(()) => Ok(()),
+        // A missing key is the desired end state.
+        Err(_) if registry_string(key).is_none() => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_lists_accept_names_and_all() {
+        assert_eq!(parse_browser_list("chrome,edge").unwrap().len(), 2);
+        assert_eq!(parse_browser_list("all").unwrap().len(), BROWSERS.len());
+        assert!(parse_browser_list("safari").is_err());
+    }
+
+    #[test]
+    fn extension_ids_use_the_chrome_alphabet() {
+        assert!(valid_extension_id("abcdefghijklmnopabcdefghijklmnop"));
+        assert!(!valid_extension_id("abcdefghijklmnopabcdefghijklmno"));
+        assert!(!valid_extension_id("ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP"));
+    }
+
+    #[test]
+    fn origins_are_sorted_and_deduplicated() {
+        let origins = allowed_origins(&[
+            "abcdefghijklmnopabcdefghijklmnop".to_string(),
+            "abcdefghijklmnopabcdefghijklmnop".to_string(),
+        ]);
+        assert_eq!(
+            origins,
+            vec!["chrome-extension://abcdefghijklmnopabcdefghijklmnop/".to_string()]
+        );
+    }
+}

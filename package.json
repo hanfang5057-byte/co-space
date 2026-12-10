@@ -24,7 +24,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "precheck": "npm run generate:locales && npm run check:locales && npm run build:client && npm run verify:architecture",
+    "precheck": "npm run generate:locales && npm run check:locales && npm run check:site-base && npm run check:companion-codes && npm run build:client && npm run verify:architecture",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts",
     "check:kernel": "npm run test --workspace @cospace/review-core",
     "typecheck": "tsc --noEmit",
@@ -50,7 +50,16 @@
     "sync:browser-companion-version": "node scripts/agent-co-space-release-intent.mts sync",
     "check:browser-companion-version": "node scripts/agent-co-space-release-intent.mts check",
     "build:browser-companion": "npm run build --prefix apps/agent-co-space",
+    "build:companion": "cargo build --release --manifest-path apps/cospace-companion/Cargo.toml",
+    "test:companion": "cargo test --manifest-path apps/cospace-companion/Cargo.toml",
+    "capture:companion-contract": "node scripts/companion-contract.mts",
+    "check:companion-contract": "node scripts/companion-contract.mts --check",
+    "sync:companion-skill": "node scripts/check-companion-skill.mts --write",
+    "check:companion-skill": "node scripts/check-companion-skill.mts",
     "smoke:browser-companion": "npm run build:browser-companion && node apps/browser-extension/scripts/smoke-mcp.mts",
+    "build:companion-assets": "node scripts/build-companion-assets.mts",
+    "verify:companion-assets": "node scripts/verify-companion-assets.mts",
+    "fetch:companion-assets": "node scripts/fetch-companion-assets.mts",
     "verify:architecture": "node scripts/verify-adapter-boundaries.mts",
     "migrate:review-kernel-state": "node scripts/migrate-review-kernel-state.mts",
     "sync:install-commands": "node scripts/sync-install-commands.mts",
@@ -62,7 +71,10 @@
     "set:dsh-floor": "node scripts/set-dsh-floor.mts",
     "check:dsh-floor": "node scripts/set-dsh-floor.mts --check",
     "verify:dsh-package": "npm run build:dsh && npm run verify:architecture && node scripts/verify-dsh-package.mts && npm pack ./adapters/dsh/dist --dry-run",
-    "check:theme": "node scripts/check-theme.mts"
+    "check:theme": "node scripts/check-theme.mts",
+    "check:site-base": "node scripts/check-site-base.mts",
+    "check:companion-codes": "node scripts/generate-companion-codes.mts --check",
+    "sync:companion-codes": "node scripts/generate-companion-codes.mts"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",
