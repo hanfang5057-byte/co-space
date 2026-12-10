@@ -9,6 +9,10 @@
 > `scripts/companion-contract.mts` records its MCP responses, and
 > `apps/cospace-companion/tests/contract.rs` replays them. Do not point new users
 > at the Node installer.
+>
+> It is **no longer published to npm**: `0.3.4` is the last published version and
+> the package is deprecated on the registry. The version marker still advances the
+> Rust crate version, which is why the release tooling is shared.
 
 The rest of this file documents the legacy Node.js package for maintainers.
 
