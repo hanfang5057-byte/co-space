@@ -147,6 +147,10 @@ jobs:
           fi
           started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           gh pr merge "$pr_number" --repo "$REPOSITORY" --squash --match-head-commit "$release_sha"
+          # The snapshot branch is a one-shot promotion artifact. Delete it after
+          # the merge so repeated releases do not accumulate `automation/*` refs;
+          # a concurrent deletion must not fail the release.
+          git push origin --delete "$release_branch" || echo "Snapshot branch $release_branch was already removed."
 
           git fetch origin main dev
           if [ "$(git rev-parse origin/dev)" != "$DEV_SHA" ]; then
