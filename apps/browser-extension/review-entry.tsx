@@ -22,6 +22,7 @@ import {
 } from '../../packages/diagnostics/src/browser.ts';
 import '../../packages/review-ui/src/space.css';
 import { translateExtension, translateReview } from './i18n.ts';
+import { subscribeExtensionChanges } from './change-channel.ts';
 import './ui.css';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -107,22 +108,19 @@ supports.push('documents.changes.subscribe');
 const adapter = {
   reviewApi: createReviewApi({
     request,
-    subscribeChanges: (listener) => {
-      const receive = (message: unknown) => {
-        if (
-          message !== null &&
-          typeof message === 'object' &&
-          'type' in message &&
-          message.type === 'review-change' &&
-          'event' in message
-        ) {
-          const event = validateReviewChangeEvent(message.event);
-          if (event) listener(event);
-        }
-      };
-      chrome.runtime.onMessage.addListener(receive);
-      return () => chrome.runtime.onMessage.removeListener(receive);
-    },
+    // The worker broadcasts one way, so the channel confirms itself with one
+    // round trip; an unconfirmed listener keeps the controller's snapshot poll.
+    subscribeChanges: (listener, onStatus) =>
+      subscribeExtensionChanges({
+        onEvent: (event) => {
+          const valid = validateReviewChangeEvent(event);
+          if (valid) listener(valid);
+        },
+        onStatus: (state) => {
+          browserDiagnostic('stream.state', { level: 'info', outcome: state });
+          onStatus?.(state);
+        },
+      }),
   }),
   prompts: {},
   diagnostics: { host: 'browser-extension', version: BROWSER_EXTENSION_VERSION },

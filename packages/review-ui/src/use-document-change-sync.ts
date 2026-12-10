@@ -8,7 +8,13 @@
 import { useEffect, useRef } from 'react';
 import { supportsCapability } from '../../adapter-contract/src/index.ts';
 import type { AdapterBridge } from '../../adapter-contract/src/index.ts';
+import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
+import { safeErrorCode, safeFaultDomain, safeOperation } from '../../diagnostics/src/index.ts';
 import { createDocumentChangeSync } from './document-change-sync.ts';
+
+// A surface can retry often while a host is down; keep its report frequency
+// bounded so the page-local diagnostics buffer stays useful.
+const failureReportWindowMs = 60_000;
 
 interface Options {
   docId?: string | null;
@@ -54,13 +60,19 @@ export function useDocumentChangeSync(adapter: AdapterBridge, options: Options =
   const capabilities = adapter?.capabilities;
   const reviewApi = adapter?.reviewApi;
   useEffect(() => {
-    if (typeof adapter?.reviewApi?.request !== 'function') return undefined;
-    const subscribe = supportsCapability(adapter.capabilities, 'documents.changes.subscribe')
-      ? reviewApi?.subscribeChanges
-      : undefined;
+    const api = adapter?.reviewApi;
+    if (!api || typeof api.request !== 'function') return undefined;
+    const reportedAt = new Map<string, number>();
+    const changeFeed = api.subscribeChanges;
+    const subscribe =
+      supportsCapability(adapter.capabilities, 'documents.changes.subscribe') &&
+      typeof changeFeed === 'function'
+        ? (listener: Parameters<typeof changeFeed>[0], onStatus?: (state: string) => void) =>
+            changeFeed.call(api, listener, onStatus)
+        : undefined;
     const sync = createDocumentChangeSync({
       request: ((method: string, args?: Record<string, unknown>) =>
-        reviewApi.request(
+        api.request(
           method as import('../../adapter-contract/src/index.ts').ReviewApiMethod,
           args as never,
         )) as import('./document-change-sync.ts').Request,
@@ -68,6 +80,22 @@ export function useDocumentChangeSync(adapter: AdapterBridge, options: Options =
       getTarget: () => target.current,
       onListRefresh: async () => latest.current.onListRefresh?.(),
       onDeleted: (docId) => latest.current.onDeleted?.(docId),
+      onFailure: ({ operation, error }) => {
+        const safeName = safeOperation(operation);
+        const errorCode = safeErrorCode(error);
+        const key = `${safeName}:${errorCode}`;
+        const now = Date.now();
+        const previous = reportedAt.get(key);
+        if (previous !== undefined && now - previous < failureReportWindowMs) return;
+        reportedAt.set(key, now);
+        browserDiagnostic('sync.failure', {
+          level: 'warn',
+          operation: safeName,
+          outcome: 'failure',
+          errorCode,
+          faultDomain: safeFaultDomain(error),
+        });
+      },
     });
     sync.start();
     return () => sync.stop();

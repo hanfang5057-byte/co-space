@@ -1,4 +1,39 @@
 import { useState } from 'react';
+import { companionDownloads } from './companion-downloads.ts';
+import type { CompanionDownloads } from './companion-downloads.ts';
+
+const OS_LABELS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', windows: 'Windows' };
+
+function osLabel(os: string): string {
+  return OS_LABELS[os] ?? os;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+/** Copyable instruction the user hands to their Agent for a local install. */
+function agentInstallInstruction(downloads: CompanionDownloads): string {
+  const platforms = downloads.assets
+    .map((asset) => `- ${osLabel(asset.os)} ${asset.arch}：${asset.file}`)
+    .join('\n');
+  return [
+    '请帮我安装 CoSpace 浏览器连接器（Rust Companion），并保留我已有的 MCP、skill 和浏览器设置。',
+    '',
+    `版本清单：${downloads.manifestUrl}`,
+    '',
+    '1. 打开清单，按当前系统和 CPU 架构选择压缩包：',
+    platforms,
+    '2. 下载后先核对清单里的 size 和 sha256，再解压出清单里的 binary（Windows 是 .exe）。校验不通过就停止，不要跳过。',
+    '3. 把可执行文件安装到用户目录下的稳定路径并加入 PATH（不需要管理员权限），保留执行权限；只改动 CoSpace 相关文件。',
+    '4. 按清单里的 skills 下载 SKILL.md，安装为名为 cospace-review 的 skill。',
+    '5. 在 MCP 配置里新增一个 stdio 服务，命令为 cospace-companion mcp。写配置前先备份，只新增 CoSpace 条目。',
+    '6. 运行 cospace-companion install-host --extension-id <扩展页面显示的 ID> 注册浏览器 Native Messaging Host；只注册 CoSpace 这一项。',
+    '7. 完成后告诉我需要重启哪个助手，以及在浏览器扩展里做一次只读验收的步骤；任一步失败时给出具体命令和错误。',
+  ].join('\n');
+}
 
 function Brand({ href, icon = 'assets/cospace-icon.svg' }: { href: string; icon?: string }) {
   return (
@@ -62,6 +97,8 @@ function CopyButton({ command }: { command: string }) {
 }
 
 export function SiteApp() {
+  const downloads = companionDownloads;
+  const instruction = downloads ? agentInstallInstruction(downloads) : '';
   return (
     <>
       <a className="skip" href="#install">
@@ -159,23 +196,60 @@ export function SiteApp() {
             <article className="card" id="browser-extension">
               <div className="card-head">
                 <span className="mark">浏览器插件</span>
-                <span className="badge">开发者安装</span>
+                <span className="badge">商店审核中</span>
               </div>
               <h3>CoSpace：AI 文档协作</h3>
               <p className="card-lead">
-                独立的 Chromium 浏览器扩展。连接本机 MCP Companion 后，你配置的 AI
+                独立的 Chromium 浏览器扩展。连接本机 Rust Companion 后，你配置的 AI
                 助手可以读取指定文档并提出修改建议；文档保存在当前浏览器中，由你决定是否采纳。
               </p>
               <ol className="steps">
                 <li>
-                  从 GitHub 获取项目源码并运行 <code>npm install</code>。
+                  扩展正在 Chrome
+                  应用商店审核中，通过后这里会换成商店安装按钮；在此之前不提供安装链接。
                 </li>
+                <li>复制下面的安装指引，交给你的 AI 助手（Agent）。</li>
                 <li>
-                  运行 <code>npm run build:browser-extension</code>，在 Chrome
-                  扩展页开启开发者模式并加载 <code>apps/browser-extension</code>。
+                  Agent 会下载对应平台的 Rust Companion 和 skill，配置
+                  MCP，并注册浏览器桥接；完成后重启助手，在扩展里做一次只读验收。
                 </li>
-                <li>在扩展设置页注册 Native Messaging Host，并连接 MCP 客户端。</li>
               </ol>
+              {downloads ? (
+                <>
+                  <p className="version">
+                    当前连接器版本 <code>{downloads.companionVersion}</code> ·{' '}
+                    <a href={downloads.manifestUrl}>版本清单</a>
+                  </p>
+                  <div className="guide-prompt">
+                    <pre>{instruction}</pre>
+                    <div className="prompt-actions">
+                      <CopyButton command={instruction} />
+                    </div>
+                  </div>
+                  <h4>手动下载</h4>
+                  <div className="downloads">
+                    {downloads.assets.map((asset) => (
+                      <a className="dl" key={asset.file} href={asset.href} download>
+                        <span className="dl-name">
+                          {osLabel(asset.os)} · {asset.arch}
+                        </span>
+                        <span className="dl-meta">{asset.file}</span>
+                        <span className="dl-meta">
+                          {formatBytes(asset.size)} · sha256 {asset.sha256.slice(0, 12)}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                  <p className="note">
+                    压缩包、skill 和清单来自同一站点；Agent 会先核对 SHA-256，再安装到用户目录。
+                  </p>
+                </>
+              ) : (
+                <p className="note">
+                  连接器下载尚未发布：发布后这里会显示各平台的压缩包、大小与
+                  SHA-256。扩展商店审核通过前也不会提供安装链接。
+                </p>
+              )}
               <p className="note">浏览器插件与 DSH 插件使用独立数据，不共享或复制彼此的文档。</p>
             </article>
           </div>

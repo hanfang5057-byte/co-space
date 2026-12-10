@@ -106,7 +106,9 @@ assert.match(
 );
 assert.match(
   await readFile(path.join(root, 'packages/review-ui/src/use-document-change-sync.ts'), 'utf8'),
-  /reviewApi\?\.subscribeChanges/,
+  // The hook must take the change feed from the shared Review API, never from a
+  // host-specific channel of its own.
+  /api\.subscribeChanges\b/,
 );
 assert.doesNotMatch(
   await readFile(path.join(root, 'packages/review-ui/src/use-document-change-sync.ts'), 'utf8'),

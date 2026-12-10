@@ -1,4 +1,18 @@
-# CoSpace MCP Companion
+# CoSpace MCP Companion (legacy Node.js reference)
+
+> **The user-facing companion is now the Rust build.** Install it with the
+> instructions in [`apps/cospace-companion/README.md`](../cospace-companion/README.md);
+> it is a single binary with no Node.js, npm, or private runtime.
+>
+> This package remains in the workspace during the transition because it is the
+> behavioural reference the Rust implementation is verified against:
+> `scripts/companion-contract.mts` records its MCP responses, and
+> `apps/cospace-companion/tests/contract.rs` replays them. Do not point new users
+> at the Node installer.
+
+The rest of this file documents the legacy Node.js package for maintainers.
+
+## Legacy package
 
 The CoSpace MCP Companion connects an AI assistant to CoSpace (智联文档空间), an AI document collaboration workspace. CoSpace stores documents in the browser; you decide whether to keep each suggested edit. This package supplies the MCP server and Chrome Native Messaging Host installer. It does not run a document service or local website.
 
