@@ -98,6 +98,7 @@ interface Named<T> {
 
 const transcript: Named<{ method: string; params: unknown }>[] = [];
 const bridgeCalls: { method: string; args: unknown }[] = [];
+let recordedStatus = false;
 
 async function runCapture(home: string): Promise<void> {
   const profile = 'contract';
@@ -125,10 +126,16 @@ async function runCapture(home: string): Promise<void> {
           socket.end();
           return;
         }
-        bridgeCalls.push({
-          method: request.method,
-          args: request.args ?? null,
-        });
+        // The companion announces itself once when the bridge connects and then
+        // repeats the same call on a timer. Record only the first announcement
+        // and drop its network-derived `latestVersion`: otherwise the fixture
+        // would depend on wall-clock time and on reaching the update manifest.
+        const isStatus = request.method === 'cospace.runtime_status';
+        if (!isStatus || !recordedStatus) {
+          recordedStatus ||= isStatus;
+          const args = isStatus ? statusArguments(request.args) : (request.args ?? null);
+          bridgeCalls.push({ method: request.method, args });
+        }
         const handler = bridgeHandlers[request.method];
         if (!handler) {
           socket.end(
@@ -342,6 +349,13 @@ const fixture = {
   bridgeCalls: normaliseGenerated(bridgeCalls),
 };
 const serialized = `${JSON.stringify(fixture, null, 2)}\n`;
+
+/** Stable projection of the companion's startup announcement. */
+function statusArguments(args: unknown): Record<string, unknown> | null {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return null;
+  const { latestVersion: _latestVersion, ...stable } = args as Record<string, unknown>;
+  return stable;
+}
 
 /** Locate the first difference between two JSON values, for the `--check` error. */
 function firstDifference(
