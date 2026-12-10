@@ -23,7 +23,6 @@ jobs:
       started_at: ${{ steps.promote.outputs.started_at }}
       dsh: ${{ steps.promote.outputs.dsh }}
       extension: ${{ steps.promote.outputs.extension }}
-      companion: ${{ steps.promote.outputs.companion }}
     env:
       REPOSITORY: ${{ github.repository }}
     steps:
@@ -164,7 +163,11 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
           echo "started_at=$started_at" >> "$GITHUB_OUTPUT"
-          for entry in "dsh:release/npm-version.json" "extension:release/browser-extension-version.json" "companion:release/agent-co-space-version.json"; do
+          # The Node MCP Companion is no longer published to npm: the Rust binary
+          # ships as GitHub Release assets, and `apps/agent-co-space` stays only as
+          # the recorded wire reference. Its version marker still drives the crate
+          # version, so it is not a release intent any more.
+          for entry in "dsh:release/npm-version.json" "extension:release/browser-extension-version.json"; do
             name="${entry%%:*}"
             marker="${entry#*:}"
             value=false
@@ -203,24 +206,9 @@ jobs:
         with:
           ref: ${{ needs.promote.outputs.main_sha }}
       - run: node scripts/wait-workflow-run.mjs publish-browser-extension.yml main "${{ needs.promote.outputs.main_sha }}" push "${{ needs.promote.outputs.started_at }}"
-  publish-companion:
-    name: Wait for MCP Companion release
-    needs: promote
-    if: needs.promote.result == 'success' && needs.promote.outputs.companion == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ needs.promote.outputs.main_sha }}
-      - run: node scripts/wait-workflow-run.mjs publish-local-server.yml main "${{ needs.promote.outputs.main_sha }}" push "${{ needs.promote.outputs.started_at }}"
   summary:
     name: Summarize release
-    needs: [promote, publish-dsh, publish-extension, publish-companion]
+    needs: [promote, publish-dsh, publish-extension]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -231,7 +219,6 @@ jobs:
           MAIN_SHA: ${{ needs.promote.outputs.main_sha }}
           DSH: ${{ needs.publish-dsh.result }}
           EXTENSION: ${{ needs.publish-extension.result }}
-          COMPANION: ${{ needs.publish-companion.result }}
         run: |
           {
             echo '## Release report'
@@ -243,5 +230,4 @@ jobs:
             echo "| Dev verification and main promotion | $PROMOTION |"
             echo "| DSH npm release | $DSH |"
             echo "| Browser extension release | $EXTENSION |"
-            echo "| MCP Companion release | $COMPANION |"
           } >> "$GITHUB_STEP_SUMMARY"

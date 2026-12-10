@@ -12,7 +12,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'apps/site/dist');
 const downloads = path.join(root, 'apps/site/downloads');
 /** Where the published site lives; overridable for an EdgeOne Makers domain. */
-const DEFAULT_SITE_BASE_URL = 'https://hanfang5057-byte.github.io/co-space';
+const DEFAULT_SITE_BASE_URL = 'https://cospace.hakov.cn';
 
 /** Read one `--flag value` or `--flag=value` argument. */
 function optionValue(name: string): string | undefined {
