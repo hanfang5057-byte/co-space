@@ -24,7 +24,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $siteBase = $env:COSPACE_SITE_BASE
 if (-not $siteBase) { $siteBase = '__COSPACE_SITE_BASE__' }
-if ($siteBase -eq '__COSPACE_SITE_BASE__') { $siteBase = 'https://hanfang5057-byte.github.io/co-space' }
+if ($siteBase -eq '__COSPACE_SITE_BASE__') { $siteBase = 'https://cospace.hakov.cn' }
 $siteBase = $siteBase.TrimEnd('/')
 $downloadBase = "$siteBase/downloads/browser-companion"
 

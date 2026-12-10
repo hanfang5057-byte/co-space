@@ -16,7 +16,7 @@ set -eu
 
 SITE_BASE="${COSPACE_SITE_BASE:-__COSPACE_SITE_BASE__}"
 if [ "$SITE_BASE" = "__COSPACE_SITE_BASE__" ]; then
-  SITE_BASE="https://hanfang5057-byte.github.io/co-space"
+  SITE_BASE="https://cospace.hakov.cn"
 fi
 SITE_BASE=${SITE_BASE%/}
 DOWNLOAD_BASE="$SITE_BASE/downloads/browser-companion"
