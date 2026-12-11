@@ -418,5 +418,23 @@ export interface AdapterBridge {
       action: 'start' | 'stop' | 'status',
     ): Promise<{ state: 'running' | 'stopped' | 'unavailable'; url?: string }>;
     chooseStorageLocation?(): Promise<string | null>;
+    /**
+     * Convert a profile whose stored layout predates the aggregate state.
+     *
+     * Hosts that cannot repair their own storage (a browser profile built on
+     * IndexedDB) omit this, and the review surface then keeps its plain retry
+     * affordance instead of offering an action that cannot work.
+     */
+    repairStorage?(): Promise<StorageRepairResult>;
   };
+}
+
+/** Outcome of a host-side storage repair, ordered from least to most work done. */
+export interface StorageRepairResult {
+  /** `already-open` when the service never failed, `migrated` when data changed. */
+  status: 'migrated' | 'already-migrated' | 'already-open';
+  /** Documents readable after the repair attempt. */
+  documents: number;
+  /** File name of the retained backup, or null when nothing was written. */
+  backup: string | null;
 }

@@ -45,6 +45,11 @@ test('fatal request failures block; ordinary conflicts do not', async () => {
   assert.equal(changes.at(-1)!.phase, 'failed');
   assert.equal(isFatalServiceError({ code: 'INTERNAL_ERROR' }), true);
   assert.equal(
+    isFatalServiceError({ code: 'DATA_LAYOUT_MIGRATION_REQUIRED' }),
+    true,
+    'a profile that needs conversion must gate the surface instead of failing one operation',
+  );
+  assert.equal(
     isFatalServiceError({ code: 'EXTENSION_OPERATION_FAILED' }),
     false,
     'one browser operation failure must not disable the whole workspace',

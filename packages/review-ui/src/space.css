@@ -1177,3 +1177,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-service-unavailable h2 { font-size: 1.2rem; }
 .space-service-unavailable p { color: var(--cospace-text-secondary); line-height: 1.6; }
 .space-service-unavailable button { min-height: 36px; padding: 6px 16px; color: var(--cospace-text-on-accent); background: var(--cospace-accent); border: 0; border-radius: var(--cospace-radius-control); cursor: pointer; }
+.space-service-repair { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--cospace-border); }
+.space-service-repair h3 { margin: 0 0 8px; font-size: 1rem; }
+.space-service-repair button { margin-top: 4px; }
+.space-service-repair button:disabled { opacity: 0.6; cursor: progress; }

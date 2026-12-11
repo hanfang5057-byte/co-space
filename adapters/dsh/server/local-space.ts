@@ -1,7 +1,9 @@
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { createId } from '@cospace/id';
 import { resolveDshDataHome, acquireProfileOwnership } from '../../../packages/profile/index.ts';
 import { SqliteReviewStorage } from '../../../packages/storage-sqlite/src/review-storage.ts';
+import { migrateReviewKernelState } from '../../../packages/storage-sqlite/src/kernel-migration.ts';
 import { ReviewKernel, documentSummary } from '../../../packages/review-core/index.ts';
 import { createHostApi } from '../../../packages/host-api/src/index.ts';
 import {
@@ -12,12 +14,17 @@ import {
 import { ReviewChangeFeed } from '../../../packages/transport-http/change-feed.ts';
 import { safeErrorCode, safeFaultDomain } from '../../../packages/diagnostics/src/index.ts';
 import type { HostApiDispatch } from '../../../packages/host-api/src/index.ts';
+import type { StorageRepairResult } from '../../../packages/adapter-contract/src/index.ts';
 import type {
   TreeMutationInput,
   SuggestionBatchInput,
 } from '../../../packages/review-core/src/model.ts';
 
 type Diagnostics = (event: string, fields?: Record<string, unknown>) => void;
+/** The host dispatch plus the one host-only method that runs before the kernel opens. */
+type LocalDispatch = HostApiDispatch & {
+  (method: 'repairStorage', args?: Record<string, unknown>): Promise<StorageRepairResult>;
+};
 const invalidInput = (): never => {
   throw Object.assign(new Error('Invalid operation arguments'), { code: 'INVALID_INPUT' });
 };
@@ -103,6 +110,76 @@ export function createDshLocalSpace({
           throw error;
         });
     return opening;
+  };
+  /**
+   * Convert an old-layout profile in place so the workbench can open it again.
+   *
+   * This is the in-app half of the offline migration script: a user whose data
+   * predates the aggregate state only ever sees `DATA_LAYOUT_MIGRATION_REQUIRED`
+   * otherwise, which no amount of retrying can clear. The conversion keeps a
+   * validated backup and is safe to repeat, so the action is offered as a
+   * repair rather than an automatic step at open time.
+   */
+  const repair = async () => {
+    if (disposed)
+      throw Object.assign(new Error('CoSpace plugin has been disposed'), {
+        code: 'SERVICE_UNAVAILABLE',
+      });
+    if (runtime)
+      return {
+        status: 'already-open' as const,
+        documents: (await runtime.kernel.listDocuments()).length,
+        backup: null,
+      };
+    // A failed open already released the profile; wait out one still running so
+    // the conversion never races the service that is about to give up.
+    if (opening) {
+      await opening.catch(() => null);
+      const opened = await ensure().catch(() => null);
+      if (opened)
+        return {
+          status: 'already-open' as const,
+          documents: (await opened.kernel.listDocuments()).length,
+          backup: null,
+        };
+    }
+    if (!existsSync(path.join(home, 'review.sqlite')))
+      throw Object.assign(new Error('No review database exists at the selected profile'), {
+        code: 'DATA_LAYOUT_MISMATCH',
+      });
+    const started = performance.now();
+    const release = acquireProfileOwnership(home);
+    try {
+      const result = migrateReviewKernelState(home);
+      try {
+        diagnostics('space.repair', {
+          outcome: 'success',
+          status: result.status,
+          documents: result.documents,
+          durationMs: Math.round(performance.now() - started),
+        });
+      } catch {}
+      return {
+        status: result.status,
+        documents: result.documents,
+        backup: result.backup ? path.basename(result.backup) : null,
+      };
+    } catch (error: unknown) {
+      try {
+        diagnostics('space.repair', {
+          level: 'warn',
+          outcome: 'failure',
+          errorCode: safeErrorCode(error),
+          faultDomain: safeFaultDomain(error),
+          durationMs: Math.round(performance.now() - started),
+        });
+      } catch {}
+      throw error;
+    } finally {
+      release();
+      // Let the next request open the freshly migrated profile.
+      opening = null;
+    }
   };
   const open = async () => {
     const started = performance.now();
@@ -282,15 +359,20 @@ export function createDshLocalSpace({
         : undefined,
   });
   const dispatch = ((method: string, args?: Record<string, unknown>, peer?: unknown) =>
-    ensure().then((current) =>
-      (
-        current.api.dispatch as unknown as (
-          method: string,
-          args?: Record<string, unknown>,
-          peer?: unknown,
-        ) => Promise<unknown>
-      )(method, args, peer),
-    )) as HostApiDispatch;
+    // The repair runs before `ensure()` on purpose: the profile it fixes is the
+    // reason `ensure()` is failing, and the host API only exists once storage is
+    // open.
+    method === 'repairStorage'
+      ? repair()
+      : ensure().then((current) =>
+          (
+            current.api.dispatch as unknown as (
+              method: string,
+              args?: Record<string, unknown>,
+              peer?: unknown,
+            ) => Promise<unknown>
+          )(method, args, peer),
+        )) as LocalDispatch;
   const events = async (req: ChangeStreamRequest, res: ChangeStreamResponse): Promise<void> => {
     try {
       const current = await ensure();
@@ -323,5 +405,5 @@ export function createDshLocalSpace({
       diagnostics('space.close', { outcome: 'success' });
     } catch {}
   };
-  return { space, kernel, dispatch, events, ensure, close };
+  return { space, kernel, dispatch, events, ensure, repair, close };
 }
