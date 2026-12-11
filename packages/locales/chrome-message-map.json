@@ -1962,16 +1962,16 @@
     "name": "extension_popup_conflict_privacy",
     "placeholders": []
   },
-  "extension.popup.gate.title": {
-    "name": "extension_popup_gate_title",
+  "extension.popup.assistant.title": {
+    "name": "extension_popup_assistant_title",
     "placeholders": []
   },
-  "extension.popup.gate.description": {
-    "name": "extension_popup_gate_description",
+  "extension.popup.assistant.connect": {
+    "name": "extension_popup_assistant_connect",
     "placeholders": []
   },
-  "extension.popup.gate.reviewDescription": {
-    "name": "extension_popup_gate_reviewDescription",
+  "extension.popup.assistant.update": {
+    "name": "extension_popup_assistant_update",
     "placeholders": []
   }
 }

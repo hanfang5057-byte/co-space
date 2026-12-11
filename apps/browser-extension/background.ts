@@ -423,6 +423,9 @@ function scheduleBridgeReconnect(): void {
 
 async function ensureBridgeConnected(): Promise<unknown> {
   if (bridgeCheck) return bridgeCheck;
+  // A previous conflict may have ended while this browser was disconnected.
+  // Only a new explicit host signal confirms that it is still present.
+  bridgeInUse = false;
   bridgeCheck = pingHost()
     .then((result) => {
       if (!hasExclusiveAccess(result)) {
@@ -435,6 +438,7 @@ async function ensureBridgeConnected(): Promise<unknown> {
       return result;
     })
     .catch((error: unknown) => {
+      void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });
       if (!bridgeInUse) scheduleBridgeReconnect();
       throw error;
     })
@@ -474,10 +478,12 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           'comment',
         ].includes(message.type)
       ) {
+        // Let an already-started handshake settle so a confirmed conflict
+        // cannot race a local request. An unavailable or old host does not
+        // prevent the browser's own storage from being used.
+        if (bridgeCheck) await bridgeCheck.catch(() => {});
         if (bridgeInUse)
           throw Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' });
-        if (!bridgeVerified) await ensureBridgeConnected();
-        if (!bridgeVerified) throw new Error('Browser bridge unavailable');
       }
       if (message.type === 'review-api') {
         const method = assertReviewApiMethod(message.method);
@@ -509,8 +515,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
       else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
       else if (message.type === 'mcp-status-query')
         result = { mcpRuntimes: getActiveMcpRuntimeStatuses() };
-      else if (message.type === 'bridge-state-query')
+      else if (message.type === 'bridge-state-query') {
+        if (bridgeCheck) await bridgeCheck.catch(() => {});
         result = { connected: bridgeVerified, inUse: bridgeInUse };
+      }
       // The document change feed is the runtime message channel itself, so an
       // answer proves the page will receive broadcasts until the worker dies.
       else if (message.type === 'change-feed-ping') result = { connected: true };

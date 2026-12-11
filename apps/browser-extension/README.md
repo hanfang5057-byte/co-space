@@ -9,11 +9,11 @@ independent from DSH.
 
 ## Current scope
 
-Only one browser profile may use CoSpace at a time. The browser extension
-requires a Companion that confirms exclusive access before opening or changing
-documents. If another browser owns the connection, close that browser and
-retry. If the Companion is missing or too old, install or update it from the
-popup; your browser data remains in place. Each browser profile has its own
+When the Companion confirms that another browser owns the connection, close
+that browser and retry. If the Companion is missing, unavailable or too old,
+local documents remain usable; install or update the Companion from the popup
+to connect an AI assistant. Without a compatible Companion, the extension
+cannot reliably detect a browser conflict. Each browser profile has its own
 data and does not sync automatically. Installing another browser's extension
 preserves valid existing CoSpace Native Messaging origins.
 All browser extensions must also be updated: an older extension cannot enforce

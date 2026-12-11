@@ -67,7 +67,7 @@
   "popup.conflict.retry": "Check again",
   "popup.conflict.checking": "Checking…",
   "popup.conflict.privacy": "Documents are stored separately in each browser",
-  "popup.gate.title": "Connect CoSpace first",
-  "popup.gate.description": "Install or update the companion before using documents.",
-  "popup.gate.reviewDescription": "Open the CoSpace extension popup to install or update the companion, then check again."
+  "popup.assistant.title": "AI assistant",
+  "popup.assistant.connect": "Connect",
+  "popup.assistant.update": "Update"
 }

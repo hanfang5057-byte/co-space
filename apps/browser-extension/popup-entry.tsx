@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Copy, Link2 } from 'lucide-react';
+import { ChevronRight, Copy, Link2 } from 'lucide-react';
 import { ConflictPage } from './conflict-page.tsx';
 import { BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED } from './version.ts';
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
@@ -161,7 +161,6 @@ function PopupApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
   const [conflict, setConflict] = useState(false);
-
   async function checkBridge() {
     setBridge('checking');
     setBridgeDetail(t('popup.bridge.checking'));
@@ -231,14 +230,15 @@ function PopupApp() {
     void checkBridge();
     void refreshMcpRuntimes();
     const onRuntimeMessage = (raw: unknown) => {
-      if (isRecord(raw) && raw.type === 'bridge-state' && raw.inUse === true) setConflict(true);
+      if (isRecord(raw) && raw.type === 'bridge-state' && typeof raw.inUse === 'boolean')
+        setConflict(raw.inUse);
       if (
         isRecord(raw) &&
         raw.type === 'bridge-state' &&
         raw.connected === false &&
         raw.inUse !== true
       )
-        setBridge('offline');
+        setBridge((current) => (current === 'attention' ? current : 'offline'));
       if (isRecord(raw) && raw.type === 'mcp-status-changed')
         setMcpRuntimes(parseMcpRuntimes({ ok: true, result: raw }));
     };
@@ -247,7 +247,7 @@ function PopupApp() {
   }, []);
 
   useEffect(() => {
-    if (bridge !== 'online') return;
+    if (conflict) return;
     void readDocuments()
       .then((nextDocuments) => {
         setDocuments(nextDocuments);
@@ -255,7 +255,7 @@ function PopupApp() {
       })
       .catch(() => setDocumentsError(true))
       .finally(() => setDocumentsLoaded(true));
-  }, [bridge]);
+  }, [conflict]);
 
   async function copyText(text: string, successMessage: string) {
     try {
@@ -301,7 +301,6 @@ function PopupApp() {
     ),
   );
   const updateRequired = bridge === 'attention' || versionMismatch || versionBehind;
-  const bridgeUnavailable = bridge === 'offline' || bridge === 'attention';
   const mcpVersionLabel = mcpVersions.join(', ');
   const companionStatusMessage =
     bridge === 'attention'
@@ -354,36 +353,27 @@ function PopupApp() {
             {settingsOpen ? t('popup.agentSettingsTitle') : t('popup.workspaceTitle')}
           </h1>
         </div>
-        {!settingsOpen && bridge === 'online' && (
+        {!settingsOpen && (
           <button
-            className="connect-agent-button"
+            className="assistant-pill"
             type="button"
-            aria-label={t('popup.settings.connectAgentLabel')}
+            title={bridgeDetail}
             onClick={() => setSettingsOpen(true)}
           >
-            <Link2 size={15} strokeWidth={1.9} aria-hidden="true" />
-            <span>
-              {t(updateRequired ? 'popup.settings.updateAssistant' : 'popup.settings.connectAgent')}
+            <span className="assistant-pill-icon">
+              <Link2 size={14} strokeWidth={1.9} aria-hidden="true" />
             </span>
+            <span className="assistant-pill-copy">
+              <span>{t('popup.assistant.title')}</span>
+              <span
+                aria-live="polite"
+                className={updateRequired ? 'assistant-pill-update' : undefined}
+              >
+                {t(updateRequired ? 'popup.assistant.update' : 'popup.assistant.connect')}
+              </span>
+            </span>
+            <ChevronRight className="assistant-pill-arrow" size={12} aria-hidden="true" />
           </button>
-        )}
-        {!settingsOpen && bridgeUnavailable && (
-          <div
-            className={`header-bridge-status ${bridge}`}
-            title={bridgeDetail}
-            aria-label={bridgeDetail}
-            aria-live="polite"
-          >
-            <span className={`signal-light ${bridge}`} aria-hidden="true" />
-            <span>
-              {bridge === 'attention' ? t('popup.bridge.needsUpdate') : t('popup.bridge.offline')}
-            </span>
-            <button type="button" onClick={() => setSettingsOpen(true)}>
-              {t(
-                updateRequired ? 'popup.settings.updateAssistant' : 'popup.settings.setupAssistant',
-              )}
-            </button>
-          </div>
         )}
       </header>
 
@@ -420,20 +410,6 @@ function PopupApp() {
           <p className="action-status" role="status" aria-live="polite">
             {copyStatus || t('popup.settings.promptContents')}
           </p>
-        </section>
-      ) : bridge !== 'online' ? (
-        <section className="empty-state" role="status">
-          <strong>{t('popup.gate.title')}</strong>
-          <span>
-            {t(bridge === 'checking' ? 'popup.bridge.checking' : 'popup.gate.description')}
-          </span>
-          {bridge !== 'checking' && (
-            <button className="primary-button" type="button" onClick={() => setSettingsOpen(true)}>
-              {t(
-                updateRequired ? 'popup.settings.updateAssistant' : 'popup.settings.setupAssistant',
-              )}
-            </button>
-          )}
         </section>
       ) : (
         <>

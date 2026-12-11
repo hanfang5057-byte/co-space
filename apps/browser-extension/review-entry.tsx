@@ -193,13 +193,11 @@ document.documentElement.lang = translateExtension('htmlLang');
 document.title = translateExtension('name');
 function ReviewPage() {
   const [inUse, setInUse] = useState(false);
-  const [connected, setConnected] = useState(false);
   const [checking, setChecking] = useState(true);
   useEffect(() => {
     const listener = (value: unknown) => {
       if (isRecord(value) && value.type === 'bridge-state' && typeof value.inUse === 'boolean') {
         setInUse(value.inUse);
-        setConnected(value.connected === true);
         setChecking(false);
       }
     };
@@ -209,7 +207,6 @@ function ReviewPage() {
       .then((value: unknown) => {
         if (isRecord(value) && isRecord(value.result)) {
           setInUse(value.result.inUse === true);
-          setConnected(value.result.connected === true);
         }
       })
       .catch(() => {})
@@ -222,7 +219,6 @@ function ReviewPage() {
       const value: unknown = await chrome.runtime.sendMessage({ type: 'bridge-ping' });
       if (isRecord(value) && value.ok === true) {
         setInUse(false);
-        setConnected(true);
       } else if (isRecord(value) && value.code === 'BRIDGE_IN_USE') setInUse(true);
     } finally {
       setChecking(false);
@@ -230,13 +226,9 @@ function ReviewPage() {
   }
   return inUse ? (
     <ConflictPage onRetry={() => void retry().catch(() => {})} checking={checking} />
-  ) : !connected ? (
+  ) : checking ? (
     <main className="space-service-unavailable" role="status">
-      <h1>{translateExtension('popup.gate.title')}</h1>
-      <p>{translateExtension('popup.gate.reviewDescription')}</p>
-      <button type="button" disabled={checking} onClick={() => void retry().catch(() => {})}>
-        {translateExtension(checking ? 'popup.conflict.checking' : 'popup.conflict.retry')}
-      </button>
+      {translateExtension('popup.bridge.checking')}
     </main>
   ) : (
     <SpaceApp adapter={adapter} t={translateReview} />

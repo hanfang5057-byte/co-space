@@ -67,7 +67,7 @@
   "popup.conflict.retry": "重新检测",
   "popup.conflict.checking": "正在检测…",
   "popup.conflict.privacy": "各浏览器中的文档独立保存在本地",
-  "popup.gate.title": "请先连接 CoSpace",
-  "popup.gate.description": "连接器需要安装或更新后才能使用文档。",
-  "popup.gate.reviewDescription": "请打开 CoSpace 扩展弹窗，安装或更新连接器并重新检测。"
+  "popup.assistant.title": "AI 助手",
+  "popup.assistant.connect": "连接助手",
+  "popup.assistant.update": "可更新"
 }
