@@ -25,7 +25,7 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "precheck": "npm run generate:locales && npm run check:locales && npm run check:site-base && npm run check:companion-codes && npm run build:client && npm run verify:architecture",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts && npm run check:copy",
     "check:kernel": "npm run test --workspace @cospace/review-core",
     "typecheck": "tsc --noEmit",
     "lint": "eslint \"**/*.{ts,tsx,mts,cts}\"",
@@ -33,6 +33,7 @@
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts}\"",
     "build:client": "node scripts/build-client.mts",
     "check:locales": "node scripts/check-locales.mjs",
+    "check:copy": "node scripts/check-copy.mts",
     "generate:locales": "node scripts/generate-locales.mjs",
     "build:market": "node scripts/build-market.mts",
     "build:dsh": "npm run build:client && node scripts/build-dsh.mts && node scripts/build-market.mts",

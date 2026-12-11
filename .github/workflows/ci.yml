@@ -8,7 +8,6 @@ on:
       - v2
     paths:
       - '.github/workflows/ci.yml'
-      - '.github/workflows/pages.yml'
       - 'adapters/**'
       - 'apps/agent-co-space/**'
       - 'apps/cospace-companion/**'
@@ -81,7 +80,8 @@ jobs:
       - run: npm run check:companion-skill
       - run: npm run check:companion-contract
       - run: node scripts/sync-market.mts --check
-      - run: npm run build:site
+      - run: npm run build:site -- --registry-latest
+      - run: node scripts/verify-site-install-command.mts --built --wait-for-registry
 
   companion:
     name: Verify Rust Companion (ubuntu-latest)
@@ -93,6 +93,9 @@ jobs:
       # building on stable keeps the lint surface current.
       - run: rustup component add rustfmt clippy
       - run: rustup target add x86_64-pc-windows-gnu
+      # The update client's TLS stack compiles C and Windows assembly, so the
+      # GNU cross-check needs a MinGW compiler and NASM on the Linux runner.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 nasm
       - run: cargo fmt --check --manifest-path apps/cospace-companion/Cargo.toml
       - run: cargo clippy --manifest-path apps/cospace-companion/Cargo.toml --all-targets -- -D warnings
       # Replays the recorded MCP contract against the Rust binary, including the

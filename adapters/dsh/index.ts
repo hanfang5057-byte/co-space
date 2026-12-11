@@ -20,7 +20,7 @@ import { registerReviewCard } from './server/review-card.ts';
 import type { ReviewCardScope } from './server/review-card.ts';
 import { toToolDefinition } from './server/native-tools.ts';
 import { createDshLocalSpace } from './server/local-space.ts';
-import { resolveDshDataHome } from '../../packages/profile/index.ts';
+import { describeDataHome, resolveDshDataHomeDetails } from '../../packages/profile/index.ts';
 import { dshSpaceResourceFor } from './client/resource-reference.ts';
 
 export const name = 'dsh-space';
@@ -111,7 +111,19 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
   const streamDiagnostics = createDiagnostics({ ...context, component: 'sse' });
   const toolDiagnostics = createDiagnostics({ ...context, component: 'mcp' });
   const databaseDiagnostics = createDiagnostics({ ...context, component: 'database' });
-  const home = resolveDshDataHome(config.home ? { home: config.home } : {});
+  const homeDetails = resolveDshDataHomeDetails(config.home ? { home: config.home } : {});
+  const home = homeDetails.directory;
+  // Record which input chose the profile without recording the path. A stale
+  // override is how a workspace ends up opening another profile's database,
+  // and this line is what makes that visible instead of silent.
+  const homeSummary = describeDataHome(homeDetails);
+  lifecycleDiagnostics('profile.home', {
+    profileId: homeSummary.profileId,
+    profileSource: homeSummary.source,
+    profileLocation: homeSummary.outsideHome ? 'outside-home' : 'inside-home',
+    profilePresence: homeSummary.exists ? 'present' : 'missing',
+    ...(homeSummary.overridden && homeSummary.outsideHome ? { level: 'warn' } : {}),
+  });
   const runtime = createDshLocalSpace({
     home,
     prompt: (request) => {

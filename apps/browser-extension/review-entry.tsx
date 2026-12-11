@@ -1,4 +1,6 @@
 import { createRoot } from 'react-dom/client';
+import { useEffect, useState } from 'react';
+import { ConflictPage } from './conflict-page.tsx';
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
 import { SpaceApp } from '../../packages/review-ui/src/SpaceApp.tsx';
 import {
@@ -189,4 +191,47 @@ const root = document.getElementById('root');
 if (!root) throw new Error('Missing review root element');
 document.documentElement.lang = translateExtension('htmlLang');
 document.title = translateExtension('name');
-createRoot(root).render(<SpaceApp adapter={adapter} t={translateReview} />);
+function ReviewPage() {
+  const [inUse, setInUse] = useState(false);
+  const [checking, setChecking] = useState(true);
+  useEffect(() => {
+    const listener = (value: unknown) => {
+      if (isRecord(value) && value.type === 'bridge-state' && typeof value.inUse === 'boolean') {
+        setInUse(value.inUse);
+        setChecking(false);
+      }
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    void chrome.runtime
+      .sendMessage({ type: 'bridge-state-query' })
+      .then((value: unknown) => {
+        if (isRecord(value) && isRecord(value.result)) {
+          setInUse(value.result.inUse === true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setChecking(false));
+    return () => chrome.runtime.onMessage.removeListener(listener);
+  }, []);
+  async function retry() {
+    setChecking(true);
+    try {
+      const value: unknown = await chrome.runtime.sendMessage({ type: 'bridge-ping' });
+      if (isRecord(value) && value.ok === true) {
+        setInUse(false);
+      } else if (isRecord(value) && value.code === 'BRIDGE_IN_USE') setInUse(true);
+    } finally {
+      setChecking(false);
+    }
+  }
+  return inUse ? (
+    <ConflictPage onRetry={() => void retry().catch(() => {})} checking={checking} />
+  ) : checking ? (
+    <main className="space-service-unavailable" role="status">
+      {translateExtension('popup.bridge.checking')}
+    </main>
+  ) : (
+    <SpaceApp adapter={adapter} t={translateReview} />
+  );
+}
+createRoot(root).render(<ReviewPage />);

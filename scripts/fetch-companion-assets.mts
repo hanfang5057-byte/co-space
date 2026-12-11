@@ -35,6 +35,7 @@ import {
   sha256Hex,
   type CompanionManifest,
 } from './build-companion-assets.mts';
+import { verifySignedUpdateMetadata } from './verify-companion-update.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 /** Repository that publishes the Companion release. */
@@ -106,6 +107,37 @@ async function download(url: string, what: string): Promise<Uint8Array> {
   if (!response.ok)
     throw new Error(`HTTP ${response.status} while downloading ${what} from ${url}`);
   return new Uint8Array(await response.arrayBuffer());
+}
+
+async function optionalSignedFile(
+  release: Release,
+  name: string,
+  max: number,
+): Promise<Uint8Array | undefined> {
+  if (release.assets && !release.assets.has(name)) return undefined;
+  const url = release.assets?.get(name)?.url ?? `${release.base}/${name}`;
+  const response = await request(url, `download ${name}`);
+  if (response.status === 404 && !release.assets) return undefined;
+  if (!response.ok || !response.body)
+    throw new Error(`cannot download ${name}: HTTP ${response.status}`);
+  const declared = response.headers.get('content-length');
+  if (declared && (!/^\d+$/.test(declared) || Number(declared) > max))
+    throw new Error(`${name} exceeds size limit`);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const result = await reader.read();
+      if (result.done) break;
+      size += result.value.length;
+      if (size > max) throw new Error(`${name} exceeds size limit`);
+      chunks.push(result.value);
+    }
+  } finally {
+    await reader.cancel();
+  }
+  return Buffer.concat(chunks);
 }
 
 /** Read the release listing for one tag from the GitHub REST API. */
@@ -287,6 +319,12 @@ async function main(): Promise<void> {
     );
 
   const missing = await missingReleaseAssets(release, manifest);
+  const [updateManifest, updateSignature] = await Promise.all([
+    optionalSignedFile(release, 'update.json', 256 * 1024),
+    optionalSignedFile(release, 'update.sig', 4096),
+  ]);
+  if (!!updateManifest !== !!updateSignature)
+    throw new Error(`release ${tag} contains incomplete signed update metadata`);
   if (values.check) {
     if (missing.length > 0) {
       for (const name of missing) console.error(`fetch-companion-assets: missing ${name}`);
@@ -319,6 +357,31 @@ async function main(): Promise<void> {
       version,
       output: path.resolve(root, values.output ?? 'apps/site/downloads/browser-companion'),
     });
+    const output = path.resolve(root, values.output ?? 'apps/site/downloads/browser-companion');
+    if (updateManifest && updateSignature) {
+      const publicKeyHex = process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+      const keyId = process.env.COSPACE_UPDATE_KEY_ID;
+      if (!publicKeyHex || !keyId)
+        throw new Error(
+          'configure COSPACE_UPDATE_PUBLIC_KEY_HEX and COSPACE_UPDATE_KEY_ID to verify signed Companion updates',
+        );
+      await verifySignedUpdateMetadata({
+        manifest: updateManifest,
+        signature: updateSignature,
+        publicKeyHex,
+        keyId,
+        release: result.manifest,
+        directory: result.directory,
+      });
+      await writeFile(path.join(result.directory, 'update.json'), updateManifest);
+      await writeFile(path.join(result.directory, 'update.sig'), updateSignature);
+      // Expose discovery only after the immutable release and its signature pass verification.
+      await writeFile(path.join(output, 'update.json'), updateManifest);
+      await writeFile(path.join(output, 'update.sig'), updateSignature);
+    } else {
+      await rm(path.join(output, 'update.json'), { force: true });
+      await rm(path.join(output, 'update.sig'), { force: true });
+    }
     console.log(
       `Companion ${result.version} assets at ${path.relative(root, result.directory) || result.directory}`,
     );

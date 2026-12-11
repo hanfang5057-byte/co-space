@@ -1,6 +1,6 @@
 # CoSpace Browser Extension
 
-CoSpace (智联文档空间) is an AI document collaboration workspace: your AI assistant suggests edits, and you decide which changes to keep.
+CoSpace is an AI document collaboration workspace: your AI assistant suggests edits, and you decide which changes to keep.
 
 The Chromium Manifest V3 extension owns its review data in IndexedDB and reuses
 the shared `packages/review-ui` surface. It connects to the standalone
@@ -9,6 +9,23 @@ independent from DSH.
 
 ## Current scope
 
+When the Companion confirms that another browser owns the connection, close
+that browser and retry. If the Companion is missing, unavailable or too old,
+local documents remain usable; install or update the Companion from the popup
+to connect an AI assistant. Without a compatible Companion, the extension
+cannot reliably detect a browser conflict. Each browser profile has its own
+data and does not sync automatically. Installing another browser's extension
+preserves valid existing CoSpace Native Messaging origins.
+All browser extensions must also be updated: an older extension cannot enforce
+the exclusive-use rule itself.
+
+When an installed Companion advertises self-update support, popup settings can
+check for a signed update and start it after the user clicks **Update now**.
+The popup reports when an AI assistant must be closed, when the connector is
+reconnecting, and when the new Host has confirmed the connection. Restart the
+assistant after the update so it loads the updated MCP process. Older Hosts or
+platforms without that capability continue to show the manual setup guidance.
+
 - Chromium Manifest V3 extension; the React popup and review page share the
   React-based interface stack, and the review page bundles the shared
   `SpaceApp` and styles.
@@ -16,6 +33,8 @@ independent from DSH.
   results; the extension service worker is the only writer.
 - The AI assistant reaches the extension through the Native Messaging host and a
   per-user Unix socket. The host runs only while the extension connects.
+- The extension has no host permissions and does not read the current page; it
+  reaches the Companion only through Native Messaging.
 - Popup settings provide AI assistant setup instructions. The workbench's **数据备份**
   action exports and restores the local browser profile.
 
@@ -23,7 +42,10 @@ Browser storage belongs to the Chrome profile and is independent from DSH
 data. The workbench can export a full JSON profile backup and restore it
 into an empty CoSpace browser profile; backups are unencrypted and limited to
 32 MB. Cross-browser registration and migration are not implemented. The
-existing DSH package is not changed.
+existing DSH package is not changed. The same build ships to Chrome Web Store
+and Microsoft Edge Add-ons, and each browser profile keeps its own data; the
+consolidated privacy notice for the extension and the DSH plugin is at
+https://cospace.hakov.cn/privacy/browser-extension/.
 
 ## Try it (Chromium, developer mode)
 

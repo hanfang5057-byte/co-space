@@ -2,16 +2,21 @@ import { build } from 'esbuild';
 import { cp, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeIcons } from './icons.mts';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'dist/unpacked');
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await import('../../../scripts/generate-locales.mjs');
-await Promise.all(
-  ['manifest.json', 'popup.html', 'review.html', 'ui.css', 'icons'].map((file) =>
+// Icons are rasterised from the brand master at build time; shipping a
+// hand-exported copy is what let the toolbar mark drift and blur.
+const staticFiles = ['manifest.json', 'popup.html', 'review.html', 'ui.css'];
+await Promise.all([
+  ...staticFiles.map((file) =>
     cp(path.join(root, file), path.join(output, file), { recursive: true }),
   ),
-);
+  writeIcons(path.join(output, 'icons')),
+]);
 await build({
   entryPoints: [path.join(root, 'review-entry.tsx')],
   outfile: path.join(output, 'review.bundle.js'),
@@ -43,5 +48,6 @@ await build({
   target: 'chrome120',
   jsx: 'automatic',
   minify: true,
+  loader: { '.svg': 'dataurl' },
 });
 console.log('Built the shared review-ui and extension service worker bundles.');
