@@ -34,6 +34,18 @@ for (const file of [
 ]) {
   await access(path.join(packageRoot, file));
 }
+// The published plugin must be able to upgrade a profile an earlier release
+// wrote. Losing that code silently is how a data-layout change turns into a
+// workspace that only offers "retry", so assert it on the artifact itself.
+const indexBundle = await readFile(path.join(packageRoot, 'index.js'), 'utf8');
+assert.ok(
+  indexBundle.includes('pre-kernel-'),
+  'the packaged plugin must ship the conversion for the previous data layout',
+);
+assert.ok(
+  !indexBundle.includes('new SpaceService'),
+  'the packaged plugin must not carry the retired review services',
+);
 const packageAdapter = JSON.parse(await readFile(path.join(packageRoot, 'adapter.json'), 'utf8'));
 assert.equal(packageAdapter.id, 'dsh');
 assert.equal(

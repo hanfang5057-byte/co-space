@@ -10,6 +10,7 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 - Record which input chose the data profile at startup: the source (`default`, `config`, or the environment variable that won), whether it sits inside the home directory, whether it already existed, and an opaque digest of the path. An override that points outside the home directory is logged as a warning. A stale variable can no longer silently open another profile's database without leaving a trace, and the path itself is never recorded.
 - Read a profile's data coordinate in one place: `readDataState` reports the recorded layout version, the representation (`kernel`, `normalized` or `empty`), the document count, and whether opening needs a conversion. The open path and the offline CLI both use it, and `migrate-review-kernel-state --plan` inspects a profile without taking the lock or writing anything.
 - Refuse an import the runtime would never read. `npm run migrate-data` now declines a source that already uses the current data layout, and a target that does, instead of merging normalized rows into a profile that only reads the aggregate state and then reporting success.
+- Keep the upgrade path from disappearing again: a test iterates every stored representation the open path can meet (a new one fails to compile without a fixture), and the package check asserts that the published `index.js` still ships the conversion and no longer carries the retired services. `docs/data-upgrades.md` records which mechanism owns which kind of change.
 
 ## 0.3.0
 
