@@ -27,7 +27,12 @@ export const TARGETS = Object.freeze({
   backupLimitMb: 32,
 });
 
-/** Files whose copy a user reads before or while installing CoSpace. */
+/**
+ * Files whose copy a user reads before or while installing CoSpace.
+ *
+ * `artifacts/` is ignored, so the Chrome Web Store submission draft lives only
+ * on the maintainer's machine; this check cannot require it in CI.
+ */
 const SURFACES = Object.freeze([
   'README.md',
   'README.en.md',
@@ -37,7 +42,6 @@ const SURFACES = Object.freeze([
   'apps/cospace-companion/README.md',
   'apps/site/index.html',
   'apps/site/Site.tsx',
-  'artifacts/chrome-web-store/listing-copy.md',
   'packages/locales/extension/en.json',
   'packages/locales/extension/zh.json',
   'packages/brand/metadata.json',

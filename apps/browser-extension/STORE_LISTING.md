@@ -10,8 +10,8 @@ Keep this copy aligned with the shipped build. Confirm the data-use declarations
 - Category: **Productivity**
 - Language: **Chinese (Simplified)**
 - Support URL: `https://github.com/hanfang5057-byte/co-space/issues`
-- Privacy policy URL: `https://hanfang5057-byte.github.io/co-space/privacy/browser-extension/`
-- English privacy section: `https://hanfang5057-byte.github.io/co-space/privacy/browser-extension/#privacy-en`
+- Privacy policy URL: `https://cospace.hakov.cn/privacy/browser-extension/`
+- English privacy section: `https://cospace.hakov.cn/privacy/browser-extension/#privacy-en`
 - Extension ID: fill from the Chrome Web Store listing after it is created.
 
 ## Full description

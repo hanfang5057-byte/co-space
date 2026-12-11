@@ -172,8 +172,8 @@ export function SiteApp() {
                 </li>
               </ol>
               <div className="command">
-                <code>dsh plugin add dsh-plugin-space@0.3.1</code>
-                <CopyButton command="dsh plugin add dsh-plugin-space@0.3.1" />
+                <code>dsh plugin add dsh-plugin-space@0.3.2</code>
+                <CopyButton command="dsh plugin add dsh-plugin-space@0.3.2" />
               </div>
               <p className="note">
                 支持 DSH <code>0.2.3-alpha.2</code> 及以上（已实测 <code>0.2.3-alpha.2</code>–
@@ -184,7 +184,7 @@ export function SiteApp() {
                 想从市场发现：在 <b>Experimental plugins</b> 开启 <b>Custom plugin indexes</b>
                 ，再添加
                 <a
-                  href="https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json"
+                  href="https://cospace.hakov.cn/market/index.json"
                   target="_blank"
                   rel="noreferrer"
                 >

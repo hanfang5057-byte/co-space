@@ -26,6 +26,8 @@ the exclusive-use rule itself.
   results; the extension service worker is the only writer.
 - The AI assistant reaches the extension through the Native Messaging host and a
   per-user Unix socket. The host runs only while the extension connects.
+- The extension has no host permissions and does not read the current page; it
+  reaches the Companion only through Native Messaging.
 - Popup settings provide AI assistant setup instructions. The workbench's **数据备份**
   action exports and restores the local browser profile.
 
