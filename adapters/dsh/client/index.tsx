@@ -360,10 +360,6 @@ export function apply(ctx: DshContext): void {
     identity: { getCurrentUser: () => api('getUser', { locale: ctx.locale.getSnapshot().active }) },
     files: { saveExport: async (file) => saveExport(file) },
     clipboard: { writeText: (text: string) => navigator.clipboard.writeText(text) },
-    // The profile lives on this machine, so the host process can convert an
-    // old-layout database in place. A browser profile has no equivalent and
-    // leaves this undefined.
-    runtime: { repairStorage: () => request('repairStorage', {}) },
     navigation: {
       openDocument: (docId: string) => {
         openSpaceDocument(ctx, docId);

@@ -1,12 +1,6 @@
 {
   "service.unavailableTitle": "工作台暂不可用",
   "service.unavailableDescription": "服务发生错误，操作已暂停。请重试，服务恢复后才能继续使用。",
-  "service.repairTitle": "本地数据需要升级",
-  "service.repairDescription": "这份工作台的本地数据是旧版本布局，升级一次即可继续使用。升级前会自动保留一份完整备份，原数据不会被删除。",
-  "service.repairAction": "升级本地数据",
-  "service.repairRunning": "正在升级…",
-  "service.repairDone": "升级完成，共 {documents} 篇文档。",
-  "service.repairBackup": "备份已保存在本地：{backup}",
   "service.checking": "正在检查服务…",
   "service.unsavedChanges": "请先保存或处理未完成的正文、评论和设置，再切换文档或离开页面。未保存的内容仍保留在页面中。",
   "dialog.close": "关闭弹窗",

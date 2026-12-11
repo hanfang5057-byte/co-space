@@ -7,34 +7,6 @@
     "name": "review_service_unavailableDescription",
     "placeholders": []
   },
-  "review.service.repairTitle": {
-    "name": "review_service_repairTitle",
-    "placeholders": []
-  },
-  "review.service.repairDescription": {
-    "name": "review_service_repairDescription",
-    "placeholders": []
-  },
-  "review.service.repairAction": {
-    "name": "review_service_repairAction",
-    "placeholders": []
-  },
-  "review.service.repairRunning": {
-    "name": "review_service_repairRunning",
-    "placeholders": []
-  },
-  "review.service.repairDone": {
-    "name": "review_service_repairDone",
-    "placeholders": [
-      "documents"
-    ]
-  },
-  "review.service.repairBackup": {
-    "name": "review_service_repairBackup",
-    "placeholders": [
-      "backup"
-    ]
-  },
   "review.service.checking": {
     "name": "review_service_checking",
     "placeholders": []

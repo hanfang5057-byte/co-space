@@ -1,12 +1,6 @@
 {
   "service.unavailableTitle": "Workspace unavailable",
   "service.unavailableDescription": "The service encountered an error. Actions are paused until the service recovers.",
-  "service.repairTitle": "Local data needs an upgrade",
-  "service.repairDescription": "This workspace stores its data in an older layout. Upgrading once lets you continue; a full backup is kept first and no original data is deleted.",
-  "service.repairAction": "Upgrade local data",
-  "service.repairRunning": "Upgrading…",
-  "service.repairDone": "Upgrade finished with {documents} documents.",
-  "service.repairBackup": "Backup saved locally: {backup}",
   "service.checking": "Checking service…",
   "service.unsavedChanges": "Save or resolve unfinished document, comment, and settings drafts before switching documents or leaving the page. Unsaved content remains on this page.",
   "dialog.close": "Close dialog",

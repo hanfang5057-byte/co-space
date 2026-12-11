@@ -3,7 +3,7 @@ import { createServiceState } from './service-state.ts';
 import { DraftGuardContext, ServiceBlockedContext } from './service-context.ts';
 import { errorText } from './locale.ts';
 import { themeRootProps } from './theme/index.ts';
-import type { AdapterBridge, StorageRepairResult } from '../../adapter-contract/src/index.ts';
+import type { AdapterBridge } from '../../adapter-contract/src/index.ts';
 import type { DraftGuard } from './service-context.ts';
 
 type Translator = (key: string, vars?: Record<string, string | number>) => string;
@@ -12,20 +12,6 @@ interface ServiceStatus {
   error: unknown | null;
 }
 type GateAdapter = AdapterBridge & { theme?: { tokens?: Record<string, string> } };
-interface RepairState {
-  phase: 'idle' | 'running' | 'done' | 'failed';
-  error?: unknown;
-  result?: StorageRepairResult;
-}
-/** Codes a profile conversion can actually clear; other failures keep the plain retry. */
-const REPAIRABLE_ERROR_CODES = new Set(['DATA_LAYOUT_MIGRATION_REQUIRED']);
-const errorCodeOf = (error: unknown): string | null =>
-  error !== null &&
-  typeof error === 'object' &&
-  'code' in error &&
-  typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: string }).code
-    : null;
 const windowDraftGuards = new Set<DraftGuard>();
 const probeCore = async (request: (...args: unknown[]) => Promise<unknown>) => {
   const snapshot = await request('getTreeSnapshot', {});
@@ -61,7 +47,6 @@ export function ServiceGate({
   const controller = useRef<ReturnType<typeof createServiceState> | null>(null);
   const [status, setStatus] = useState<ServiceStatus>({ phase: 'loading', error: null });
   const [hasOpened, setHasOpened] = useState(false);
-  const [repair, setRepair] = useState<RepairState>({ phase: 'idle' });
   const registerDraftGuard = useCallback((guard: DraftGuard) => {
     windowDraftGuards.add(guard);
     return () => windowDraftGuards.delete(guard);
@@ -77,7 +62,6 @@ export function ServiceGate({
   const request = adapter.reviewApi.request;
   useEffect(() => {
     setStatus({ phase: 'loading', error: null });
-    setRepair({ phase: 'idle' });
     const state = createServiceState(
       (...args: unknown[]) => request(args[0] as never, args[1] as never, args[2] as never),
       probeCore,
@@ -93,22 +77,6 @@ export function ServiceGate({
       state.dispose();
     };
   }, [request]);
-  const repairStorage = adapter.runtime?.repairStorage;
-  const repairable =
-    typeof repairStorage === 'function' &&
-    status.phase === 'failed' &&
-    REPAIRABLE_ERROR_CODES.has(errorCodeOf(status.error) ?? '');
-  const runRepair = useCallback(async () => {
-    if (typeof repairStorage !== 'function' || repair.phase === 'running') return;
-    setRepair({ phase: 'running' });
-    try {
-      const result = await repairStorage();
-      setRepair({ phase: 'done', result });
-      await controller.current?.retry();
-    } catch (failure: unknown) {
-      setRepair({ phase: 'failed', error: failure });
-    }
-  }, [repairStorage, repair.phase]);
   const guardedRequest = useCallback(
     (method: never, args?: never) =>
       controller.current?.run(method, args) ??
@@ -153,31 +121,7 @@ export function ServiceGate({
           ) : (
             <p>{t('service.checking')}</p>
           )}
-          {repairable && (
-            <section className="space-service-repair">
-              <h3>{t('service.repairTitle')}</h3>
-              <p>{t('service.repairDescription')}</p>
-              <button
-                type="button"
-                disabled={repair.phase === 'running'}
-                onClick={() => void runRepair()}
-              >
-                {repair.phase === 'running'
-                  ? t('service.repairRunning')
-                  : t('service.repairAction')}
-              </button>
-              {repair.phase === 'done' && repair.result && (
-                <p role="status">
-                  {t('service.repairDone', { documents: repair.result.documents })}
-                  {repair.result.backup
-                    ? ` ${t('service.repairBackup', { backup: repair.result.backup })}`
-                    : ''}
-                </p>
-              )}
-              {repair.phase === 'failed' && <p role="alert">{errorText(repair.error, t)}</p>}
-            </section>
-          )}
-          {Boolean(status.error) && !repairable && (
+          {Boolean(status.error) && (
             <button
               ref={retryRef}
               type="button"

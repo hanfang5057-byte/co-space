@@ -12,7 +12,6 @@ import type {
   ReviewApiRequestMap,
   ReviewApiResultMap,
   ReviewChangeEvent,
-  StorageRepairResult,
 } from '../adapter-contract/src/index.ts';
 
 type ConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnected';
@@ -62,25 +61,6 @@ function parseSendCommentsResult(value: unknown): SendCommentsResult {
     ...(typeof value.sessionId === 'string' ? { sessionId: value.sessionId } : {}),
     ...(typeof value.createdSession === 'boolean' ? { createdSession: value.createdSession } : {}),
     ...(workspace ? { workspace } : {}),
-  };
-}
-const REPAIR_STATUSES = new Set(['migrated', 'already-migrated', 'already-open']);
-function parseStorageRepairResult(value: unknown): StorageRepairResult {
-  if (
-    !isRecord(value) ||
-    typeof value.status !== 'string' ||
-    !REPAIR_STATUSES.has(value.status) ||
-    typeof value.documents !== 'number' ||
-    !Number.isSafeInteger(value.documents) ||
-    !(value.backup === null || typeof value.backup === 'string')
-  )
-    throw Object.assign(new Error('Invalid storage repair response'), {
-      code: 'INTERNAL_ERROR',
-    });
-  return {
-    status: value.status as StorageRepairResult['status'],
-    documents: value.documents,
-    backup: value.backup,
   };
 }
 interface ChangeSubscription {
@@ -371,11 +351,6 @@ export function api(
   args: Record<string, unknown>,
   options?: { signal?: AbortSignal },
 ): Promise<SendCommentsResult>;
-export function api(
-  method: 'repairStorage',
-  args?: Record<string, unknown>,
-  options?: { signal?: AbortSignal },
-): Promise<StorageRepairResult>;
 export async function api(
   method: string,
   args: Record<string, unknown> = {},
@@ -480,6 +455,5 @@ export async function api(
     });
   if (method === 'getUser') return parseUserIdentity(result);
   if (method === 'sendComments') return parseSendCommentsResult(result);
-  if (method === 'repairStorage') return parseStorageRepairResult(result);
   return result;
 }

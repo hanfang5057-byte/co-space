@@ -12,11 +12,6 @@ const FATAL = new Set([
   'SERVICE_ALREADY_RUNNING',
   'SERVICE_STOPPING',
   'UNSUPPORTED_SCHEMA',
-  // A profile whose stored layout predates the aggregate state cannot serve
-  // any request; the surface must gate and offer its repair action.
-  'DATA_LAYOUT_MIGRATION_REQUIRED',
-  'DATA_LAYOUT_MISMATCH',
-  'DATA_MIGRATION_INVALID',
   'IO_ERROR',
   'PERMISSION_DENIED',
   'STORAGE_FULL',
