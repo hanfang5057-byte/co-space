@@ -180,7 +180,7 @@ node scripts/verify-companion-assets.mts         # npm run verify:companion-asse
 node scripts/build-site.mts                      # npm run build:site
 ```
 
-`build-site` 会把 `install/install.sh`、`install/install.ps1` 一并发布到 `dist/install/`（`.sh` 保持 0755），并把文件里的占位符 `__COSPACE_SITE_BASE__` 替换成本次构建解析出的站点地址（不带结尾斜杠），因此任何一个主机（GitHub Pages 或 EdgeOne Makers）部署后，扩展弹窗指向的 `/install/install.sh` 都存在且默认指向自己。仓库里的 `install/` 源文件保留占位符，供 `npm run check:site-base` 校验。
+`build-site` 会把 `install/install.sh`、`install/install.ps1` 一并发布到 `dist/install/`（`.sh` 保持 0755），并把文件里的占位符 `__COSPACE_SITE_BASE__` 替换成本次构建解析出的站点地址（不带结尾斜杠），因此部署到 EdgeOne Makers 后，扩展弹窗指向的 `/install/install.sh` 都存在且默认指向站点本身。仓库里的 `install/` 源文件保留占位符，供 `npm run check:site-base` 校验。
 
 skill 默认取 `apps/cospace-companion/skill/cospace-review/SKILL.md`（Rust 二进制用 `include_str!` 嵌入的同一份文件，由 `npm run sync:companion-skill` 从 Agent 契约生成）；需要旧 Node 版本时可用 `--skills apps/agent-co-space/dist/skills` 覆盖。
 
@@ -196,7 +196,7 @@ skill 默认取 `apps/cospace-companion/skill/cospace-review/SKILL.md`（Rust �
 
 - 构建命令：`npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts`
 - 输出目录：`apps/site/dist`
-- 站点基址：`build-site.mts` 默认用 `https://hanfang5057-byte.github.io/co-space/` 生成复制给 Agent 的清单地址；Makers 域名确定后用 `node scripts/build-site.mts --base-url https://<域名>/`（或环境变量 `COSPACE_SITE_BASE_URL` / `COSPACE_SITE_BASE`）覆盖，避免指引指向旧站点。
+- 站点基址：`build-site.mts` 默认用 `https://cospace.hakov.cn/` 生成复制给 Agent 的清单地址；需要临时指向别处时用 `node scripts/build-site.mts --base-url https://<域名>/`（或环境变量 `COSPACE_SITE_BASE_URL` / `COSPACE_SITE_BASE`）覆盖。
 - 网络约束：Makers 构建环境必须能访问发布源（默认 `api.github.com` 与 `github.com` 的 Release 下载地址）。不可达或限流时，用 `--base https://<镜像>/<tag>` 指向镜像，或把已生成的 `apps/site/downloads` 提交进仓库/由 CDN 提供；`fetch-companion-assets.mts --check` 只检查资产是否齐备，不写文件。
 - 发布后验收：`node scripts/verify-companion-assets.mts --base https://<域名>/downloads/browser-companion`，逐项核对 `latest.json`、`latest.txt`、清单、sidecar、归档摘要与归档入口。
 - **换域名要同时重建扩展**：浏览器扩展弹窗里的安装提示仍硬编码站点地址（`packages/locales/extension/{en,zh}.json`），`npm run check:site-base` 要求它与 `scripts/build-site.mts` 的 `DEFAULT_SITE_BASE_URL` 一致。切换 Makers 域名时必须改这一处、重建并重新提交扩展；只改站点构建的 `--base-url` / `COSPACE_SITE_BASE` 只会影响页面生成的指引与新部署站点的 `install/*` 默认值，无法改动已装扩展中的旧地址。
