@@ -22,6 +22,15 @@ use crate::version::{negotiate_mcp_protocol, COMPANION_VERSION};
 
 /// Run the MCP server until stdin closes.
 pub fn serve() -> i32 {
+    let Some(lock_directory) = crate::paths::update_lock_directory() else {
+        return 1;
+    };
+    let Ok(_process_lease) =
+        crate::update::acquire_process(&lock_directory, crate::update::ProcessKind::Mcp)
+    else {
+        eprintln!("CoSpace: the Companion is updating or unavailable.");
+        return 1;
+    };
     let bridge = Bridge::new();
     start_runtime_heartbeat(bridge.clone());
     let stdin = std::io::stdin();

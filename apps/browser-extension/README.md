@@ -19,6 +19,13 @@ preserves valid existing CoSpace Native Messaging origins.
 All browser extensions must also be updated: an older extension cannot enforce
 the exclusive-use rule itself.
 
+When an installed Companion advertises self-update support, popup settings can
+check for a signed update and start it after the user clicks **Update now**.
+The popup reports when an AI assistant must be closed, when the connector is
+reconnecting, and when the new Host has confirmed the connection. Restart the
+assistant after the update so it loads the updated MCP process. Older Hosts or
+platforms without that capability continue to show the manual setup guidance.
+
 - Chromium Manifest V3 extension; the React popup and review page share the
   React-based interface stack, and the review page bundles the shared
   `SpaceApp` and styles.

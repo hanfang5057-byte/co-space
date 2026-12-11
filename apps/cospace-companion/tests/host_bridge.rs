@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use cospace_companion::update::{write_update_state, UpdatePhase, UpdateState};
 use interprocess::local_socket::{prelude::*, ConnectOptions, GenericFilePath};
 use serde_json::{json, Value};
 
@@ -76,10 +77,32 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     let home = home();
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("temp home");
+    #[cfg(target_os = "macos")]
+    let update_directory = home.join(".cospace-companion/update");
+    #[cfg(target_os = "linux")]
+    let update_directory = home.join(".local/share/cospace-companion/update");
+    #[cfg(target_os = "windows")]
+    let update_directory = home.join("AppData/Local/CoSpace/companion/update");
+    write_update_state(
+        &update_directory,
+        &UpdateState {
+            schema_version: 1,
+            operation_id: "AbCdEf0123456789".into(),
+            version: "1.2.3".into(),
+            previous_version: Some("1.2.2".into()),
+            phase: UpdatePhase::WaitingForAgents,
+            downloaded_bytes: None,
+            total_bytes: None,
+            error_code: None,
+        },
+    )
+    .expect("persist update status");
     let mut child = Command::new(env!("CARGO_BIN_EXE_cospace-companion"))
         .arg(ORIGIN)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        .env_remove("XDG_DATA_HOME")
         .env("COSPACE_BROWSER_PROFILE", PROFILE)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -122,6 +145,40 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     }
     let early_reply: Value = serde_json::from_str(line.trim_end()).expect("early reply JSON");
     assert_eq!(early_reply["error"]["code"], "EXTENSION_OFFLINE");
+
+    // Management status works before and independently of the review handshake.
+    host.frame(&json!({ "id": "management1", "method": "update.status", "payload": { "managementProtocolVersion": 1 } }));
+    let management = host.read_frame();
+    assert_eq!(management["result"]["managementProtocolVersion"], 1);
+    assert_eq!(
+        management["result"]["operation"]["phase"],
+        "waiting_for_agents"
+    );
+    assert_eq!(
+        management["result"]["operation"]["operationId"],
+        "AbCdEf0123456789"
+    );
+    let capabilities = management["result"]["capabilities"]
+        .as_array()
+        .expect("management capabilities");
+    assert!(capabilities.contains(&json!("status")));
+    assert_eq!(
+        capabilities.contains(&json!("check")),
+        cospace_companion::update::configured_update_key().is_some()
+    );
+    host.frame(&json!({ "id": "management2", "method": "update.status", "payload": { "managementProtocolVersion": 1, "url": "https://invalid.test" } }));
+    assert_eq!(host.read_frame()["error"]["code"], "INVALID_INPUT");
+    host.frame(&json!({ "id": "management3", "method": "update.status", "payload": { "managementProtocolVersion": 2 } }));
+    assert_eq!(host.read_frame()["error"]["code"], "UPDATE_EXTENSION");
+    host.frame(&json!({ "id": "management4", "method": "update.start", "payload": {
+        "managementProtocolVersion":1,"extensionMinProtocolVersion":1,"extensionMaxProtocolVersion":1,
+        "url":"https://invalid.test" } }));
+    assert_eq!(host.read_frame()["error"]["code"], "INVALID_INPUT");
+    if cospace_companion::update::configured_update_key().is_none() {
+        host.frame(&json!({ "id": "management5", "method": "update.start", "payload": {
+            "managementProtocolVersion":1,"extensionMinProtocolVersion":1,"extensionMaxProtocolVersion":1 } }));
+        assert_eq!(host.read_frame()["error"]["code"], "UNAVAILABLE");
+    }
 
     // Handshake as the extension would after Chrome starts the host.
     host.frame(&json!({

@@ -276,18 +276,35 @@ fn owned_executable_path(old: &Path, current: &Path, root: Option<&Path>) -> boo
     let Some(root) = root else {
         return false;
     };
-    let versions = root.join("versions");
     let expected = if cfg!(windows) {
         "cospace-companion.exe"
     } else {
         "cospace-companion"
     };
-    old.is_absolute()
-        && current.is_absolute()
-        && old.file_name().is_some_and(|name| name == expected)
-        && current.file_name().is_some_and(|name| name == expected)
-        && old.parent().and_then(Path::parent) == Some(versions.as_path())
-        && current.parent().and_then(Path::parent) == Some(versions.as_path())
+    let belongs = |path: &Path| {
+        path.is_absolute()
+            && path.file_name().is_some_and(|name| name == expected)
+            && (path.parent() == Some(root.join("bin").as_path())
+                || path.parent().and_then(Path::parent) == Some(root.join("versions").as_path()))
+    };
+    belongs(old) && belongs(current)
+}
+
+/// Prefer the stable installed entry if it resolves to the running executable.
+pub fn stable_executable(executable: &Path) -> PathBuf {
+    let Some(root) = paths::install_root() else {
+        return executable.to_path_buf();
+    };
+    let name = if cfg!(windows) {
+        "cospace-companion.exe"
+    } else {
+        "cospace-companion"
+    };
+    let stable = root.join("bin").join(name);
+    match (stable.canonicalize(), executable.canonicalize()) {
+        (Ok(entry), Ok(current)) if entry == current => stable,
+        _ => executable.to_path_buf(),
+    }
 }
 
 /// Remove CoSpace-owned registrations and manifests for the selected browsers.
@@ -487,13 +504,7 @@ impl Browser {
         #[cfg(not(target_os = "windows"))]
         {
             let manifest = self.manifest_path();
-            let owned = std::fs::read_to_string(&manifest)
-                .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .map(|value| {
-                    value.get("path").and_then(serde_json::Value::as_str) == executable.to_str()
-                })
-                .unwrap_or(false);
+            let owned = manifest.exists() && existing_extension_ids(&manifest, executable).is_ok();
             if manifest.exists() {
                 return Ok(owned);
             }
@@ -613,6 +624,11 @@ mod tests {
         let current = root.join("versions/1.0.1").join(name);
         if root.is_absolute() {
             assert!(owned_executable_path(&old, &current, Some(root)));
+            assert!(owned_executable_path(
+                &old,
+                &root.join("bin").join(name),
+                Some(root)
+            ));
             assert!(!owned_executable_path(
                 &root.join("other").join(name),
                 &current,

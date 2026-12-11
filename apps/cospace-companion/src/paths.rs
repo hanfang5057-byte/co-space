@@ -34,6 +34,12 @@ pub fn install_root() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| home_directory().map(|home| home.join("AppData/Local")))?;
         Some(base.join("CoSpace/companion"))
+    } else if cfg!(target_os = "linux") {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home_directory().map(|home| home.join(".local/share")))?;
+        Some(base.join("cospace-companion"))
     } else {
         Some(home_directory()?.join(INSTALL_DIRECTORY))
     }
@@ -62,6 +68,15 @@ pub fn profile_name() -> String {
 /// Private directory holding the bridge socket for one profile.
 pub fn bridge_directory(profile: &str) -> Option<PathBuf> {
     Some(home_directory()?.join(BRIDGE_DIRECTORY).join(profile))
+}
+
+/// Shared update coordination directory, independent of browser profile.
+pub fn update_lock_directory() -> Option<PathBuf> {
+    Some(
+        home_directory()?
+            .join(BRIDGE_DIRECTORY)
+            .join("update-locks"),
+    )
 }
 
 /// Unix socket path for one profile.

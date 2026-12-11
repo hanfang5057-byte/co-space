@@ -262,6 +262,8 @@ body { min-block-size: 100vh; margin: 0; }
   cursor: pointer;
 }
 .copy-prompt-button:hover { background: var(--popup-blue-dark); }
+.copy-prompt-button[aria-disabled="true"] { opacity: 0.65; cursor: default; }
+.copy-prompt-button[aria-disabled="true"]:hover { background: var(--popup-blue); }
 .copy-prompt-button svg { inline-size: 16px; block-size: 16px; flex: 0 0 auto; }
 .action-status { min-block-size: 1.2em; margin: -3px 0 0; color: var(--popup-muted); font-size: 10px; line-height: 1.45; text-align: center; }
 @media (prefers-color-scheme: dark) {
