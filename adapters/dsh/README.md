@@ -1,6 +1,6 @@
 # CoSpace: AI document collaboration for DSH
 
-CoSpace (智联文档空间) helps you work on Markdown documents with an AI assistant in DeepSeek Harness. The assistant proposes changes; you review each suggestion and decide whether to keep it. Comments stay with the document and are shared with the assistant only when you ask.
+CoSpace helps you work on Markdown documents with an AI assistant in DeepSeek Harness. The assistant proposes changes; you review each suggestion and decide whether to keep it. Comments stay with the document and are shared with the assistant only when you ask.
 
 ![CoSpace open in DeepSeek Harness: the AI assistant proposes edits on the left, while the document on the right marks each change in red and green for you to decide whether to keep](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/assets/preview.png)
 
@@ -26,10 +26,10 @@ Run `npm run dev:dsh` at the workspace root to watch and rebuild `adapters/dsh/d
 
 ## Data
 
-Documents, suggestions, comments, and comment-handling results are stored by the DSH plugin in its profile (`~/.cospace/agents/dsh/review.sqlite`, or `COSPACE_WEB_HOME`). MCP tools, authenticated HTTP/SSE routes and SQLite storage are composed in the DSH plugin process; there is no daemon hop. For a profile containing the former normalized SQLite schema, stop DSH and run `npm run migrate:review-kernel-state -- --home /absolute/path/to/profile`; this creates and verifies a backup before importing state. Suggested edits take effect only after you accept them. Comments are sent to the AI assistant only after you explicitly ask.
+Documents, suggestions, comments, and comment-handling results are stored by the DSH plugin in its profile (`~/.cospace/agents/dsh/review.sqlite`, or `COSPACE_WEB_HOME`). MCP tools, authenticated HTTP/SSE routes and SQLite storage are composed in the DSH plugin process; there is no daemon hop. A profile written by an earlier release is converted the first time it is opened: the plugin keeps and verifies a backup next to the database, adds the current state, and leaves every source row in place, so upgrading never blocks access to existing documents. `npm run migrate:review-kernel-state -- --home /absolute/path/to/profile` performs the same conversion offline for an operator who needs to inspect or repeat it. Suggested edits take effect only after you accept them. Comments are sent to the AI assistant only after you explicitly ask. Privacy: the plugin keeps that data in the local profile, never uploads documents to CoSpace servers, and sends content to the AI assistant only when you ask it to act. It cannot read browser pages. The consolidated privacy notice for the plugin and the browser extension is at https://cospace.hakov.cn/privacy/browser-extension/.
 
 ## Links
 
 - [Source and documentation](https://github.com/hanfang5057-byte/co-space)
-- [Plugin index](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json)
+- [Plugin index](https://cospace.hakov.cn/market/index.json) — refreshed on every release; [dsh.so](https://www.dsh.so/) is the broader discovery market
 - [Security policy](https://github.com/hanfang5057-byte/co-space/blob/main/SECURITY.md)

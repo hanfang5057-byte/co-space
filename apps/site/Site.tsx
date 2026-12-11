@@ -120,7 +120,7 @@ export function SiteApp() {
 
       <main id="top">
         <section className="hero">
-          <p className="tag">智联文档空间 · CoSpace</p>
+          <p className="tag">CoSpace</p>
           <h1>
             和 AI 一起写，
             <br />
@@ -172,8 +172,8 @@ export function SiteApp() {
                 </li>
               </ol>
               <div className="command">
-                <code>dsh plugin add dsh-plugin-space@0.3.1</code>
-                <CopyButton command="dsh plugin add dsh-plugin-space@0.3.1" />
+                <code>dsh plugin add dsh-plugin-space@0.3.2</code>
+                <CopyButton command="dsh plugin add dsh-plugin-space@0.3.2" />
               </div>
               <p className="note">
                 支持 DSH <code>0.2.3-alpha.2</code> 及以上（已实测 <code>0.2.3-alpha.2</code>–
@@ -184,7 +184,7 @@ export function SiteApp() {
                 想从市场发现：在 <b>Experimental plugins</b> 开启 <b>Custom plugin indexes</b>
                 ，再添加
                 <a
-                  href="https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json"
+                  href="https://cospace.hakov.cn/market/index.json"
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -198,7 +198,7 @@ export function SiteApp() {
                 <span className="mark">浏览器插件</span>
                 <span className="badge">商店审核中</span>
               </div>
-              <h3>CoSpace：AI 文档协作</h3>
+              <h3>CoSpace · AI 文档协作</h3>
               <p className="card-lead">
                 独立的 Chromium 浏览器扩展。连接本机 Rust Companion 后，你配置的 AI
                 助手可以读取指定文档并提出修改建议；文档保存在当前浏览器中，由你决定是否采纳。
@@ -316,29 +316,59 @@ export function PrivacyPage() {
       </header>
       <main className="privacy-page">
         <p className="tag">隐私与数据</p>
-        <h1>CoSpace 浏览器扩展隐私说明 / Privacy Notice</h1>
+        <h1>CoSpace 隐私说明 / Privacy Notice</h1>
         <p>
           <a href="#privacy-zh">简体中文</a> · <a href="#privacy-en">English</a>
         </p>
         <article id="privacy-zh" lang="zh-CN">
-          <p className="privacy-updated">最后更新：2026 年 12 月 9 日</p>
+          <p className="privacy-updated">最后更新：2026 年 12 月 11 日</p>
           <p>
-            CoSpace（智联文档空间）是一款本地优先的 AI 文档协作扩展。AI
-            助手提出修改建议，由你决定是否采纳。本文说明扩展保存哪些数据、如何连接你配置的 AI
-            助手，以及如何删除或备份数据。
+            CoSpace 有两个本机优先的入口：DeepSeek Harness 插件（dsh-plugin-space）与 Chromium
+            浏览器扩展（Chrome、Microsoft Edge、Brave
+            等）。本说明同时覆盖这两个入口，以及扩展配套的本机 MCP Companion。CoSpace
+            不要求账号，也不把文档上传到 CoSpace 服务器。
           </p>
-          <h2>扩展处理的数据</h2>
+          <h2>适用的产品</h2>
+          <ul>
+            <li>
+              <b>DSH 插件</b>：在 DeepSeek Harness 中运行，通过 MCP 工具与你配置的 AI 助手协作。
+            </li>
+            <li>
+              <b>浏览器扩展</b>：Chrome、Microsoft Edge、Brave 等 Chromium
+              浏览器共用同一份扩展代码；每个浏览器资料各自保存数据，互不同步。
+            </li>
+            <li>
+              <b>本机 MCP Companion</b>：只有浏览器扩展使用；DSH 插件不依赖它。
+            </li>
+          </ul>
+          <h2>共同的数据原则</h2>
           <p>
-            扩展会在当前 Chrome 用户资料中的 IndexedDB
+            两个入口都不要求 CoSpace 账号，不包含遥测或行为统计，不把文档、评论、建议或备份上传到
+            CoSpace 服务器，也不出售这些数据。只有你在 AI
+            助手中明确发起操作时，指定内容才会经本机交给该助手。
+          </p>
+          <h2>浏览器扩展处理的数据</h2>
+          <p>
+            扩展会在当前浏览器资料库的 IndexedDB
             保存用户创建或导入的文档，以及文件夹、评论、修改建议、审阅决定、协作偏好和用于安全重试的操作记录。扩展不读取当前网页内容，也不要求
-            CoSpace 用户账号。
+            CoSpace 用户账号。Chrome 与 Microsoft Edge
+            等不同浏览器的资料库彼此独立，扩展不会在它们之间同步或复制数据。
           </p>
-          <h2>数据存储与共享</h2>
+          <h2>DSH 插件处理的数据</h2>
           <p>
-            审阅资料由 Chrome 保存在本机，不会同步到 CoSpace 托管的审阅服务。扩展申请的{' '}
-            <code>nativeMessaging</code> 权限用于连接用户自行安装的 CoSpace MCP Companion。用户在 AI
-            助手中发起操作并连接桥接后，AI 助手可通过 MCP 工具读取你指定的 CoSpace
-            文档及相关评论，并提交修改建议；扩展不会替你自动采纳或拒绝建议，也不会自动发送评论。
+            插件把文档、评论、修改建议、审阅决定和操作记录保存在 DSH 插件资料库的本机 SQLite 文件（
+            <code>~/.cospace/agents/dsh/review.sqlite</code>，可用
+            <code>COSPACE_WEB_HOME</code> 指定其他位置）。MCP 工具与带认证的本机 HTTP/SSE 路由都在
+            DSH 进程内运行，没有额外守护进程，也不读取浏览器网页。评论只在你明确要求后才发送给 AI
+            助手；建议只有在你采纳后才生效。
+          </p>
+          <h2>连接 AI 助手与第三方处理</h2>
+          <p>
+            扩展申请的 <code>nativeMessaging</code> 权限用于连接你自行安装的 CoSpace MCP
+            Companion；通用安装器会为每个已安装的 Chromium 浏览器登记本机桥接。连接后，AI 助手可通过
+            MCP 工具读取你指定的 CoSpace
+            文档及相关评论并提交修改建议；扩展不会替你自动采纳或拒绝建议，也不会自动发送评论。DSH
+            插件的 MCP 连接同样只建立在 DSH 进程与本机助手之间。
           </p>
           <p>
             当你把文档或评论交给已配置的 AI 助手处理时，该助手或其 AI
@@ -347,22 +377,29 @@ export function PrivacyPage() {
           </p>
           <h2>诊断信息</h2>
           <p>
-            扩展页面中的诊断记录暂存在当前页面的内存中，并可能显示在本机浏览器开发者控制台。扩展不会自动上传诊断记录；用户主动复制或导出时，记录才会被携出浏览器。记录不应包含文档正文、评论、建议、提示词、凭据或原始异常信息。
+            两个入口的诊断记录都只留在本机：DSH 插件写入 DSH
+            宿主的本机日志；扩展把记录暂存在当前页面内存，并可能显示在本机开发者控制台。两者都不会自动上传诊断记录；只有你主动复制或导出时，扩展的记录才会离开浏览器。记录不应包含文档正文、评论、建议、提示词、凭据或原始异常信息。
           </p>
           <h2>备份、保留与删除</h2>
           <p>
-            用户可在扩展设置页导出完整 JSON
+            浏览器扩展可在设置页导出完整 JSON
             备份。备份包含审阅内容和偏好，文件未加密；用户应自行妥善保管。恢复仅能写入空的 CoSpace
             浏览器资料库，不会覆盖已有资料。单个备份文件上限为 32 MB。
           </p>
           <p>
-            资料保留在本机，直到用户清除 Chrome
-            扩展数据或移除扩展。扩展卸载或清除浏览器资料可能导致本地数据被删除；重要资料请先导出备份。
+            DSH 插件的数据保存在本机 SQLite
+            资料库中；迁移脚本在导入旧结构前会创建并校验备份，日常请直接备份该资料库文件。
+          </p>
+          <p>
+            数据保留在本机，直到你删除 DSH
+            插件资料库、清除浏览器扩展数据或移除扩展。卸载或清除数据可能删除本机资料；重要资料请先备份。Chrome
+            与 Microsoft Edge 的资料库需要分别备份。
           </p>
           <h2>本说明的适用范围</h2>
           <p>
-            本说明适用于 CoSpace（智联文档空间）Chrome 扩展及其本机 MCP Companion 桥接。第三方 AI
-            助手、AI 服务、Chrome 本身和 Chrome Web Store 的数据处理分别适用其自身政策。
+            本说明覆盖 CoSpace DSH 插件、浏览器扩展（含 Chrome Web Store 与 Microsoft Edge Add-ons
+            分发版本）及扩展配套的本机 MCP Companion。第三方 AI 助手与 AI 服务、DSH
+            宿主、浏览器本身以及各扩展商店分别适用其自身政策。
           </p>
           <h2>联系支持</h2>
           <p>
@@ -372,29 +409,63 @@ export function PrivacyPage() {
           </p>
         </article>
         <article id="privacy-en" lang="en">
-          <h2>Privacy for the CoSpace Browser Extension</h2>
-          <p className="privacy-updated">Last updated: December 9, 2026</p>
+          <h2>CoSpace Privacy Notice</h2>
+          <p className="privacy-updated">Last updated: December 11, 2026</p>
           <p>
-            CoSpace (智联文档空间) is a local-first workspace for collaborating with an AI assistant
-            on documents. The assistant suggests edits; you decide which changes to keep. This
-            notice explains what the extension stores, how it connects to an AI assistant you
-            configure, and how you can remove or back up your data.
+            CoSpace has two local-first entry points: the DeepSeek Harness plugin (dsh-plugin-space)
+            and the Chromium browser extension (Chrome, Microsoft Edge, Brave, and others). This
+            notice covers both, plus the local MCP Companion used by the extension. CoSpace does not
+            require an account and does not upload documents to CoSpace servers.
           </p>
-          <h3>Data the extension handles</h3>
+          <h3>Products this notice covers</h3>
+          <ul>
+            <li>
+              <b>DSH plugin</b>: runs inside DeepSeek Harness and collaborates with the AI assistant
+              you configure through MCP tools.
+            </li>
+            <li>
+              <b>Browser extension</b>: Chrome, Microsoft Edge, Brave, and other Chromium browsers
+              share one extension build; each browser profile keeps its own data and the extension
+              never syncs between them.
+            </li>
+            <li>
+              <b>Local MCP Companion</b>: used only by the browser extension; the DSH plugin does
+              not depend on it.
+            </li>
+          </ul>
+          <h3>Shared data principles</h3>
+          <p>
+            Neither entry point requires a CoSpace account, includes telemetry or usage analytics,
+            uploads documents, comments, suggestions, or backups to CoSpace servers, or sells that
+            data. Content reaches your assistant only when you explicitly ask it to act.
+          </p>
+          <h3>Data the browser extension handles</h3>
           <p>
             The extension stores documents you create or import, along with folders, comments,
             suggested edits, review decisions, collaboration preferences, and operation records used
-            for safe retries in IndexedDB in your current Chrome profile. It does not read the
-            active webpage and does not require a CoSpace account.
+            for safe retries in IndexedDB in the current browser profile. It does not read the
+            active webpage and does not require a CoSpace account. Chrome and Microsoft Edge keep
+            separate profiles, and the extension never syncs or copies data between them.
           </p>
-          <h3>Storage and sharing</h3>
+          <h3>Data the DSH plugin handles</h3>
           <p>
-            Chrome stores this data locally. It is not synced to a CoSpace-hosted review service.
-            The <code>nativeMessaging</code> permission connects to the CoSpace MCP Companion that
-            you install on your computer. After you initiate an action in your AI assistant and
-            connect the bridge, the assistant can use MCP tools to read the CoSpace documents and
-            related comments you specify, then submit suggested edits. The extension never accepts
-            or rejects suggestions for you and does not send comments automatically.
+            The plugin stores documents, comments, suggested edits, review decisions, and operation
+            records in a local SQLite file inside the DSH plugin profile (
+            <code>~/.cospace/agents/dsh/review.sqlite</code>, or the location set by{' '}
+            <code>COSPACE_WEB_HOME</code>). MCP tools and authenticated local HTTP/SSE routes run
+            inside the DSH process; there is no extra daemon and the plugin cannot read browser
+            pages. Comments are sent to the AI assistant only after you ask, and suggestions take
+            effect only after you accept them.
+          </p>
+          <h3>Connecting an AI assistant</h3>
+          <p>
+            The <code>nativeMessaging</code> permission connects the extension to the CoSpace MCP
+            Companion that you install on your computer; the shared installer registers the bridge
+            for every installed Chromium browser. After you initiate an action in your AI assistant
+            and connect the bridge, the assistant can use MCP tools to read the CoSpace documents
+            and related comments you specify, then submit suggested edits. The extension never
+            accepts or rejects suggestions for you and does not send comments automatically. The DSH
+            plugin's MCP connection stays between its own process and your assistant.
           </p>
           <p>
             When you ask an AI assistant to process a document or comment, that assistant or its AI
@@ -403,10 +474,12 @@ export function PrivacyPage() {
           </p>
           <h3>Diagnostics</h3>
           <p>
-            Diagnostic records stay in the current page's memory and may appear in the local browser
-            developer console. The extension does not upload them automatically. They leave the
-            browser only if you choose to copy or export them. Records are designed to exclude
-            document text, comments, suggestions, prompts, credentials, and raw exception details.
+            Diagnostic records for both entry points stay local: the DSH plugin writes to the DSH
+            host's local log, and the extension keeps records in the current page's memory where
+            they may appear in the local developer console. Neither uploads them automatically, and
+            extension records leave the browser only if you choose to copy or export them. Records
+            are designed to exclude document text, comments, suggestions, prompts, credentials, and
+            raw exception details.
           </p>
           <h3>Backups, retention, and deletion</h3>
           <p>
@@ -416,15 +489,22 @@ export function PrivacyPage() {
             backup files somewhere safe.
           </p>
           <p>
-            Data remains in your browser until you clear Chrome extension data or remove the
-            extension. Removing the extension or clearing browser data may delete local documents;
-            export a backup first if you want to keep them.
+            The DSH plugin keeps its data in the local SQLite profile; migration scripts create and
+            verify a backup before importing an older schema, and day-to-day backups are a copy of
+            that database file.
+          </p>
+          <p>
+            Data remains on your machine until you delete the DSH plugin profile, clear browser
+            extension data, or remove the extension. Uninstalling or clearing data may delete local
+            records; export a backup first if you want to keep them. Back up Chrome and Microsoft
+            Edge profiles separately.
           </p>
           <h3>Scope of this notice</h3>
           <p>
-            This notice covers the CoSpace Chrome extension and its local MCP Companion bridge.
-            Separate privacy terms apply to third-party AI assistants and services, Chrome, and the
-            Chrome Web Store.
+            This notice covers the CoSpace DSH plugin, the browser extension (including the Chrome
+            Web Store and Microsoft Edge Add-ons builds), and the extension's local MCP Companion.
+            Separate privacy terms apply to third-party AI assistants and services, the DSH host,
+            browsers themselves, and each extension store.
           </p>
           <h3>Contact</h3>
           <p>

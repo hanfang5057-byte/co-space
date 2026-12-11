@@ -145,7 +145,7 @@ fn install_host(args: &[String]) -> i32 {
         }
     };
     let executable = match std::env::current_exe() {
-        Ok(path) => path,
+        Ok(path) => install::stable_executable(&path),
         Err(error) => {
             eprintln!("Cannot resolve the Companion path: {error}");
             return 1;
@@ -204,7 +204,7 @@ fn uninstall_host(args: &[String]) -> i32 {
         }
     };
     let executable = match std::env::current_exe() {
-        Ok(path) => path,
+        Ok(path) => install::stable_executable(&path),
         Err(error) => {
             eprintln!("Cannot resolve the Companion path: {error}");
             return 1;

@@ -26,9 +26,115 @@ fn run(home: &PathBuf, args: &[&str]) -> std::process::Output {
         .args(args)
         .env("HOME", home)
         .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
         .env_remove("COSPACE_BROWSER_PROFILE")
         .output()
         .expect("run companion")
+}
+
+#[cfg(unix)]
+#[test]
+fn registering_another_browser_preserves_existing_origins() {
+    let home = home().with_file_name(format!("cospace-cli-origins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    #[cfg(target_os = "macos")]
+    let (chrome, edge) = (
+        home.join("Library/Application Support/Google/Chrome"),
+        home.join("Library/Application Support/Microsoft Edge"),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (chrome, edge) = (
+        home.join(".config/google-chrome"),
+        home.join(".config/microsoft-edge"),
+    );
+    std::fs::create_dir_all(&chrome).expect("fake Chrome installation");
+    std::fs::create_dir_all(&edge).expect("fake Edge installation");
+    let second = "ponmlkjihgfedcbaponmlkjihgfedcba";
+    assert!(
+        run(&home, &["install-host", "--extension-id", EXTENSION_ID])
+            .status
+            .success()
+    );
+    assert!(run(&home, &["install-host", "--extension-id", second])
+        .status
+        .success());
+    for browser in [chrome, edge] {
+        let path = browser.join("NativeMessagingHosts/com.cospace.review_bridge.json");
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("registered manifest"))
+                .expect("manifest JSON");
+        let origins = manifest["allowed_origins"].as_array().expect("origins");
+        assert!(origins.contains(&Value::String(format!(
+            "chrome-extension://{EXTENSION_ID}/"
+        ))));
+        assert!(origins.contains(&Value::String(format!("chrome-extension://{second}/"))));
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_registration_uses_stable_entry_and_keeps_origins() {
+    use std::os::unix::fs::symlink;
+    let home = home().with_file_name(format!("cospace-cli-stable-{}", std::process::id()));
+    #[cfg(target_os = "macos")]
+    let (root, chrome) = (
+        home.join(".cospace-companion"),
+        home.join("Library/Application Support/Google/Chrome"),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (root, chrome) = (
+        home.join(".local/share/cospace-companion"),
+        home.join(".config/google-chrome"),
+    );
+    let manifest_dir = chrome.join("NativeMessagingHosts");
+    std::fs::create_dir_all(&manifest_dir).expect("fake browser directory");
+    let version_dir = root.join("versions/0.0.2");
+    std::fs::create_dir_all(&version_dir).expect("create version directory");
+    std::fs::create_dir_all(root.join("bin")).expect("create bin directory");
+    let version_bin = version_dir.join("cospace-companion");
+    std::fs::copy(env!("CARGO_BIN_EXE_cospace-companion"), &version_bin).expect("copy companion");
+    let stable = root.join("bin/cospace-companion");
+    symlink(&version_bin, &stable).expect("create stable entry");
+    let manifest_path = manifest_dir.join("com.cospace.review_bridge.json");
+    let old_entry = root.join("versions/0.0.1/cospace-companion");
+    let old_origin = format!("chrome-extension://{EXTENSION_ID}/");
+    let manifest = serde_json::json!({"name":"com.cospace.review_bridge", "type":"stdio", "path":old_entry, "allowed_origins":[old_origin]});
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("serialize manifest"),
+    )
+    .expect("write manifest");
+    let second = "ponmlkjihgfedcbaponmlkjihgfedcba";
+    let result = Command::new(&stable)
+        .args([
+            "install-host",
+            "--browser",
+            "chrome",
+            "--extension-id",
+            second,
+        ])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .output()
+        .expect("run installed companion");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let actual: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+            .expect("parse manifest");
+    assert_eq!(actual["path"], stable.to_string_lossy().as_ref());
+    let origins = actual["allowed_origins"].as_array().expect("origins");
+    assert!(origins.contains(&Value::String(format!(
+        "chrome-extension://{EXTENSION_ID}/"
+    ))));
+    assert!(origins.contains(&Value::String(format!("chrome-extension://{second}/"))));
+    std::fs::remove_dir_all(home).expect("remove test home");
 }
 
 fn registered_browser(home: &PathBuf) -> Option<String> {

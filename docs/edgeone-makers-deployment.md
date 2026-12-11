@@ -44,7 +44,7 @@ rm -rf artifacts/companion apps/site/downloads
 |---|---|
 | 仓库 | `hanfang5057-byte/co-space` |
 | 分支 | 发布分支（通常 `main`） |
-| 构建命令 | `npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts --base-url https://<最终域名>/` |
+| 构建命令 | `npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts --base-url https://<最终域名>/ --registry-latest && node scripts/verify-site-install-command.mts --built` |
 | 输出目录 | `apps/site/dist` |
 | Node 版本 | 24 |
 
@@ -55,7 +55,8 @@ rm -rf artifacts/companion apps/site/downloads
 ```bash
 npm ci
 node scripts/fetch-companion-assets.mts
-node scripts/build-site.mts --base-url https://<最终域名>/
+node scripts/build-site.mts --base-url https://<最终域名>/ --registry-latest
+node scripts/verify-site-install-command.mts --built
 # 上传 apps/site/dist 整个目录
 ```
 
@@ -98,7 +99,7 @@ curl -fsSL "$BASE/install/install.sh" | sh -s -- --extension-id <32 位扩展 ID
 
 ## 已知未验证项
 
-Makers 侧以下限制尚未实测，首次部署时逐项确认；任一项不满足时保留 GitHub Pages 作为备用源：
+Makers 侧以下限制尚未实测，首次部署时逐项确认：
 
 - 单文件大小上限（归档约 750 KB–1.6 MB）；
 - 单次发布文件数量上限；
@@ -106,3 +107,5 @@ Makers 侧以下限制尚未实测，首次部署时逐项确认；任一项不�
 - 静态资源的缓存与回源行为；
 - 构建时长与网络出口（能否访问 GitHub Release）；
 - 是否原样发布 `dist/downloads` 下的非 HTML 文件。
+
+GitHub Pages 已下线，不再是备用源；任一项不满足时，先在 Makers 侧调整配置，而不是恢复第二个部署目标。

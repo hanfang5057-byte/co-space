@@ -30,4 +30,5 @@ pub mod install;
 pub mod json;
 pub mod mcp;
 pub mod paths;
+pub mod update;
 pub mod version;

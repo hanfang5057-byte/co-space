@@ -100,9 +100,7 @@ const manifest = JSON.parse(
 const release = JSON.parse(await readFile(path.join(root, 'release/npm-version.json'), 'utf8')) as {
   version: string;
 };
-const indexUrl =
-  process.env.SPACE_MARKET_INDEX_URL ??
-  'https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json';
+const indexUrl = process.env.SPACE_MARKET_INDEX_URL ?? 'https://cospace.hakov.cn/market/index.json';
 const registry = (process.env.SPACE_NPM_REGISTRY ?? 'https://registry.npmjs.org').replace(
   /\/+$/,
   '',

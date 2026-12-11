@@ -2,6 +2,16 @@
 
 Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product releases are recorded here. DSH package versions follow Semantic Versioning.
 
+## Unreleased
+
+- Convert a profile written by an earlier release instead of refusing it. Opening the plugin now upgrades the former normalized SQLite schema in place: it keeps and verifies a backup beside the database, writes the aggregate state, and leaves every source row readable, so an upgrade no longer turns existing documents into a workspace that only offers "retry". Invalid legacy rows still abort before anything is written, and a failed conversion keeps the source intact.
+- Run that conversion without the legacy services, so the plugin bundle stays on the aggregate path and the conversion no longer depends on code the runtime has retired.
+- Offer `npm run migrate:review-kernel-state` for an operator who needs the same conversion offline; it now shares the runtime implementation.
+- Record which input chose the data profile at startup: the source (`default`, `config`, or the environment variable that won), whether it sits inside the home directory, whether it already existed, and an opaque digest of the path. An override that points outside the home directory is logged as a warning. A stale variable can no longer silently open another profile's database without leaving a trace, and the path itself is never recorded.
+- Read a profile's data coordinate in one place: `readDataState` reports the recorded layout version, the representation (`kernel`, `normalized` or `empty`), the document count, and whether opening needs a conversion. The open path and the offline CLI both use it, and `migrate-review-kernel-state --plan` inspects a profile without taking the lock or writing anything.
+- Refuse an import the runtime would never read. `npm run migrate-data` now declines a source that already uses the current data layout, and a target that does, instead of merging normalized rows into a profile that only reads the aggregate state and then reporting success.
+- Keep the upgrade path from disappearing again: a test iterates every stored representation the open path can meet (a new one fails to compile without a fixture), and the package check asserts that the published `index.js` still ships the conversion and no longer carries the retired services. `docs/data-upgrades.md` records which mechanism owns which kind of change.
+
 ## 0.3.0
 
 Stable release of the 0.3.0 line. The plugin publishes under the `latest` dist-tag and replaces `0.2.5`; `0.3.0-rc.1` remains available under the `rc` tag. The kernel and runtime boundary changes in this line are breaking; see the `0.3.0-rc.1` notes below. Requires DSH `0.2.3-alpha.2` or later.

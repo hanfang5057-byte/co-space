@@ -41,7 +41,8 @@ The installer:
    this OS and CPU.
 2. Verifies the archive against its published SHA-256 sidecar and refuses a
    mismatch before extracting anything.
-3. Installs to `~/.cospace-companion/versions/<version>/` (macOS/Linux) or
+3. Installs to `~/.cospace-companion/versions/<version>/` (macOS),
+   `${XDG_DATA_HOME:-~/.local/share}/cospace-companion/versions/<version>/` (Linux), or
    `%LOCALAPPDATA%\CoSpace\companion\versions\<version>\` (Windows) and links
    `bin/cospace-companion`.
 4. Runs `install-host`, which registers every Chromium-based browser that is
@@ -51,6 +52,26 @@ The installer:
 
 The extension sees its own id at runtime, so the popup always shows the exact
 `--extension-id` value the user needs.
+
+## Release signing configuration
+
+The Companion release workflow requires the repository variables
+`COSPACE_UPDATE_KEY_ID` and `COSPACE_UPDATE_PUBLIC_KEY_HEX` (a 32-byte Ed25519
+public key encoded as lowercase hex), plus the repository secret
+`COSPACE_UPDATE_PRIVATE_KEY_PEM`. The private key must be kept outside the
+repository. The workflow refuses to sign if the private key does not match the
+public key embedded in the binaries. Its workflow run number supplies the
+monotonically increasing release sequence; avoid resetting that sequence when
+moving or replacing the workflow. The site build needs the same two public
+variables to verify signed assets before exposing the update metadata; it never
+needs the private key.
+
+Development builds with no trust variables compile without an update key and
+report update checking as unavailable. Configure both trust variables together
+when testing a signed development build. Signed manifests currently expire after
+180 days, so maintainers must publish fresh signed metadata with a higher
+sequence before expiry. Signing infrastructure and update installation are
+still under development and should not yet be advertised as available.
 
 ## Commands
 

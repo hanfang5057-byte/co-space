@@ -15,7 +15,7 @@ if (typeof expectedVersion !== 'string') throw new Error('DSH market version is 
 const urls = [
   'https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/market/index.json',
   'https://cdn.jsdelivr.net/gh/hanfang5057-byte/co-space@main/market/index.json',
-  'https://hanfang5057-byte.github.io/co-space/market/index.json',
+  'https://cospace.hakov.cn/market/index.json',
 ];
 const purgeUrl = 'https://purge.jsdelivr.net/gh/hanfang5057-byte/co-space@main/market/index.json';
 const purgeResponse = await fetch(purgeUrl, {

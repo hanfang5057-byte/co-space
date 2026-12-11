@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -10,18 +11,18 @@ import {
 import { safeErrorCode, safeFaultDomain } from '@cospace/diagnostics';
 import type {
   ReviewDocument,
-  ReviewTree,
   ReviewTreeNode,
   ReviewStorage,
   SaveInstructionsInput,
 } from '@cospace/review-core';
+import { stateSchema } from './kernel-state.ts';
+import type { KernelState } from './kernel-state.ts';
+import { readDataState } from './data-state.ts';
+import { upgradeLegacyDatabase } from './kernel-migration.ts';
 
-export type KernelState = ReviewTree & { instructions: Record<string, unknown>; storageVersion: 1 };
-export interface LegacyOperation {
-  id: string;
-  fingerprint: string;
-  result: string;
-}
+export type { KernelState, LegacyOperation } from './kernel-state.ts';
+export { initializeReviewKernelState } from './kernel-state.ts';
+
 interface ChangeSet {
   documentsChanged?: { id: string; revision: number | null; deleted?: boolean }[];
   treeRevision?: number;
@@ -194,78 +195,6 @@ const legacyInputs = (
   }
 };
 
-const stateSchema = `CREATE TABLE IF NOT EXISTS review_kernel_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS review_kernel_operations (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL, legacy INTEGER NOT NULL DEFAULT 0);`;
-const legacyTables = [
-  'review_documents',
-  'review_suggestions',
-  'review_operations',
-  'review_changes',
-  'space_comments',
-  'space_comment_sends',
-  'space_comment_completions',
-  'space_comment_results',
-  'collaboration_instructions',
-  'collaboration_operations',
-  'space_nodes',
-];
-
-function hasLegacyData(db: DatabaseSync) {
-  for (const name of legacyTables) {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
-      continue;
-    if (db.prepare(`SELECT 1 FROM "${name}" LIMIT 1`).get()) return true;
-  }
-  return false;
-}
-
-/** Initialize the new state from a validated snapshot produced by the dedicated migration script. */
-export function initializeReviewKernelState(
-  databasePath: string,
-  state: KernelState,
-  legacyOperations: LegacyOperation[] = [],
-) {
-  const db = new DatabaseSync(
-    databasePath === ':memory:' ? databasePath : path.resolve(databasePath),
-    { timeout: 5000 },
-  );
-  try {
-    db.exec(
-      `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA journal_mode=WAL; ${stateSchema}`,
-    );
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if (db.prepare('SELECT 1 FROM review_kernel_state WHERE id=1').get())
-        fail('DATA_LAYOUT_MISMATCH', 'Kernel storage is already initialized');
-      db.prepare('INSERT INTO review_kernel_state(id,payload) VALUES(1,?)').run(
-        JSON.stringify({ ...state, storageVersion: 1 }),
-      );
-      const put = db.prepare(
-        'INSERT INTO review_kernel_operations(id,fingerprint,result,legacy) VALUES(?,?,?,1)',
-      );
-      const seen = new Map();
-      for (const item of legacyOperations) {
-        const previous = seen.get(item.id);
-        if (previous) {
-          if (previous.fingerprint !== item.fingerprint || previous.result !== item.result)
-            fail('DATA_MIGRATION_INVALID', 'Conflicting legacy operation records');
-          continue;
-        }
-        seen.set(item.id, item);
-        put.run(item.id, item.fingerprint, item.result);
-      }
-      db.exec('COMMIT');
-    } catch (error) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {}
-      throw error;
-    }
-  } finally {
-    db.close();
-  }
-}
-
 /** SQLite persistence for the host-neutral ReviewKernel aggregate port. */
 export class SqliteReviewStorage implements ReviewStorage {
   db: DatabaseSync;
@@ -285,10 +214,7 @@ export class SqliteReviewStorage implements ReviewStorage {
   ) {
     if (typeof databasePath !== 'string' || !databasePath)
       throw new TypeError('SQLite database path is required');
-    this.db = new DatabaseSync(
-      databasePath === ':memory:' ? databasePath : path.resolve(databasePath),
-      { timeout: 5000 },
-    );
+    const resolvedPath = databasePath === ':memory:' ? databasePath : path.resolve(databasePath);
     this.diagnostics = (...args) => {
       try {
         diagnostics(...args);
@@ -299,22 +225,38 @@ export class SqliteReviewStorage implements ReviewStorage {
         onCommit(change);
       } catch {}
     };
-    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
-    const hasStateTable = Boolean(
-      this.db
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_kernel_state'")
-        .get(),
-    );
-    const hasState =
-      hasStateTable &&
-      Boolean(this.db.prepare('SELECT 1 FROM review_kernel_state WHERE id=1').get());
-    if (!hasState && !initialState && hasLegacyData(this.db)) {
-      this.db.close();
-      fail(
-        'DATA_LAYOUT_MIGRATION_REQUIRED',
-        'Existing review data requires the dedicated kernel-state migration',
-      );
+    // A profile written before the aggregate state existed is converted here,
+    // before the reader opens it. Doing it at open (rather than refusing and
+    // asking the user to run an offline script) is what keeps an upgrade from
+    // turning existing documents into a dead end. The conversion keeps a
+    // verified backup and is a no-op once state is present.
+    if (resolvedPath !== ':memory:' && !initialState && existsSync(resolvedPath)) {
+      const current = readDataState(resolvedPath);
+      if (current.needsConversion) {
+        const started = performance.now();
+        this.diagnostics('database.migration.start', {
+          dataLayoutVersion: current.layout,
+        });
+        try {
+          const result = upgradeLegacyDatabase(resolvedPath);
+          this.diagnostics('database.migration.complete', {
+            outcome: 'success',
+            count: result.documents,
+            durationMs: Math.round(performance.now() - started),
+          });
+        } catch (error: unknown) {
+          this.diagnostics('database.migration.failure', {
+            level: 'warn',
+            outcome: 'failure',
+            errorCode: safeErrorCode(error),
+            faultDomain: safeFaultDomain(error),
+          });
+          throw error;
+        }
+      }
     }
+    this.db = new DatabaseSync(resolvedPath, { timeout: 5000 });
+    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
     this.db.exec('PRAGMA journal_mode=WAL;');
     this.db.exec(stateSchema);
     this.db.exec('BEGIN IMMEDIATE');

@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Copy, Link2 } from 'lucide-react';
+import { ChevronRight, Copy, Link2 } from 'lucide-react';
+import { ConflictPage } from './conflict-page.tsx';
 import { BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED } from './version.ts';
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
 import { translateExtension } from './i18n.ts';
 import { compareCompanionVersions } from './companion-version.ts';
+import { parseCompanionUpdateStatus, type CompanionUpdateStatus } from './companion-update.ts';
+// The brand master is vector: the popup draws it directly so the mark stays
+// sharp at any device pixel ratio instead of being upscaled from a 32 px PNG.
+import brandIcon from '../../assets/cospace-icon.svg';
 import './ui.css';
 
 type BridgeStatus = 'checking' | 'online' | 'offline' | 'attention';
@@ -43,7 +48,26 @@ function parseMcpRuntimes(value: unknown): McpRuntimeStatus[] {
   });
 }
 
+/** Status dot radius as a fraction of the icon size. */
+const TRAFFIC_DOT_SCALE = 0.19;
+
+/** Status dot inner (coloured) radius as a fraction of the dot radius. */
+const TRAFFIC_DOT_CORE = 0.62;
+
+/** Draw the bridge status onto the action icon, without blocking the caller. */
 function setTrafficIcon(status: BridgeStatus): void {
+  void updateTrafficIcon(status);
+}
+
+/**
+ * Repaint the toolbar icon for the current bridge status.
+ *
+ * Chrome uses the 16 px representation on standard displays and 32 px on
+ * HiDPI ones, so both are drawn from their own raster at 1:1 and handed over
+ * together. Resampling one bitmap into the other is what previously left the
+ * toolbar mark soft, so each size is composited separately.
+ */
+async function updateTrafficIcon(status: BridgeStatus): Promise<void> {
   const color =
     status === 'online'
       ? '#21845a'
@@ -51,26 +75,43 @@ function setTrafficIcon(status: BridgeStatus): void {
         ? '#cc8a12'
         : '#c74640';
   const update = ++iconUpdate;
-  const icon = new Image();
-  icon.onload = () => {
+  const sizes = [16, 32] as const;
+  try {
+    const images = await Promise.all(sizes.map((size) => loadActionIcon(size)));
     if (update !== iconUpdate) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = 32;
-    canvas.height = 32;
-    const context = canvas.getContext('2d');
-    if (!context) return;
-    context.drawImage(icon, 0, 0, 32, 32);
-    context.beginPath();
-    context.arc(25, 25, 7, 0, Math.PI * 2);
-    context.fillStyle = '#fff';
-    context.fill();
-    context.beginPath();
-    context.arc(25, 25, 4.5, 0, Math.PI * 2);
-    context.fillStyle = color;
-    context.fill();
-    void chrome.action.setIcon({ imageData: context.getImageData(0, 0, 32, 32) }).catch(() => {});
-  };
-  icon.src = chrome.runtime.getURL('icons/icon32.png');
+    const imageData: Record<number, ImageData> = {};
+    for (const [index, size] of sizes.entries()) {
+      const image = images[index];
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const context = canvas.getContext('2d');
+      if (!image || !context) continue;
+      context.drawImage(image, 0, 0, size, size);
+      const radius = size * TRAFFIC_DOT_SCALE;
+      const center = size - radius;
+      context.beginPath();
+      context.arc(center, center, radius, 0, Math.PI * 2);
+      context.fillStyle = '#fff';
+      context.fill();
+      context.beginPath();
+      context.arc(center, center, radius * TRAFFIC_DOT_CORE, 0, Math.PI * 2);
+      context.fillStyle = color;
+      context.fill();
+      imageData[size] = context.getImageData(0, 0, size, size);
+    }
+    await chrome.action.setIcon({ imageData });
+  } catch {
+    // The action icon is decoration: never let it break the popup.
+  }
+}
+
+/** Load one generated action icon at its native size. */
+async function loadActionIcon(size: number): Promise<HTMLImageElement> {
+  const image = new Image();
+  image.src = chrome.runtime.getURL(`icons/icon${size}.png`);
+  await image.decode();
+  return image;
 }
 
 function formatDate(value: unknown): string {
@@ -120,6 +161,63 @@ function PopupApp() {
   const [documentsError, setDocumentsError] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<CompanionUpdateStatus | null>(null);
+  const [updateSwitching, setUpdateSwitching] = useState(false);
+  const [updateActionPending, setUpdateActionPending] = useState(false);
+  const [updateActionError, setUpdateActionError] = useState('');
+  const updateStatusRef = useRef<HTMLElement>(null);
+  const updateInitiatedHere = useRef(false);
+
+  async function refreshUpdateStatus(force = false): Promise<void> {
+    try {
+      const raw: unknown = await chrome.runtime.sendMessage({
+        type: force ? 'companion-update-check' : 'companion-update-query',
+      });
+      const response: Envelope = isRecord(raw) ? raw : {};
+      if (response.ok === true) {
+        const status = parseCompanionUpdateStatus(response.result);
+        setUpdateStatus(status);
+        if (status) {
+          setHostVersion(status.currentVersion);
+          setUpdateSwitching(false);
+        }
+      } else if (response.code === 'SERVICE_DRAINING') setUpdateSwitching(true);
+      else if (response.code === 'BRIDGE_IN_USE') setConflict(true);
+      else setUpdateStatus(null);
+    } catch {
+      setUpdateStatus(null);
+    }
+  }
+
+  async function startUpdate(): Promise<void> {
+    if (updateActionPending) return;
+    setUpdateActionPending(true);
+    setUpdateActionError('');
+    updateInitiatedHere.current = true;
+    try {
+      const raw: unknown = await chrome.runtime.sendMessage({ type: 'companion-update-start' });
+      const response: Envelope = isRecord(raw) ? raw : {};
+      if (response.ok !== true) {
+        updateInitiatedHere.current = false;
+        if (response.code === 'SERVICE_DRAINING') setUpdateSwitching(true);
+        else
+          setUpdateActionError(
+            t(
+              response.code === 'UPDATE_EXTENSION'
+                ? 'popup.update.extensionNeeded'
+                : 'popup.update.actionFailed',
+            ),
+          );
+      }
+      await refreshUpdateStatus();
+    } catch {
+      updateInitiatedHere.current = false;
+      setUpdateActionError(t('popup.update.actionFailed'));
+    } finally {
+      setUpdateActionPending(false);
+    }
+  }
 
   async function checkBridge() {
     setBridge('checking');
@@ -139,6 +237,7 @@ function PopupApp() {
           protocol <= BRIDGE_PROTOCOL_MAX_SUPPORTED
         ) {
           setHostVersion(result.companionVersion);
+          setConflict(false);
           setBridge('online');
           setBridgeDetail(t('popup.bridge.companionVersion', { version: result.companionVersion }));
           setTrafficIcon('online');
@@ -149,6 +248,11 @@ function PopupApp() {
         setBridge('attention');
         setBridgeDetail(t('popup.bridge.incompatible'));
         setTrafficIcon('attention');
+        return;
+      }
+      if (response.code === 'BRIDGE_IN_USE') {
+        setConflict(true);
+        setBridge('offline');
         return;
       }
       if (
@@ -183,17 +287,66 @@ function PopupApp() {
   useEffect(() => {
     void checkBridge();
     void refreshMcpRuntimes();
+    void refreshUpdateStatus();
     const onRuntimeMessage = (raw: unknown) => {
+      if (isRecord(raw) && raw.type === 'bridge-state' && typeof raw.inUse === 'boolean')
+        setConflict(raw.inUse);
+      if (isRecord(raw) && raw.type === 'companion-update-switching') setUpdateSwitching(true);
+      if (isRecord(raw) && raw.type === 'bridge-state' && raw.connected === true) {
+        setBridge('online');
+        setUpdateSwitching(false);
+        void refreshUpdateStatus();
+        void refreshMcpRuntimes();
+      }
+      if (
+        isRecord(raw) &&
+        raw.type === 'bridge-state' &&
+        raw.connected === false &&
+        raw.inUse !== true
+      )
+        setBridge((current) => (current === 'attention' ? current : 'offline'));
       if (isRecord(raw) && raw.type === 'mcp-status-changed')
         setMcpRuntimes(parseMcpRuntimes({ ok: true, result: raw }));
     };
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
-    void readDocuments()
-      .then((nextDocuments) => setDocuments(nextDocuments))
-      .catch(() => setDocumentsError(true))
-      .finally(() => setDocumentsLoaded(true));
     return () => chrome.runtime.onMessage.removeListener(onRuntimeMessage);
   }, []);
+
+  const operationPhase = updateStatus?.operation?.phase;
+  const updateInProgress =
+    updateSwitching ||
+    operationPhase === 'downloading' ||
+    operationPhase === 'verifying' ||
+    operationPhase === 'staged' ||
+    operationPhase === 'waiting_for_agents' ||
+    operationPhase === 'switching' ||
+    operationPhase === 'reconnecting' ||
+    operationPhase === 'rollback';
+  useEffect(() => {
+    if (
+      updateInitiatedHere.current &&
+      (operationPhase === 'succeeded' || operationPhase === 'failed')
+    ) {
+      updateStatusRef.current?.focus();
+      updateInitiatedHere.current = false;
+    }
+  }, [operationPhase]);
+  useEffect(() => {
+    if (conflict || (!updateInProgress && updateStatus?.check.state !== 'checking')) return;
+    const timer = window.setInterval(() => void refreshUpdateStatus(), 2500);
+    return () => window.clearInterval(timer);
+  }, [conflict, updateInProgress, updateStatus?.check.state]);
+
+  useEffect(() => {
+    if (conflict) return;
+    void readDocuments()
+      .then((nextDocuments) => {
+        setDocuments(nextDocuments);
+        setDocumentsError(false);
+      })
+      .catch(() => setDocumentsError(true))
+      .finally(() => setDocumentsLoaded(true));
+  }, [conflict]);
 
   async function copyText(text: string, successMessage: string) {
     try {
@@ -225,7 +378,9 @@ function PopupApp() {
     });
   }
 
-  const recommendedVersion = mcpRuntimes.find((runtime) => runtime.latestVersion)?.latestVersion;
+  const recommendedVersion =
+    updateStatus?.check.latestVersion ??
+    mcpRuntimes.find((runtime) => runtime.latestVersion)?.latestVersion;
   const mcpVersions = [...new Set(mcpRuntimes.map((runtime) => runtime.companionVersion))];
   const versionMismatch =
     hostVersion !== null && mcpVersions.some((version) => version !== hostVersion);
@@ -238,11 +393,59 @@ function PopupApp() {
         compareCompanionVersions(version, recommendedVersion) === -1,
     ),
   );
-  const updateRequired = bridge === 'attention' || versionMismatch || versionBehind;
-  const bridgeUnavailable = bridge === 'offline' || bridge === 'attention';
+  const restartNeeded =
+    (operationPhase === 'succeeded' && (mcpVersions.length === 0 || versionMismatch)) ||
+    Boolean(
+      hostVersion &&
+      mcpVersions.some((version) => compareCompanionVersions(version, hostVersion) === -1),
+    );
+  const updateAvailable = updateStatus?.check.state === 'available';
+  const canSelfUpdate = updateStatus?.capabilities.includes('start') === true;
+  const updateRequired =
+    bridge === 'attention' ||
+    updateAvailable ||
+    operationPhase === 'retryable' ||
+    operationPhase === 'failed' ||
+    (!restartNeeded && (versionMismatch || versionBehind));
+  const autoUpdateView =
+    updateSwitching ||
+    (canSelfUpdate &&
+      (updateAvailable ||
+        updateInProgress ||
+        operationPhase === 'retryable' ||
+        operationPhase === 'failed' ||
+        (operationPhase === 'succeeded' && restartNeeded)));
+  const updateMessage =
+    updateSwitching || operationPhase === 'switching' || operationPhase === 'rollback'
+      ? t('popup.update.switching')
+      : operationPhase === 'waiting_for_agents'
+        ? t('popup.update.waiting')
+        : operationPhase === 'reconnecting'
+          ? t('popup.update.reconnecting')
+          : operationPhase === 'downloading'
+            ? t('popup.update.downloading')
+            : operationPhase === 'verifying' || operationPhase === 'staged'
+              ? t('popup.update.verifying')
+              : operationPhase === 'retryable'
+                ? t('popup.update.retryable')
+                : operationPhase === 'failed'
+                  ? t('popup.update.failed')
+                  : updateAvailable && recommendedVersion
+                    ? t('popup.update.available', { version: recommendedVersion })
+                    : operationPhase === 'succeeded' && restartNeeded
+                      ? t('popup.update.succeeded')
+                      : restartNeeded
+                        ? t('popup.update.restart')
+                        : updateStatus?.check.state === 'checking'
+                          ? t('popup.update.checking')
+                          : updateStatus?.capabilities.includes('check') &&
+                              updateStatus.check.state === 'unavailable'
+                            ? t('popup.update.unavailable')
+                            : null;
   const mcpVersionLabel = mcpVersions.join(', ');
   const companionStatusMessage =
-    bridge === 'attention'
+    updateMessage ??
+    (bridge === 'attention'
       ? t('popup.bridge.status.incompatible')
       : bridge === 'offline' && !mcpVersions.length
         ? t('popup.bridge.status.notConnected')
@@ -265,8 +468,10 @@ function PopupApp() {
                       hostVersion,
                       mcpVersion: mcpVersionLabel,
                     })
-                  : t('popup.bridge.status.notConnected');
+                  : t('popup.bridge.status.notConnected'));
 
+  if (conflict)
+    return <ConflictPage onRetry={() => void checkBridge()} checking={bridge === 'checking'} />;
   return (
     <main className="extension-popup" aria-labelledby="popup-title">
       <header className="popup-header">
@@ -282,12 +487,7 @@ function PopupApp() {
             </svg>
           </button>
         ) : (
-          <img
-            className="brand-logo"
-            src={chrome.runtime.getURL('icons/icon32.png')}
-            alt=""
-            aria-hidden="true"
-          />
+          <img className="brand-logo" src={brandIcon} alt="" aria-hidden="true" />
         )}
         <div className="brand-copy">
           <p className="eyebrow">COSPACE</p>
@@ -295,72 +495,130 @@ function PopupApp() {
             {settingsOpen ? t('popup.agentSettingsTitle') : t('popup.workspaceTitle')}
           </h1>
         </div>
-        {!settingsOpen && bridge === 'online' && (
+        {!settingsOpen && (
           <button
-            className="connect-agent-button"
+            className="assistant-pill"
             type="button"
-            aria-label={t('popup.settings.connectAgentLabel')}
+            title={bridgeDetail}
             onClick={() => setSettingsOpen(true)}
           >
-            <Link2 size={15} strokeWidth={1.9} aria-hidden="true" />
-            <span>
-              {t(updateRequired ? 'popup.settings.updateAssistant' : 'popup.settings.connectAgent')}
+            <span className="assistant-pill-icon">
+              <Link2 size={14} strokeWidth={1.9} aria-hidden="true" />
             </span>
+            <span className="assistant-pill-copy">
+              <span>{t('popup.assistant.title')}</span>
+              <span
+                aria-live="polite"
+                className={updateRequired || updateInProgress ? 'assistant-pill-update' : undefined}
+              >
+                {t(
+                  updateInProgress
+                    ? 'popup.assistant.updating'
+                    : updateRequired
+                      ? 'popup.assistant.update'
+                      : restartNeeded
+                        ? 'popup.assistant.restart'
+                        : 'popup.assistant.connect',
+                )}
+              </span>
+            </span>
+            <ChevronRight className="assistant-pill-arrow" size={12} aria-hidden="true" />
           </button>
-        )}
-        {!settingsOpen && bridgeUnavailable && (
-          <div
-            className={`header-bridge-status ${bridge}`}
-            title={bridgeDetail}
-            aria-label={bridgeDetail}
-            aria-live="polite"
-          >
-            <span className={`signal-light ${bridge}`} aria-hidden="true" />
-            <span>
-              {bridge === 'attention' ? t('popup.bridge.needsUpdate') : t('popup.bridge.offline')}
-            </span>
-            <button type="button" onClick={() => setSettingsOpen(true)}>
-              {t(
-                updateRequired ? 'popup.settings.updateAssistant' : 'popup.settings.setupAssistant',
-              )}
-            </button>
-          </div>
         )}
       </header>
 
       {settingsOpen ? (
         <section className="settings-screen" aria-label={t('popup.settings.label')}>
-          <section className="companion-version-status" aria-live="polite">
-            <span>{companionStatusMessage}</span>
-          </section>
-          <h2 className="settings-prompt-title">
-            {t(updateRequired ? 'popup.settings.updatePromptTitle' : 'popup.settings.promptTitle')}
-          </h2>
-          <p className="settings-prompt-description">
-            {t(
-              updateRequired
-                ? 'popup.settings.updatePromptDescription'
-                : 'popup.settings.promptDescription',
-            )}
-          </p>
-          <textarea
-            className="agent-prompt"
-            aria-label={t('popup.settings.promptLabel')}
-            readOnly
-            spellCheck={false}
-            value={agentPrompt(updateRequired)}
-          />
-          <button
-            className="copy-prompt-button"
-            type="button"
-            onClick={() => void copyAgentPrompt()}
+          <section
+            ref={updateStatusRef}
+            tabIndex={-1}
+            className="companion-version-status"
+            aria-live="polite"
           >
-            <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
-            {t(updateRequired ? 'popup.settings.copyUpdatePrompt' : 'popup.settings.copyPrompt')}
-          </button>
-          <p className="action-status" role="status" aria-live="polite">
-            {copyStatus || t('popup.settings.promptContents')}
-          </p>
+            <span>{companionStatusMessage}</span>
+            {updateStatus?.capabilities.includes('check') &&
+              !updateInProgress &&
+              updateStatus.check.state !== 'checking' && (
+                <button type="button" onClick={() => void refreshUpdateStatus(true)}>
+                  {t('popup.update.check')}
+                </button>
+              )}
+          </section>
+          {autoUpdateView ? (
+            <>
+              {(operationPhase !== 'succeeded' || updateAvailable) && (
+                <h2 className="settings-prompt-title">{t('popup.update.title')}</h2>
+              )}
+              {(updateAvailable || updateInProgress || operationPhase === 'retryable') && (
+                <button
+                  className="copy-prompt-button"
+                  type="button"
+                  aria-disabled={updateInProgress || updateActionPending}
+                  onClick={() => {
+                    if (!updateInProgress && !updateActionPending) void startUpdate();
+                  }}
+                >
+                  {t(
+                    updateInProgress || updateActionPending
+                      ? 'popup.update.working'
+                      : operationPhase === 'retryable' || operationPhase === 'failed'
+                        ? 'popup.update.retry'
+                        : 'popup.update.action',
+                  )}
+                </button>
+              )}
+              {operationPhase === 'failed' && (
+                <button
+                  className="copy-prompt-button"
+                  type="button"
+                  onClick={() => void copyAgentPrompt()}
+                >
+                  <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
+                  {t('popup.settings.copyUpdatePrompt')}
+                </button>
+              )}
+              <p className="action-status" role="status">
+                {updateActionError || copyStatus}
+              </p>
+            </>
+          ) : (
+            <>
+              <h2 className="settings-prompt-title">
+                {t(
+                  updateRequired
+                    ? 'popup.settings.updatePromptTitle'
+                    : 'popup.settings.promptTitle',
+                )}
+              </h2>
+              <p className="settings-prompt-description">
+                {t(
+                  updateRequired
+                    ? 'popup.settings.updatePromptDescription'
+                    : 'popup.settings.promptDescription',
+                )}
+              </p>
+              <textarea
+                className="agent-prompt"
+                aria-label={t('popup.settings.promptLabel')}
+                readOnly
+                spellCheck={false}
+                value={agentPrompt(updateRequired)}
+              />
+              <button
+                className="copy-prompt-button"
+                type="button"
+                onClick={() => void copyAgentPrompt()}
+              >
+                <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
+                {t(
+                  updateRequired ? 'popup.settings.copyUpdatePrompt' : 'popup.settings.copyPrompt',
+                )}
+              </button>
+              <p className="action-status" role="status" aria-live="polite">
+                {copyStatus || t('popup.settings.promptContents')}
+              </p>
+            </>
+          )}
         </section>
       ) : (
         <>
