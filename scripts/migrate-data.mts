@@ -7,6 +7,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
 import { readDataLayout, DATA_LAYOUT_VERSION } from '../packages/storage-sqlite/src/data-layout.ts';
+import { readDataState } from '../packages/storage-sqlite/src/data-state.ts';
 import { resolveAgentDataHome, acquireProfileOwnership } from '../packages/profile/index.ts';
 
 const args = process.argv.slice(2);
@@ -73,6 +74,18 @@ let sourceBackup, targetBackup, releaseTarget;
 try {
   if (sourceHome === targetHome) fail('Source and target data homes are identical.');
   if (!existsSync(sourceDb)) fail('No review.sqlite was found at the selected source.');
+  // Importing normalized rows into a profile that already holds the aggregate
+  // state used to "succeed" while the runtime never read a single imported row.
+  // Refuse the combinations this tool cannot make meaningful instead.
+  const sourceState = readDataState(sourceDb);
+  if (sourceState.representation === 'kernel')
+    fail(
+      'The source profile already uses the current data layout; move the profile directory or open it where it is.',
+    );
+  if (existsSync(targetDb) && readDataState(targetDb).representation === 'kernel')
+    fail(
+      'The target profile already uses the current data layout; importing normalized rows would not be read.',
+    );
   const sourceLayout = readDataLayout(sourceHome);
   if (sourceLayout > DATA_LAYOUT_VERSION)
     fail(

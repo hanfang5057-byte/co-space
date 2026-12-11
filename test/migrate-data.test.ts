@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -88,6 +88,47 @@ test('shared-store import requires a target and refuses a live target profile', 
     db.close();
   } finally {
     release?.();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('import refuses a source or target the runtime would not read', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cospace-import-representation-'));
+  const legacy = path.join(root, 'legacy'),
+    converted = path.join(root, 'converted'),
+    empty = path.join(root, 'empty');
+  try {
+    const db = new SpaceService(legacy);
+    db.createDocument({ id: 'legacy-doc', content: '# Legacy', operationId: 'legacy-create' });
+    db.close();
+    // Convert the copy so it holds the aggregate state the runtime reads.
+    const { SqliteReviewStorage } =
+      await import('../packages/storage-sqlite/src/review-storage.ts');
+    const { copyFileSync } = await import('node:fs');
+    mkdirSync(converted, { recursive: true });
+    copyFileSync(path.join(legacy, 'review.sqlite'), path.join(converted, 'review.sqlite'));
+    const storage = new SqliteReviewStorage(path.join(converted, 'review.sqlite'));
+    storage.close();
+
+    const run = (from: string, to: string) =>
+      spawnSync(
+        process.execPath,
+        ['scripts/migrate-data.mts', '--from', 'dsh', '--source', from, '--target', to],
+        { encoding: 'utf8' },
+      );
+
+    const kernelSource = run(converted, empty);
+    assert.equal(kernelSource.status, 1);
+    assert.match(kernelSource.stderr, /already uses the current data layout/);
+    assert.ok(readdirSync(converted).includes('review.sqlite'), 'the source is never touched');
+
+    const kernelTarget = run(legacy, converted);
+    assert.equal(kernelTarget.status, 1);
+    assert.match(kernelTarget.stderr, /target profile already uses the current data layout/);
+    const untouched = new SpaceService(legacy);
+    assert.equal(untouched.readDocument('legacy-doc').content, '# Legacy');
+    untouched.close();
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
