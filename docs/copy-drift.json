@@ -1,0 +1,221 @@
+{
+  "format": 1,
+  "drift": [
+    {
+      "rule": "site-base",
+      "file": "README.md",
+      "expected": "https://cospace.hakov.cn",
+      "reason": "官网链接仍指向 GitHub Pages",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "site-base",
+      "file": "README.en.md",
+      "expected": "https://cospace.hakov.cn",
+      "reason": "官网链接仍指向 GitHub Pages",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "site-base",
+      "file": "apps/browser-extension/STORE_LISTING.md",
+      "expected": "https://cospace.hakov.cn",
+      "reason": "商店隐私政策链接仍指向 GitHub Pages，需在 Dashboard 一并修改",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "site-base",
+      "file": "artifacts/chrome-web-store/listing-copy.md",
+      "expected": "https://cospace.hakov.cn",
+      "reason": "商店提交稿仍指向 GitHub Pages",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "site-base",
+      "file": "apps/site/index.html",
+      "expected": "https://cospace.hakov.cn",
+      "reason": "canonical 与 og:url 仍指向 GitHub Pages",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "market-index",
+      "file": "apps/site/Site.tsx",
+      "expected": "https://cospace.hakov.cn/market/index.json",
+      "reason": "站点仍给出 raw.githubusercontent 索引地址",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "README.md",
+      "expected": "CoSpace",
+      "reason": "中文副名统一为 CoSpace，本轮不改用户可见文案",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "README.en.md",
+      "expected": "CoSpace",
+      "reason": "中文副名统一为 CoSpace，本轮不改用户可见文案",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "adapters/dsh/README.md",
+      "expected": "CoSpace",
+      "reason": "插件 README 仍带旧中文名",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "apps/browser-extension/README.md",
+      "expected": "CoSpace",
+      "reason": "扩展 README 仍带旧中文名",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "apps/browser-extension/STORE_LISTING.md",
+      "expected": "CoSpace",
+      "reason": "商店文案仍带旧中文名",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "apps/site/index.html",
+      "expected": "CoSpace",
+      "reason": "站点 meta 描述仍带旧中文名",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "apps/site/Site.tsx",
+      "expected": "CoSpace",
+      "reason": "站点首页与隐私页仍带旧中文名",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "packages/locales/extension/zh.json",
+      "expected": "CoSpace",
+      "reason": "弹窗工作区标题仍是旧中文名",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "packages/brand/metadata.json",
+      "expected": "CoSpace",
+      "reason": "品牌中文名尚未切换，改后会派生到市场与站点",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "market/index.json",
+      "expected": "CoSpace",
+      "reason": "市场条目标题来自品牌元数据，随品牌一起切换",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "product-name",
+      "file": "artifacts/chrome-web-store/listing-copy.md",
+      "expected": "CoSpace",
+      "reason": "商店提交稿仍带旧中文名",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "store-name",
+      "file": "packages/locales/extension/zh.json",
+      "expected": "CoSpace · AI 文档协作",
+      "reason": "商店展示名统一为副标题格式，需与商店 Dashboard 一并提交",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "store-name",
+      "file": "packages/locales/extension/en.json",
+      "expected": "CoSpace · AI Document Workspace",
+      "reason": "英文商店名统一为副标题格式",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "store-name",
+      "file": "apps/browser-extension/STORE_LISTING.md",
+      "expected": "CoSpace · AI 文档协作",
+      "reason": "商店提交稿需与扩展 manifest 名称同步",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "store-name",
+      "file": "apps/site/Site.tsx",
+      "expected": "CoSpace · AI 文档协作",
+      "reason": "站点入口卡片仍用冒号式名称",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "store-name",
+      "file": "artifacts/chrome-web-store/listing-copy.md",
+      "expected": "CoSpace · AI 文档协作",
+      "reason": "商店提交稿仍是冒号式名称，且版本停留在 0.1.1",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "plugin-version",
+      "file": "README.md",
+      "expected": "dsh-plugin-space@0.3.2",
+      "reason": "根 README 的安装命令仍是 0.3.1",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "plugin-version",
+      "file": "README.en.md",
+      "expected": "dsh-plugin-space@0.3.2",
+      "reason": "英文 README 的安装命令仍是 0.3.1",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "plugin-version",
+      "file": "apps/site/Site.tsx",
+      "expected": "dsh-plugin-space@0.3.2",
+      "reason": "站点安装命令硬编码 0.3.1，实际稳定版为 0.3.2",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "privacy-facts",
+      "file": "apps/browser-extension/README.md",
+      "expected": "statement that pages are not read",
+      "reason": "扩展 README 未声明不读取当前网页",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    },
+    {
+      "rule": "privacy-facts",
+      "file": "adapters/dsh/README.md",
+      "expected": "plugin data and privacy statement",
+      "reason": "插件侧尚无数据与隐私说明",
+      "owner": "hanfang",
+      "expires": "2027-01-11"
+    }
+  ]
+}
