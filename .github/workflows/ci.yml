@@ -80,7 +80,8 @@ jobs:
       - run: npm run check:companion-skill
       - run: npm run check:companion-contract
       - run: node scripts/sync-market.mts --check
-      - run: npm run build:site
+      - run: npm run build:site -- --registry-latest
+      - run: node scripts/verify-site-install-command.mts --built --wait-for-registry
 
   companion:
     name: Verify Rust Companion (ubuntu-latest)

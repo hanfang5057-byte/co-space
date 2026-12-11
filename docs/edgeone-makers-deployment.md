@@ -44,7 +44,7 @@ rm -rf artifacts/companion apps/site/downloads
 |---|---|
 | 仓库 | `hanfang5057-byte/co-space` |
 | 分支 | 发布分支（通常 `main`） |
-| 构建命令 | `npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts --base-url https://<最终域名>/` |
+| 构建命令 | `npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts --base-url https://<最终域名>/ --registry-latest && node scripts/verify-site-install-command.mts --built` |
 | 输出目录 | `apps/site/dist` |
 | Node 版本 | 24 |
 
@@ -55,7 +55,8 @@ rm -rf artifacts/companion apps/site/downloads
 ```bash
 npm ci
 node scripts/fetch-companion-assets.mts
-node scripts/build-site.mts --base-url https://<最终域名>/
+node scripts/build-site.mts --base-url https://<最终域名>/ --registry-latest
+node scripts/verify-site-install-command.mts --built
 # 上传 apps/site/dist 整个目录
 ```
 

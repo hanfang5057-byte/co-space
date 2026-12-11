@@ -153,10 +153,11 @@ test('every checked-in install surface advertises the release version', () => {
   }
 });
 
-test('the Pages workflow gates the site command on the published version', () => {
+test('CI gates the site command on the published version', () => {
   // The built page must be pinned to the registry's stable latest version,
   // independently from an in-progress release candidate.
-  const workflow = readFileSync(path.join(root, '.github/workflows/pages.yml'), 'utf8');
+  const workflow = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  assert.match(workflow, /npm run build:site -- --registry-latest/);
   assert.match(workflow, /verify-site-install-command\.mts --built --wait-for-registry/);
 });
 
@@ -203,14 +204,17 @@ test('one-command installers install the Rust Companion without a Node runtime',
   }
 });
 
-test('market mirror checks do not gate Pages deployment', () => {
-  const pagesWorkflow = readFileSync(path.join(root, '.github/workflows/pages.yml'), 'utf8');
+test('market mirror checks stay out of the release path', () => {
   const mirrorWorkflow = readFileSync(
     path.join(root, '.github/workflows/verify-market-mirrors.yml'),
     'utf8',
   );
-  assert.doesNotMatch(pagesWorkflow, /Purge CDN and verify market mirrors/);
   assert.match(mirrorWorkflow, /scripts\/verify-market-mirrors\.mjs/);
+  // Retired GitHub Pages must not stay in the mirror list, or the check would
+  // keep probing a host that no longer serves the index.
+  const mirrorScript = readFileSync(path.join(root, 'scripts/verify-market-mirrors.mjs'), 'utf8');
+  assert.match(mirrorScript, /https:\/\/cospace\.hakov\.cn\/market\/index\.json/);
+  assert.doesNotMatch(mirrorScript, /github\.io/);
 });
 
 test('release CI uses one blocking runner and keeps platform checks separate', () => {
