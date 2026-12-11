@@ -2,6 +2,12 @@
 
 Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product releases are recorded here. DSH package versions follow Semantic Versioning.
 
+## Unreleased
+
+- Convert a profile written by an earlier release instead of refusing it. Opening the plugin now upgrades the former normalized SQLite schema in place: it keeps and verifies a backup beside the database, writes the aggregate state, and leaves every source row readable, so an upgrade no longer turns existing documents into a workspace that only offers "retry". Invalid legacy rows still abort before anything is written, and a failed conversion keeps the source intact.
+- Run that conversion without the legacy services, so the plugin bundle stays on the aggregate path and the conversion no longer depends on code the runtime has retired.
+- Offer `npm run migrate:review-kernel-state` for an operator who needs the same conversion offline; it now shares the runtime implementation.
+
 ## 0.3.0
 
 Stable release of the 0.3.0 line. The plugin publishes under the `latest` dist-tag and replaces `0.2.5`; `0.3.0-rc.1` remains available under the `rc` tag. The kernel and runtime boundary changes in this line are breaking; see the `0.3.0-rc.1` notes below. Requires DSH `0.2.3-alpha.2` or later.
