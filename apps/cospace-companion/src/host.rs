@@ -125,25 +125,7 @@ pub fn serve(extension_origin: &str) -> i32 {
         eprintln!("CoSpace: invalid extension origin.");
         return EXIT_BAD_USAGE;
     }
-    #[cfg(any(unix, windows))]
-    match crate::update::recover_before_host() {
-        Ok(
-            crate::update::RecoveryStatus::RolledBack
-            | crate::update::RecoveryStatus::RecoveryScheduled,
-        ) => return EXIT_BAD_USAGE,
-        Ok(_) => {}
-        Err(_) => {
-            eprintln!("CoSpace: the update requires recovery.");
-            return EXIT_BAD_USAGE;
-        }
-    }
     let Some(lock_directory) = paths::update_lock_directory() else {
-        return EXIT_BAD_USAGE;
-    };
-    let Ok(_process_lease) =
-        crate::update::acquire_process(&lock_directory, crate::update::ProcessKind::Host)
-    else {
-        eprintln!("CoSpace: the Companion is updating or unavailable.");
         return EXIT_BAD_USAGE;
     };
     let profile = paths::profile_name();
@@ -209,6 +191,11 @@ pub fn serve(extension_origin: &str) -> i32 {
     let Some(install_root) = paths::install_root() else {
         return EXIT_BAD_USAGE;
     };
+    // Reconcile an interrupted update before reporting status: the stable entry
+    // is authoritative, so a crash only needs the persisted phase compared with
+    // the link, not a separate recovery process.
+    #[cfg(unix)]
+    let _ = crate::update::reconcile_startup(&install_root);
     let update_service = crate::update::UpdateService::new(
         Arc::new(crate::update::FixedHttpsSource::default()),
         crate::update::configured_update_key(),
@@ -269,7 +256,7 @@ pub fn serve(extension_origin: &str) -> i32 {
             .ok()
             .flatten();
         let should_exit = operation.is_some_and(|operation| {
-            operation.phase == crate::update::UpdatePhase::Switching
+            operation.phase == crate::update::UpdatePhase::Reconnecting
                 && state.lock().ok().is_some_and(|guard| {
                     guard.update_service.owns_operation(&operation.operation_id)
                 })
@@ -506,7 +493,7 @@ fn handle_browser_message(
                 if let Ok(mut guard) = state.lock() {
                     guard.native_ready = true;
                 }
-                #[cfg(any(unix, windows))]
+                #[cfg(unix)]
                 confirm_after_handshake();
                 if let Ok(guard) = state.lock() {
                     let _ = guard.update_service.start_periodic();
@@ -580,7 +567,7 @@ fn handle_browser_message(
     let _ = pending.reply.send(Value::Object(reply));
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 fn confirm_after_handshake() {
     let Some(root) = paths::install_root() else {
         return;
@@ -598,11 +585,7 @@ fn confirm_after_handshake() {
     {
         return;
     }
-    let entry = root.join("bin").join(if cfg!(windows) {
-        "cospace-companion.exe"
-    } else {
-        "cospace-companion"
-    });
+    let entry = root.join("bin").join("cospace-companion");
     let paths_match = std::env::current_exe()
         .ok()
         .and_then(|path| path.canonicalize().ok())
@@ -611,17 +594,16 @@ fn confirm_after_handshake() {
     if !paths_match {
         return;
     }
-    let Ok(operation) = crate::update::begin_update(&locks) else {
+    if crate::update::confirm_switch(&root, COMPANION_VERSION).is_err() {
+        return;
+    }
+    // Serialize with a concurrent apply before recording the outcome.
+    let Ok(_operation) = crate::update::begin_update(&locks) else {
         return;
     };
-    if crate::update::verify_pending_switch(&operation, &root, COMPANION_VERSION).is_err() {
-        return;
-    }
     state.phase = crate::update::UpdatePhase::Succeeded;
     state.error_code = None;
-    if crate::update::write_update_state(&root.join("update"), &state).is_ok() {
-        let _ = crate::update::confirm_switch(&operation, &root, COMPANION_VERSION);
-    }
+    let _ = crate::update::write_update_state(&root.join("update"), &state);
 }
 
 fn write_native(output: &Arc<Mutex<std::io::Stdout>>, message: &Value) {

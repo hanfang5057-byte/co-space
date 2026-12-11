@@ -50,6 +50,19 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
+fn file_digest(path: &Path, limit: u64) -> Result<String, ReviewError> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|_| io_error())?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| io_error())?;
+    if bytes.is_empty() || u64::try_from(bytes.len()).map_err(|_| invalid())? > limit {
+        return Err(invalid());
+    }
+    Ok(sha256_hex(&bytes))
+}
+
 fn test_candidate(binary: &Path, expected_version: &str) -> Result<(), ReviewError> {
     let mut child = Command::new(binary)
         .arg("version")
@@ -125,12 +138,16 @@ fn test_candidate(binary: &Path, expected_version: &str) -> Result<(), ReviewErr
 /// Stage a previously verified platform release into a new version directory.
 ///
 /// The caller must hold the updater operation lock and pass a release produced
-/// by signature verification. Existing version directories are never replaced.
-/// The current executable entry and browser registrations remain untouched.
+/// by signature verification. Existing version directories are never replaced:
+/// re-staging a version that is already present reuses the existing binary only
+/// when its bytes still match the signed digest, which makes retrying an apply
+/// that failed after staging unnecessary to redownload. The current executable
+/// entry and browser registrations remain untouched.
 ///
 /// # Errors
-/// Rejects malformed assets, an unsupported platform, an existing version, a
-/// failing version probe, or a filesystem failure without switching versions.
+/// Rejects malformed assets, an unsupported platform, an existing version whose
+/// bytes differ from the signed digest, a failing version probe, or a
+/// filesystem failure without switching versions.
 pub fn stage_release(
     _operation: &UpdateOperation,
     root: &Path,
@@ -172,6 +189,27 @@ pub fn stage_release(
         return Err(io_error());
     }
     let directory = versions.join(&release.version);
+    let binary = directory.join(name);
+    match std::fs::symlink_metadata(&binary) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            // A previous attempt already staged this version. Reuse it only when
+            // it is still byte-identical to the signed archive.
+            if metadata.len() != release.asset.unpacked_size
+                || file_digest(&binary, release.asset.unpacked_size)? != sha256_hex(&content)
+            {
+                return Err(invalid());
+            }
+            test_candidate(&binary, &release.version)?;
+            return Ok(StagedRelease {
+                version: release.version.clone(),
+                binary,
+                sha256: sha256_hex(&content),
+            });
+        }
+        Ok(_) => return Err(invalid()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(io_error()),
+    }
     std::fs::create_dir(&directory).map_err(|_| io_error())?;
     #[cfg(unix)]
     {
@@ -181,7 +219,6 @@ pub fn stage_release(
             return Err(io_error());
         }
     }
-    let binary = directory.join(name);
     let candidate = directory.join(if cfg!(windows) {
         ".candidate.exe"
     } else {

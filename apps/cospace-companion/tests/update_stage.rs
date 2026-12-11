@@ -4,10 +4,7 @@
 #[test]
 fn stages_real_binary_and_preserves_existing_versions() {
     use cospace_companion::json::sha256_hex;
-    use cospace_companion::update::{
-        begin_update, confirm_switch, recover_switch, stage_release, switch_entry, RecoveryStatus,
-        VerifiedAsset, VerifiedRelease,
-    };
+    use cospace_companion::update::{begin_update, stage_release, VerifiedAsset, VerifiedRelease};
     use cospace_companion::version::COMPANION_VERSION;
     use flate2::{write::GzEncoder, Compression};
 
@@ -68,7 +65,13 @@ fn stages_real_binary_and_preserves_existing_versions() {
         std::fs::read(&active).expect("read active entry"),
         b"existing active entry"
     );
+    let restaged = stage_release(&operation, &root, &release, &archive)
+        .expect("re-staging an identical version reuses the candidate");
+    assert_eq!(restaged.binary_path(), staged.binary_path());
+    // Reuse is only allowed while the bytes still match the signed digest.
+    std::fs::write(staged.binary_path(), b"tampered").expect("tamper candidate");
     assert!(stage_release(&operation, &root, &release, &archive).is_err());
+    std::fs::write(staged.binary_path(), &content).expect("restore candidate");
     assert_eq!(
         std::fs::read(staged.binary_path()).expect("existing candidate preserved"),
         content
@@ -76,55 +79,10 @@ fn stages_real_binary_and_preserves_existing_versions() {
     release.version = "1.2.345".into();
     assert!(stage_release(&operation, &root, &release, &archive).is_err());
     assert!(!root.join("versions/1.2.345").exists());
-    let old = root.join("versions/0.0.1/cospace-companion");
-    std::fs::create_dir_all(old.parent().expect("old parent")).expect("old version directory");
-    std::fs::write(&old, &content).expect("old binary");
-    let mut lease = operation.drain().expect("close gate");
-    lease.try_acquire_mcp().expect("drain MCP");
-    lease.try_acquire_host().expect("drain Host");
-    assert!(switch_entry(&lease, &root, &staged, "0.0.1").is_err());
     assert_eq!(
         std::fs::read(&active).expect("unowned entry preserved"),
         b"existing active entry"
     );
-    std::fs::remove_file(&active).expect("remove test sentinel");
-    std::os::unix::fs::symlink(&old, &active).expect("old stable link");
-    switch_entry(&lease, &root, &staged, "0.0.1").expect("switch to candidate");
-    assert_eq!(
-        std::fs::read_link(&active).expect("read active link"),
-        staged.binary_path()
-    );
-    assert_eq!(
-        recover_switch(&lease, &root).expect("inspect switch"),
-        RecoveryStatus::AwaitingConfirmation
-    );
-    std::fs::write(staged.binary_path(), b"tampered").expect("tamper candidate");
-    assert!(recover_switch(&lease, &root).is_err());
-    std::fs::write(staged.binary_path(), &content).expect("restore candidate");
-    let journal_path = root.join("update/switch-journal.json");
-    let mut journal: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&journal_path).expect("read journal"))
-            .expect("parse journal");
-    journal["phase"] = "prepared".into();
-    std::fs::write(
-        &journal_path,
-        serde_json::to_vec(&journal).expect("serialize journal"),
-    )
-    .expect("simulate interruption");
-    assert_eq!(
-        recover_switch(&lease, &root).expect("recover switch"),
-        RecoveryStatus::RolledBack
-    );
-    assert_eq!(
-        std::fs::read_link(&active).expect("read restored link"),
-        old
-    );
-    switch_entry(&lease, &root, &staged, "0.0.1").expect("retry switch");
-    drop(lease);
-    let operation = begin_update(&root.join("locks")).expect("acquire confirmation lock");
-    assert!(confirm_switch(&operation, &root, "9.9.9").is_err());
-    confirm_switch(&operation, &root, COMPANION_VERSION).expect("confirm new version");
-    assert!(!journal_path.exists());
     drop(operation);
     std::fs::remove_dir_all(root).expect("remove test installation");
 }

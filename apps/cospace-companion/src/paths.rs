@@ -71,6 +71,10 @@ pub fn bridge_directory(profile: &str) -> Option<PathBuf> {
 }
 
 /// Shared update coordination directory, independent of browser profile.
+///
+/// It holds the single `operation.lock`; updating needs no per-process leases
+/// because the stable entry is a symlink and running binaries are never
+/// replaced in place.
 pub fn update_lock_directory() -> Option<PathBuf> {
     Some(
         home_directory()?

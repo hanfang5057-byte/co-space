@@ -177,8 +177,17 @@ fn explicit_staging_is_idempotent_and_preserves_the_running_entry() {
         archive_name: format!("999.0.0/{file}"),
     });
     let root = std::env::temp_dir().join(format!("cospace-stage-service-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let previous = env!("CARGO_PKG_VERSION");
+    let previous_dir = root.join("versions").join(previous);
     std::fs::create_dir_all(root.join("bin")).expect("installation root");
-    std::fs::write(root.join("bin/cospace-companion"), b"active").expect("active entry");
+    std::fs::create_dir_all(&previous_dir).expect("previous version directory");
+    std::fs::write(previous_dir.join("cospace-companion"), b"active").expect("previous binary");
+    std::os::unix::fs::symlink(
+        previous_dir.join("cospace-companion"),
+        root.join("bin/cospace-companion"),
+    )
+    .expect("stable entry");
     let service = UpdateService::new(
         source,
         Some(TrustedKey {
@@ -220,8 +229,9 @@ fn explicit_staging_is_idempotent_and_preserves_the_running_entry() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        std::fs::read(root.join("bin/cospace-companion")).expect("active entry"),
-        b"active"
+        std::fs::read_link(root.join("bin/cospace-companion")).expect("active entry"),
+        previous_dir.join("cospace-companion"),
+        "staging must not touch the active entry"
     );
     assert_eq!(
         std::fs::read(root.join("versions/999.0.0/cospace-companion")).expect("candidate"),
@@ -263,7 +273,12 @@ fn explicit_staging_is_idempotent_and_preserves_the_running_entry() {
         .start_update(1, 1)
         .expect("retry prepared operation");
     assert_eq!(resumed.operation_id, first.operation_id);
-    assert_eq!(resumed.phase, UpdatePhase::Staged);
+    assert_eq!(resumed.phase, UpdatePhase::Reconnecting);
+    assert_eq!(
+        std::fs::read_link(root.join("bin/cospace-companion")).expect("switched entry"),
+        root.join("versions/999.0.0/cospace-companion"),
+        "the retry applies the already staged candidate"
+    );
     let lock = begin_update(&root.join("locks")).expect("retry lock released");
     std::fs::write(&candidate, b"tampered").expect("tamper candidate");
     assert!(validate_staged_release(&root, &restored, &restored_archive).is_err());

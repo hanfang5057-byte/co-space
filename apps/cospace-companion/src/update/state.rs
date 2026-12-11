@@ -22,7 +22,8 @@ pub enum UpdatePhase {
     Verifying,
     /// The candidate has been staged.
     Staged,
-    /// Waiting for Agent processes to exit.
+    /// Accepted for wire compatibility with older hosts; never produced now
+    /// that switching does not wait for other processes.
     WaitingForAgents,
     /// Switching the entry and registrations.
     Switching,
@@ -32,7 +33,8 @@ pub enum UpdatePhase {
     Succeeded,
     /// The operation failed and requires user action.
     Failed,
-    /// The previous version is being restored.
+    /// Accepted for wire compatibility with older hosts; a failed switch keeps
+    /// the previous entry instead of restoring it in a separate phase.
     Rollback,
     /// The operation can be retried.
     Retryable,

@@ -146,8 +146,36 @@ pub(super) fn save_update_plan(
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&dir);
+    } else {
+        prune_operations(parent, id);
     }
     result
+}
+
+/// Drop operation directories left by earlier, finished operations.
+///
+/// Each one can hold a whole downloaded archive, so keeping them would leak
+/// disk space on every retry. Only direct children with our identifier shape
+/// are touched, and symlinks are skipped so a foreign entry is never followed.
+fn prune_operations(parent: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == keep || !ids::is_compact_id(name) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if metadata.file_type().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ReviewError> {

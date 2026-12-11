@@ -1,6 +1,6 @@
 /** Build detached, signed Companion update metadata from validated release assets. */
 import { createPrivateKey, createPublicKey, sign, type KeyObject } from 'node:crypto';
-import { readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -165,10 +165,6 @@ async function main(): Promise<void> {
         throw new Error(`existing ${name} differs; signed release metadata is immutable`);
     }
   }
-  // Keep publishing the mutable discovery pointer separate from signing the
-  // immutable version. A deployment must publish assets before its pointer.
-  await writeFile(path.join(directory, 'update-ready.tmp'), 'verified\n', { mode: 0o600 });
-  await rename(path.join(directory, 'update-ready.tmp'), path.join(directory, 'update-ready'));
   console.log(`Signed update metadata for ${release.companionVersion}.`);
 }
 

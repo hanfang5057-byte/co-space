@@ -1,4 +1,11 @@
-//! Non-blocking release checks owned by the running Native Messaging Host.
+//! Background update checks and the explicit, user-confirmed apply.
+//!
+//! The Host owns the checking side: it verifies signed metadata, caches the
+//! result and reports status without downloading anything. Applying is a single
+//! operation that downloads, verifies, stages into a new version directory and
+//! then flips the stable entry. Every phase is persisted so a browser restart
+//! can read the outcome; no other process has to be drained or killed, because
+//! the entry swap cannot affect an already running binary.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -40,13 +47,12 @@ struct CheckState {
     last_attempt: Option<Instant>,
     in_flight: bool,
     operation: Option<UpdateState>,
-    staged: Option<StagedRelease>,
-    apply_requested: bool,
-    helper_launched: bool,
+    /// This Host performed the entry swap and must exit to let it take effect.
+    flipped: bool,
     periodic_started: bool,
 }
 
-/// Shared asynchronous checker; it does not download or apply an update.
+/// Shared asynchronous checker and one-operation applier.
 #[derive(Clone)]
 pub struct UpdateService {
     state: Arc<Mutex<CheckState>>,
@@ -57,7 +63,7 @@ pub struct UpdateService {
 }
 
 impl UpdateService {
-    /// Construct a checker with a trusted build key and bounded source.
+    /// Construct a service with a trusted build key and bounded source.
     pub fn new(
         source: Arc<dyn UpdateSource + Send + Sync>,
         key: Option<TrustedKey<'static>>,
@@ -76,9 +82,7 @@ impl UpdateService {
                 last_attempt: None,
                 in_flight: false,
                 operation: None,
-                staged: None,
-                apply_requested: false,
-                helper_launched: false,
+                flipped: false,
                 periodic_started: false,
             })),
             source,
@@ -101,15 +105,18 @@ impl UpdateService {
             .unwrap_or_else(|_| unavailable("INTERNAL_ERROR"))
     }
 
-    /// Whether this Host can launch a detached updater on its current platform.
+    /// Whether this Host can apply an update on its current platform.
+    ///
+    /// Windows cannot replace a running executable and has no verified platform
+    /// switch, so it reports checking only until that path is implemented.
     pub fn can_apply(&self) -> bool {
         cfg!(unix) && self.key.is_some()
     }
 
-    /// Whether this Host owns the named user-confirmed update operation.
+    /// Whether this Host owns the named operation and already swapped the entry.
     pub fn owns_operation(&self, id: &str) -> bool {
         self.state.lock().ok().is_some_and(|state| {
-            state.apply_requested
+            state.flipped
                 && state
                     .operation
                     .as_ref()
@@ -117,98 +124,29 @@ impl UpdateService {
         })
     }
 
-    /// Start or deduplicate an explicit update and hand off to its helper.
+    /// Start or deduplicate an explicit update and apply it when staging ends.
     ///
     /// # Errors
-    /// Returns a safe error if checking, compatibility or staging cannot start.
+    /// Returns a safe error if the release is stale or incompatible, or another
+    /// process already owns the update operation.
     pub fn start_update(
         &self,
         extension_min: u32,
         extension_max: u32,
     ) -> Result<UpdateState, ReviewError> {
         if !self.can_apply() {
-            return Err(ReviewError::new(
-                "UNAVAILABLE",
-                "The update service is unavailable.",
-            ));
+            return Err(unavailable_error());
         }
         if let Some(previous) = read_update_state(&self.state_directory)? {
             if previous.phase == UpdatePhase::Retryable {
-                return self.retry_prepared(previous, extension_min, extension_max);
+                return self.resume_prepared(previous, extension_min, extension_max);
             }
         }
-        let operation = self.start_staging(extension_min, extension_max)?;
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| ReviewError::new("UNAVAILABLE", "The update service is unavailable."))?;
-        state.apply_requested = true;
-        if state.staged.is_some() && !state.helper_launched {
-            let candidate = state.staged.as_ref().ok_or_else(|| {
-                ReviewError::new("UNAVAILABLE", "The update service is unavailable.")
-            })?;
-            launch_helper(candidate, &operation.operation_id)?;
-            state.helper_launched = true;
-        }
-        let persisted = read_update_state(&self.state_directory)?;
-        Ok(persisted
-            .filter(|current| current.operation_id == operation.operation_id)
-            .unwrap_or(operation))
+        self.start_operation(extension_min, extension_max, true)
     }
 
-    fn retry_prepared(
-        &self,
-        mut state: UpdateState,
-        extension_min: u32,
-        extension_max: u32,
-    ) -> Result<UpdateState, ReviewError> {
-        let operation = begin_update(&self.lock_directory).map_err(|_| {
-            ReviewError::new("SERVICE_DRAINING", "Another update is already running.")
-        })?;
-        let root = self
-            .state_directory
-            .parent()
-            .ok_or_else(|| ReviewError::new("IO_ERROR", "The update directory is unavailable."))?;
-        let key = self
-            .key
-            .ok_or_else(|| ReviewError::new("UNAVAILABLE", "The update service is unavailable."))?;
-        let (release, archive) = validate_update_plan(&operation, root, &state.operation_id, key)?;
-        if !compatible(&release, extension_min, extension_max) {
-            return Err(ReviewError::new(
-                "UPDATE_EXTENSION",
-                "Update the CoSpace extension first.",
-            ));
-        }
-        let candidate = validate_staged_release(root, &release, &archive)?;
-        state.phase = UpdatePhase::Staged;
-        state.error_code = None;
-        write_update_state(&self.state_directory, &state)?;
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| ReviewError::new("UNAVAILABLE", "The update service is unavailable."))?;
-        guard.operation = Some(state.clone());
-        guard.staged = Some(candidate);
-        guard.apply_requested = true;
-        guard.helper_launched = false;
-        let candidate = guard
-            .staged
-            .as_ref()
-            .ok_or_else(|| ReviewError::new("UNAVAILABLE", "The update service is unavailable."))?;
-        if let Err(error) = launch_helper(candidate, &state.operation_id) {
-            state.phase = UpdatePhase::Retryable;
-            state.error_code = Some("UNAVAILABLE".into());
-            let _ = write_update_state(&self.state_directory, &state);
-            guard.operation = Some(state);
-            return Err(error);
-        }
-        guard.helper_launched = true;
-        Ok(state)
-    }
-
-    /// Start a single user-confirmed download and staging operation.
+    /// Download and verify a candidate without touching the active entry.
     ///
-    /// This only prepares a candidate; it does not switch the running entry.
     /// Repeated calls while preparing return the existing operation.
     ///
     /// # Errors
@@ -219,10 +157,16 @@ impl UpdateService {
         extension_min: u32,
         extension_max: u32,
     ) -> Result<UpdateState, ReviewError> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| ReviewError::new("UNAVAILABLE", "The update service is unavailable."))?;
+        self.start_operation(extension_min, extension_max, false)
+    }
+
+    fn start_operation(
+        &self,
+        extension_min: u32,
+        extension_max: u32,
+        apply: bool,
+    ) -> Result<UpdateState, ReviewError> {
+        let mut state = self.state.lock().map_err(|_| unavailable_error())?;
         if let Some(operation) = &state.operation {
             if matches!(
                 operation.phase,
@@ -267,46 +211,36 @@ impl UpdateService {
             error_code: None,
         };
         write_update_state(&self.state_directory, &operation)?;
-        state.apply_requested = false;
-        state.helper_launched = false;
-        state.staged = None;
+        state.flipped = false;
         state.operation = Some(operation.clone());
         let service = self.clone();
         let started = operation.clone();
         if std::thread::Builder::new()
-            .name("cospace-update-stage".into())
-            .spawn(move || service.run_stage(operation_lock, release, started))
+            .name("cospace-update-apply".into())
+            .spawn(move || service.run_apply(operation_lock, release, started, apply))
             .is_err()
         {
-            let mut failed = operation.clone();
-            failed.phase = UpdatePhase::Failed;
-            failed.error_code = Some("UNAVAILABLE".into());
+            let failed = failed_state(&operation, "UNAVAILABLE");
             let _ = write_update_state(&self.state_directory, &failed);
             state.operation = Some(failed);
-            return Err(ReviewError::new(
-                "UNAVAILABLE",
-                "The update service is unavailable.",
-            ));
+            return Err(unavailable_error());
         }
         Ok(operation)
     }
 
-    fn run_stage(
+    fn run_apply(
         &self,
         operation_lock: UpdateOperation,
         release: VerifiedRelease,
         mut state: UpdateState,
+        apply: bool,
     ) {
         let result = (|| {
             let archive = download_archive(self.source.as_ref(), &release)?;
             state.phase = UpdatePhase::Verifying;
             write_update_state(&self.state_directory, &state)?;
-            let root = self.state_directory.parent().ok_or_else(|| {
-                ReviewError::new("IO_ERROR", "The update directory is unavailable.")
-            })?;
-            let key = self.key.ok_or_else(|| {
-                ReviewError::new("UNAVAILABLE", "The update service is unavailable.")
-            })?;
+            let root = self.root()?;
+            let key = self.key.ok_or_else(unavailable_error)?;
             let manifest = self.source.read("update.json", 256 * 1024)?;
             let signature = self.source.read("update.sig", 4096)?;
             save_update_plan(
@@ -321,51 +255,91 @@ impl UpdateService {
                     archive: &archive,
                 },
             )?;
-            stage_release(&operation_lock, root, &release, &archive)
-        })();
-        let mut staged = None;
-        match result {
-            Ok(candidate) => {
+            let candidate = stage_release(&operation_lock, root, &release, &archive)?;
+            if apply {
+                state.phase = UpdatePhase::Switching;
+                write_update_state(&self.state_directory, &state)?;
+                let previous = state
+                    .previous_version
+                    .as_deref()
+                    .ok_or_else(invalid_error)?;
+                apply_entry(root, previous, &candidate)?;
+                state.phase = UpdatePhase::Reconnecting;
+            } else {
                 state.phase = UpdatePhase::Staged;
-                staged = Some(candidate);
+            }
+            write_update_state(&self.state_directory, &state)?;
+            Ok(apply)
+        })();
+        match result {
+            Ok(flipped) => {
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.flipped = flipped;
+                }
             }
             Err(error) => {
-                state.phase = UpdatePhase::Failed;
-                state.error_code = Some(
-                    match error.code.as_str() {
-                        "IO_ERROR" => "IO_ERROR",
-                        "NETWORK_UNAVAILABLE" => "NETWORK_UNAVAILABLE",
-                        "STORAGE_FULL" => "STORAGE_FULL",
-                        _ => "INVALID_RESPONSE",
-                    }
-                    .into(),
-                );
+                let (phase, code) = failure(&error);
+                state.phase = phase;
+                state.error_code = Some(code.into());
+                let _ = write_update_state(&self.state_directory, &state);
             }
-        }
-        if write_update_state(&self.state_directory, &state).is_err() {
-            state.phase = UpdatePhase::Failed;
-            state.error_code = Some("IO_ERROR".into());
-            staged = None;
         }
         if let Ok(mut guard) = self.state.lock() {
             guard.operation = Some(state);
-            guard.staged = staged;
-            if guard.apply_requested && !guard.helper_launched {
-                if let (Some(candidate), Some(operation)) =
-                    (guard.staged.as_ref(), guard.operation.as_ref())
-                {
-                    if launch_helper(candidate, &operation.operation_id).is_ok() {
-                        guard.helper_launched = true;
-                    } else {
-                        let mut failed = operation.clone();
-                        failed.phase = UpdatePhase::Failed;
-                        failed.error_code = Some("UNAVAILABLE".into());
-                        let _ = write_update_state(&self.state_directory, &failed);
-                        guard.operation = Some(failed);
-                    }
-                }
-            }
         }
+    }
+
+    /// Re-apply an operation whose candidate is already staged and verified.
+    ///
+    /// Retrying revalidates the signed plan and the staged bytes instead of
+    /// trusting the persisted identifier or redownloading the archive.
+    fn resume_prepared(
+        &self,
+        mut state: UpdateState,
+        extension_min: u32,
+        extension_max: u32,
+    ) -> Result<UpdateState, ReviewError> {
+        let operation_lock = begin_update(&self.lock_directory).map_err(|_| {
+            ReviewError::new("SERVICE_DRAINING", "Another update is already running.")
+        })?;
+        let root = self.root()?;
+        let key = self.key.ok_or_else(unavailable_error)?;
+        let (release, archive) =
+            validate_update_plan(&operation_lock, root, &state.operation_id, key)?;
+        if !compatible(&release, extension_min, extension_max) {
+            return Err(ReviewError::new(
+                "UPDATE_EXTENSION",
+                "Update the CoSpace extension first.",
+            ));
+        }
+        let candidate = validate_staged_release(root, &release, &archive)?;
+        state.phase = UpdatePhase::Switching;
+        write_update_state(&self.state_directory, &state)?;
+        let previous = state
+            .previous_version
+            .as_deref()
+            .ok_or_else(invalid_error)?;
+        if let Err(error) = apply_entry(root, previous, &candidate) {
+            // The staged bytes are still on disk, so a later retry can apply
+            // them without downloading the archive again.
+            state.phase = UpdatePhase::Retryable;
+            state.error_code = Some("UNAVAILABLE".into());
+            let _ = write_update_state(&self.state_directory, &state);
+            return Err(error);
+        }
+        state.phase = UpdatePhase::Reconnecting;
+        state.error_code = None;
+        write_update_state(&self.state_directory, &state)?;
+        let mut guard = self.state.lock().map_err(|_| unavailable_error())?;
+        guard.operation = Some(state.clone());
+        guard.flipped = true;
+        Ok(state)
+    }
+
+    fn root(&self) -> Result<&std::path::Path, ReviewError> {
+        self.state_directory
+            .parent()
+            .ok_or_else(|| ReviewError::new("IO_ERROR", "The update directory is unavailable."))
     }
 
     /// Start the initial check and a low-frequency timer for a live Host.
@@ -514,11 +488,63 @@ impl UpdateService {
                 };
                 state.candidate = Some(release);
             }
+            // Another operation owns the update; keep the last known status
+            // instead of replacing it with a transient failure.
+            Err("SERVICE_DRAINING") => {}
             Err(code) => {
                 state.status = unavailable(code);
                 state.candidate = None;
             }
         }
+    }
+}
+
+fn unavailable_error() -> ReviewError {
+    ReviewError::new("UNAVAILABLE", "The update service is unavailable.")
+}
+
+fn invalid_error() -> ReviewError {
+    ReviewError::new(
+        "INVALID_RESPONSE",
+        "The prepared update could not be verified.",
+    )
+}
+
+/// Swap the stable entry on platforms that have a verified switch.
+#[cfg(unix)]
+fn apply_entry(
+    root: &std::path::Path,
+    previous_version: &str,
+    candidate: &StagedRelease,
+) -> Result<(), ReviewError> {
+    super::flip_entry(root, previous_version, candidate)
+}
+
+/// Reject an apply on platforms whose switch has not been verified on hardware.
+#[cfg(not(unix))]
+fn apply_entry(
+    _root: &std::path::Path,
+    _previous_version: &str,
+    _candidate: &StagedRelease,
+) -> Result<(), ReviewError> {
+    Err(unavailable_error())
+}
+
+fn failed_state(operation: &UpdateState, code: &str) -> UpdateState {
+    let mut failed = operation.clone();
+    failed.phase = UpdatePhase::Failed;
+    failed.error_code = Some(code.into());
+    failed
+}
+
+/// Map a failure onto a persisted phase and a stable, path-free error code.
+fn failure(error: &ReviewError) -> (UpdatePhase, &'static str) {
+    match error.code.as_str() {
+        "SERVICE_DRAINING" => (UpdatePhase::Retryable, "SERVICE_DRAINING"),
+        "NETWORK_UNAVAILABLE" => (UpdatePhase::Failed, "NETWORK_UNAVAILABLE"),
+        "STORAGE_FULL" => (UpdatePhase::Failed, "STORAGE_FULL"),
+        "IO_ERROR" => (UpdatePhase::Failed, "IO_ERROR"),
+        _ => (UpdatePhase::Failed, "INVALID_RESPONSE"),
     }
 }
 
@@ -529,40 +555,6 @@ fn compatible(release: &VerifiedRelease, minimum: u32, maximum: u32) -> bool {
         && release.bridge_max >= minimum
         && release.management_min <= 1
         && release.management_max >= 1
-}
-
-#[cfg(any(unix, windows))]
-fn launch_helper(candidate: &StagedRelease, id: &str) -> Result<(), ReviewError> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(candidate.binary_path())
-        .args(["__update-helper", id])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| ReviewError::new("UNAVAILABLE", "The update helper could not start."))?;
-    // A failed helper may exit while the Host remains active; reap it without
-    // blocking the Host. The helper's own waits are bounded to under 3 minutes.
-    let _ = std::thread::Builder::new()
-        .name("cospace-update-reaper".into())
-        .spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(300);
-            while Instant::now() < deadline {
-                match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => return,
-                    Ok(None) => std::thread::sleep(Duration::from_millis(250)),
-                }
-            }
-        });
-    Ok(())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn launch_helper(_candidate: &StagedRelease, _id: &str) -> Result<(), ReviewError> {
-    Err(ReviewError::new(
-        "UNAVAILABLE",
-        "The update helper is unavailable on this platform.",
-    ))
 }
 
 fn unavailable(code: &str) -> UpdateCheck {

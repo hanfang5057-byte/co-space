@@ -27,32 +27,6 @@ fn run(args: &[String]) -> i32 {
         return host::serve(first);
     }
     match first.as_str() {
-        #[cfg(any(unix, windows))]
-        "__update-helper" => {
-            if args.len() != 2 {
-                return 2;
-            }
-            match cospace_companion::update::run_update_helper(&args[1]) {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("CoSpace update failed: {}", error.code);
-                    1
-                }
-            }
-        }
-        #[cfg(windows)]
-        "__update-recover" => {
-            if args.len() != 2 {
-                return 2;
-            }
-            match cospace_companion::update::run_recovery_helper(&args[1]) {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("CoSpace update recovery failed: {}", error.code);
-                    1
-                }
-            }
-        }
         "mcp" => mcp::serve(),
         "host" => match args.get(1) {
             Some(origin) => host::serve(origin),
