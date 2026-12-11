@@ -14,6 +14,18 @@ import { hasKernelState, hasLegacyData } from './kernel-state.ts';
 /** How the review data is organized on disk. */
 export type DataRepresentation = 'kernel' | 'normalized' | 'empty';
 
+/**
+ * Every representation a stored profile can be in.
+ *
+ * The open path must handle each one; tests iterate this list, so adding a
+ * representation without a fixture fails to compile rather than shipping.
+ */
+export const DATA_REPRESENTATIONS = [
+  'kernel',
+  'normalized',
+  'empty',
+] as const satisfies readonly DataRepresentation[];
+
 /** What a profile holds, and whether the current runtime can serve it as-is. */
 export interface DataProfileState {
   /** Layout version recorded by the normalized migrations; 0 when it was never written. */

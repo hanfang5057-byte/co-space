@@ -179,3 +179,41 @@ test('the shared reader reports the same state the open path acts on', () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('every stored representation opens into the current one', async () => {
+  const { DATA_REPRESENTATIONS, readDataState: read } =
+    await import('../packages/storage-sqlite/src/data-state.ts');
+  // A fixture per representation: a new member of the union fails to compile
+  // until it has one, so the open path cannot silently forget a state.
+  const fixtures: Record<(typeof DATA_REPRESENTATIONS)[number], () => string> = {
+    kernel: () => {
+      const { home } = legacyProfile();
+      const storage = new SqliteReviewStorage(path.join(home, 'review.sqlite'));
+      storage.close();
+      return home;
+    },
+    normalized: () => legacyProfile().home,
+    empty: () => mkdtempSync(path.join(os.tmpdir(), 'cospace-empty-')),
+  };
+  for (const representation of DATA_REPRESENTATIONS) {
+    const home = fixtures[representation]();
+    const database = path.join(home, 'review.sqlite');
+    try {
+      assert.equal(
+        read(database).representation,
+        representation,
+        `the ${representation} fixture must actually be in that representation`,
+      );
+      const storage = new SqliteReviewStorage(database);
+      try {
+        const after = read(database);
+        assert.equal(after.representation, 'kernel');
+        assert.equal(after.needsConversion, false);
+      } finally {
+        storage.close();
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+});
