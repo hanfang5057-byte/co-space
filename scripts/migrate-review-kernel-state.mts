@@ -12,6 +12,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { acquireProfileOwnership } from '../packages/profile/index.ts';
 import { migrateReviewKernelState } from '../packages/storage-sqlite/src/kernel-migration.ts';
+import { readDataState } from '../packages/storage-sqlite/src/data-state.ts';
 
 export { migrateReviewKernelState };
 export type { KernelMigrationResult } from '../packages/storage-sqlite/src/kernel-migration.ts';
@@ -40,9 +41,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const home = index >= 0 ? args[index + 1] : undefined;
   if (!home || !path.isAbsolute(home)) {
     console.error(
-      'Usage: node scripts/migrate-review-kernel-state.mts --home <absolute-profile-path>',
+      'Usage: node scripts/migrate-review-kernel-state.mts --home <absolute-profile-path> [--plan]',
     );
     process.exitCode = 2;
+  } else if (args.includes('--plan')) {
+    // Reporting needs no lock and writes nothing, so an operator can inspect a
+    // profile that a running DSH still owns.
+    console.log(JSON.stringify(readDataState(path.join(path.resolve(home), 'review.sqlite'))));
   } else {
     try {
       console.log(JSON.stringify(migrateProfile(home)));

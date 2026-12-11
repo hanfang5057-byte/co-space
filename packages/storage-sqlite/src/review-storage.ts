@@ -15,8 +15,9 @@ import type {
   ReviewStorage,
   SaveInstructionsInput,
 } from '@cospace/review-core';
-import { hasKernelState, hasLegacyData, stateSchema } from './kernel-state.ts';
+import { stateSchema } from './kernel-state.ts';
 import type { KernelState } from './kernel-state.ts';
+import { readDataState } from './data-state.ts';
 import { upgradeLegacyDatabase } from './kernel-migration.ts';
 
 export type { KernelState, LegacyOperation } from './kernel-state.ts';
@@ -230,29 +231,28 @@ export class SqliteReviewStorage implements ReviewStorage {
     // turning existing documents into a dead end. The conversion keeps a
     // verified backup and is a no-op once state is present.
     if (resolvedPath !== ':memory:' && !initialState && existsSync(resolvedPath)) {
-      const probe = new DatabaseSync(resolvedPath, { readOnly: true, timeout: 5000 });
-      try {
-        if (!hasKernelState(probe) && hasLegacyData(probe)) {
-          const started = performance.now();
-          try {
-            const result = upgradeLegacyDatabase(resolvedPath);
-            this.diagnostics('database.migration.complete', {
-              outcome: 'success',
-              count: result.documents,
-              durationMs: Math.round(performance.now() - started),
-            });
-          } catch (error: unknown) {
-            this.diagnostics('database.migration.failure', {
-              level: 'warn',
-              outcome: 'failure',
-              errorCode: safeErrorCode(error),
-              faultDomain: safeFaultDomain(error),
-            });
-            throw error;
-          }
+      const current = readDataState(resolvedPath);
+      if (current.needsConversion) {
+        const started = performance.now();
+        this.diagnostics('database.migration.start', {
+          dataLayoutVersion: current.layout,
+        });
+        try {
+          const result = upgradeLegacyDatabase(resolvedPath);
+          this.diagnostics('database.migration.complete', {
+            outcome: 'success',
+            count: result.documents,
+            durationMs: Math.round(performance.now() - started),
+          });
+        } catch (error: unknown) {
+          this.diagnostics('database.migration.failure', {
+            level: 'warn',
+            outcome: 'failure',
+            errorCode: safeErrorCode(error),
+            faultDomain: safeFaultDomain(error),
+          });
+          throw error;
         }
-      } finally {
-        probe.close();
       }
     }
     this.db = new DatabaseSync(resolvedPath, { timeout: 5000 });

@@ -34,11 +34,11 @@ import type {
   SuggestionStatus,
 } from '@cospace/review-core';
 import {
-  hasKernelState,
   initializeReviewKernelState,
   type KernelState,
   type LegacyOperation,
 } from './kernel-state.ts';
+import { readDataState } from './data-state.ts';
 
 /** Outcome of a migration attempt; `backup` is the retained pre-conversion copy. */
 export interface KernelMigrationResult {
@@ -415,21 +415,9 @@ export function captureLegacyState(db: DatabaseSync): KernelState {
 export function upgradeLegacyDatabase(databasePath: string): KernelMigrationResult {
   if (!existsSync(databasePath))
     fail('DATA_LAYOUT_MISMATCH', 'No review database exists at the selected profile');
-  const probe = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
-  try {
-    if (hasKernelState(probe)) {
-      const payload = probe.prepare('SELECT payload FROM review_kernel_state WHERE id=1').get() as
-        { payload: string } | undefined;
-      const state = payload ? (JSON.parse(payload.payload) as { documents?: unknown[] }) : null;
-      return {
-        status: 'already-migrated',
-        documents: Array.isArray(state?.documents) ? state.documents.length : 0,
-        backup: null,
-      };
-    }
-  } finally {
-    probe.close();
-  }
+  const current = readDataState(databasePath);
+  if (current.representation === 'kernel')
+    return { status: 'already-migrated', documents: current.documents, backup: null };
   const backup = backupDatabase(databasePath);
   const source = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
   let state: KernelState;

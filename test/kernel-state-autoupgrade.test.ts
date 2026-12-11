@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
 import { SqliteReviewStorage } from '../packages/storage-sqlite/src/review-storage.ts';
+import { readDataState } from '../packages/storage-sqlite/src/data-state.ts';
 import { ReviewKernel } from '../packages/review-core/index.ts';
 
 const legacyProfile = () => {
@@ -145,6 +146,36 @@ test('a brand-new profile still opens without a legacy conversion', () => {
     );
   } finally {
     storage?.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the shared reader reports the same state the open path acts on', () => {
+  const { home } = legacyProfile();
+  const database = path.join(home, 'review.sqlite');
+  try {
+    assert.deepEqual(readDataState(path.join(home, 'absent.sqlite')), {
+      layout: 0,
+      representation: 'empty',
+      documents: 0,
+      needsConversion: false,
+    });
+    const before = readDataState(database);
+    assert.equal(before.representation, 'normalized');
+    assert.equal(before.needsConversion, true);
+    assert.equal(before.documents, 1);
+
+    let storage: SqliteReviewStorage | undefined;
+    try {
+      storage = new SqliteReviewStorage(database);
+      const after = readDataState(database);
+      assert.equal(after.representation, 'kernel');
+      assert.equal(after.needsConversion, false);
+      assert.equal(after.documents, 1);
+    } finally {
+      storage?.close();
+    }
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });
