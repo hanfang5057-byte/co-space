@@ -1973,5 +1973,91 @@
   "extension.popup.assistant.update": {
     "name": "extension_popup_assistant_update",
     "placeholders": []
+  },
+  "extension.popup.assistant.restart": {
+    "name": "extension_popup_assistant_restart",
+    "placeholders": []
+  },
+  "extension.popup.assistant.updating": {
+    "name": "extension_popup_assistant_updating",
+    "placeholders": []
+  },
+  "extension.popup.update.title": {
+    "name": "extension_popup_update_title",
+    "placeholders": []
+  },
+  "extension.popup.update.available": {
+    "name": "extension_popup_update_available",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "extension.popup.update.checking": {
+    "name": "extension_popup_update_checking",
+    "placeholders": []
+  },
+  "extension.popup.update.downloading": {
+    "name": "extension_popup_update_downloading",
+    "placeholders": []
+  },
+  "extension.popup.update.verifying": {
+    "name": "extension_popup_update_verifying",
+    "placeholders": []
+  },
+  "extension.popup.update.waiting": {
+    "name": "extension_popup_update_waiting",
+    "placeholders": []
+  },
+  "extension.popup.update.switching": {
+    "name": "extension_popup_update_switching",
+    "placeholders": []
+  },
+  "extension.popup.update.reconnecting": {
+    "name": "extension_popup_update_reconnecting",
+    "placeholders": []
+  },
+  "extension.popup.update.succeeded": {
+    "name": "extension_popup_update_succeeded",
+    "placeholders": []
+  },
+  "extension.popup.update.restart": {
+    "name": "extension_popup_update_restart",
+    "placeholders": []
+  },
+  "extension.popup.update.retryable": {
+    "name": "extension_popup_update_retryable",
+    "placeholders": []
+  },
+  "extension.popup.update.failed": {
+    "name": "extension_popup_update_failed",
+    "placeholders": []
+  },
+  "extension.popup.update.unavailable": {
+    "name": "extension_popup_update_unavailable",
+    "placeholders": []
+  },
+  "extension.popup.update.action": {
+    "name": "extension_popup_update_action",
+    "placeholders": []
+  },
+  "extension.popup.update.retry": {
+    "name": "extension_popup_update_retry",
+    "placeholders": []
+  },
+  "extension.popup.update.working": {
+    "name": "extension_popup_update_working",
+    "placeholders": []
+  },
+  "extension.popup.update.check": {
+    "name": "extension_popup_update_check",
+    "placeholders": []
+  },
+  "extension.popup.update.actionFailed": {
+    "name": "extension_popup_update_actionFailed",
+    "placeholders": []
+  },
+  "extension.popup.update.extensionNeeded": {
+    "name": "extension_popup_update_extensionNeeded",
+    "placeholders": []
   }
 }

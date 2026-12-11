@@ -9,7 +9,7 @@ interface RequestEnvelope {
 }
 type RuntimeListener = (
   message: unknown,
-  sender: { id: string },
+  sender: { id: string; url?: string },
   respond: (value: unknown) => void,
 ) => boolean | undefined;
 type HostListener = (value: unknown) => void;
@@ -19,9 +19,16 @@ test('local operations remain available offline and on old hosts, but confirmed 
   let mode: 'missing' | 'old' | 'conflict' | 'current' = 'missing';
   let worker: RuntimeListener | undefined;
   let activeDisconnect: (() => void) | undefined;
+  let activeNativeMessage: HostListener | undefined;
+  let updateStarts = 0;
+  let updateChecks = 0;
+  let connections = 0;
+  let lastUpdatePayload: unknown;
+  const sessionValues: Record<string, unknown> = {};
   const chromeMock = {
     runtime: {
       id: 'test-extension',
+      getURL: (page: string) => `chrome-extension://test-extension/${page}`,
       onMessage: {
         addListener(listener: RuntimeListener) {
           worker = listener;
@@ -31,6 +38,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
       onStartup: { addListener(_listener: () => void) {} },
       sendMessage: async (_message: unknown) => undefined,
       connectNative() {
+        connections++;
         let onMessage: HostListener | undefined;
         let onDisconnect: (() => void) | undefined;
         activeDisconnect = () => onDisconnect?.();
@@ -38,6 +46,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
           onMessage: {
             addListener(listener: HostListener) {
               onMessage = listener;
+              activeNativeMessage = listener;
             },
           },
           onDisconnect: {
@@ -45,7 +54,37 @@ test('local operations remain available offline and on old hosts, but confirmed 
               onDisconnect = listener;
             },
           },
-          postMessage(message: { id: string; method: string }) {
+          postMessage(message: { id: string; method: string; payload?: unknown }) {
+            if (
+              (message.method === 'update.status' || message.method === 'update.check') &&
+              mode === 'current'
+            ) {
+              if (message.method === 'update.check') updateChecks++;
+              queueMicrotask(() =>
+                onMessage?.({
+                  id: message.id,
+                  result: {
+                    managementProtocolVersion: 1,
+                    currentVersion: '1.0.0',
+                    capabilities: ['status', 'check', 'start'],
+                    check: { state: 'available', currentVersion: '1.0.0', latestVersion: '1.1.0' },
+                    operation: null,
+                  },
+                }),
+              );
+              return;
+            }
+            if (message.method === 'update.start' && mode === 'current') {
+              updateStarts++;
+              lastUpdatePayload = message.payload;
+              queueMicrotask(() =>
+                onMessage?.({
+                  id: message.id,
+                  result: { operationId: 'AbCdEf0123456789', state: 'downloading' },
+                }),
+              );
+              return;
+            }
             if (message.method !== 'ping') return;
             queueMicrotask(() => {
               if (mode === 'missing') onDisconnect?.();
@@ -66,6 +105,14 @@ test('local operations remain available offline and on old hosts, but confirmed 
         };
       },
     },
+    storage: {
+      session: {
+        get: async (key: string) => ({ [key]: sessionValues[key] }),
+        set: async (values: Record<string, unknown>) => {
+          Object.assign(sessionValues, values);
+        },
+      },
+    },
     alarms: {
       create: async () => undefined,
       clear: async () => true,
@@ -74,10 +121,10 @@ test('local operations remain available offline and on old hosts, but confirmed 
   };
   Object.defineProperty(globalThis, 'chrome', { value: chromeMock, configurable: true });
   await import('../apps/browser-extension/background.ts');
-  const send = async (message: unknown): Promise<RequestEnvelope> => {
+  const send = async (message: unknown, url?: string): Promise<RequestEnvelope> => {
     assert.ok(worker);
     return new Promise((resolve) => {
-      worker?.(message, { id: 'test-extension' }, (value) => {
+      worker?.(message, { id: 'test-extension', ...(url ? { url } : {}) }, (value) => {
         if (
           typeof value !== 'object' ||
           value === null ||
@@ -114,6 +161,13 @@ test('local operations remain available offline and on old hosts, but confirmed 
   const blocked = await create();
   assert.equal(blocked.ok, false);
   assert.equal(blocked.code, 'BRIDGE_IN_USE');
+  assert.equal((await send({ type: 'companion-update-query' })).code, 'BRIDGE_IN_USE');
+  assert.equal(
+    (await send({ type: 'companion-update-start' }, 'chrome-extension://test-extension/popup.html'))
+      .code,
+    'BRIDGE_IN_USE',
+  );
+  assert.equal(updateStarts, 0);
   mode = 'missing';
   assert.equal((await send({ type: 'bridge-ping' })).ok, false);
   assert.equal((await create()).ok, true, 'a failed retry clears an unconfirmed old conflict');
@@ -126,4 +180,29 @@ test('local operations remain available offline and on old hosts, but confirmed 
   assert.equal(summaries.ok, true);
   assert.ok(Array.isArray(summaries.result));
   assert.equal(summaries.result.length, 4);
+  assert.equal((await send({ type: 'companion-update-query' })).ok, true);
+  assert.equal((await send({ type: 'companion-update-check' })).ok, true);
+  assert.equal(updateChecks, 1);
+  assert.equal((await send({ type: 'companion-update-start' })).code, 'FORBIDDEN');
+  assert.equal(
+    (await send({ type: 'companion-update-start' }, 'chrome-extension://test-extension/popup.html'))
+      .ok,
+    true,
+  );
+  assert.equal(updateStarts, 1);
+  assert.deepEqual(lastUpdatePayload, {
+    managementProtocolVersion: 1,
+    extensionMinProtocolVersion: 1,
+    extensionMaxProtocolVersion: 1,
+  });
+  activeNativeMessage?.({ kind: 'update-switching' });
+  assert.equal(typeof sessionValues.companionUpdateReconnectAfter, 'number');
+  assert.equal((await send({ type: 'companion-update-query' })).code, 'SERVICE_DRAINING');
+  assert.equal((await create()).ok, true, 'local documents stay available while switching');
+  const beforeRestart = connections;
+  const workerModule = new URL('../apps/browser-extension/background.ts', import.meta.url);
+  workerModule.searchParams.set('restart', '1');
+  await import(workerModule.href);
+  assert.equal((await send({ type: 'companion-update-query' })).code, 'SERVICE_DRAINING');
+  assert.equal(connections, beforeRestart, 'worker restart respects the saved reconnect window');
 });

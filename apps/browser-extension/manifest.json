@@ -12,7 +12,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["nativeMessaging", "alarms"],
+  "permissions": ["nativeMessaging", "alarms", "storage"],
   "background": { "service_worker": "background.bundle.js" },
   "action": {
     "default_title": "__MSG_extension_actionTitle__",

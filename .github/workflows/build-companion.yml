@@ -69,7 +69,13 @@ jobs:
         env:
           # cross/ld via Cargo's target-specific linker override; no extra action.
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
         run: |
+          if [ -z "$COSPACE_UPDATE_KEY_ID" ] || [ -z "$COSPACE_UPDATE_PUBLIC_KEY_HEX" ]; then
+            echo '::error::Configure the Companion update key ID and trusted public key before building release assets.'
+            exit 1
+          fi
           cargo build --release \
             --manifest-path apps/cospace-companion/Cargo.toml \
             --target-dir target \
@@ -124,6 +130,29 @@ jobs:
         run: node scripts/build-companion-assets.mts
       - name: Verify every archive and skill digest
         run: node scripts/verify-companion-assets.mts
+      - name: Sign update metadata
+        shell: bash
+        env:
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+          COSPACE_UPDATE_PRIVATE_KEY_PEM: ${{ secrets.COSPACE_UPDATE_PRIVATE_KEY_PEM }}
+          COSPACE_UPDATE_SEQUENCE: ${{ github.run_number }}
+        run: |
+          if [ -z "$COSPACE_UPDATE_KEY_ID" ] || [ -z "$COSPACE_UPDATE_PUBLIC_KEY_HEX" ] || [ -z "$COSPACE_UPDATE_PRIVATE_KEY_PEM" ]; then
+            echo '::error::Configure the Companion signing key and public trust variables before publishing.'
+            exit 1
+          fi
+          version="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; process.stdout.write(JSON.parse(readFileSync('release/agent-co-space-version.json', 'utf8')).version)")"
+          expires="$(node -p 'Math.floor(Date.now()/1000)+180*24*60*60')"
+          keyfile="$(mktemp "$RUNNER_TEMP/cospace-signing-key.XXXXXX")"
+          trap 'rm -f "$keyfile"' EXIT
+          chmod 600 "$keyfile"
+          printf '%s' "$COSPACE_UPDATE_PRIVATE_KEY_PEM" > "$keyfile"
+          node scripts/sign-companion-update.mts \
+            --directory "apps/site/downloads/browser-companion/$version" \
+            --sequence "$COSPACE_UPDATE_SEQUENCE" --expires "$expires" \
+            --key-id "$COSPACE_UPDATE_KEY_ID" --private-key "$keyfile" \
+            --public-key-hex "$COSPACE_UPDATE_PUBLIC_KEY_HEX"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: browser-companion-downloads
@@ -154,6 +183,8 @@ jobs:
             "$directory"/cospace-companion-*.zip \
             "$directory"/cospace-companion-*.sha256 \
             "$directory/manifest.json" \
+            "$directory/update.json" \
+            "$directory/update.sig" \
             apps/site/downloads/browser-companion/latest.json \
             apps/site/downloads/browser-companion/latest.txt \
             "$RUNNER_TEMP/SKILL.md" \

@@ -16,6 +16,7 @@ use fs2::FileExt;
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::ListenerOptions;
 use interprocess::TryClone;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::ids::is_bridge_request_id;
@@ -46,9 +47,77 @@ struct Pending {
 struct State {
     native_ready: bool,
     pending: HashMap<String, Pending>,
+    update_service: crate::update::UpdateService,
 }
 
 type Shared = Arc<Mutex<State>>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ManagementRequest {
+    management_protocol_version: u32,
+    #[serde(default)]
+    force: bool,
+    extension_min_protocol_version: Option<u32>,
+    extension_max_protocol_version: Option<u32>,
+}
+
+fn management_status(
+    payload: Option<&Value>,
+    service: &crate::update::UpdateService,
+    check: bool,
+) -> Result<Value, crate::error::ReviewError> {
+    let request: ManagementRequest =
+        serde_json::from_value(payload.cloned().unwrap_or(Value::Null)).map_err(|_| {
+            crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")
+        })?;
+    if request.management_protocol_version != 1 {
+        return Err(crate::error::ReviewError::new(
+            "UPDATE_EXTENSION",
+            "Update the CoSpace extension.",
+        ));
+    }
+    if request.force && !check {
+        return Err(crate::error::ReviewError::new(
+            "INVALID_INPUT",
+            "Invalid update request.",
+        ));
+    }
+    let root = paths::install_root().ok_or_else(|| {
+        crate::error::ReviewError::new("IO_ERROR", "The update state is unavailable.")
+    })?;
+    let operation = crate::update::read_update_state(&root.join("update"))?;
+    let reconnecting = operation
+        .as_ref()
+        .is_some_and(|state| state.phase == crate::update::UpdatePhase::Reconnecting);
+    let update_check = if reconnecting {
+        service.status()
+    } else {
+        service.check(check && request.force)
+    };
+    if request.extension_min_protocol_version.is_some()
+        || request.extension_max_protocol_version.is_some()
+    {
+        return Err(crate::error::ReviewError::new(
+            "INVALID_INPUT",
+            "Invalid update request.",
+        ));
+    }
+    let capabilities = if service.can_apply() {
+        vec!["status", "check", "start"]
+    } else if service.can_check() {
+        vec!["status", "check"]
+    } else {
+        vec!["status"]
+    };
+    Ok(json!({
+        "managementProtocolVersion": 1,
+        "currentVersion": COMPANION_VERSION,
+        "capabilities": capabilities,
+        "check": update_check,
+        "operation": operation,
+    }))
+}
 
 /// Run the Native Messaging Host for one extension origin.
 pub fn serve(extension_origin: &str) -> i32 {
@@ -56,6 +125,9 @@ pub fn serve(extension_origin: &str) -> i32 {
         eprintln!("CoSpace: invalid extension origin.");
         return EXIT_BAD_USAGE;
     }
+    let Some(lock_directory) = paths::update_lock_directory() else {
+        return EXIT_BAD_USAGE;
+    };
     let profile = paths::profile_name();
     let Some(directory) = paths::bridge_directory(&profile) else {
         eprintln!("CoSpace: no home directory for the browser bridge.");
@@ -116,9 +188,31 @@ pub fn serve(extension_origin: &str) -> i32 {
         let _ = paths::restrict_to_owner(&socket_path);
     }
 
+    let Some(install_root) = paths::install_root() else {
+        return EXIT_BAD_USAGE;
+    };
+    // Reconcile an interrupted update before reporting status: the stable entry
+    // is authoritative, so a crash only needs the persisted phase compared with
+    // the link, not a separate recovery process.
+    #[cfg(unix)]
+    let _ = crate::update::reconcile_startup(&install_root);
+    let update_service = crate::update::UpdateService::new(
+        Arc::new(crate::update::FixedHttpsSource::default()),
+        crate::update::configured_update_key(),
+        lock_directory,
+        install_root.join("update"),
+    );
+    let pending_handshake = crate::update::read_update_state(&install_root.join("update"))
+        .ok()
+        .flatten()
+        .is_some_and(|operation| operation.phase == crate::update::UpdatePhase::Reconnecting);
+    if !pending_handshake {
+        let _ = update_service.start_periodic();
+    }
     let state: Shared = Arc::new(Mutex::new(State {
         native_ready: false,
         pending: HashMap::new(),
+        update_service,
     }));
     let output = Arc::new(Mutex::new(std::io::stdout()));
 
@@ -137,7 +231,41 @@ pub fn serve(extension_origin: &str) -> i32 {
         });
     }
 
-    let result = read_browser_frames(&state, &output, extension_origin);
+    let (reader_send, reader_receive) = mpsc::sync_channel(1);
+    let reader_state = Arc::clone(&state);
+    let reader_output = Arc::clone(&output);
+    let reader_origin = extension_origin.to_owned();
+    if std::thread::Builder::new()
+        .name("cospace-native-reader".into())
+        .spawn(move || {
+            let result = read_browser_frames(&reader_state, &reader_output, &reader_origin);
+            let _ = reader_send.send(result);
+        })
+        .is_err()
+    {
+        cleanup(&profile);
+        return EXIT_BAD_USAGE;
+    }
+    let result = loop {
+        match reader_receive.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(result) => break result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break EXIT_BAD_USAGE,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let operation = crate::update::read_update_state(&install_root.join("update"))
+            .ok()
+            .flatten();
+        let should_exit = operation.is_some_and(|operation| {
+            operation.phase == crate::update::UpdatePhase::Reconnecting
+                && state.lock().ok().is_some_and(|guard| {
+                    guard.update_service.owns_operation(&operation.operation_id)
+                })
+        });
+        if should_exit {
+            write_native(&output, &json!({ "kind": "update-switching" }));
+            break 0;
+        }
+    };
     cleanup(&profile);
     result
 }
@@ -264,6 +392,64 @@ fn handle_browser_message(
         );
         return;
     };
+    let management_method = map.get("method").and_then(Value::as_str);
+    if matches!(
+        management_method,
+        Some("update.status" | "update.check" | "update.start")
+    ) {
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        {
+            write_native(
+                output,
+                &json!({ "id": Value::Null, "error": "Invalid message" }),
+            );
+            return;
+        }
+        let service = match state.lock() {
+            Ok(guard) => guard.update_service.clone(),
+            Err(_) => {
+                write_native(
+                    output,
+                    &json!({ "id": id, "error": { "code": "UNAVAILABLE", "message": "The update service is unavailable." } }),
+                );
+                return;
+            }
+        };
+        let response = if management_method == Some("update.start") {
+            let parsed = serde_json::from_value::<ManagementRequest>(
+                map.get("payload").cloned().unwrap_or(Value::Null),
+            );
+            match parsed {
+                Ok(request) if request.management_protocol_version == 1 && !request.force => {
+                    match (request.extension_min_protocol_version, request.extension_max_protocol_version) {
+                        (Some(min), Some(max)) => service.start_update(min, max)
+                            .map(|operation| json!({ "operationId": operation.operation_id, "state": operation.phase })),
+                        _ => Err(crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")),
+                    }
+                }
+                Ok(request) if request.management_protocol_version != 1 => Err(crate::error::ReviewError::new("UPDATE_EXTENSION", "Update the CoSpace extension.")),
+                _ => Err(crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")),
+            }
+        } else {
+            management_status(
+                map.get("payload"),
+                &service,
+                management_method == Some("update.check"),
+            )
+        };
+        match response {
+            Ok(result) => write_native(output, &json!({ "id": id, "result": result })),
+            Err(error) => write_native(
+                output,
+                &json!({ "id": id, "error": error.public_envelope() }),
+            ),
+        }
+        return;
+    }
     if map.get("method").and_then(Value::as_str) == Some("ping") {
         let payload = map.get("payload").and_then(as_object);
         let Some(payload) = payload else {
@@ -306,6 +492,11 @@ fn handle_browser_message(
             Ok(negotiated) => {
                 if let Ok(mut guard) = state.lock() {
                     guard.native_ready = true;
+                }
+                #[cfg(unix)]
+                confirm_after_handshake();
+                if let Ok(guard) = state.lock() {
+                    let _ = guard.update_service.start_periodic();
                 }
                 let mut result = Map::new();
                 result.insert(
@@ -374,6 +565,45 @@ fn handle_browser_message(
         reply.insert("error".to_string(), error.clone());
     }
     let _ = pending.reply.send(Value::Object(reply));
+}
+
+#[cfg(unix)]
+fn confirm_after_handshake() {
+    let Some(root) = paths::install_root() else {
+        return;
+    };
+    let Some(locks) = paths::update_lock_directory() else {
+        return;
+    };
+    let Ok(Some(mut state)) = crate::update::read_update_state(&root.join("update")) else {
+        return;
+    };
+    if !matches!(
+        state.phase,
+        crate::update::UpdatePhase::Reconnecting | crate::update::UpdatePhase::Succeeded
+    ) || state.version != COMPANION_VERSION
+    {
+        return;
+    }
+    let entry = root.join("bin").join("cospace-companion");
+    let paths_match = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.canonicalize().ok())
+        .zip(entry.canonicalize().ok())
+        .is_some_and(|(current, stable)| current == stable);
+    if !paths_match {
+        return;
+    }
+    if crate::update::confirm_switch(&root, COMPANION_VERSION).is_err() {
+        return;
+    }
+    // Serialize with a concurrent apply before recording the outcome.
+    let Ok(_operation) = crate::update::begin_update(&locks) else {
+        return;
+    };
+    state.phase = crate::update::UpdatePhase::Succeeded;
+    state.error_code = None;
+    let _ = crate::update::write_update_state(&root.join("update"), &state);
 }
 
 fn write_native(output: &Arc<Mutex<std::io::Stdout>>, message: &Value) {

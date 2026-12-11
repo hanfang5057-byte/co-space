@@ -7,6 +7,38 @@
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=COSPACE_UPDATE_KEY_ID");
+    println!("cargo:rerun-if-env-changed=COSPACE_UPDATE_PUBLIC_KEY_HEX");
+    match (
+        std::env::var("COSPACE_UPDATE_KEY_ID").ok(),
+        std::env::var("COSPACE_UPDATE_PUBLIC_KEY_HEX").ok(),
+    ) {
+        (None, None) => {}
+        (Some(id), Some(key)) => {
+            assert!(
+                !id.is_empty()
+                    && id.len() <= 64
+                    && id
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    && id.bytes().all(|b| b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || b"-._".contains(&b)),
+                "invalid update key ID"
+            );
+            assert!(
+                key.len() == 64
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "invalid update public key"
+            );
+            println!("cargo:rustc-env=COSPACE_UPDATE_KEY_ID={id}");
+            println!("cargo:rustc-env=COSPACE_UPDATE_PUBLIC_KEY_HEX={key}");
+        }
+        _ => panic!("update key ID and public key must be configured together"),
+    }
     println!("cargo:rerun-if-changed=../../release/agent-co-space-version.json");
     let marker =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../release/agent-co-space-version.json");

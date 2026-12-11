@@ -1,5 +1,6 @@
 import { createId } from '@cospace/id';
 import { hasExclusiveAccess } from './bridge-access.ts';
+import { parseCompanionUpdateStart, parseCompanionUpdateStatus } from './companion-update.ts';
 import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
@@ -80,6 +81,7 @@ type ExtensionRequest =
   | { type: 'change-feed-ping' }
   | { type: 'mcp-status-query' }
   | { type: 'bridge-state-query' }
+  | { type: 'companion-update-query' | 'companion-update-check' | 'companion-update-start' }
   | { type: 'review-change' | 'bridge-state' };
 
 interface McpRuntimeStatus {
@@ -179,6 +181,13 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
     value.type === 'bridge-state'
   )
     return { type: value.type };
+  if (
+    (value.type === 'companion-update-query' ||
+      value.type === 'companion-update-check' ||
+      value.type === 'companion-update-start') &&
+    Object.keys(value).length === 1
+  )
+    return { type: value.type };
   return null;
 }
 let port: chrome.runtime.Port | null = null;
@@ -189,6 +198,23 @@ const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
 let bridgeCheck: Promise<unknown> | null = null;
 let bridgeInUse = false;
 let bridgeVerified = false;
+const reconnectAfterKey = 'companionUpdateReconnectAfter';
+let updateReconnectAfter = 0;
+const restoreReconnectWindow = (async () => {
+  try {
+    const saved = await chrome.storage?.session?.get(reconnectAfterKey);
+    const timestamp = saved?.[reconnectAfterKey];
+    if (
+      typeof timestamp === 'number' &&
+      Number.isFinite(timestamp) &&
+      timestamp > Date.now() &&
+      timestamp <= Date.now() + 30_000
+    )
+      updateReconnectAfter = Math.max(updateReconnectAfter, timestamp);
+  } catch {
+    // An unavailable session store only affects the brief reconnect delay.
+  }
+})();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -226,6 +252,14 @@ function connectHost() {
   if (port) return port;
   port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
   port.onMessage.addListener((raw: unknown) => {
+    if (isRecord(raw) && raw.kind === 'update-switching') {
+      updateReconnectAfter = Date.now() + 20_000;
+      void chrome.storage?.session
+        ?.set({ [reconnectAfterKey]: updateReconnectAfter })
+        .catch(() => {});
+      void broadcast({ type: 'companion-update-switching' });
+      return;
+    }
     if (isRecord(raw) && raw.kind === 'bridge-in-use') {
       bridgeInUse = true;
       void chrome.alarms.clear(bridgeReconnectAlarm);
@@ -366,14 +400,23 @@ function publishCommittedChange(change: ChangeSet | null | undefined): void {
     });
 }
 
-function hostRequest(method: string, payload: Record<string, unknown> = {}): Promise<unknown> {
+async function hostRequest(
+  method: string,
+  payload: Record<string, unknown> = {},
+  timeoutMs = 5000,
+): Promise<unknown> {
+  await restoreReconnectWindow;
+  if (Date.now() < updateReconnectAfter)
+    throw Object.assign(new Error('The Companion is switching versions'), {
+      code: 'SERVICE_DRAINING',
+    });
   const active = connectHost();
   const id = `r${++nextId}`;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error('Native bridge timeout'));
-    }, 5000);
+    }, timeoutMs);
     pending.set(id, {
       resolve: (value) => {
         clearTimeout(timer);
@@ -386,6 +429,51 @@ function hostRequest(method: string, payload: Record<string, unknown> = {}): Pro
     });
     active.postMessage({ id, method, payload });
   });
+}
+
+async function queryCompanionUpdate(): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
+  if (bridgeInUse)
+    throw Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' });
+  const raw = await hostRequest('update.status', { managementProtocolVersion: 1 }, 1800);
+  const status = parseCompanionUpdateStatus(raw);
+  if (!status)
+    throw Object.assign(new Error('Invalid update status'), { code: 'INVALID_RESPONSE' });
+  if (status.operation?.phase === 'reconnecting' && !bridgeVerified)
+    void ensureBridgeConnected().catch(() => {});
+  return status;
+}
+
+async function startCompanionUpdate(sender: chrome.runtime.MessageSender): Promise<unknown> {
+  if (sender.url !== chrome.runtime.getURL('popup.html'))
+    throw Object.assign(new Error('Update requires a popup action'), { code: 'FORBIDDEN' });
+  const status = await queryCompanionUpdate();
+  if (
+    !status ||
+    !status.capabilities.includes('start') ||
+    bridgeInUse ||
+    (status.check.state !== 'available' && status.operation?.phase !== 'retryable')
+  )
+    throw Object.assign(new Error('No update is available'), { code: 'UNAVAILABLE' });
+  const result = await hostRequest('update.start', {
+    managementProtocolVersion: 1,
+    extensionMinProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
+    extensionMaxProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
+  });
+  const accepted = parseCompanionUpdateStart(result);
+  if (!accepted)
+    throw Object.assign(new Error('Invalid update response'), { code: 'INVALID_RESPONSE' });
+  return accepted;
+}
+
+async function checkCompanionUpdate(): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
+  const current = await queryCompanionUpdate();
+  if (!current?.capabilities.includes('check'))
+    throw Object.assign(new Error('Update check is unavailable'), { code: 'UNAVAILABLE' });
+  const raw = await hostRequest('update.check', { managementProtocolVersion: 1, force: true });
+  const status = parseCompanionUpdateStatus(raw);
+  if (!status)
+    throw Object.assign(new Error('Invalid update status'), { code: 'INVALID_RESPONSE' });
+  return status;
 }
 
 async function pingHost(): Promise<unknown> {
@@ -518,7 +606,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
       else if (message.type === 'bridge-state-query') {
         if (bridgeCheck) await bridgeCheck.catch(() => {});
         result = { connected: bridgeVerified, inUse: bridgeInUse };
-      }
+      } else if (message.type === 'companion-update-query') result = await queryCompanionUpdate();
+      else if (message.type === 'companion-update-check') result = await checkCompanionUpdate();
+      else if (message.type === 'companion-update-start')
+        result = await startCompanionUpdate(sender);
       // The document change feed is the runtime message channel itself, so an
       // answer proves the page will receive broadcasts until the worker dies.
       else if (message.type === 'change-feed-ping') result = { connected: true };
