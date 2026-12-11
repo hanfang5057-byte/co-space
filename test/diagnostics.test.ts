@@ -443,3 +443,35 @@ test('database lock contention receives a stable SQLite error code', async (t) =
     second.close();
   }
 });
+
+test('the resolved profile home is recorded as a closed vocabulary without the path', () => {
+  const records: DiagnosticRecord[] = [];
+  const log = createDiagnostics({
+    sink: (x) => records.push(x),
+    host: 'dsh',
+    component: 'dsh',
+    runtimeId: randomUUID(),
+  });
+  log('profile.home', {
+    level: 'warn',
+    profileId: '0123456789abcdef',
+    profileSource: 'env:COSPACE_WEB_HOME',
+    profileLocation: 'outside-home',
+    profilePresence: 'present',
+  });
+  log('profile.home', {
+    profileId: '/Users/someone/.cospace/agents/dsh',
+    profileSource: '/tmp/elsewhere',
+    profileLocation: 'somewhere-else',
+    profilePresence: 'maybe',
+  });
+  assert.equal(records.length, 2);
+  assert.equal(records[0]!.event, 'profile.home');
+  assert.equal(records[0]!.profileSource, 'env:COSPACE_WEB_HOME');
+  assert.equal(records[0]!.profileLocation, 'outside-home');
+  assert.equal(records[0]!.profilePresence, 'present');
+  assert.equal(records[1]!.profileId, undefined, 'a path is never accepted as a profile id');
+  assert.equal(records[1]!.profileSource, undefined);
+  assert.equal(records[1]!.profileLocation, undefined);
+  assert.doesNotMatch(JSON.stringify(records), /Users|tmp/);
+});

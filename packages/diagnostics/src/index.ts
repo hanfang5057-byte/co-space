@@ -42,6 +42,7 @@ const events = new Set([
   'ui.editor.failure',
   'sync.failure',
   'diagnostics.dropped',
+  'profile.home',
 ]);
 const components = new Set([
   'daemon',
@@ -261,6 +262,15 @@ const recordOf = (value: unknown): Record<string, unknown> | null =>
     : null;
 const validProfileId = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
+const profileSources = new Set([
+  'default',
+  'config',
+  'development',
+  'env:COSPACE_WEB_HOME',
+  'env:COSPACE_DEV_HOME',
+]);
+const profileLocations = new Set(['inside-home', 'outside-home']);
+const profilePresence = new Set(['present', 'missing']);
 const validBuildId = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{12}$/.test(value);
 export const validRequestId = (value: unknown): value is string => isCoSpaceId(value);
@@ -382,6 +392,11 @@ export function sanitizeEvent(value: unknown): DiagnosticRecord | null {
   // 12-hex digest of one installed runtime's asset hashes. Both are opaque, so
   // recording them never exposes a local path or document content.
   if (validProfileId(input.profileId)) result.profileId = input.profileId;
+  if (safeSetHas(profileSources, input.profileSource)) result.profileSource = input.profileSource;
+  if (safeSetHas(profileLocations, input.profileLocation))
+    result.profileLocation = input.profileLocation;
+  if (safeSetHas(profilePresence, input.profilePresence))
+    result.profilePresence = input.profilePresence;
   if (input.mode === 'dev' || input.mode === 'prod') result.mode = input.mode;
   if (validBuildId(input.buildId)) result.buildId = input.buildId;
   return result;
