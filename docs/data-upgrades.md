@@ -77,12 +77,18 @@ coordinate without taking the profile lock and without writing anything.
 - `npm run verify:architecture` — adapters and apps do not reach into storage
   internals instead of using the kernel.
 
-## Known gaps
+## Decisions
 
-- The two axes still record themselves in different places
-  (`cospace_data_layout` and the aggregate payload's `storageVersion`).
-  `readDataState` reads both; collapsing them into one table would be another
-  format change and needs its own step above.
-- There is one live conversion step, so `readDataState` plus a direct call has
-  been preferred over a general step registry. Introduce the registry when a
-  second axis actually needs runtime conversion, not before.
+**The coordinate is derived, not stored.** The two axes keep recording
+themselves where they belong (`cospace_data_layout` for rows, the aggregate
+payload's `storageVersion` for organization), and `readDataState` derives the
+answer from the tables themselves. A cached marker would be a second source of
+truth that can disagree with the data it describes — and a stale "already
+upgraded" marker is worse than no marker, because it turns a required
+conversion into a silent skip. Do not add one; if a query needs to be cheaper,
+cache it in memory for the life of a connection.
+
+**No step registry yet.** There is one live conversion, so `readDataState` plus
+a direct call is smaller and clearer than a planner. Introduce a registry when a
+second axis actually needs runtime conversion — and only then, with two real
+steps to shape it.

@@ -65,6 +65,10 @@ function readLayout(db: DatabaseSync): number {
 /**
  * Read the stored state of the profile at `databasePath`.
  *
+ * The answer is derived from the tables themselves rather than from a cached
+ * marker: a marker that claims "already upgraded" while the rows say otherwise
+ * would skip a required conversion, which is how a profile goes silently empty.
+ *
  * A missing database is reported as empty rather than thrown: callers that open
  * a new profile must not treat "nothing there yet" as an error.
  */
