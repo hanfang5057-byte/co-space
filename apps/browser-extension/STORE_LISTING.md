@@ -26,7 +26,7 @@ CoSpace 是一款本地优先的 AI 文档协作工作台。你可以在浏览�
 - 在工作台中导出完整 JSON 备份，并恢复到空的 CoSpace 浏览器资料库。
 - 通过 Chrome Native Messaging 连接用户安装的本机 MCP Companion。
 
-文档、评论和修改建议保存在当前 Chrome 用户资料的 IndexedDB 中，与 CoSpace DSH 插件数据分开。扩展不会自动读取当前网页。连接 MCP Companion 后，你配置的 AI 助手可通过 MCP 工具访问你指定处理的 CoSpace 文档及评论。完整数据使用范围见隐私说明。
+文档、评论和修改建议保存在当前 Chrome 用户资料的 IndexedDB 中，与 CoSpace DSH 插件数据分开。扩展不会自动读取当前网页。连接 MCP Companion 后，你配置的 AI 助手可通过 MCP 工具访问你指定处理的 CoSpace 文档及评论。完整数据使用范围见隐私说明；同一份隐私说明也覆盖 Microsoft Edge Add-ons 版本与 CoSpace DSH 插件，Chrome 与 Edge 的资料库彼此独立。
 
 **系统要求**
 
@@ -51,7 +51,7 @@ CoSpace is a local-first workspace for collaborating with an AI assistant on doc
 - Export a complete JSON backup and restore it to an empty CoSpace browser profile.
 - Connect the separately installed MCP Companion through Chrome Native Messaging.
 
-Documents, comments, and suggestions are stored in IndexedDB in your current Chrome profile, separately from CoSpace DSH data. The extension does not automatically read the active webpage. After you connect the MCP Companion, your configured AI assistant can use MCP tools to access the CoSpace documents and comments involved in its requested operations. See the privacy policy for details.
+Documents, comments, and suggestions are stored in IndexedDB in your current Chrome profile, separately from CoSpace DSH data. The extension does not automatically read the active webpage. After you connect the MCP Companion, your configured AI assistant can use MCP tools to access the CoSpace documents and comments involved in its requested operations. See the privacy policy for details; the same notice covers the Microsoft Edge Add-ons build and the CoSpace DSH plugin, and Chrome and Edge keep separate profiles.
 
 **Requirements and data notes**
 
@@ -74,5 +74,5 @@ Documents, comments, and suggestions are stored in IndexedDB in your current Chr
 ## Data-use declaration checklist
 
 - Declare document/comment content and user activity only as required by the Dashboard questionnaire; explain local storage and user-initiated MCP transfer.
-- Confirm the public privacy notice URL loads after the Pages deployment.
+- Confirm the public privacy notice URL (https://cospace.hakov.cn/privacy/browser-extension/) loads after the site deployment.
 - Review the final listing, data-use declarations, icon, screenshots, support route, and availability region before submission.

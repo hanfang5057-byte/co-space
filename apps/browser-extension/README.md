@@ -35,7 +35,10 @@ Browser storage belongs to the Chrome profile and is independent from DSH
 data. The workbench can export a full JSON profile backup and restore it
 into an empty CoSpace browser profile; backups are unencrypted and limited to
 32 MB. Cross-browser registration and migration are not implemented. The
-existing DSH package is not changed.
+existing DSH package is not changed. The same build ships to Chrome Web Store
+and Microsoft Edge Add-ons, and each browser profile keeps its own data; the
+consolidated privacy notice for the extension and the DSH plugin is at
+https://cospace.hakov.cn/privacy/browser-extension/.
 
 ## Try it (Chromium, developer mode)
 

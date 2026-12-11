@@ -356,6 +356,16 @@ async function collectPrivacyFacts(): Promise<Finding[]> {
       test: (text) => /不读取当前网页|does not read/i.test(text),
     },
     {
+      file: 'apps/site/Site.tsx',
+      label: 'DSH plugin storage location',
+      test: (text) => text.includes('review.sqlite'),
+    },
+    {
+      file: 'apps/site/Site.tsx',
+      label: 'Microsoft Edge build coverage',
+      test: (text) => text.includes('Microsoft Edge'),
+    },
+    {
       file: 'adapters/dsh/README.md',
       label: 'plugin data location',
       test: (text) => text.includes('review.sqlite'),
@@ -364,6 +374,11 @@ async function collectPrivacyFacts(): Promise<Finding[]> {
       file: 'adapters/dsh/README.md',
       label: 'plugin data and privacy statement',
       test: (text) => /privacy|隐私/i.test(text),
+    },
+    {
+      file: 'adapters/dsh/README.md',
+      label: 'link to the consolidated privacy notice',
+      test: (text) => text.includes('privacy/browser-extension'),
     },
   ]);
 }
