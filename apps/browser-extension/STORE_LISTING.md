@@ -4,8 +4,8 @@ Keep this copy aligned with the shipped build. Confirm the data-use declarations
 
 ## Basic details
 
-- Product name: **CoSpace：AI 文档协作**
-- English name: **CoSpace: AI Document Workspace**
+- Product name: **CoSpace · AI 文档协作**
+- English name: **CoSpace · AI Document Workspace**
 - Short description: **在浏览器中整理文档并与 AI 助手协作；逐条查看修改建议，由你决定是否采纳。**
 - Category: **Productivity**
 - Language: **Chinese (Simplified)**
@@ -16,7 +16,7 @@ Keep this copy aligned with the shipped build. Confirm the data-use declarations
 
 ## Full description
 
-CoSpace（智联文档空间）是一款本地优先的 AI 文档协作工作台。你可以在浏览器中整理文档、添加评论，并通过本机 MCP Companion 将指定文档交给已配置的 AI 助手。助手提出的修改会作为建议显示；你逐条查看并决定是否采纳。
+CoSpace 是一款本地优先的 AI 文档协作工作台。你可以在浏览器中整理文档、添加评论，并通过本机 MCP Companion 将指定文档交给已配置的 AI 助手。助手提出的修改会作为建议显示；你逐条查看并决定是否采纳。
 
 **主要功能**
 
@@ -38,7 +38,7 @@ CoSpace（智联文档空间）是一款本地优先的 AI 文档协作工作台
 
 ### English (United States)
 
-- Product name: **CoSpace: AI Document Workspace**
+- Product name: **CoSpace · AI Document Workspace**
 - Short description: **Work on documents with an AI assistant. Choose which suggested edits to keep.**
 
 CoSpace is a local-first workspace for collaborating with an AI assistant on documents. Organize documents and folders in Chrome, add comments to specific passages, and connect the local MCP Companion to share selected documents with an assistant you configure. Suggested edits appear in the document for you to review. You decide which changes to keep.

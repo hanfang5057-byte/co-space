@@ -1,6 +1,6 @@
 # CoSpace Browser Extension
 
-CoSpace (智联文档空间) is an AI document collaboration workspace: your AI assistant suggests edits, and you decide which changes to keep.
+CoSpace is an AI document collaboration workspace: your AI assistant suggests edits, and you decide which changes to keep.
 
 The Chromium Manifest V3 extension owns its review data in IndexedDB and reuses
 the shared `packages/review-ui` surface. It connects to the standalone

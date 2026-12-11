@@ -1,4 +1,4 @@
-# CoSpace (智联文档空间)
+# CoSpace
 
 Let an AI assistant help draft and revise documents. You decide which suggested changes to keep.
 

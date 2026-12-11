@@ -41,9 +41,12 @@ const SURFACES = Object.freeze([
   'apps/browser-extension/STORE_LISTING.md',
   'apps/cospace-companion/README.md',
   'apps/site/index.html',
+  'apps/site/privacy.html',
   'apps/site/Site.tsx',
   'packages/locales/extension/en.json',
   'packages/locales/extension/zh.json',
+  'packages/locales/review/en.json',
+  'packages/locales/review/zh.json',
   'packages/brand/metadata.json',
   'market/index.json',
 ] as const);

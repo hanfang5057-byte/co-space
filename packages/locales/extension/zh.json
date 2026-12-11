@@ -1,11 +1,11 @@
 {
-  "name": "CoSpace：AI 文档协作",
+  "name": "CoSpace · AI 文档协作",
   "description": "和 AI 助手一起完善文档：逐条查看修改建议，由你决定是否采纳。",
   "actionTitle": "打开 CoSpace 文档工作台",
   "htmlLang": "zh-CN",
   "formatLocale": "zh-CN",
   "popup.agentSettingsTitle": "AI 助手配置",
-  "popup.workspaceTitle": "智联文档空间",
+  "popup.workspaceTitle": "CoSpace",
   "popup.bridge.checking": "正在检查与 CoSpace Companion 的连接…",
   "popup.bridge.companionVersion": "CoSpace Companion {version}",
   "popup.bridge.status.notConnected": "CoSpace 尚未连接到此 AI 助手。请复制下方配置说明，完成后重启助手。",

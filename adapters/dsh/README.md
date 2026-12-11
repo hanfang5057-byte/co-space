@@ -1,6 +1,6 @@
 # CoSpace: AI document collaboration for DSH
 
-CoSpace (智联文档空间) helps you work on Markdown documents with an AI assistant in DeepSeek Harness. The assistant proposes changes; you review each suggestion and decide whether to keep it. Comments stay with the document and are shared with the assistant only when you ask.
+CoSpace helps you work on Markdown documents with an AI assistant in DeepSeek Harness. The assistant proposes changes; you review each suggestion and decide whether to keep it. Comments stay with the document and are shared with the assistant only when you ask.
 
 ![CoSpace open in DeepSeek Harness: the AI assistant proposes edits on the left, while the document on the right marks each change in red and green for you to decide whether to keep](https://raw.githubusercontent.com/hanfang5057-byte/co-space/main/assets/preview.png)
 

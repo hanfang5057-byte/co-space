@@ -120,7 +120,7 @@ export function SiteApp() {
 
       <main id="top">
         <section className="hero">
-          <p className="tag">智联文档空间 · CoSpace</p>
+          <p className="tag">CoSpace</p>
           <h1>
             和 AI 一起写，
             <br />
@@ -198,7 +198,7 @@ export function SiteApp() {
                 <span className="mark">浏览器插件</span>
                 <span className="badge">商店审核中</span>
               </div>
-              <h3>CoSpace：AI 文档协作</h3>
+              <h3>CoSpace · AI 文档协作</h3>
               <p className="card-lead">
                 独立的 Chromium 浏览器扩展。连接本机 Rust Companion 后，你配置的 AI
                 助手可以读取指定文档并提出修改建议；文档保存在当前浏览器中，由你决定是否采纳。
@@ -323,7 +323,7 @@ export function PrivacyPage() {
         <article id="privacy-zh" lang="zh-CN">
           <p className="privacy-updated">最后更新：2026 年 12 月 9 日</p>
           <p>
-            CoSpace（智联文档空间）是一款本地优先的 AI 文档协作扩展。AI
+            CoSpace 是一款本地优先的 AI 文档协作扩展。AI
             助手提出修改建议，由你决定是否采纳。本文说明扩展保存哪些数据、如何连接你配置的 AI
             助手，以及如何删除或备份数据。
           </p>
@@ -361,8 +361,8 @@ export function PrivacyPage() {
           </p>
           <h2>本说明的适用范围</h2>
           <p>
-            本说明适用于 CoSpace（智联文档空间）Chrome 扩展及其本机 MCP Companion 桥接。第三方 AI
-            助手、AI 服务、Chrome 本身和 Chrome Web Store 的数据处理分别适用其自身政策。
+            本说明适用于 CoSpace Chrome 扩展及其本机 MCP Companion 桥接。第三方 AI 助手、AI
+            服务、Chrome 本身和 Chrome Web Store 的数据处理分别适用其自身政策。
           </p>
           <h2>联系支持</h2>
           <p>
@@ -375,10 +375,10 @@ export function PrivacyPage() {
           <h2>Privacy for the CoSpace Browser Extension</h2>
           <p className="privacy-updated">Last updated: December 9, 2026</p>
           <p>
-            CoSpace (智联文档空间) is a local-first workspace for collaborating with an AI assistant
-            on documents. The assistant suggests edits; you decide which changes to keep. This
-            notice explains what the extension stores, how it connects to an AI assistant you
-            configure, and how you can remove or back up your data.
+            CoSpace is a local-first workspace for collaborating with an AI assistant on documents.
+            The assistant suggests edits; you decide which changes to keep. This notice explains
+            what the extension stores, how it connects to an AI assistant you configure, and how you
+            can remove or back up your data.
           </p>
           <h3>Data the extension handles</h3>
           <p>
