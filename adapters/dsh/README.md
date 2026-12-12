@@ -9,7 +9,7 @@ CoSpace helps you work on Markdown documents with an AI assistant in DeepSeek Ha
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
 - **CLI**: `dsh plugin add dsh-plugin-space@0.3.2`
 
-Requires DSH `0.2.3-alpha.2` or later, with Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Verified on `0.2.3-alpha.2` through `0.2.3-alpha.4`; later releases load the same build without a separate declaration. Hosts at or below `0.2.3-alpha.1` remain rejected, because the review API depends on authenticated routes and an admitted Peer. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
+Requires DSH `0.2.3-alpha.2` or later, with Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Verified on `0.2.3-alpha.2` through `0.3.0-alpha.1`; later releases load the same build without a separate declaration. Hosts at or below `0.2.3-alpha.1` remain rejected, because the review API depends on authenticated routes and an admitted Peer. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
 
 In the first day after a release, an install that uses the floating `latest` tag can fail with `ERR_PNPM_TARBALL_EXTRACT`: pnpm's release-age policy resolves such a tag to the oldest published version instead of the new one. Install the exact version above instead of retrying.
 
