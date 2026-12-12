@@ -30,9 +30,13 @@ import './ui.css';
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-async function requestProfileBackup(
-  request: { type: 'backup-export' } | { type: 'backup-import'; backupText: string },
-): Promise<unknown> {
+type ProfileBackupRequest =
+  | { type: 'backup-export' }
+  | { type: 'backup-import'; backupText: string }
+  | { type: 'backup-integrity' }
+  | { type: 'backup-repair' };
+
+async function requestProfileBackup(request: ProfileBackupRequest): Promise<unknown> {
   let raw: unknown;
   try {
     raw = await chrome.runtime.sendMessage(request);
@@ -133,8 +137,32 @@ const adapter = {
         throw Object.assign(new Error('Invalid profile backup result'), { code: 'INVALID_INPUT' });
       return result;
     },
-    restore: async (backupText: string): Promise<{ documents: number; folders: number }> => {
+    restore: async (
+      backupText: string,
+    ): Promise<{ documents: number; folders: number; preserved?: number }> => {
       const result = await requestProfileBackup({ type: 'backup-import', backupText });
+      if (
+        !isRecord(result) ||
+        typeof result.documents !== 'number' ||
+        !Number.isSafeInteger(result.documents) ||
+        result.documents < 0 ||
+        typeof result.folders !== 'number' ||
+        !Number.isSafeInteger(result.folders) ||
+        result.folders < 0 ||
+        (result.preserved !== undefined &&
+          (typeof result.preserved !== 'number' ||
+            !Number.isSafeInteger(result.preserved) ||
+            result.preserved < 0))
+      )
+        throw Object.assign(new Error('Invalid profile restore result'), { code: 'INVALID_INPUT' });
+      return {
+        documents: result.documents,
+        folders: result.folders,
+        ...(typeof result.preserved === 'number' ? { preserved: result.preserved } : {}),
+      };
+    },
+    integrity: async (): Promise<{ documents: number; folders: number }> => {
+      const result = await requestProfileBackup({ type: 'backup-integrity' });
       if (
         !isRecord(result) ||
         typeof result.documents !== 'number' ||
@@ -144,8 +172,19 @@ const adapter = {
         !Number.isSafeInteger(result.folders) ||
         result.folders < 0
       )
-        throw Object.assign(new Error('Invalid profile restore result'), { code: 'INVALID_INPUT' });
+        throw Object.assign(new Error('Invalid integrity result'), { code: 'INVALID_INPUT' });
       return { documents: result.documents, folders: result.folders };
+    },
+    repair: async (): Promise<{ discarded: number }> => {
+      const result = await requestProfileBackup({ type: 'backup-repair' });
+      if (
+        !isRecord(result) ||
+        typeof result.discarded !== 'number' ||
+        !Number.isSafeInteger(result.discarded) ||
+        result.discarded < 0
+      )
+        throw Object.assign(new Error('Invalid repair result'), { code: 'INVALID_INPUT' });
+      return { discarded: result.discarded };
     },
   },
   files: {

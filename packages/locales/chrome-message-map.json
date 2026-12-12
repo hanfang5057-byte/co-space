@@ -974,6 +974,10 @@
     "name": "review_error_unavailable",
     "placeholders": []
   },
+  "review.error.storageCorrupt": {
+    "name": "review_error_storageCorrupt",
+    "placeholders": []
+  },
   "review.panel.label": {
     "name": "review_panel_label",
     "placeholders": []
@@ -1393,6 +1397,51 @@
   "review.backup.status": {
     "name": "review_backup_status",
     "placeholders": []
+  },
+  "review.backup.integrityWarning": {
+    "name": "review_backup_integrityWarning",
+    "placeholders": [
+      "documents"
+    ]
+  },
+  "review.backup.tooLargeEstimate": {
+    "name": "review_backup_tooLargeEstimate",
+    "placeholders": [
+      "size",
+      "history"
+    ]
+  },
+  "review.backup.restoredWithPreserved": {
+    "name": "review_backup_restoredWithPreserved",
+    "placeholders": [
+      "documents",
+      "folders",
+      "preserved"
+    ]
+  },
+  "review.backup.repair": {
+    "name": "review_backup_repair",
+    "placeholders": []
+  },
+  "review.backup.repairHint": {
+    "name": "review_backup_repairHint",
+    "placeholders": []
+  },
+  "review.backup.repairConfirm": {
+    "name": "review_backup_repairConfirm",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.backup.repairBlocked": {
+    "name": "review_backup_repairBlocked",
+    "placeholders": []
+  },
+  "review.backup.repaired": {
+    "name": "review_backup_repaired",
+    "placeholders": [
+      "count"
+    ]
   },
   "review.agentPrompt.create": {
     "name": "review_agentPrompt_create",

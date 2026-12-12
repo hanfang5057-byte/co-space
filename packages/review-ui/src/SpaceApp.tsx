@@ -422,8 +422,18 @@ export type SpaceAdapter = AdapterBridge & {
   profileBackup?: {
     /** Create a validated full-profile JSON backup. */
     export(): Promise<string>;
-    /** Restore a backup into an empty profile and report imported counts. */
-    restore(backupText: string): Promise<{ documents: number; folders: number }>;
+    /**
+     * Restore a backup into an empty profile and report imported counts.
+     * `preserved` counts rows the current rules cannot parse; they are kept
+     * verbatim so a rescued profile never loses data.
+     */
+    restore(
+      backupText: string,
+    ): Promise<{ documents: number; folders: number; preserved?: number }>;
+    /** Count stored rows this build cannot read, without exposing them. */
+    integrity?(): Promise<{ documents: number; folders: number }>;
+    /** Delete unreadable rows after an explicit user confirmation. */
+    repair?(): Promise<{ discarded: number }>;
   };
   navigation?: AdapterBridge['navigation'] & {
     getDocumentId?(): string | null;
@@ -439,6 +449,16 @@ function backupErrorCode(error: unknown): string | null {
   return typeof error.code === 'string' ? error.code : null;
 }
 
+function backupErrorDetails(error: unknown): Record<string, unknown> | null {
+  if (error === null || typeof error !== 'object' || !('details' in error)) return null;
+  const details = error.details;
+  return details !== null && typeof details === 'object' && !Array.isArray(details)
+    ? (details as Record<string, unknown>)
+    : null;
+}
+
+const megabytes = (bytes: number): string => (bytes / (1024 * 1024)).toFixed(1);
+
 function SpaceProfileBackupDialog({
   adapter,
   t,
@@ -453,9 +473,29 @@ function SpaceProfileBackupDialog({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [integrity, setIntegrity] = useState<{ documents: number; folders: number } | null>(null);
+  const [exported, setExported] = useState(false);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const titleId = useId();
   const maxBytes = 32 * 1024 * 1024;
+
+  useEffect(() => {
+    if (!open) return;
+    setExported(false);
+    let active = true;
+    const load = async () => {
+      try {
+        const value = await adapter.profileBackup?.integrity?.();
+        if (active) setIntegrity(value ?? null);
+      } catch {
+        if (active) setIntegrity(null);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [open, adapter]);
 
   const exportBackup = async () => {
     if (!adapter.profileBackup) return;
@@ -472,12 +512,25 @@ function SpaceProfileBackupDialog({
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setStatus(t('backup.exported'));
+      setExported(true);
     } catch (error: unknown) {
-      setStatus(
-        backupErrorCode(error) === 'RESULT_TOO_LARGE'
-          ? t('backup.tooLarge')
-          : t('backup.exportFailed'),
-      );
+      const details = backupErrorDetails(error);
+      const estimated =
+        details && typeof details.estimatedBytes === 'number' ? details.estimatedBytes : null;
+      if (backupErrorCode(error) === 'RESULT_TOO_LARGE' && estimated !== null) {
+        const history = typeof details?.historyBytes === 'number' ? details.historyBytes : 0;
+        setStatus(
+          t('backup.tooLargeEstimate', {
+            size: megabytes(estimated),
+            history: megabytes(history),
+          }),
+        );
+      } else
+        setStatus(
+          backupErrorCode(error) === 'RESULT_TOO_LARGE'
+            ? t('backup.tooLarge')
+            : t('backup.exportFailed'),
+        );
     } finally {
       setBusy(false);
     }
@@ -490,9 +543,20 @@ function SpaceProfileBackupDialog({
     setStatus(t('backup.restoring'));
     try {
       const result = await adapter.profileBackup.restore(await selectedFile.text());
-      setStatus(t('backup.restored', { documents: result.documents, folders: result.folders }));
+      setStatus(
+        result.preserved
+          ? t('backup.restoredWithPreserved', {
+              documents: result.documents,
+              folders: result.folders,
+              preserved: result.preserved,
+            })
+          : t('backup.restored', { documents: result.documents, folders: result.folders }),
+      );
       setSelectedFile(null);
       if (fileInput.current) fileInput.current.value = '';
+      const inspect = adapter.profileBackup.integrity;
+      const next = inspect ? await inspect.call(adapter.profileBackup).catch(() => null) : null;
+      setIntegrity(next ?? null);
     } catch (error: unknown) {
       const messages: Record<string, string> = {
         ALREADY_EXISTS: t('backup.restoreExisting'),
@@ -500,6 +564,25 @@ function SpaceProfileBackupDialog({
         LIMIT_EXCEEDED: t('backup.restoreTooLarge'),
       };
       setStatus(messages[backupErrorCode(error) ?? ''] ?? t('backup.restoreFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const repairUnreadable = async () => {
+    if (!adapter.profileBackup?.repair || !integrity) return;
+    const count = integrity.documents;
+    if (!window.confirm(t('backup.repairConfirm', { count }))) return;
+    setBusy(true);
+    setStatus('');
+    try {
+      const result = await adapter.profileBackup.repair();
+      setStatus(t('backup.repaired', { count: result.discarded }));
+      const inspect = adapter.profileBackup.integrity;
+      const next = inspect ? await inspect.call(adapter.profileBackup).catch(() => null) : null;
+      setIntegrity(next ?? null);
+    } catch (error: unknown) {
+      setStatus(errorText(error, t));
     } finally {
       setBusy(false);
     }
@@ -534,6 +617,26 @@ function SpaceProfileBackupDialog({
       }
     >
       <p className="space-profile-backup-intro">{t('backup.intro')}</p>
+      {integrity !== null && integrity.documents + integrity.folders > 0 && (
+        <div className="space-profile-backup-error" role="alert">
+          {integrity.documents > 0 && (
+            <p>{t('backup.integrityWarning', { documents: integrity.documents })}</p>
+          )}
+          {integrity.folders > 0 && <p>{t('backup.repairBlocked')}</p>}
+          {integrity.folders === 0 && adapter.profileBackup?.repair && (
+            <>
+              <button
+                type="button"
+                disabled={busy || !exported}
+                onClick={() => void repairUnreadable()}
+              >
+                {t('backup.repair')}
+              </button>
+              <p>{t('backup.repairHint')}</p>
+            </>
+          )}
+        </div>
+      )}
       <div className="space-profile-backup-actions">
         <button type="button" disabled={busy} onClick={() => void exportBackup()}>
           <DatabaseBackup size={16} aria-hidden="true" />

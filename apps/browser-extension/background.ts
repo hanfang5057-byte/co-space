@@ -67,6 +67,8 @@ type ExtensionRequest =
   | { type: 'review-api'; method: string; args?: Record<string, unknown> }
   | { type: 'backup-export' }
   | { type: 'backup-import'; backupText: string }
+  | { type: 'backup-integrity' }
+  | { type: 'backup-repair' }
   | { type: 'read-document'; id: string }
   | {
       type: 'decide';
@@ -132,6 +134,8 @@ function parseCommentAnchor(value: unknown): { from: number; to: number; version
 function parseExtensionRequest(value: unknown): ExtensionRequest | null {
   if (!isRecord(value) || typeof value.type !== 'string') return null;
   if (value.type === 'backup-export') return { type: value.type };
+  if (value.type === 'backup-integrity' || value.type === 'backup-repair')
+    return { type: value.type };
   if (value.type === 'backup-import' && typeof value.backupText === 'string')
     return { type: value.type, backupText: value.backupText };
   if (value.type === 'review-api') {
@@ -615,6 +619,8 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           'review-api',
           'backup-export',
           'backup-import',
+          'backup-integrity',
+          'backup-repair',
           'read-document',
           'decide',
           'comment',
@@ -631,7 +637,11 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
         const method = assertReviewApiMethod(message.method);
         result = await reviewApi.request(method, message.args || {});
       } else if (message.type === 'backup-export') result = await reviewStorage.exportBackupText();
-      else if (message.type === 'backup-import') {
+      else if (message.type === 'backup-integrity') result = await reviewStorage.inspectIntegrity();
+      else if (message.type === 'backup-repair') {
+        result = await reviewStorage.discardUnreadableDocuments();
+        await broadcast({ type: 'review-change', event: { type: 'reset' } });
+      } else if (message.type === 'backup-import') {
         result = await reviewStorage.restoreBackupText(message.backupText);
         await broadcast({ type: 'review-change', event: { type: 'reset' } });
       } else if (message.type === 'read-document')
