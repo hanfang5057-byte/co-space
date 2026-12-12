@@ -6,7 +6,7 @@
 #
 # Usage:
 #   & ([scriptblock]::Create((Invoke-RestMethod '<site>/install/install.ps1'))) -ExtensionId 'abc...' 
-#   .\install.ps1 -ExtensionId abc... [-Browser chrome,edge] [-Version 0.3.4]
+#   .\install.ps1 -ExtensionId abc... [-Browser chrome,edge] [-Version 0.3.4] [-Agent claude-code]
 #   .\install.ps1 -Uninstall
 #
 # Every download is pinned to an explicit version and verified against the
@@ -15,6 +15,8 @@ param(
   [string[]]$ExtensionId = @(),
   [string]$Browser,
   [string]$Version,
+  # Display label for this Agent, forwarded into the printed MCP configuration.
+  [string]$Agent,
   [switch]$Uninstall
 )
 
@@ -110,6 +112,7 @@ finally {
 $hostArgs = @('install-host')
 if ($Browser) { $hostArgs += @('--browser', $Browser) }
 foreach ($id in $ExtensionId) { $hostArgs += @('--extension-id', $id) }
+if ($Agent) { $hostArgs += @('--agent', $Agent) }
 Write-Output ''
 & $binPath @hostArgs
 if ($LASTEXITCODE -ne 0) {
