@@ -224,6 +224,7 @@ export interface ReviewStorage {
     operationId: string | undefined,
     request: unknown,
     mutate: (document: ReviewDocument) => T,
+    outcome?: { replayed: boolean },
   ): T | Promise<T>;
   /** Replace the whole tree; `baseTreeRevision` is an optional precondition. */
   transactTree<T>(

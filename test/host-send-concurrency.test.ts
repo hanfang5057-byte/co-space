@@ -1,0 +1,243 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { IDBFactory } from 'fake-indexeddb';
+import { ReviewKernel } from '../packages/review-core/index.ts';
+import { createHostApi } from '../packages/host-api/src/index.ts';
+import { IndexedDbReviewStorage } from '../packages/storage-indexeddb/index.ts';
+import { SqliteReviewStorage } from '../packages/storage-sqlite/src/review-storage.ts';
+
+interface Fixture {
+  docId: string;
+  commentId: string;
+}
+
+async function fixture(kernel: ReviewKernel): Promise<Fixture> {
+  const tree = await kernel.readTree();
+  const document = await kernel.createDocument({
+    content: 'hello world',
+    baseTreeRevision: tree.treeRevision,
+    operationId: 'seed-document',
+  });
+  const comment = await kernel.createComment({
+    docId: document.id,
+    quote: 'world',
+    body: 'please revise',
+    anchor: { from: 6, to: 11, version: 0 },
+    operationId: 'seed-comment',
+  });
+  return { docId: document.id, commentId: comment.id };
+}
+
+function withFileStorage() {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-send-race-'));
+  const databasePath = path.join(directory, 'review.sqlite');
+  return { directory, databasePath };
+}
+
+test('two concurrent sends of one operation prompt the host once', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-send-race-'));
+  const storage = new SqliteReviewStorage(path.join(directory, 'review.sqlite'));
+  try {
+    const kernel = new ReviewKernel(storage);
+    const { docId, commentId } = await fixture(kernel);
+    let prompts = 0;
+    const api = createHostApi({
+      kernel,
+      prompt: async () => {
+        prompts += 1;
+        return { accepted: true };
+      },
+    });
+    const send = () =>
+      api.dispatch('sendComments', {
+        docId,
+        commentIds: [commentId],
+        sessionId: 'session',
+        operationId: 'send-concurrent',
+      });
+    const [first, second] = await Promise.all([send(), send()]);
+    assert.equal(prompts, 1);
+    assert.equal(first.status, 'sent');
+    assert.equal(second.status, 'sent');
+    assert.equal((await kernel.readDocument(docId))?.comments[0]?.status, 'sent');
+  } finally {
+    storage.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a sequential retry reuses the recorded send without prompting', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-send-retry-'));
+  const storage = new SqliteReviewStorage(path.join(directory, 'review.sqlite'));
+  try {
+    const kernel = new ReviewKernel(storage);
+    const { docId, commentId } = await fixture(kernel);
+    let prompts = 0;
+    const api = createHostApi({
+      kernel,
+      prompt: async () => {
+        prompts += 1;
+        return { accepted: true };
+      },
+    });
+    const send = () =>
+      api.dispatch('sendComments', {
+        docId,
+        commentIds: [commentId],
+        sessionId: 'session',
+        operationId: 'send-retry',
+      });
+    assert.equal((await send()).status, 'sent');
+    assert.equal((await send()).status, 'sent');
+    assert.equal(prompts, 1);
+  } finally {
+    storage.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the persisted send result no longer carries an eligibility flag', async () => {
+  const { directory, databasePath } = withFileStorage();
+  const storage = new SqliteReviewStorage(databasePath);
+  try {
+    const kernel = new ReviewKernel(storage);
+    const { docId, commentId } = await fixture(kernel);
+    const api = createHostApi({ kernel, prompt: async () => ({ accepted: true }) });
+    await api.dispatch('sendComments', {
+      docId,
+      commentIds: [commentId],
+      sessionId: 'session',
+      operationId: 'send-recorded',
+    });
+    const db = new DatabaseSync(databasePath);
+    try {
+      const row = db
+        .prepare('SELECT result FROM review_kernel_operations WHERE id=?')
+        .get('send-recorded') as { result: string } | undefined;
+      assert.ok(row);
+      assert.equal(Object.hasOwn(JSON.parse(row.result) as object, 'replay'), false);
+    } finally {
+      db.close();
+    }
+  } finally {
+    storage.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the transaction, not a pre-read, decides who may prompt', async () => {
+  for (const backend of ['SQLite', 'IndexedDB'] as const) {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-send-outcome-'));
+    const storage =
+      backend === 'SQLite'
+        ? new SqliteReviewStorage(path.join(directory, 'review.sqlite'))
+        : new IndexedDbReviewStorage({ indexedDB: new IDBFactory() });
+    try {
+      const kernel = new ReviewKernel(storage);
+      const { docId, commentId } = await fixture(kernel);
+      const input = {
+        docId,
+        commentIds: [commentId],
+        sessionId: 'session',
+        operationId: 'send-outcome',
+      };
+      const [first, second] = await Promise.all([
+        kernel.prepareSend(input),
+        kernel.prepareSend(input),
+      ]);
+      assert.equal(first.replay, false, `${backend} first prepare must be eligible`);
+      assert.equal(second.replay, true, `${backend} replay must be detected in the transaction`);
+      assert.equal((await kernel.prepareSend(input)).replay, true);
+    } finally {
+      if (storage instanceof SqliteReviewStorage) storage.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test('an unknown send can be retried explicitly with a new operation ID', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-send-unknown-'));
+  const storage = new SqliteReviewStorage(path.join(directory, 'review.sqlite'));
+  try {
+    const kernel = new ReviewKernel(storage);
+    const { docId, commentId } = await fixture(kernel);
+    const failing = createHostApi({
+      kernel,
+      prompt: async () => {
+        throw new Error('host down');
+      },
+    });
+    const first = await failing.dispatch('sendComments', {
+      docId,
+      commentIds: [commentId],
+      sessionId: 'session',
+      operationId: 'send-unknown',
+    });
+    assert.equal(first.status, 'unknown');
+    assert.equal((await kernel.readDocument(docId))?.comments[0]?.status, 'unknown');
+
+    let prompts = 0;
+    const working = createHostApi({
+      kernel,
+      prompt: async () => {
+        prompts += 1;
+        return { accepted: true };
+      },
+    });
+    const retried = await working.dispatch('sendComments', {
+      docId,
+      commentIds: [commentId],
+      sessionId: 'session',
+      operationId: 'send-unknown-retry',
+    });
+    assert.equal(retried.status, 'sent');
+    assert.equal(prompts, 1);
+    assert.equal((await kernel.readDocument(docId))?.comments[0]?.status, 'sent');
+  } finally {
+    storage.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a send interrupted before its result stays unknown and never re-prompts', async () => {
+  const { directory, databasePath } = withFileStorage();
+  const storage = new SqliteReviewStorage(databasePath);
+  const kernel = new ReviewKernel(storage);
+  const { docId, commentId } = await fixture(kernel);
+  await kernel.prepareSend({
+    docId,
+    commentIds: [commentId],
+    sessionId: 'session',
+    operationId: 'send-interrupted',
+  });
+  storage.close();
+
+  const reopened = new SqliteReviewStorage(databasePath);
+  try {
+    const restarted = new ReviewKernel(reopened);
+    await restarted.recoverInterruptedSends();
+    let prompts = 0;
+    const api = createHostApi({
+      kernel: restarted,
+      prompt: async () => {
+        prompts += 1;
+        return { accepted: true };
+      },
+    });
+    const result = await api.dispatch('sendComments', {
+      docId,
+      commentIds: [commentId],
+      sessionId: 'session',
+      operationId: 'send-interrupted',
+    });
+    assert.equal(result.status, 'unknown');
+    assert.equal(prompts, 0);
+  } finally {
+    reopened.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

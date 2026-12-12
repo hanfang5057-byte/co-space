@@ -115,6 +115,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     operationId: string | undefined,
     request: unknown,
     mutate: (document: ReviewDocument) => Result,
+    outcome?: { replayed: boolean },
   ): StorageResult<TStorage['transactDocument'], Result> {
     return this.storage.transactDocument(
       docId,
@@ -122,6 +123,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
       operationId,
       request,
       mutate,
+      outcome,
     ) as StorageResult<TStorage['transactDocument'], Result>;
   }
   private transactTree<Result>(
@@ -338,14 +340,19 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
 
   async prepareSend(input: SendInput) {
     const prior = await this.findSend(input.operationId);
+    // Whether this call created the send or replayed one is decided inside the
+    // transaction. Deriving it from a read before the commit let two concurrent
+    // callers both believe they were first and both prompt the host.
+    const outcome = { replayed: false };
     const result = await this.storage.transactDocument(
       input.docId,
       undefined,
       input.operationId,
       payload('prepareSend', input),
       (document) => prepareCommentSend(document, input),
+      outcome,
     );
-    return prior ? { ...result, status: prior.status ?? result.status, replay: true } : result;
+    return { ...result, status: prior?.status ?? result.status, replay: outcome.replayed };
   }
 
   async finishSend(input: {

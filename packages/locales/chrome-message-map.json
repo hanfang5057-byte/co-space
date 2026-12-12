@@ -820,6 +820,12 @@
       "count"
     ]
   },
+  "review.send.unknownWarning": {
+    "name": "review_send_unknownWarning",
+    "placeholders": [
+      "count"
+    ]
+  },
   "review.send.destination": {
     "name": "review_send_destination",
     "placeholders": []

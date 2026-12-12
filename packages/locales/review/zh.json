@@ -194,6 +194,7 @@
   "send.hint": "从对话中打开文档后，可请 AI 助手根据评论提出修改建议。",
   "send.chooseTitle": "选择发送请求的方式",
   "send.chooseDescription": "选择如何请 AI 助手根据这 {count} 条待处理评论提出修改建议。",
+  "send.unknownWarning": "其中 {count} 条评论上次发送结果未知，重新发送会再次请求 Agent 处理。",
   "send.destination": "请求发送方式",
   "send.currentOption": "发送到当前对话",
   "send.currentUnavailable": "当前没有可用的对话",

@@ -94,12 +94,14 @@ class MemoryReviewStorage implements ReviewStorage {
     operationId: string | undefined,
     request: unknown,
     mutate: (document: ReviewDocument) => T,
+    outcome?: { replayed: boolean },
   ): T {
     const fingerprint = JSON.stringify(request);
     if (operationId && this.operations.has(operationId)) {
       const prior = this.operations.get(operationId)!;
       if (prior.fingerprint !== fingerprint)
         throw Object.assign(new Error(), { code: 'OPERATION_ID_CONFLICT' });
+      if (outcome) outcome.replayed = true;
       return structuredClone(prior.result) as T;
     }
     const index = this.documents.findIndex((item) => item.id === id);

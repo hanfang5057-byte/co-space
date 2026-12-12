@@ -374,6 +374,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     operationId: string | undefined,
     requestPayload: unknown,
     mutate: (document: ReviewDocument) => T,
+    outcome?: { replayed: boolean },
   ): Promise<T> {
     const db = await this.#open();
     return new Promise<T>((resolve, reject) => {
@@ -392,6 +393,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           if (operation?.result) {
             if (operation.result.fingerprint !== JSON.stringify(requestPayload))
               fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
+            if (outcome) outcome.replayed = true;
             result = operation.result.result as T;
             return;
           }

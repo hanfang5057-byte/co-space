@@ -194,6 +194,7 @@
   "send.hint": "Open the document from a conversation to ask your AI assistant to suggest edits based on its comments.",
   "send.chooseTitle": "Choose how to send the request",
   "send.chooseDescription": "Choose how to ask your AI assistant to suggest edits based on these {count} pending comments.",
+  "send.unknownWarning": "{count} comment(s) had an unknown result last time; sending again asks the Agent to process them once more.",
   "send.destination": "How to send the request",
   "send.currentOption": "Send to current conversation",
   "send.currentUnavailable": "No current conversation is available",

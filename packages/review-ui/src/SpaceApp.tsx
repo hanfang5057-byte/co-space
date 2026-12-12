@@ -1155,8 +1155,10 @@ export function useSpaceReview(
   ) =>
     perform(async () => {
       if (!docId) throw Object.assign(new Error(t('send.none')), { code: 'DOCUMENT_NOT_FOUND' });
+      // Unknown results are retryable only through this explicit action; the
+      // caller confirms it in the send dialog.
       const ids = comments
-        .filter((item) => ['pending', 'failed'].includes(item.status))
+        .filter((item) => ['pending', 'failed', 'unknown'].includes(item.status))
         .map((item) => item.id);
       if (!ids.length) throw Error(t('send.none'));
       if (mode === 'copy') {
@@ -1849,7 +1851,10 @@ export function ReviewSendButton({
     groupId = useId();
   const [confirming, setConfirming] = useState(false);
   const [mode, setMode] = useState<'copy' | 'current' | 'new' | 'unavailable'>('copy');
-  const sendable = review.comments.filter((item) => ['pending', 'failed'].includes(item.status));
+  const sendable = review.comments.filter((item) =>
+    ['pending', 'failed', 'unknown'].includes(item.status),
+  );
+  const unknownCount = sendable.filter((item) => item.status === 'unknown').length;
   const sendTarget = adapter?.conversation || null;
   const canCurrent = review.canSend && Boolean(sessionId);
   const canCreate = review.canCreate;
@@ -1926,6 +1931,11 @@ export function ReviewSendButton({
         }
       >
         <p>{t('send.chooseDescription', { count: sendable.length })}</p>
+        {unknownCount > 0 && (
+          <p className="space-send-warning" role="note">
+            {t('send.unknownWarning', { count: unknownCount })}
+          </p>
+        )}
         <fieldset className="space-send-options">
           <legend>{t('send.destination')}</legend>
           <label className="space-send-option">

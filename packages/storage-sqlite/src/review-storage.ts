@@ -309,10 +309,12 @@ export class SqliteReviewStorage implements ReviewStorage {
     operationId,
     request,
     apply,
+    onReplay,
   }: {
     operationId?: string;
     request: unknown;
     apply: (state: KernelState) => T;
+    onReplay?: () => void;
   }): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -333,6 +335,7 @@ export class SqliteReviewStorage implements ReviewStorage {
             )
           )
             fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
+          onReplay?.();
           const result = JSON.parse(previous.result) as T;
           this.db.exec('COMMIT');
           return result;
@@ -388,11 +391,13 @@ export class SqliteReviewStorage implements ReviewStorage {
     operationId: string | undefined,
     request: unknown,
     mutate: (document: ReviewDocument) => T,
+    outcome?: { replayed: boolean },
   ): T {
     const before = this.readDocument(id);
     const result = this.#transaction({
       operationId,
       request,
+      ...(outcome ? { onReplay: () => (outcome.replayed = true) } : {}),
       apply: (state) => {
         const index = state.documents.findIndex((document) => document.id === id);
         if (index < 0) fail('DOCUMENT_NOT_FOUND', 'Document not found');
