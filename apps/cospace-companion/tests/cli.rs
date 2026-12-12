@@ -228,6 +228,50 @@ fn install_host_registers_an_installed_browser_and_uninstall_removes_it() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The printed snippet is the only place an Agent learns its MCP configuration,
+/// so a label given to the installer must survive into it.
+#[cfg(unix)]
+#[test]
+fn install_host_prints_the_agent_label_in_the_mcp_snippet() {
+    // Its own home: the other tests share one directory per process and run in
+    // parallel, so a label test must not depend on their state.
+    let home = home().join("agent-label");
+    std::fs::create_dir_all(&home).expect("create isolated home");
+    let options = [
+        "install-host",
+        "--browser",
+        "chrome",
+        "--extension-id",
+        "abcdefghijklmnopabcdefghijklmnop",
+        "--agent",
+        "Claude Code",
+    ];
+    let output = run(&home, &options);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"--agent\""), "{stdout}");
+    assert!(stdout.contains("\"claude-code\""), "{stdout}");
+
+    let rejected = Command::new(env!("CARGO_BIN_EXE_cospace-companion"))
+        .args([
+            "install-host",
+            "--browser",
+            "chrome",
+            "--extension-id",
+            "abcdefghijklmnopabcdefghijklmnop",
+            "--agent",
+            "1",
+        ])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env_remove("COSPACE_BROWSER_PROFILE")
+        .output()
+        .expect("run companion");
+    assert!(!rejected.status.success());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[cfg(unix)]
 #[test]
 fn install_host_requires_an_extension_id_until_store_ids_are_known() {
     let home = home().with_file_name(format!("cospace-cli-id-{}", std::process::id()));

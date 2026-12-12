@@ -24,7 +24,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "precheck": "npm run generate:locales && npm run check:locales && npm run check:site-base && npm run check:companion-codes && npm run build:client && npm run verify:architecture",
+    "precheck": "npm run generate:locales && npm run generate:agents && npm run check:agents && npm run check:locales && npm run check:site-base && npm run check:companion-codes && npm run build:client && npm run verify:architecture",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts && npm run check:copy",
     "check:kernel": "npm run test --workspace @cospace/review-core",
     "typecheck": "tsc --noEmit",
@@ -76,7 +76,9 @@
     "check:site-base": "node scripts/check-site-base.mts",
     "check:companion-codes": "node scripts/generate-companion-codes.mts --check",
     "sync:companion-codes": "node scripts/generate-companion-codes.mts",
-    "set:site-base": "node scripts/set-site-base.mts"
+    "set:site-base": "node scripts/set-site-base.mts",
+    "generate:agents": "node scripts/generate-agents.mts",
+    "check:agents": "node scripts/generate-agents.mts --check"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",

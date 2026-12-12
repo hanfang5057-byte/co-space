@@ -80,9 +80,8 @@ still under development and should not yet be advertised as available.
 | `cospace-companion mcp` | Run the MCP stdio server. |
 | `cospace-companion host <origin>` | Run the browser Native Messaging Host (normally started by the browser). |
 | `cospace-companion install-host [--browser list] [--extension-id id]...` | Register the host with installed browsers and print the MCP snippet. |
-| `cospace-companion repair-host [same options]` | Rebuild registrations after a browser profile reset. |
 | `cospace-companion uninstall-host [--browser list]` | Remove only CoSpace-owned registrations. |
-| `cospace-companion doctor [--json]` | Report installed browsers, manifests, launcher path, bridge endpoint. Exit 1 when nothing is registered. |
+| `cospace-companion doctor [--json]` | Report installed browsers, manifests, launcher path, bridge endpoint and, when a host answers, its version and update state. Exit 1 when nothing is registered. |
 | `cospace-companion show-skill` | Print the bundled CoSpace review skill. |
 | `cospace-companion version` | Print the version. |
 
@@ -107,11 +106,20 @@ listing is approved without changing any other code.
   "mcpServers": {
     "cospace": {
       "command": "<install root>/bin/cospace-companion",
-      "args": ["mcp"]
+      "args": ["mcp", "--agent", "claude-code"]
     }
   }
 }
 ```
+
+`install-host` accepts the same `--agent` label and writes it into the printed
+`mcpServers` snippet, so the setup prompt can hand an Agent a ready-to-merge
+entry instead of a bare `["mcp"]`.
+
+`--agent` is optional. It labels the session in the popup's settings list and in
+`doctor`; the value is self-declared, validated (`[a-z][a-z0-9-]{1,31}`) and
+grants nothing. When it is omitted, the name the client sends in MCP
+`initialize` is used instead.
 
 The server exposes the same eight tools, the same JSON Schemas, and the same
 CoSpace skill as the previous companion. `apps/cospace-companion/contract/` pins
@@ -131,9 +139,15 @@ The extension and host speak versioned JSON lines over a per-user endpoint:
 range returns `UPDATE_EXTENSION` or `UPDATE_COMPANION` so the popup can say which
 part is old.
 
-Framing, size limits (1 MiB), request-id shape, and error codes match the
-previous host exactly, which is why the extension needs no changes for the
-transport.
+The extension sends one of three methods over the port: `ping` (handshake:
+protocol range, version, exclusive access, profile), `status` (update check and
+operation, with an optional `force`) and `start` (begin one update, bounded by
+the extension's protocol range). The host sends three kinds back: `mcp-request`
+(relayed kernel call), `mcp-status` (one Agent session announcing itself) and
+`lifecycle` (the bridge is in use, or the host is restarting for an update).
+
+There is one version negotiation — the bridge protocol — so the extension and
+the binary ship together; no legacy method names are accepted.
 
 ## Build and test
 
@@ -152,7 +166,7 @@ Tests cover:
   binary with a stub browser and compares every public payload, including paging
   cursors, version conflicts, validation errors and the skill resources.
 - `tests/host_bridge.rs` — plays the browser: Native Messaging framing,
-  handshake, one relayed kernel call, and clean shutdown.
+  handshake, a relayed kernel call, session announcements, and clean shutdown.
 - `tests/cli.rs` — isolated-HOME install/doctor/uninstall round trip.
 - Unit tests for UTF-16 slicing, id generation, error mapping, browser list
   parsing and the skill digest.
@@ -163,7 +177,7 @@ by `.github/workflows/build-companion.yml`.
 
 ## Troubleshooting
 
-- `doctor` exits 1 and lists browsers as `not registered`: run `repair-host` with
+- `doctor` exits 1 and lists browsers as `not registered`: run `install-host` with
   the id from the popup. Browser profile resets drop the registration.
 - The popup says the connector is offline: make sure the assistant was restarted
   after setup, and that the assistant's MCP config still points at an existing

@@ -23,9 +23,6 @@ use support::{
     reference_for, resolve_space_ref, validation_error, with_page, FolderPathRow,
 };
 
-/// Agent identities accepted by suggestion tools.
-const AUTHORS: [&str; 6] = ["workbuddy", "claude", "codex", "deepseek", "glm", "agent"];
-
 /// Decision statuses accepted by `space_suggestion_list`.
 const STATUSES: [&str; 5] = ["all", "pending", "accepted", "rejected", "conflicted"];
 
@@ -47,6 +44,7 @@ pub fn call_tool(
     bridge: &Bridge,
     name: &str,
     arguments: Option<&Value>,
+    default_author: Option<&str>,
 ) -> Result<Value, ReviewError> {
     let args = match arguments {
         None | Some(Value::Null) => Map::new(),
@@ -59,13 +57,30 @@ pub fn call_tool(
         "space_document_find" => document_find(bridge, &args),
         "space_folder_list" => folder_list(bridge, &args),
         "space_comment_list" => comment_list(bridge, &args),
-        "space_suggest" => suggest(bridge, &args),
+        "space_suggest" => suggest(bridge, &args, default_author),
         "space_suggestion_list" => suggestion_list(bridge, &args),
-        "space_suggest_batch" => suggest_batch(bridge, &args),
+        "space_suggest_batch" => suggest_batch(bridge, &args, default_author),
         _ => Err(ReviewError::new(
             "METHOD_NOT_FOUND",
             format!("Tool {name} not found"),
         )),
+    }
+}
+
+/// Whether one value can be persisted as an author label.
+///
+/// The known vocabulary is a display concern: an unknown label is kept verbatim
+/// and rendered as written, so a third-party Agent stays identifiable without a
+/// new release.
+fn valid_author_label(value: &str) -> bool {
+    crate::label::valid(value)
+}
+
+/// The author to persist: an explicit value wins, otherwise the session identity.
+fn resolve_author(explicit: Option<String>, default: Option<&str>) -> Option<String> {
+    match explicit.filter(|value| !value.is_empty()) {
+        Some(value) => Some(value),
+        None => default.map(str::to_string),
     }
 }
 
@@ -187,7 +202,7 @@ fn validate_schema(tool: &str, args: &Map<String, Value>) -> Result<(), ReviewEr
         }
         if let Some(author) = args.get("author") {
             match author.as_str() {
-                Some(text) if AUTHORS.contains(&text) => {}
+                Some(text) if valid_author_label(text) => {}
                 _ => return Err(invalid_input()),
             }
         }
@@ -528,11 +543,15 @@ fn comment_list(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Rev
     Ok(enrich(args, Value::Object(with_page(result, page))))
 }
 
-fn suggest(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewError> {
+fn suggest(
+    bridge: &Bridge,
+    args: &Map<String, Value>,
+    default_author: Option<&str>,
+) -> Result<Value, ReviewError> {
     validate_schema("space_suggest", args)?;
     let target = resolve_space_ref(&required_string(args, "docId")?)?;
     let comment_id = optional_string(args, "commentId")?;
-    let author = optional_string(args, "author")?;
+    let author = resolve_author(optional_string(args, "author")?, default_author);
     let explanation = optional_string(args, "explanation")?;
     let mut input = Map::new();
     input.insert("docId".to_string(), Value::String(target));
@@ -564,7 +583,7 @@ fn suggest(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewEr
                 .unwrap_or_else(crate::ids::create_id),
         ),
     );
-    if let Some(author) = author.filter(|value| !value.is_empty()) {
+    if let Some(author) = author {
         input.insert("author".to_string(), Value::String(author));
     }
     if let Some(explanation) = explanation.filter(|value| !value.is_empty()) {
@@ -643,7 +662,11 @@ fn suggestion_list(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, 
     Ok(Value::Object(shaped))
 }
 
-fn suggest_batch(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewError> {
+fn suggest_batch(
+    bridge: &Bridge,
+    args: &Map<String, Value>,
+    default_author: Option<&str>,
+) -> Result<Value, ReviewError> {
     validate_schema("space_suggest_batch", args)?;
     let target = resolve_space_ref(&required_string(args, "docId")?)?;
     let Some(items) = args.get("suggestions").and_then(Value::as_array) else {
@@ -699,8 +722,8 @@ fn suggest_batch(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Re
         {
             shaped.insert("explanation".to_string(), Value::String(explanation));
         }
-        if let Some(author) = optional_string(map, "author")?.filter(|value| !value.is_empty()) {
-            if !AUTHORS.contains(&author.as_str()) {
+        if let Some(author) = resolve_author(optional_string(map, "author")?, default_author) {
+            if !valid_author_label(&author) {
                 return Err(invalid_input());
             }
             shaped.insert("author".to_string(), Value::String(author));
@@ -724,4 +747,36 @@ fn suggest_batch(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Re
         vec![Value::Object(input)],
     )?;
     Ok(enrich(args, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_author_label_keeps_third_party_identities() {
+        for label in ["claude-code", "workbuddy", "deepseek", "cursor-nightly"] {
+            assert!(valid_author_label(label), "{label}");
+        }
+        for label in ["", "Claude", "1password", "x", "trailing-", "with space"] {
+            assert!(!valid_author_label(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_author_wins_over_the_session_label() {
+        assert_eq!(
+            resolve_author(Some("glm".into()), Some("claude-code")),
+            Some("glm".into())
+        );
+        assert_eq!(
+            resolve_author(Some(String::new()), Some("claude-code")),
+            Some("claude-code".into())
+        );
+        assert_eq!(
+            resolve_author(None, Some("claude-code")),
+            Some("claude-code".into())
+        );
+        assert_eq!(resolve_author(None, None), None);
+    }
 }

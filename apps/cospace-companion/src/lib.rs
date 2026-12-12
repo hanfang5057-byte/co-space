@@ -22,12 +22,15 @@
 #![allow(clippy::result_large_err)]
 
 pub mod bridge;
+pub mod diagnostics;
 pub mod doctor;
 pub mod error;
 pub mod host;
 pub mod ids;
 pub mod install;
 pub mod json;
+pub mod label;
+mod label_generated;
 pub mod mcp;
 pub mod paths;
 pub mod update;

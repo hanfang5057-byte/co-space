@@ -5,11 +5,11 @@ import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
   BRIDGE_PROTOCOL_VERSION,
-  MCP_STATUS_METHOD,
   NATIVE_HOST_REQUEST_ID_PATTERN,
   NATIVE_HOST_NAME,
 } from '../agent-co-space/native-host-config.ts';
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
+import { agentLabelPattern } from '../../packages/agents/label.generated.ts';
 import { ReviewKernel, dispatchReviewApi } from '../../packages/review-core/index.ts';
 import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.ts';
 import {
@@ -50,6 +50,14 @@ interface HostReplyError {
 }
 type HostReply =
   | { kind: 'mcp-request'; id: string; method: string; args?: unknown }
+  | {
+      kind: 'mcp-status';
+      instanceId: string;
+      companionVersion: string;
+      agent?: string;
+      running: boolean;
+    }
+  | { kind: 'lifecycle'; event: 'bridge-in-use' | 'restarting' }
   | { kind?: never; id: string; error?: HostReplyError; result?: unknown };
 interface PendingReply {
   resolve(value: unknown): void;
@@ -79,19 +87,23 @@ type ExtensionRequest =
     }
   | { type: 'bridge-ping' }
   | { type: 'change-feed-ping' }
-  | { type: 'mcp-status-query' }
+  | { type: 'sessions' }
   | { type: 'bridge-state-query' }
-  | { type: 'companion-update-query' | 'companion-update-check' | 'companion-update-start' }
+  | { type: 'companion-status'; force: boolean }
+  | { type: 'companion-start' }
   | { type: 'review-change' | 'bridge-state' };
 
 interface McpRuntimeStatus {
   instanceId: string;
   companionVersion: string;
-  latestVersion?: string;
+  /** Self-declared Agent label; `null` when the session reported none. */
+  agent: string | null;
   lastSeenAt: number;
 }
 
 const stableVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+/** Self-declared Agent label: lowercase letters, digits and dashes. */
+
 const mcpStatusLifetimeMs = 3 * 60 * 1000;
 
 function parseCommentAnchor(value: unknown): { from: number; to: number; version?: number } | null {
@@ -175,19 +187,18 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
   if (
     value.type === 'bridge-ping' ||
     value.type === 'change-feed-ping' ||
-    value.type === 'mcp-status-query' ||
+    value.type === 'sessions' ||
     value.type === 'bridge-state-query' ||
     value.type === 'review-change' ||
     value.type === 'bridge-state'
   )
     return { type: value.type };
-  if (
-    (value.type === 'companion-update-query' ||
-      value.type === 'companion-update-check' ||
-      value.type === 'companion-update-start') &&
-    Object.keys(value).length === 1
-  )
-    return { type: value.type };
+  if (value.type === 'companion-status' && Object.keys(value).length <= 2) {
+    if (value.force !== undefined && typeof value.force !== 'boolean') return null;
+    return { type: 'companion-status', force: value.force === true };
+  }
+  if (value.type === 'companion-start' && Object.keys(value).length === 1)
+    return { type: 'companion-start' };
   return null;
 }
 let port: chrome.runtime.Port | null = null;
@@ -221,7 +232,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseHostReply(value: unknown): HostReply | null {
-  if (!isRecord(value) || typeof value.id !== 'string' || value.id.length === 0) return null;
+  if (!isRecord(value)) return null;
+  if (value.kind === 'mcp-status') {
+    const agent =
+      typeof value.agent === 'string' && agentLabelPattern.test(value.agent)
+        ? value.agent
+        : undefined;
+    if (
+      typeof value.instanceId !== 'string' ||
+      !NATIVE_HOST_REQUEST_ID_PATTERN.test(value.instanceId) ||
+      typeof value.companionVersion !== 'string' ||
+      !stableVersionPattern.test(value.companionVersion)
+    )
+      return null;
+    return {
+      kind: 'mcp-status',
+      instanceId: value.instanceId,
+      companionVersion: value.companionVersion,
+      ...(agent ? { agent } : {}),
+      running: value.running === true,
+    };
+  }
+  if (value.kind === 'lifecycle') {
+    if (value.event !== 'bridge-in-use' && value.event !== 'restarting') return null;
+    return { kind: 'lifecycle', event: value.event };
+  }
+  if (typeof value.id !== 'string' || value.id.length === 0) return null;
   if (value.kind === 'mcp-request') {
     if (typeof value.method !== 'string' || value.method.length === 0) return null;
     return {
@@ -252,31 +288,33 @@ function connectHost() {
   if (port) return port;
   port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
   port.onMessage.addListener((raw: unknown) => {
-    if (isRecord(raw) && raw.kind === 'update-switching') {
-      updateReconnectAfter = Date.now() + 20_000;
-      void chrome.storage?.session
-        ?.set({ [reconnectAfterKey]: updateReconnectAfter })
-        .catch(() => {});
-      void broadcast({ type: 'companion-update-switching' });
-      return;
-    }
-    if (isRecord(raw) && raw.kind === 'bridge-in-use') {
-      bridgeInUse = true;
-      void chrome.alarms.clear(bridgeReconnectAlarm);
-      for (const waiter of pending.values()) {
-        waiter.reject(Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' }));
-      }
-      pending.clear();
-      void broadcast({ type: 'bridge-state', connected: false, inUse: true });
-      return;
-    }
     const message = parseHostReply(raw);
     if (!message) return;
-    if (message.kind === 'mcp-request') {
-      if (message.method === MCP_STATUS_METHOD) {
-        recordMcpRuntimeStatus(message);
-        return;
+    if (message.kind === 'lifecycle') {
+      if (message.event === 'restarting') {
+        updateReconnectAfter = Date.now() + 20_000;
+        void chrome.storage?.session
+          ?.set({ [reconnectAfterKey]: updateReconnectAfter })
+          .catch(() => {});
+        void broadcast({ type: 'companion-restarting' });
+      } else {
+        bridgeInUse = true;
+        void chrome.alarms.clear(bridgeReconnectAlarm);
+        for (const waiter of pending.values()) {
+          waiter.reject(
+            Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' }),
+          );
+        }
+        pending.clear();
+        void broadcast({ type: 'bridge-state', connected: false, inUse: true });
       }
+      return;
+    }
+    if (message.kind === 'mcp-status') {
+      recordSessionStatus(message);
+      return;
+    }
+    if (message.kind === 'mcp-request') {
       void (async () => {
         try {
           if (!bridgeVerified)
@@ -335,35 +373,15 @@ function connectHost() {
   return port;
 }
 
-function recordMcpRuntimeStatus(message: Extract<HostReply, { kind: 'mcp-request' }>): void {
-  const value = message.args;
-  if (
-    !isRecord(value) ||
-    typeof value.instanceId !== 'string' ||
-    !NATIVE_HOST_REQUEST_ID_PATTERN.test(value.instanceId) ||
-    typeof value.companionVersion !== 'string' ||
-    !stableVersionPattern.test(value.companionVersion) ||
-    (value.latestVersion !== undefined &&
-      (typeof value.latestVersion !== 'string' ||
-        !stableVersionPattern.test(value.latestVersion))) ||
-    value.running !== true
-  ) {
-    port?.postMessage({
-      id: message.id,
-      error: { code: 'INVALID_INPUT', message: safeBridgeErrorMessage },
-    });
-    return;
-  }
+function recordSessionStatus(message: Extract<HostReply, { kind: 'mcp-status' }>): void {
   const status: McpRuntimeStatus = {
-    instanceId: value.instanceId,
-    companionVersion: value.companionVersion,
-    ...(typeof value.latestVersion === 'string' ? { latestVersion: value.latestVersion } : {}),
+    instanceId: message.instanceId,
+    companionVersion: message.companionVersion,
+    agent: message.agent ?? null,
     lastSeenAt: Date.now(),
   };
   mcpRuntimeStatuses.set(status.instanceId, status);
-  const activeStatuses = getActiveMcpRuntimeStatuses();
-  port?.postMessage({ id: message.id, result: { accepted: true } });
-  void broadcast({ type: 'mcp-status-changed', mcpRuntimes: activeStatuses });
+  void broadcast({ type: 'sessions-changed', sessions: getActiveMcpRuntimeStatuses() });
 }
 
 function getActiveMcpRuntimeStatuses(): McpRuntimeStatus[] {
@@ -431,10 +449,12 @@ async function hostRequest(
   });
 }
 
-async function queryCompanionUpdate(): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
+async function queryCompanionUpdate(
+  force = false,
+): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
   if (bridgeInUse)
     throw Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' });
-  const raw = await hostRequest('update.status', { managementProtocolVersion: 1 }, 1800);
+  const raw = await hostRequest('status', { force }, 1800);
   const status = parseCompanionUpdateStatus(raw);
   if (!status)
     throw Object.assign(new Error('Invalid update status'), { code: 'INVALID_RESPONSE' });
@@ -454,10 +474,11 @@ async function startCompanionUpdate(sender: chrome.runtime.MessageSender): Promi
     (status.check.state !== 'available' && status.operation?.phase !== 'retryable')
   )
     throw Object.assign(new Error('No update is available'), { code: 'UNAVAILABLE' });
-  const result = await hostRequest('update.start', {
-    managementProtocolVersion: 1,
-    extensionMinProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
-    extensionMaxProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
+  const result = await hostRequest('start', {
+    extensionProtocol: {
+      min: BRIDGE_PROTOCOL_MIN_SUPPORTED,
+      max: BRIDGE_PROTOCOL_MAX_SUPPORTED,
+    },
   });
   const accepted = parseCompanionUpdateStart(result);
   if (!accepted)
@@ -465,44 +486,13 @@ async function startCompanionUpdate(sender: chrome.runtime.MessageSender): Promi
   return accepted;
 }
 
-async function checkCompanionUpdate(): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
-  const current = await queryCompanionUpdate();
-  if (!current?.capabilities.includes('check'))
-    throw Object.assign(new Error('Update check is unavailable'), { code: 'UNAVAILABLE' });
-  const raw = await hostRequest('update.check', { managementProtocolVersion: 1, force: true });
-  const status = parseCompanionUpdateStatus(raw);
-  if (!status)
-    throw Object.assign(new Error('Invalid update status'), { code: 'INVALID_RESPONSE' });
-  return status;
-}
-
 async function pingHost(): Promise<unknown> {
-  const payload = {
+  return hostRequest('ping', {
     protocolVersion: BRIDGE_PROTOCOL_VERSION,
     minSupportedProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
     maxSupportedProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
     extensionVersion: BROWSER_EXTENSION_VERSION,
-  };
-  try {
-    return await hostRequest('ping', payload);
-  } catch (error: unknown) {
-    // Legacy Hosts only inspect protocolVersion. Probe older versions so a new
-    // extension can still connect when their single version is in our range.
-    if (!isRecord(error) || error.code !== 'BRIDGE_PROTOCOL_MISMATCH') throw error;
-    for (
-      let protocolVersion = BRIDGE_PROTOCOL_MAX_SUPPORTED - 1;
-      protocolVersion >= BRIDGE_PROTOCOL_MIN_SUPPORTED;
-      protocolVersion--
-    ) {
-      try {
-        return await hostRequest('ping', { protocolVersion });
-      } catch (retryError: unknown) {
-        if (!isRecord(retryError) || retryError.code !== 'BRIDGE_PROTOCOL_MISMATCH')
-          throw retryError;
-      }
-    }
-    throw error;
-  }
+  });
 }
 
 function scheduleBridgeReconnect(): void {
@@ -601,15 +591,13 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           anchor: message.anchor,
         });
       else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
-      else if (message.type === 'mcp-status-query')
-        result = { mcpRuntimes: getActiveMcpRuntimeStatuses() };
+      else if (message.type === 'sessions') result = { sessions: getActiveMcpRuntimeStatuses() };
       else if (message.type === 'bridge-state-query') {
         if (bridgeCheck) await bridgeCheck.catch(() => {});
         result = { connected: bridgeVerified, inUse: bridgeInUse };
-      } else if (message.type === 'companion-update-query') result = await queryCompanionUpdate();
-      else if (message.type === 'companion-update-check') result = await checkCompanionUpdate();
-      else if (message.type === 'companion-update-start')
-        result = await startCompanionUpdate(sender);
+      } else if (message.type === 'companion-status')
+        result = await queryCompanionUpdate(message.force);
+      else if (message.type === 'companion-start') result = await startCompanionUpdate(sender);
       // The document change feed is the runtime message channel itself, so an
       // answer proves the page will receive broadcasts until the worker dies.
       else if (message.type === 'change-feed-ping') result = { connected: true };

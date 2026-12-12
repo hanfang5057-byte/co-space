@@ -57,13 +57,26 @@ impl Bridge {
     /// bridge limit, `INVALID_RESPONSE` when the reply is not a matching
     /// envelope, and otherwise the extension's own code and message.
     pub fn call(&self, method: &str, args: Value) -> Result<Value, ReviewError> {
+        self.call_with_timeout(method, args, RESPONSE_TIMEOUT)
+    }
+
+    /// Invoke one kernel method with an explicit deadline.
+    ///
+    /// `doctor` uses a short deadline: a diagnostic must not hang for as long as
+    /// a real tool call is allowed to.
+    pub fn call_with_timeout(
+        &self,
+        method: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<Value, ReviewError> {
         let profile = self.profile.clone();
         let method = method.to_string();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(exchange(&profile, &method, args));
+            let _ = sender.send(exchange(&profile, &method, args, timeout));
         });
-        match receiver.recv_timeout(RESPONSE_TIMEOUT) {
+        match receiver.recv_timeout(timeout) {
             Ok(result) => result,
             Err(_) => Err(ReviewError::new(
                 "EXTENSION_OFFLINE",
@@ -81,7 +94,7 @@ impl Default for Bridge {
 
 type Exchange<T> = Result<T, ReviewError>;
 
-fn exchange(profile: &str, method: &str, args: Value) -> Exchange<Value> {
+fn exchange(profile: &str, method: &str, args: Value, timeout: Duration) -> Exchange<Value> {
     let id = create_id();
     if !is_bridge_request_id(&id) {
         return Err(ReviewError::new(
@@ -92,7 +105,7 @@ fn exchange(profile: &str, method: &str, args: Value) -> Exchange<Value> {
     let mut stream = connect(profile).map_err(|_| extension_offline())?;
     // Stop a peer that accepts the connection and then goes silent. The caller's
     // `recv_timeout` remains the guarantee for transports without this support.
-    let _ = stream.set_recv_timeout(Some(RESPONSE_TIMEOUT));
+    let _ = stream.set_recv_timeout(Some(timeout));
     let request = json!({ "id": id, "method": method, "args": args });
     let mut line = crate::json::compact(&request);
     line.push('\n');

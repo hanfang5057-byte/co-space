@@ -14,6 +14,11 @@ type RuntimeListener = (
 ) => boolean | undefined;
 type HostListener = (value: unknown) => void;
 
+/** Narrow a native message payload without leaking `any` into the harness. */
+function isRecordPayload(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** Exercise actual worker dispatch with simulated native messaging and IndexedDB. */
 test('local operations remain available offline and on old hosts, but confirmed conflicts block them', async () => {
   let mode: 'missing' | 'old' | 'conflict' | 'current' = 'missing';
@@ -55,16 +60,13 @@ test('local operations remain available offline and on old hosts, but confirmed 
             },
           },
           postMessage(message: { id: string; method: string; payload?: unknown }) {
-            if (
-              (message.method === 'update.status' || message.method === 'update.check') &&
-              mode === 'current'
-            ) {
-              if (message.method === 'update.check') updateChecks++;
+            if (message.method === 'status' && mode === 'current') {
+              if (isRecordPayload(message.payload) && message.payload.force === true)
+                updateChecks++;
               queueMicrotask(() =>
                 onMessage?.({
                   id: message.id,
                   result: {
-                    managementProtocolVersion: 1,
                     currentVersion: '1.0.0',
                     capabilities: ['status', 'check', 'start'],
                     check: { state: 'available', currentVersion: '1.0.0', latestVersion: '1.1.0' },
@@ -74,7 +76,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
               );
               return;
             }
-            if (message.method === 'update.start' && mode === 'current') {
+            if (message.method === 'start' && mode === 'current') {
               updateStarts++;
               lastUpdatePayload = message.payload;
               queueMicrotask(() =>
@@ -89,7 +91,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
             queueMicrotask(() => {
               if (mode === 'missing') onDisconnect?.();
               else if (mode === 'conflict') {
-                onMessage?.({ kind: 'bridge-in-use' });
+                onMessage?.({ kind: 'lifecycle', event: 'bridge-in-use' });
                 onDisconnect?.();
               } else
                 onMessage?.({
@@ -161,10 +163,9 @@ test('local operations remain available offline and on old hosts, but confirmed 
   const blocked = await create();
   assert.equal(blocked.ok, false);
   assert.equal(blocked.code, 'BRIDGE_IN_USE');
-  assert.equal((await send({ type: 'companion-update-query' })).code, 'BRIDGE_IN_USE');
+  assert.equal((await send({ type: 'companion-status', force: false })).code, 'BRIDGE_IN_USE');
   assert.equal(
-    (await send({ type: 'companion-update-start' }, 'chrome-extension://test-extension/popup.html'))
-      .code,
+    (await send({ type: 'companion-start' }, 'chrome-extension://test-extension/popup.html')).code,
     'BRIDGE_IN_USE',
   );
   assert.equal(updateStarts, 0);
@@ -180,29 +181,41 @@ test('local operations remain available offline and on old hosts, but confirmed 
   assert.equal(summaries.ok, true);
   assert.ok(Array.isArray(summaries.result));
   assert.equal(summaries.result.length, 4);
-  assert.equal((await send({ type: 'companion-update-query' })).ok, true);
-  assert.equal((await send({ type: 'companion-update-check' })).ok, true);
+  assert.equal((await send({ type: 'companion-status', force: false })).ok, true);
+  assert.equal((await send({ type: 'companion-status', force: true })).ok, true);
   assert.equal(updateChecks, 1);
-  assert.equal((await send({ type: 'companion-update-start' })).code, 'FORBIDDEN');
+  assert.equal((await send({ type: 'companion-start' })).code, 'FORBIDDEN');
   assert.equal(
-    (await send({ type: 'companion-update-start' }, 'chrome-extension://test-extension/popup.html'))
-      .ok,
+    (await send({ type: 'companion-start' }, 'chrome-extension://test-extension/popup.html')).ok,
     true,
   );
   assert.equal(updateStarts, 1);
-  assert.deepEqual(lastUpdatePayload, {
-    managementProtocolVersion: 1,
-    extensionMinProtocolVersion: 1,
-    extensionMaxProtocolVersion: 1,
+  assert.deepEqual(lastUpdatePayload, { extensionProtocol: { min: 1, max: 1 } });
+
+  // Session announcements are their own message kind, never kernel calls.
+  activeNativeMessage?.({
+    kind: 'mcp-status',
+    instanceId: 'AbCdEf0123456789',
+    companionVersion: '1.0.0',
+    agent: 'claude-code',
+    running: true,
   });
-  activeNativeMessage?.({ kind: 'update-switching' });
+  const listed = await send({ type: 'sessions' });
+  assert.equal(listed.ok, true);
+  const sessions = (listed.result as { sessions: Array<Record<string, unknown>> }).sessions;
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0]?.instanceId, 'AbCdEf0123456789');
+  assert.equal(sessions[0]?.agent, 'claude-code');
+  assert.equal(sessions[0]?.companionVersion, '1.0.0');
+
+  activeNativeMessage?.({ kind: 'lifecycle', event: 'restarting' });
   assert.equal(typeof sessionValues.companionUpdateReconnectAfter, 'number');
-  assert.equal((await send({ type: 'companion-update-query' })).code, 'SERVICE_DRAINING');
+  assert.equal((await send({ type: 'companion-status', force: false })).code, 'SERVICE_DRAINING');
   assert.equal((await create()).ok, true, 'local documents stay available while switching');
   const beforeRestart = connections;
   const workerModule = new URL('../apps/browser-extension/background.ts', import.meta.url);
   workerModule.searchParams.set('restart', '1');
   await import(workerModule.href);
-  assert.equal((await send({ type: 'companion-update-query' })).code, 'SERVICE_DRAINING');
+  assert.equal((await send({ type: 'companion-status', force: false })).code, 'SERVICE_DRAINING');
   assert.equal(connections, beforeRestart, 'worker restart respects the saved reconnect window');
 });

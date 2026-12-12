@@ -22,6 +22,7 @@ SITE_BASE=${SITE_BASE%/}
 DOWNLOAD_BASE="$SITE_BASE/downloads/browser-companion"
 
 EXTENSION_IDS=""
+AGENT_LABEL=
 BROWSERS=""
 VERSION=""
 UNINSTALL=false
@@ -33,6 +34,8 @@ Install the CoSpace Companion for an AI assistant.
 Options:
   --extension-id <id>   Allow one browser extension id (32 letters a-p).
                         Repeat for more than one extension.
+  --agent <id>          Label this assistant in the popup (for example claude-code).
+                        Only a display name; it grants nothing.
   --browser <list>      chrome,edge,brave,chromium or all (default: detected).
   --version <version>   Install a specific version instead of the latest.
   --uninstall           Remove the Companion and its browser registration.
@@ -66,6 +69,14 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       BROWSERS=$2
+      shift 2
+      ;;
+    --agent)
+      if [ "$#" -lt 2 ]; then
+        echo 'Missing value for --agent.' >&2
+        exit 2
+      fi
+      AGENT_LABEL=$2
       shift 2
       ;;
     --version)
@@ -183,6 +194,9 @@ ln -sf "$TARGET_BIN" "$BIN_LINK"
 set -- install-host
 if [ -n "$BROWSERS" ]; then
   set -- "$@" --browser "$BROWSERS"
+fi
+if [ -n "$AGENT_LABEL" ]; then
+  set -- "$@" --agent "$AGENT_LABEL"
 fi
 for EXTENSION_ID in $EXTENSION_IDS; do
   set -- "$@" --extension-id "$EXTENSION_ID"

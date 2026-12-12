@@ -10,7 +10,7 @@
 
 use cospace_companion::mcp::skills::SKILL_MARKDOWN;
 use cospace_companion::version::{BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED};
-use cospace_companion::{doctor, host, install, mcp, version};
+use cospace_companion::{diagnostics, doctor, host, install, mcp, version};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,7 +27,13 @@ fn run(args: &[String]) -> i32 {
         return host::serve(first);
     }
     match first.as_str() {
-        "mcp" => mcp::serve(),
+        "mcp" => match parse_agent(&args[1..]) {
+            Ok(agent) => mcp::serve(agent),
+            Err(error) => {
+                diagnostics::fail("INVALID_INPUT", error);
+                EXIT_USAGE
+            }
+        },
         "host" => match args.get(1) {
             Some(origin) => host::serve(origin),
             None => {
@@ -35,7 +41,7 @@ fn run(args: &[String]) -> i32 {
                 2
             }
         },
-        "install-host" | "repair-host" => install_host(&args[1..]),
+        "install-host" => install_host(&args[1..]),
         "uninstall-host" => uninstall_host(&args[1..]),
         "doctor" => doctor_command(&args[1..]),
         "show-skill" => {
@@ -51,11 +57,41 @@ fn run(args: &[String]) -> i32 {
             0
         }
         _ => {
-            eprintln!("Unknown command: {first}");
+            diagnostics::fail("INVALID_INPUT", format!("unknown command {first}"));
             print_usage();
-            2
+            EXIT_USAGE
         }
     }
+}
+
+/// Exit code for an invalid invocation.
+const EXIT_USAGE: i32 = 2;
+
+/// Parse `mcp --agent <id>` into a validated Agent label.
+///
+/// The label is self-declared by whoever writes the Agent configuration, so it
+/// is a display and diagnostics aid, never an authorization fact.
+fn parse_agent(args: &[String]) -> Result<Option<String>, String> {
+    let mut agent = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--agent" => {
+                // A person or an Agent types this during setup, so accept the
+                // name as written and normalize it instead of rejecting it.
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--agent needs a value".to_string())?;
+                agent = Some(
+                    mcp::normalize_agent_label(value)
+                        .ok_or_else(|| format!("{value:?} is not an agent id"))?,
+                );
+                index += 2;
+            }
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(agent)
 }
 
 /// Render a JSON value for display.
@@ -70,14 +106,15 @@ fn print_usage() {
     println!(
         "CoSpace Companion {}\n\n\
          Usage:\n  \
-         cospace-companion mcp                       Run the MCP stdio server for an Agent\n  \
+         cospace-companion mcp [--agent <id>]        Run the MCP stdio server for an Agent\n  \
          cospace-companion host <extension-origin>   Run the browser Native Messaging Host\n  \
-         cospace-companion install-host [--browser chrome,edge,brave,chromium|all] [--extension-id <id>]...\n  \
-         cospace-companion repair-host [same options]  Rebuild every registration\n  \
+         cospace-companion install-host [--browser chrome,edge,brave,chromium|all] [--extension-id <id>]... [--agent <id>]\n  \
          cospace-companion uninstall-host [--browser ...]\n  \
-         cospace-companion doctor [--json]           Report local registration state\n  \
+         cospace-companion doctor [--json]           Report registration and bridge state\n  \
          cospace-companion show-skill                Print the CoSpace review skill\n  \
          cospace-companion version\n\n\
+         --agent labels the session as <id> (for example claude-code or cursor).\n\
+         It is a display hint only; it grants nothing.\n\n\
          Bridge protocol: {}-{}",
         version::COMPANION_VERSION,
         BRIDGE_PROTOCOL_MIN_SUPPORTED,
@@ -88,11 +125,13 @@ fn print_usage() {
 struct InstallOptions {
     browsers: Option<Vec<install::Browser>>,
     extension_ids: Vec<String>,
+    agent: Option<String>,
 }
 
 fn parse_install_options(args: &[String]) -> Result<InstallOptions, String> {
     let mut browsers: Option<Vec<install::Browser>> = None;
     let mut extension_ids: Vec<String> = Vec::new();
+    let mut agent: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -101,6 +140,18 @@ fn parse_install_options(args: &[String]) -> Result<InstallOptions, String> {
                     .get(index + 1)
                     .ok_or_else(|| "--browser needs a value".to_string())?;
                 browsers = Some(install::parse_browser_list(value)?);
+                index += 2;
+            }
+            "--agent" => {
+                // A person or an Agent types this during setup, so accept the
+                // name as written and normalize it instead of rejecting it.
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--agent needs a value".to_string())?;
+                agent = Some(
+                    mcp::normalize_agent_label(value)
+                        .ok_or_else(|| format!("{value:?} is not an agent id"))?,
+                );
                 index += 2;
             }
             "--extension-id" => {
@@ -116,6 +167,7 @@ fn parse_install_options(args: &[String]) -> Result<InstallOptions, String> {
     Ok(InstallOptions {
         browsers,
         extension_ids,
+        agent,
     })
 }
 
@@ -173,13 +225,18 @@ fn install_host(args: &[String]) -> i32 {
             }
             println!();
             println!("Merge this into your Agent's MCP configuration (keep other servers):");
+            let mut args: Vec<String> = vec!["mcp".to_string()];
+            if let Some(agent) = options.agent.as_deref() {
+                args.push("--agent".to_string());
+                args.push(agent.to_string());
+            }
             println!(
                 "{}",
                 render_json(&serde_json::json!({
                     "mcpServers": {
                         "cospace": {
                             "command": executable.display().to_string(),
-                            "args": ["mcp"],
+                            "args": args,
                         }
                     }
                 }))
@@ -238,6 +295,22 @@ fn doctor_command(args: &[String]) -> i32 {
         println!("Platform: {} {}", report.platform, report.architecture);
         println!("Executable: {}", report.executable);
         println!("Bridge endpoint: {}", report.bridge_endpoint);
+        match &report.runtime {
+            runtime if runtime.connected => {
+                let version = runtime.companion_version.as_deref().unwrap_or("unknown");
+                let protocol = runtime
+                    .protocol_version
+                    .map_or_else(|| "unknown".to_string(), |value| value.to_string());
+                println!(
+                    "Bridge: answering as {version}, protocol {protocol}, update {}",
+                    runtime.update_state.as_deref().unwrap_or("unknown")
+                );
+            }
+            runtime => println!(
+                "Bridge: not answering ({})",
+                runtime.error_code.as_deref().unwrap_or("unknown")
+            ),
+        }
         for browser in &report.browsers {
             let state = match (browser.registered, browser.launcher_present) {
                 (true, true) => "registered",
@@ -253,7 +326,7 @@ fn doctor_command(args: &[String]) -> i32 {
         }
         if !report.ready {
             println!();
-            println!("Run `cospace-companion repair-host --extension-id <id>` to rebuild the registration.");
+            println!("Run `cospace-companion install-host --extension-id <id>` to rebuild the registration.");
         }
     }
     if report.ready {

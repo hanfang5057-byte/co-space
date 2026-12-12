@@ -161,8 +161,22 @@ test('suggestion metadata normalizes unknown Agents and validates concise explan
       author: 'unknown-agent',
       operationId: 'legacy-agent',
     });
-    assert.equal(proposal.suggestion.author, 'agent');
+    // A well-formed label is kept as written: the vocabulary is display-only, so
+    // a third-party Agent stays identifiable without a new release.
+    assert.equal(proposal.suggestion.author, 'unknown-agent');
     assert.equal(proposal.suggestion.explanation, '');
+    const unusable = store.propose({
+      docId: 'd',
+      baseVersion: 0,
+      from: 1,
+      to: 2,
+      expected: 'b',
+      replacement: 'B',
+      author: 'Bad Label!',
+      operationId: 'bad-label',
+    });
+    // Anything that cannot be a label collapses to the `agent` sentinel.
+    assert.equal(unusable.suggestion.author, 'agent');
   } finally {
     store.close();
   }

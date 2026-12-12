@@ -1,11 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ChevronRight, Copy, Link2 } from 'lucide-react';
+import { ChevronRight, Copy } from 'lucide-react';
 import { ConflictPage } from './conflict-page.tsx';
 import { BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED } from './version.ts';
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
-import { translateExtension } from './i18n.ts';
+import { reviewDisplayName, translateExtension } from './i18n.ts';
 import { compareCompanionVersions } from './companion-version.ts';
+import {
+  promptKind as resolvePromptKind,
+  sessionDisplayName,
+  sortSessions,
+  summarizeAssistant,
+  type AssistantSession,
+  type AssistantState,
+  type PromptKind,
+} from './popup-model.ts';
 import { parseCompanionUpdateStatus, type CompanionUpdateStatus } from './companion-update.ts';
 // The brand master is vector: the popup draws it directly so the mark stays
 // sharp at any device pixel ratio instead of being upscaled from a 32 px PNG.
@@ -20,29 +29,45 @@ interface Envelope {
   code?: string;
 }
 
-interface McpRuntimeStatus {
-  companionVersion: string;
-  latestVersion?: string;
-}
+type ChipTone = 'success' | 'warn' | 'info' | 'danger' | 'idle';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const extensionId = chrome.runtime.id;
 const t = translateExtension;
 let iconUpdate = 0;
-const agentPrompt = (updateRequired: boolean) =>
-  t(updateRequired ? 'popup.prompt.updateText' : 'popup.prompt.text', { extensionId });
+const promptTextKey: Record<PromptKind, string> = {
+  install: 'popup.prompt.text',
+  configure: 'popup.prompt.configureText',
+  update: 'popup.prompt.updateText',
+};
 
-function parseMcpRuntimes(value: unknown): McpRuntimeStatus[] {
+const promptCopiedKey: Record<PromptKind, string> = {
+  install: 'popup.copy.promptCopied',
+  configure: 'popup.copy.configurePromptCopied',
+  update: 'popup.copy.updatePromptCopied',
+};
+
+const agentPrompt = (kind: PromptKind) => t(promptTextKey[kind], { extensionId });
+
+function parseSessions(value: unknown): AssistantSession[] {
   if (!isRecord(value) || value.ok !== true || !isRecord(value.result)) return [];
-  const runtimes = value.result.mcpRuntimes;
-  if (!Array.isArray(runtimes)) return [];
-  return runtimes.flatMap((item): McpRuntimeStatus[] => {
-    if (!isRecord(item) || typeof item.companionVersion !== 'string') return [];
+  const sessions = value.result.sessions;
+  if (!Array.isArray(sessions)) return [];
+  return sessions.flatMap((item): AssistantSession[] => {
+    if (
+      !isRecord(item) ||
+      typeof item.instanceId !== 'string' ||
+      typeof item.companionVersion !== 'string' ||
+      typeof item.lastSeenAt !== 'number'
+    )
+      return [];
     return [
       {
+        instanceId: item.instanceId,
         companionVersion: item.companionVersion,
-        ...(typeof item.latestVersion === 'string' ? { latestVersion: item.latestVersion } : {}),
+        agent: typeof item.agent === 'string' ? item.agent : null,
+        lastSeenAt: item.lastSeenAt,
       },
     ];
   });
@@ -114,6 +139,33 @@ async function loadActionIcon(size: number): Promise<HTMLImageElement> {
   return image;
 }
 
+const chipToneByState: Record<AssistantState, ChipTone> = {
+  online: 'success',
+  pending: 'idle',
+  restart: 'warn',
+  reconnecting: 'info',
+};
+
+function StatusChip({ tone, label, ring }: { tone: ChipTone; label: string; ring: boolean }) {
+  return (
+    <span className={`status-chip tone-${tone}${ring ? ' is-ring' : ''}`}>
+      <span className="status-dot" aria-hidden="true" />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+/** How stale a session's last heartbeat is, in the popup's own words. */
+function heartbeatAge(lastSeenAt: number): string {
+  const seconds = Math.max(0, Math.round((Date.now() - lastSeenAt) / 1000));
+  if (seconds < 60) return t('popup.settings.secondsAgo', { count: seconds });
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return t('popup.settings.minutesAgo', { count: minutes });
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return t('popup.settings.hoursAgo', { count: hours });
+  return t('popup.settings.daysAgo', { count: Math.round(hours / 24) });
+}
+
 function formatDate(value: unknown): string {
   if (typeof value !== 'string') return '';
   const date = new Date(value);
@@ -155,7 +207,7 @@ function PopupApp() {
   const [bridge, setBridge] = useState<BridgeStatus>('checking');
   const [bridgeDetail, setBridgeDetail] = useState(t('popup.bridge.checking'));
   const [hostVersion, setHostVersion] = useState<string | null>(null);
-  const [mcpRuntimes, setMcpRuntimes] = useState<McpRuntimeStatus[]>([]);
+  const [sessions, setSessions] = useState<AssistantSession[]>([]);
   const [documents, setDocuments] = useState<ReviewDocumentSummary[]>([]);
   const [documentsLoaded, setDocumentsLoaded] = useState(false);
   const [documentsError, setDocumentsError] = useState(false);
@@ -241,7 +293,7 @@ function PopupApp() {
           setBridge('online');
           setBridgeDetail(t('popup.bridge.companionVersion', { version: result.companionVersion }));
           setTrafficIcon('online');
-          await refreshMcpRuntimes();
+          await refreshSessions();
           return;
         }
         setHostVersion(null);
@@ -275,28 +327,30 @@ function PopupApp() {
     }
   }
 
-  async function refreshMcpRuntimes(): Promise<void> {
+  async function refreshSessions(): Promise<void> {
     try {
-      const raw: unknown = await chrome.runtime.sendMessage({ type: 'mcp-status-query' });
-      setMcpRuntimes(parseMcpRuntimes(raw));
+      const raw: unknown = await chrome.runtime.sendMessage({ type: 'sessions' });
+      setSessions(parseSessions(raw));
     } catch {
-      setMcpRuntimes([]);
+      setSessions([]);
     }
   }
 
   useEffect(() => {
     void checkBridge();
-    void refreshMcpRuntimes();
+    void refreshSessions();
     void refreshUpdateStatus();
     const onRuntimeMessage = (raw: unknown) => {
       if (isRecord(raw) && raw.type === 'bridge-state' && typeof raw.inUse === 'boolean')
         setConflict(raw.inUse);
-      if (isRecord(raw) && raw.type === 'companion-update-switching') setUpdateSwitching(true);
+      if (isRecord(raw) && raw.type === 'companion-restarting') setUpdateSwitching(true);
+      if (isRecord(raw) && raw.type === 'sessions-changed')
+        setSessions(parseSessions({ ok: true, result: { sessions: raw.sessions } }));
       if (isRecord(raw) && raw.type === 'bridge-state' && raw.connected === true) {
         setBridge('online');
         setUpdateSwitching(false);
         void refreshUpdateStatus();
-        void refreshMcpRuntimes();
+        void refreshSessions();
       }
       if (
         isRecord(raw) &&
@@ -305,8 +359,6 @@ function PopupApp() {
         raw.inUse !== true
       )
         setBridge((current) => (current === 'attention' ? current : 'offline'));
-      if (isRecord(raw) && raw.type === 'mcp-status-changed')
-        setMcpRuntimes(parseMcpRuntimes({ ok: true, result: raw }));
     };
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
     return () => chrome.runtime.onMessage.removeListener(onRuntimeMessage);
@@ -366,10 +418,7 @@ function PopupApp() {
   }
 
   async function copyAgentPrompt() {
-    await copyText(
-      agentPrompt(updateRequired),
-      t(updateRequired ? 'popup.copy.updatePromptCopied' : 'popup.copy.promptCopied'),
-    );
+    await copyText(agentPrompt(promptKind), t(promptCopiedKey[promptKind]));
   }
 
   function openDocument(id: string) {
@@ -378,10 +427,8 @@ function PopupApp() {
     });
   }
 
-  const recommendedVersion =
-    updateStatus?.check.latestVersion ??
-    mcpRuntimes.find((runtime) => runtime.latestVersion)?.latestVersion;
-  const mcpVersions = [...new Set(mcpRuntimes.map((runtime) => runtime.companionVersion))];
+  const recommendedVersion = updateStatus?.check.latestVersion;
+  const mcpVersions = [...new Set(sessions.map((runtime) => runtime.companionVersion))];
   const versionMismatch =
     hostVersion !== null && mcpVersions.some((version) => version !== hostVersion);
   const versionBehind = Boolean(
@@ -407,6 +454,17 @@ function PopupApp() {
     operationPhase === 'retryable' ||
     operationPhase === 'failed' ||
     (!restartNeeded && (versionMismatch || versionBehind));
+  const setupComplete =
+    bridge === 'online' &&
+    mcpVersions.length > 0 &&
+    !versionMismatch &&
+    !versionBehind &&
+    !restartNeeded &&
+    !updateRequired;
+  const promptKind: PromptKind = resolvePromptKind({
+    updateRequired,
+    connectorOnline: bridge === 'online',
+  });
   const autoUpdateView =
     updateSwitching ||
     (canSelfUpdate &&
@@ -442,6 +500,28 @@ function PopupApp() {
                               updateStatus.check.state === 'unavailable'
                             ? t('popup.update.unavailable')
                             : null;
+  const assistantSummary = summarizeAssistant(sessions, hostVersion ?? '');
+  const connectorChip = updateInProgress
+    ? { tone: 'info' as ChipTone, key: 'popup.chip.updating', ring: false }
+    : operationPhase === 'failed'
+      ? { tone: 'danger' as ChipTone, key: 'popup.chip.updateFailed', ring: false }
+      : updateAvailable
+        ? { tone: 'warn' as ChipTone, key: 'popup.chip.updateAvailable', ring: true }
+        : bridge === 'attention'
+          ? { tone: 'warn' as ChipTone, key: 'popup.chip.incompatible', ring: true }
+          : bridge === 'online'
+            ? { tone: 'success' as ChipTone, key: 'popup.chip.connected', ring: false }
+            : { tone: 'idle' as ChipTone, key: 'popup.chip.notConnected', ring: true };
+  const assistantChip =
+    assistantSummary.state === 'restart'
+      ? { tone: 'warn' as ChipTone, key: 'popup.chip.restart', ring: true }
+      : assistantSummary.state === 'pending'
+        ? { tone: 'idle' as ChipTone, key: 'popup.chip.pending', ring: true }
+        : { tone: chipToneByState.online, key: 'popup.chip.online', ring: false };
+  const restartHint =
+    assistantSummary.state === 'restart'
+      ? t('popup.hint.restart', { count: assistantSummary.pendingCount })
+      : null;
   const mcpVersionLabel = mcpVersions.join(', ');
   const companionStatusMessage =
     updateMessage ??
@@ -495,40 +575,118 @@ function PopupApp() {
             {settingsOpen ? t('popup.agentSettingsTitle') : t('popup.workspaceTitle')}
           </h1>
         </div>
-        {!settingsOpen && (
+      </header>
+
+      {!settingsOpen && (
+        <section className="status-section" aria-label={t('popup.module.connector')}>
           <button
-            className="assistant-pill"
+            className="status-module"
             type="button"
             title={bridgeDetail}
             onClick={() => setSettingsOpen(true)}
           >
-            <span className="assistant-pill-icon">
-              <Link2 size={14} strokeWidth={1.9} aria-hidden="true" />
-            </span>
-            <span className="assistant-pill-copy">
-              <span>{t('popup.assistant.title')}</span>
-              <span
-                aria-live="polite"
-                className={updateRequired || updateInProgress ? 'assistant-pill-update' : undefined}
-              >
-                {t(
-                  updateInProgress
-                    ? 'popup.assistant.updating'
-                    : updateRequired
-                      ? 'popup.assistant.update'
-                      : restartNeeded
-                        ? 'popup.assistant.restart'
-                        : 'popup.assistant.connect',
-                )}
+            <span className="status-pair">
+              <span className="status-node">
+                <span className="status-name">{t('popup.module.connector')}</span>
+                <StatusChip
+                  tone={connectorChip.tone}
+                  ring={connectorChip.ring}
+                  label={t(connectorChip.key)}
+                />
+              </span>
+              <span className="status-node">
+                <span className="status-name">{t('popup.module.assistant')}</span>
+                <StatusChip
+                  tone={assistantChip.tone}
+                  ring={assistantChip.ring}
+                  label={t(assistantChip.key)}
+                />
               </span>
             </span>
-            <ChevronRight className="assistant-pill-arrow" size={12} aria-hidden="true" />
+            <ChevronRight className="status-chevron" size={12} aria-hidden="true" />
           </button>
-        )}
-      </header>
+          {restartHint && (
+            <p className="status-hint" role="status">
+              {restartHint}
+            </p>
+          )}
+        </section>
+      )}
 
       {settingsOpen ? (
         <section className="settings-screen" aria-label={t('popup.settings.label')}>
+          <section className="settings-section">
+            <h2 className="settings-section-title">{t('popup.settings.connection')}</h2>
+            <ul className="settings-list">
+              <li className="settings-row">
+                <span className="settings-copy">
+                  <strong>{t('popup.module.connector')}</strong>
+                  <span>
+                    {hostVersion
+                      ? t('popup.settings.connectorMeta', { version: hostVersion })
+                      : bridgeDetail}
+                  </span>
+                </span>
+                <StatusChip
+                  tone={connectorChip.tone}
+                  ring={connectorChip.ring}
+                  label={t(connectorChip.key)}
+                />
+              </li>
+              <li className="settings-row">
+                <span className="settings-copy">
+                  <strong>{t('popup.module.assistant')}</strong>
+                  <span>
+                    {assistantSummary.sessionCount === 0
+                      ? t('popup.settings.assistantMetaNone')
+                      : t('popup.settings.assistantMeta', {
+                          count: assistantSummary.sessionCount,
+                          stale: assistantSummary.pendingCount,
+                        })}
+                  </span>
+                </span>
+                <StatusChip
+                  tone={assistantChip.tone}
+                  ring={assistantChip.ring}
+                  label={t(assistantChip.key)}
+                />
+              </li>
+            </ul>
+          </section>
+          {sessions.length > 0 && (
+            <section className="settings-section">
+              <h2 className="settings-section-title">{t('popup.settings.sessions')}</h2>
+              <ul className="settings-list">
+                {sortSessions(sessions, hostVersion ?? '').map((session) => {
+                  const current = session.companionVersion === hostVersion;
+                  return (
+                    <li className="settings-row" key={session.instanceId}>
+                      <span className="settings-copy">
+                        <strong>
+                          {sessionDisplayName(
+                            session.agent,
+                            reviewDisplayName,
+                            t('popup.settings.unknownAgent'),
+                          )}
+                        </strong>
+                        <span>
+                          {t('popup.settings.sessionMeta', {
+                            version: session.companionVersion,
+                            age: heartbeatAge(session.lastSeenAt),
+                          })}
+                        </span>
+                      </span>
+                      <StatusChip
+                        tone={current ? 'success' : 'warn'}
+                        ring={!current}
+                        label={t(current ? 'popup.chip.online' : 'popup.chip.restart')}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
           <section
             ref={updateStatusRef}
             tabIndex={-1}
@@ -581,20 +739,24 @@ function PopupApp() {
                 {updateActionError || copyStatus}
               </p>
             </>
-          ) : (
+          ) : setupComplete ? null : (
             <>
               <h2 className="settings-prompt-title">
                 {t(
-                  updateRequired
+                  promptKind === 'update'
                     ? 'popup.settings.updatePromptTitle'
-                    : 'popup.settings.promptTitle',
+                    : promptKind === 'configure'
+                      ? 'popup.settings.configurePromptTitle'
+                      : 'popup.settings.promptTitle',
                 )}
               </h2>
               <p className="settings-prompt-description">
                 {t(
-                  updateRequired
+                  promptKind === 'update'
                     ? 'popup.settings.updatePromptDescription'
-                    : 'popup.settings.promptDescription',
+                    : promptKind === 'configure'
+                      ? 'popup.settings.configurePromptDescription'
+                      : 'popup.settings.promptDescription',
                 )}
               </p>
               <textarea
@@ -602,7 +764,7 @@ function PopupApp() {
                 aria-label={t('popup.settings.promptLabel')}
                 readOnly
                 spellCheck={false}
-                value={agentPrompt(updateRequired)}
+                value={agentPrompt(promptKind)}
               />
               <button
                 className="copy-prompt-button"
@@ -611,7 +773,11 @@ function PopupApp() {
               >
                 <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
                 {t(
-                  updateRequired ? 'popup.settings.copyUpdatePrompt' : 'popup.settings.copyPrompt',
+                  promptKind === 'update'
+                    ? 'popup.settings.copyUpdatePrompt'
+                    : promptKind === 'configure'
+                      ? 'popup.settings.copyConfigurePrompt'
+                      : 'popup.settings.copyPrompt',
                 )}
               </button>
               <p className="action-status" role="status" aria-live="polite">
@@ -680,17 +846,20 @@ function PopupApp() {
                       <span className="document-copy">
                         <strong>{item.title || t('popup.recent.untitled')}</strong>
                         <span className="document-meta">
-                          <span className={`review-state ${pendingCount > 0 ? 'pending' : ''}`}>
-                            {pendingCount > 0
-                              ? t(
+                          {date && <span className="document-date">{date}</span>}
+                          {pendingCount > 0 && (
+                            <>
+                              {date && <span aria-hidden="true">·</span>}
+                              <span className="review-state pending">
+                                {t(
                                   pendingCount === 1
                                     ? 'popup.recent.pendingOne'
                                     : 'popup.recent.pendingMany',
                                   { count: pendingCount },
-                                )
-                              : t('popup.recent.noPending')}
-                          </span>
-                          {date && <span className="document-date">{date}</span>}
+                                )}
+                              </span>
+                            </>
+                          )}
                         </span>
                       </span>
                       <svg className="row-arrow" viewBox="0 0 20 20" aria-hidden="true">

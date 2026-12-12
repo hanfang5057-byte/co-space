@@ -26,6 +26,15 @@ export function translateReview(key: string, vars?: Record<string, string | numb
   return translate('review', key, vars);
 }
 
+/**
+ * Localized display name for an Agent label, or `null` when the vocabulary does
+ * not know it. Callers fall back to the raw label, which keeps third-party
+ * Agents readable without a release.
+ */
+export function reviewDisplayName(key: string): string | null {
+  return messageMap.has(`review.${key}`) ? translateReview(key) : null;
+}
+
 /** Translate browser extension copy using Chrome's locale catalog. */
 export function translateExtension(key: string, vars?: Record<string, string | number>): string {
   return translate('extension', key, vars);

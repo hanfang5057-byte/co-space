@@ -5,9 +5,8 @@ import {
   parseCompanionUpdateStatus,
 } from '../apps/browser-extension/companion-update.ts';
 
-test('management status requires a valid version, protocol and bounded operation shape', () => {
+test('status requires a valid version and a bounded operation shape', () => {
   const valid = {
-    managementProtocolVersion: 1,
     currentVersion: '1.0.0',
     capabilities: ['status', 'check', 'start'],
     check: { state: 'available', currentVersion: '1.0.0', latestVersion: '1.1.0' },
@@ -22,7 +21,8 @@ test('management status requires a valid version, protocol and bounded operation
   const parsed = parseCompanionUpdateStatus(valid);
   assert.equal(parsed?.check.state, 'available');
   assert.equal(parsed?.operation?.phase, 'waiting_for_agents');
-  assert.equal(parseCompanionUpdateStatus({ ...valid, managementProtocolVersion: 2 }), null);
+  // Unknown fields from an older or newer host are ignored, not trusted.
+  assert.notEqual(parseCompanionUpdateStatus({ ...valid, managementProtocolVersion: 2 }), null);
   assert.equal(
     parseCompanionUpdateStatus({ ...valid, check: { ...valid.check, latestVersion: '../bad' } }),
     null,

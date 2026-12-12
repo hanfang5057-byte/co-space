@@ -127,9 +127,9 @@ later release after the compatibility window.
 
 Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,
-kernel, IndexedDB storage and MCP sources, then rebuilds the unpacked extension
-at `apps/browser-extension/dist/unpacked`, the packaged ZIP and the MCP
-Companion outputs. It creates or updates only the `cospace-browser-test` entry
+kernel, IndexedDB storage, MCP sources and Rust Companion, then rebuilds the
+unpacked extension at `apps/browser-extension/dist/unpacked`, the packaged ZIP
+and the Rust Companion at `apps/cospace-companion/target/release`. It creates or updates only the `cospace-browser-test` entry
 in `~/.workbuddy/mcp.json`, preserving other MCP entries and backing up an
 existing config before changing it. It also installs or refreshes the Chrome
 Native Messaging Host for this debug build (Chrome on Linux/macOS; the shipped
@@ -146,13 +146,14 @@ Chrome Web Store listing keeps its separately assigned extension ID.
 
 Popup settings provide the Companion install prompt for normal use. That prompt
 installs the Rust Companion from the CoSpace site as a single binary, with no
-Node.js or npm; the developer command above keeps the Node.js debug build for
-fast local iteration.
+Node.js or npm; the developer command rebuilds the Rust binary from this checkout
+for local iteration. A build without `COSPACE_UPDATE_KEY_ID` and
+`COSPACE_UPDATE_PUBLIC_KEY_HEX` cannot check signed updates.
 If the managed Host needs manual recovery, use the stable development ID shown
 in popup settings:
 
 ```sh
-node apps/agent-co-space/bin/cospace-agent-space.ts install-host <extension-id>
+cargo run --release --manifest-path apps/cospace-companion/Cargo.toml -- install-host --extension-id <extension-id>
 ```
 
 The watcher does not edit browser data. It reports build failures but does not

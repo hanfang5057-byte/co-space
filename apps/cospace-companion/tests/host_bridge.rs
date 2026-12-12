@@ -147,9 +147,12 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     assert_eq!(early_reply["error"]["code"], "EXTENSION_OFFLINE");
 
     // Management status works before and independently of the review handshake.
-    host.frame(&json!({ "id": "management1", "method": "update.status", "payload": { "managementProtocolVersion": 1 } }));
+    host.frame(&json!({ "id": "management1", "method": "status", "payload": {} }));
     let management = host.read_frame();
-    assert_eq!(management["result"]["managementProtocolVersion"], 1);
+    assert_eq!(
+        management["result"]["currentVersion"],
+        env!("CARGO_PKG_VERSION")
+    );
     assert_eq!(
         management["result"]["operation"]["phase"],
         "waiting_for_agents"
@@ -166,17 +169,22 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
         capabilities.contains(&json!("check")),
         cospace_companion::update::configured_update_key().is_some()
     );
-    host.frame(&json!({ "id": "management2", "method": "update.status", "payload": { "managementProtocolVersion": 1, "url": "https://invalid.test" } }));
+    host.frame(&json!({ "id": "management2", "method": "status", "payload": { "url": "https://invalid.test" } }));
     assert_eq!(host.read_frame()["error"]["code"], "INVALID_INPUT");
-    host.frame(&json!({ "id": "management3", "method": "update.status", "payload": { "managementProtocolVersion": 2 } }));
-    assert_eq!(host.read_frame()["error"]["code"], "UPDATE_EXTENSION");
-    host.frame(&json!({ "id": "management4", "method": "update.start", "payload": {
-        "managementProtocolVersion":1,"extensionMinProtocolVersion":1,"extensionMaxProtocolVersion":1,
-        "url":"https://invalid.test" } }));
+    host.frame(&json!({ "id": "management3", "method": "status", "payload": { "force": "yes" } }));
     assert_eq!(host.read_frame()["error"]["code"], "INVALID_INPUT");
+    host.frame(
+        &json!({ "id": "management4", "method": "start", "payload": {
+        "extensionProtocol": { "min": 1, "max": 0 } } }),
+    );
+    assert_eq!(host.read_frame()["error"]["code"], "INVALID_INPUT");
+    host.frame(&json!({ "id": "management6", "method": "status", "payload": { "force": true } }));
+    assert!(host.read_frame()["result"]["capabilities"].is_array());
     if cospace_companion::update::configured_update_key().is_none() {
-        host.frame(&json!({ "id": "management5", "method": "update.start", "payload": {
-            "managementProtocolVersion":1,"extensionMinProtocolVersion":1,"extensionMaxProtocolVersion":1 } }));
+        host.frame(
+            &json!({ "id": "management5", "method": "start", "payload": {
+            "extensionProtocol": { "min": 1, "max": 1 } } }),
+        );
         assert_eq!(host.read_frame()["error"]["code"], "UNAVAILABLE");
     }
 
@@ -214,12 +222,80 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     let mut bytes = vec![0; u32::from_le_bytes(header) as usize];
     stdout.read_exact(&mut bytes).expect("conflict frame body");
     let conflict: Value = serde_json::from_slice(&bytes).expect("conflict frame JSON");
-    assert_eq!(conflict["kind"], "bridge-in-use");
+    assert_eq!(conflict["kind"], "lifecycle");
+    assert_eq!(conflict["event"], "bridge-in-use");
     assert!(!second.wait().expect("competing host exit").success());
     assert_eq!(
         handshake["result"]["companionVersion"],
         env!("CARGO_PKG_VERSION")
     );
+
+    // A session announcement is not a kernel call: the host forwards it as its
+    // own message kind and acknowledges it on the socket.
+    let mut announcer = wait_for_socket(&socket);
+    announcer
+        .write_all(
+            format!(
+                "{}\n",
+                serde_json::to_string(&json!({
+                    "id": "status0000000001",
+                    "method": "runtime.status",
+                    "args": {
+                        "instanceId": "AbCdEf0123456789",
+                        "companionVersion": env!("CARGO_PKG_VERSION"),
+                        "running": true,
+                        "agent": "claude-code",
+                    },
+                }))
+                .unwrap()
+            )
+            .as_bytes(),
+        )
+        .expect("status request");
+    let status_message = host.read_frame();
+    assert_eq!(status_message["kind"], "mcp-status");
+    assert_eq!(status_message["instanceId"], "AbCdEf0123456789");
+    assert_eq!(status_message["agent"], "claude-code");
+    let mut status_line = String::new();
+    {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(&announcer);
+        reader.read_line(&mut status_line).expect("status reply");
+    }
+    let status_reply: Value =
+        serde_json::from_str(status_line.trim_end()).expect("status reply JSON");
+    assert_eq!(status_reply["result"]["accepted"], true);
+
+    // An announcement without an agent is still valid and carries no label.
+    announcer
+        .write_all(
+            format!(
+                "{}\n",
+                serde_json::to_string(&json!({
+                    "id": "status0000000002",
+                    "method": "runtime.status",
+                    "args": {
+                        "instanceId": "AbCdEf0123456789",
+                        "companionVersion": env!("CARGO_PKG_VERSION"),
+                        "running": true,
+                    },
+                }))
+                .unwrap()
+            )
+            .as_bytes(),
+        )
+        .expect("anonymous status request");
+    let anonymous = host.read_frame();
+    assert_eq!(anonymous["kind"], "mcp-status");
+    assert!(anonymous.get("agent").is_none());
+    let mut anonymous_line = String::new();
+    {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(&announcer);
+        reader
+            .read_line(&mut anonymous_line)
+            .expect("anonymous reply");
+    }
 
     // Drive one kernel call through the local socket.
     let mut client = wait_for_socket(&socket);

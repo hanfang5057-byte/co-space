@@ -71,13 +71,8 @@ import type {
   Suggestion,
 } from '../../review-core/src/model.ts';
 import { SpaceAlertDialog, SpaceDialog } from './SpaceDialog.tsx';
-import workbuddyAvatar from './assets/avatars/workbuddy.png';
-import claudeAvatar from './assets/avatars/claude.png';
-import codexAvatar from './assets/avatars/codex.png';
-import deepseekAvatar from './assets/avatars/deepseek.png';
-import glmAvatar from './assets/avatars/glm.png';
-import agentAvatar from './assets/avatars/agent.png';
 import userDefaultAvatar from './assets/avatars/user-default.png';
+import { agentAvatars } from './agents.generated.ts';
 import './space.css';
 
 const requestId = createId;
@@ -1431,15 +1426,6 @@ function commentRange(comment: ReviewUIComment): { from: number; to: number } | 
   );
 }
 
-const agentAvatars: Record<string, string> = {
-  workbuddy: workbuddyAvatar,
-  claude: claudeAvatar,
-  codex: codexAvatar,
-  deepseek: deepseekAvatar,
-  glm: glmAvatar,
-  agent: agentAvatar,
-};
-
 function AnnotationAvatar({
   avatarUrl,
   variant = '',
@@ -1470,6 +1456,19 @@ function AnnotationAvatar({
       )}
     </span>
   );
+}
+
+/**
+ * Render a persisted attribution: a known Agent keeps its localized name, an
+ * unknown label is shown exactly as written, and `agent` reads as "AI 助手".
+ *
+ * A label is self-declared, so it is display text only; never derive permission
+ * or identity comparison from it.
+ */
+function agentDisplayName(agent: string, t: Translator): string {
+  const key = `agent.${agent}`;
+  const translated = t(key);
+  return translated === key ? agent : translated;
 }
 
 function AnnotationIdentity({
@@ -1674,7 +1673,7 @@ function SuggestionBalloon({
     >
       <div className="space-suggestion-head">
         <AnnotationIdentity
-          name={t(`agent.${agent}`)}
+          name={agentDisplayName(agent, t)}
           avatarVariant={agent}
           createdAt={item.createdAt}
           fallback={t('agent.agent')}

@@ -17,7 +17,7 @@ const watched = [
   'packages/storage-indexeddb',
   'packages/transport-mcp',
   'packages/agent-contract',
-  'apps/agent-co-space',
+  'apps/cospace-companion',
   'apps/browser-extension',
 ];
 
@@ -30,8 +30,8 @@ function shouldRebuild(filename: string): boolean {
   );
 }
 
-async function runNode(script: string, args: string[] = []): Promise<void> {
-  const child = spawn(process.execPath, [script, ...args], {
+async function runCommand(executable: string, args: string[] = []): Promise<void> {
+  const child = spawn(executable, args, {
     cwd: root,
     stdio: 'inherit',
     env: process.env,
@@ -41,15 +41,19 @@ async function runNode(script: string, args: string[] = []): Promise<void> {
     child.once('close', (code) =>
       code === 0
         ? resolve()
-        : reject(new Error(`${path.relative(root, script)} exited with ${code}`)),
+        : reject(new Error(`${executable} ${args.join(' ')} exited with ${code}`)),
     );
   });
+}
+
+async function runNode(script: string, args: string[] = []): Promise<void> {
+  await runCommand(process.execPath, [script, ...args]);
 }
 
 async function build() {
   await runNode(path.join(extension, 'scripts/build.mts'));
   await runNode(path.join(extension, 'scripts/package.mts'));
-  await runNode(path.join(root, 'apps/agent-co-space/scripts/build.mts'));
+  await runCommand('npm', ['run', 'build:companion']);
   await runNode(path.join(root, 'scripts/configure-workbuddy-browser-mcp.mts'));
   console.log(
     '[dev:browser-extension] extension, Companion, Workbuddy MCP and registered Chrome Host are ready; reload CoSpace and restart its Workbuddy MCP server to load changes.',

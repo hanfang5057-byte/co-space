@@ -11,6 +11,8 @@ pub mod skills;
 pub mod tools;
 
 use std::io::{BufRead, Write};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
@@ -20,10 +22,84 @@ use crate::ids::create_id;
 use crate::json::{as_object, compact};
 use crate::version::{negotiate_mcp_protocol, COMPANION_VERSION};
 
+/// How often a session re-announces itself to the extension.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Who this process is, for the extension's session list.
+///
+/// The label comes from `--agent` or, failing that, from the MCP `clientInfo`
+/// the client sends in `initialize`. Both are self-declared: the extension uses
+/// them as a display name only.
+#[derive(Clone)]
+struct RuntimeIdentity {
+    agent: Arc<Mutex<Option<String>>>,
+    wake: mpsc::Sender<()>,
+}
+
+impl RuntimeIdentity {
+    /// Start with the label from the command line, if any.
+    fn new(agent: Option<String>) -> (Self, mpsc::Receiver<()>) {
+        let (wake, receiver) = mpsc::channel();
+        (
+            Self {
+                agent: Arc::new(Mutex::new(agent)),
+                wake,
+            },
+            receiver,
+        )
+    }
+
+    /// Adopt the client's self-reported name unless `--agent` already won.
+    fn adopt_client_name(&self, name: Option<&str>) {
+        let Some(label) = name.and_then(normalize_agent_label) else {
+            return;
+        };
+        let changed = match self.agent.lock() {
+            Ok(mut guard) => {
+                if guard.is_some() {
+                    false
+                } else {
+                    *guard = Some(label);
+                    true
+                }
+            }
+            Err(_) => false,
+        };
+        if changed {
+            let _ = self.wake.send(());
+        }
+    }
+
+    fn current(&self) -> Option<String> {
+        self.agent.lock().ok().and_then(|guard| guard.clone())
+    }
+}
+
+/// Normalize a client-reported or installer-provided name into the shape
+/// `--agent` accepts.
+///
+/// Lowercase, non-alphanumerics become dashes, repeated and leading/trailing
+/// dashes are dropped, and the result must still be 2–32 characters starting
+/// with a letter. Returns `None` when nothing valid remains.
+pub fn normalize_agent_label(raw: &str) -> Option<String> {
+    let mut label = String::new();
+    for character in raw.trim().chars() {
+        let lowered = character.to_ascii_lowercase();
+        if lowered.is_ascii_lowercase() || lowered.is_ascii_digit() || lowered == '-' {
+            label.push(lowered);
+        } else if lowered == ' ' || lowered == '_' || lowered == '.' {
+            label.push('-');
+        }
+    }
+    let label = label.trim_matches('-').to_string();
+    crate::label::valid(&label).then_some(label)
+}
+
 /// Run the MCP server until stdin closes.
-pub fn serve() -> i32 {
+pub fn serve(agent: Option<String>) -> i32 {
     let bridge = Bridge::new();
-    start_runtime_heartbeat(bridge.clone());
+    let (identity, wake) = RuntimeIdentity::new(agent);
+    start_runtime_heartbeat(bridge.clone(), identity.clone(), wake);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -45,7 +121,7 @@ pub fn serve() -> i32 {
                 continue;
             }
         };
-        let Some(response) = handle(&bridge, &request) else {
+        let Some(response) = handle(&bridge, &identity, &request) else {
             continue;
         };
         if write_message(&mut stdout, &response).is_err() {
@@ -61,7 +137,7 @@ fn write_message(writer: &mut impl Write, message: &Value) -> std::io::Result<()
     writer.flush()
 }
 
-fn handle(bridge: &Bridge, request: &Value) -> Option<Value> {
+fn handle(bridge: &Bridge, identity: &RuntimeIdentity, request: &Value) -> Option<Value> {
     let map = as_object(request)?;
     let method = map
         .get("method")
@@ -75,13 +151,16 @@ fn handle(bridge: &Bridge, request: &Value) -> Option<Value> {
         return Some(error_response(&id, -32600, "Invalid Request"));
     }
     match method {
-        "initialize" => Some(result_response(&id, initialize(params))),
+        "initialize" => {
+            identity.adopt_client_name(client_name(params));
+            Some(result_response(&id, initialize(params)))
+        }
         "ping" => Some(result_response(&id, json!({}))),
         "tools/list" => Some(result_response(
             &id,
             json!({ "tools": catalog::catalog().tools }),
         )),
-        "tools/call" => Some(tool_response(bridge, &id, params)),
+        "tools/call" => Some(tool_response(bridge, identity, &id, params)),
         "skills/list" => Some(result_response(&id, skills::list_result())),
         "skills/get" => Some(match requested_uri(params) {
             Some(uri) => match skills::get_result(&uri) {
@@ -133,7 +212,12 @@ fn initialize(params: Option<&Value>) -> Value {
     })
 }
 
-fn tool_response(bridge: &Bridge, id: &Value, params: Option<&Value>) -> Value {
+fn tool_response(
+    bridge: &Bridge,
+    identity: &RuntimeIdentity,
+    id: &Value,
+    params: Option<&Value>,
+) -> Value {
     let Some(params) = params.and_then(as_object) else {
         return error_response(id, -32602, "Invalid params");
     };
@@ -152,7 +236,10 @@ fn tool_response(bridge: &Bridge, id: &Value, params: Option<&Value>) -> Value {
     if !known {
         return error_response(id, -32602, &format!("Tool {name} not found"));
     }
-    match tools::call_tool(bridge, name, params.get("arguments")) {
+    // One identity, two consumers: the session list and the persisted author.
+    let label = identity.current();
+    let default_author = label.as_deref();
+    match tools::call_tool(bridge, name, params.get("arguments"), default_author) {
         Ok(result) => result_response(id, tool_envelope(&result)),
         Err(error) => result_response(id, tool_error(&error)),
     }
@@ -207,25 +294,37 @@ fn error_response(id: &Value, code: i64, message: &str) -> Value {
     Value::Object(response)
 }
 
-/// Announce this MCP server to the extension so the popup can show its version.
-fn start_runtime_heartbeat(bridge: Bridge) {
+/// Announce this session to the extension so the popup can list it.
+///
+/// The loop re-announces every [`HEARTBEAT_INTERVAL`] and immediately after the
+/// identity becomes known, so the settings list does not wait a full minute for
+/// a name that `initialize` just supplied.
+fn start_runtime_heartbeat(bridge: Bridge, identity: RuntimeIdentity, wake: mpsc::Receiver<()>) {
     let instance_id = create_id();
-    let announce = move |bridge: &Bridge, instance: &str| {
-        let args = json!({
-            "instanceId": instance,
-            "companionVersion": COMPANION_VERSION,
-            "running": true,
-        });
-        let _ = bridge.call("cospace.runtime_status", args);
-    };
-    let initial = instance_id.clone();
-    std::thread::spawn(move || {
-        announce(&bridge, &initial);
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-            announce(&bridge, &initial);
+    std::thread::spawn(move || loop {
+        let mut announce = Map::new();
+        announce.insert("instanceId".into(), json!(instance_id));
+        announce.insert("companionVersion".into(), json!(COMPANION_VERSION));
+        announce.insert("running".into(), json!(true));
+        if let Some(agent) = identity.current() {
+            announce.insert("agent".into(), json!(agent));
+        }
+        let _ = bridge.call("runtime.status", Value::Object(announce));
+        match wake.recv_timeout(HEARTBEAT_INTERVAL) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     });
+}
+
+/// The client's self-reported name from `initialize`, when present.
+fn client_name(params: Option<&Value>) -> Option<&str> {
+    params
+        .and_then(as_object)
+        .and_then(|map| map.get("clientInfo"))
+        .and_then(as_object)
+        .and_then(|info| info.get("name"))
+        .and_then(Value::as_str)
 }
 
 #[cfg(test)]
@@ -252,6 +351,35 @@ mod tests {
     fn notifications_never_produce_a_response() {
         let request = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         let bridge = Bridge::for_profile("test");
-        assert!(handle(&bridge, &request).is_none());
+        let (identity, _wake) = RuntimeIdentity::new(None);
+        assert!(handle(&bridge, &identity, &request).is_none());
+    }
+
+    #[test]
+    fn client_names_normalize_into_the_same_shape_as_agent_flags() {
+        assert_eq!(
+            normalize_agent_label("Claude Code"),
+            Some("claude-code".into())
+        );
+        assert_eq!(normalize_agent_label("Cursor"), Some("cursor".into()));
+        assert_eq!(normalize_agent_label("  "), None);
+        assert_eq!(normalize_agent_label("1password"), None);
+        assert_eq!(normalize_agent_label("x"), None);
+    }
+
+    #[test]
+    fn the_agent_flag_outranks_a_client_reported_name() {
+        let (identity, _wake) = RuntimeIdentity::new(Some("codex".into()));
+        identity.adopt_client_name(Some("Claude Code"));
+        assert_eq!(identity.current(), Some("codex".into()));
+        identity.adopt_client_name(None);
+        assert_eq!(identity.current(), Some("codex".into()));
+    }
+
+    #[test]
+    fn a_client_reported_name_fills_an_unlabelled_session() {
+        let (identity, _wake) = RuntimeIdentity::new(None);
+        identity.adopt_client_name(Some("Claude Code"));
+        assert_eq!(identity.current(), Some("claude-code".into()));
     }
 }

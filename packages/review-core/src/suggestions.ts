@@ -1,3 +1,4 @@
+import { agentLabelPattern } from '../../agents/label.generated.ts';
 import type {
   SuggestionDocumentState,
   Suggestion,
@@ -12,10 +13,13 @@ type SuggestionRuleInput = Omit<SuggestionInput, 'docId' | 'operationId'> & {
 const fail = (code: string, message: string): never => {
   throw Object.assign(new Error(message), { code, faultDomain: 'core' });
 };
-const agentTypes = new Set(['workbuddy', 'claude', 'codex', 'deepseek', 'glm', 'agent']);
+/**
+ * Keep a known or third-party label as written; anything unusable becomes the
+ * `agent` sentinel so the column always holds a renderable value.
+ */
 const normalizeAgent = (value: unknown): string => {
   const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  return agentTypes.has(key) ? key : 'agent';
+  return agentLabelPattern.test(key) ? key : 'agent';
 };
 const normalizeExplanation = (value: unknown): string => {
   if (value === undefined || value === null) return '';

@@ -2059,5 +2059,141 @@
   "extension.popup.update.extensionNeeded": {
     "name": "extension_popup_update_extensionNeeded",
     "placeholders": []
+  },
+  "extension.popup.module.connector": {
+    "name": "extension_popup_module_connector",
+    "placeholders": []
+  },
+  "extension.popup.module.assistant": {
+    "name": "extension_popup_module_assistant",
+    "placeholders": []
+  },
+  "extension.popup.chip.connected": {
+    "name": "extension_popup_chip_connected",
+    "placeholders": []
+  },
+  "extension.popup.chip.notConnected": {
+    "name": "extension_popup_chip_notConnected",
+    "placeholders": []
+  },
+  "extension.popup.chip.online": {
+    "name": "extension_popup_chip_online",
+    "placeholders": []
+  },
+  "extension.popup.chip.pending": {
+    "name": "extension_popup_chip_pending",
+    "placeholders": []
+  },
+  "extension.popup.chip.restart": {
+    "name": "extension_popup_chip_restart",
+    "placeholders": []
+  },
+  "extension.popup.chip.reconnecting": {
+    "name": "extension_popup_chip_reconnecting",
+    "placeholders": []
+  },
+  "extension.popup.chip.updating": {
+    "name": "extension_popup_chip_updating",
+    "placeholders": []
+  },
+  "extension.popup.chip.updateAvailable": {
+    "name": "extension_popup_chip_updateAvailable",
+    "placeholders": []
+  },
+  "extension.popup.chip.updateFailed": {
+    "name": "extension_popup_chip_updateFailed",
+    "placeholders": []
+  },
+  "extension.popup.chip.incompatible": {
+    "name": "extension_popup_chip_incompatible",
+    "placeholders": []
+  },
+  "extension.popup.hint.restart": {
+    "name": "extension_popup_hint_restart",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.settings.connection": {
+    "name": "extension_popup_settings_connection",
+    "placeholders": []
+  },
+  "extension.popup.settings.sessions": {
+    "name": "extension_popup_settings_sessions",
+    "placeholders": []
+  },
+  "extension.popup.settings.connectorMeta": {
+    "name": "extension_popup_settings_connectorMeta",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "extension.popup.settings.assistantMeta": {
+    "name": "extension_popup_settings_assistantMeta",
+    "placeholders": [
+      "count",
+      "stale"
+    ]
+  },
+  "extension.popup.settings.assistantMetaNone": {
+    "name": "extension_popup_settings_assistantMetaNone",
+    "placeholders": []
+  },
+  "extension.popup.settings.unknownAgent": {
+    "name": "extension_popup_settings_unknownAgent",
+    "placeholders": []
+  },
+  "extension.popup.settings.sessionMeta": {
+    "name": "extension_popup_settings_sessionMeta",
+    "placeholders": [
+      "version",
+      "age"
+    ]
+  },
+  "extension.popup.settings.secondsAgo": {
+    "name": "extension_popup_settings_secondsAgo",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.settings.minutesAgo": {
+    "name": "extension_popup_settings_minutesAgo",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.settings.hoursAgo": {
+    "name": "extension_popup_settings_hoursAgo",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.settings.daysAgo": {
+    "name": "extension_popup_settings_daysAgo",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.prompt.configureText": {
+    "name": "extension_popup_prompt_configureText",
+    "placeholders": [
+      "extensionId"
+    ]
+  },
+  "extension.popup.settings.configurePromptTitle": {
+    "name": "extension_popup_settings_configurePromptTitle",
+    "placeholders": []
+  },
+  "extension.popup.settings.configurePromptDescription": {
+    "name": "extension_popup_settings_configurePromptDescription",
+    "placeholders": []
+  },
+  "extension.popup.settings.copyConfigurePrompt": {
+    "name": "extension_popup_settings_copyConfigurePrompt",
+    "placeholders": []
+  },
+  "extension.popup.copy.configurePromptCopied": {
+    "name": "extension_popup_copy_configurePromptCopied",
+    "placeholders": []
   }
 }

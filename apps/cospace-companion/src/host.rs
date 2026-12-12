@@ -54,35 +54,30 @@ type Shared = Arc<Mutex<State>>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ManagementRequest {
-    management_protocol_version: u32,
-    #[serde(default)]
-    force: bool,
-    extension_min_protocol_version: Option<u32>,
-    extension_max_protocol_version: Option<u32>,
+struct StartRequest {
+    extension_protocol: ProtocolRange,
 }
 
-fn management_status(
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProtocolRange {
+    min: u32,
+    max: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StatusRequest {
+    #[serde(default)]
+    force: bool,
+}
+
+fn status_response(
     payload: Option<&Value>,
     service: &crate::update::UpdateService,
-    check: bool,
 ) -> Result<Value, crate::error::ReviewError> {
-    let request: ManagementRequest =
-        serde_json::from_value(payload.cloned().unwrap_or(Value::Null)).map_err(|_| {
-            crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")
-        })?;
-    if request.management_protocol_version != 1 {
-        return Err(crate::error::ReviewError::new(
-            "UPDATE_EXTENSION",
-            "Update the CoSpace extension.",
-        ));
-    }
-    if request.force && !check {
-        return Err(crate::error::ReviewError::new(
-            "INVALID_INPUT",
-            "Invalid update request.",
-        ));
-    }
+    let request: StatusRequest = serde_json::from_value(payload.cloned().unwrap_or(Value::Null))
+        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid status request."))?;
     let root = paths::install_root().ok_or_else(|| {
         crate::error::ReviewError::new("IO_ERROR", "The update state is unavailable.")
     })?;
@@ -93,16 +88,8 @@ fn management_status(
     let update_check = if reconnecting {
         service.status()
     } else {
-        service.check(check && request.force)
+        service.check(request.force)
     };
-    if request.extension_min_protocol_version.is_some()
-        || request.extension_max_protocol_version.is_some()
-    {
-        return Err(crate::error::ReviewError::new(
-            "INVALID_INPUT",
-            "Invalid update request.",
-        ));
-    }
     let capabilities = if service.can_apply() {
         vec!["status", "check", "start"]
     } else if service.can_check() {
@@ -111,12 +98,110 @@ fn management_status(
         vec!["status"]
     };
     Ok(json!({
-        "managementProtocolVersion": 1,
         "currentVersion": COMPANION_VERSION,
         "capabilities": capabilities,
         "check": update_check,
         "operation": operation,
     }))
+}
+
+fn valid_request_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn service_from(state: &Shared) -> Result<crate::update::UpdateService, crate::error::ReviewError> {
+    state
+        .lock()
+        .map(|guard| guard.update_service.clone())
+        .map_err(|_| {
+            crate::error::ReviewError::new("UNAVAILABLE", "The update service is unavailable.")
+        })
+}
+
+fn ping_response(
+    state: &Shared,
+    origin: &str,
+    payload: Option<&Value>,
+) -> Result<Value, crate::error::ReviewError> {
+    let payload = payload
+        .and_then(as_object)
+        .ok_or_else(|| crate::error::ReviewError::new("INVALID_INPUT", "Invalid ping request."))?;
+    let range = payload
+        .get("minSupportedProtocolVersion")
+        .and_then(Value::as_u64)
+        .zip(
+            payload
+                .get("maxSupportedProtocolVersion")
+                .and_then(Value::as_u64),
+        )
+        .filter(|(min, max)| max >= min)
+        .map(|(min, max)| (min as u32, max as u32))
+        .or_else(|| {
+            payload
+                .get("protocolVersion")
+                .and_then(Value::as_u64)
+                .map(|version| (version as u32, version as u32))
+        })
+        .ok_or_else(|| {
+            crate::error::ReviewError::new(
+                "BRIDGE_PROTOCOL_MISMATCH",
+                "Update the CoSpace browser component shown in popup settings.",
+            )
+        })?;
+    let negotiated = negotiate_bridge_protocol(range.0, range.1).map_err(|code| {
+        crate::error::ReviewError::new(
+            code,
+            "Update the CoSpace browser component shown in popup settings.",
+        )
+    })?;
+    if let Ok(mut guard) = state.lock() {
+        guard.native_ready = true;
+    }
+    #[cfg(unix)]
+    confirm_after_handshake();
+    if let Ok(guard) = state.lock() {
+        let _ = guard.update_service.start_periodic();
+    }
+    let mut result = Map::new();
+    result.insert("companionVersion".into(), json!(COMPANION_VERSION));
+    result.insert("protocolVersion".into(), json!(BRIDGE_PROTOCOL_VERSION));
+    result.insert("negotiatedProtocolVersion".into(), json!(negotiated));
+    result.insert(
+        "minSupportedProtocolVersion".into(),
+        json!(BRIDGE_PROTOCOL_MIN_SUPPORTED),
+    );
+    result.insert(
+        "maxSupportedProtocolVersion".into(),
+        json!(BRIDGE_PROTOCOL_MAX_SUPPORTED),
+    );
+    result.insert("extensionOrigin".into(), json!(origin));
+    result.insert("exclusiveAccess".into(), json!(true));
+    result.insert("profile".into(), json!(paths::profile_name()));
+    if let Some(version) = payload.get("extensionVersion").and_then(Value::as_str) {
+        result.insert("extensionVersion".into(), json!(version));
+    }
+    Ok(Value::Object(result))
+}
+
+fn start_response(
+    service: &crate::update::UpdateService,
+    payload: Option<&Value>,
+) -> Result<Value, crate::error::ReviewError> {
+    let request: StartRequest = serde_json::from_value(payload.cloned().unwrap_or(Value::Null))
+        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid start request."))?;
+    let range = request.extension_protocol;
+    if range.max < range.min {
+        return Err(crate::error::ReviewError::new(
+            "INVALID_INPUT",
+            "Invalid start request.",
+        ));
+    }
+    let operation = service.start_update(range.min, range.max)?;
+    Ok(json!({ "operationId": operation.operation_id, "state": operation.phase }))
 }
 
 /// Run the Native Messaging Host for one extension origin.
@@ -262,7 +347,10 @@ pub fn serve(extension_origin: &str) -> i32 {
                 })
         });
         if should_exit {
-            write_native(&output, &json!({ "kind": "update-switching" }));
+            write_native(
+                &output,
+                &json!({ "kind": "lifecycle", "event": "restarting" }),
+            );
             break 0;
         }
     };
@@ -272,7 +360,10 @@ pub fn serve(extension_origin: &str) -> i32 {
 
 fn report_bridge_in_use() {
     let output = Arc::new(Mutex::new(std::io::stdout()));
-    write_native(&output, &json!({ "kind": "bridge-in-use" }));
+    write_native(
+        &output,
+        &json!({ "kind": "lifecycle", "event": "bridge-in-use" }),
+    );
 }
 
 #[cfg(windows)]
@@ -392,152 +483,34 @@ fn handle_browser_message(
         );
         return;
     };
-    let management_method = map.get("method").and_then(Value::as_str);
-    if matches!(
-        management_method,
-        Some("update.status" | "update.check" | "update.start")
-    ) {
-        if id.is_empty()
-            || id.len() > 64
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
+    if let Some(method) = map.get("method").and_then(Value::as_str) {
+        if !valid_request_id(id) {
             write_native(
                 output,
-                &json!({ "id": Value::Null, "error": "Invalid message" }),
+                &json!({
+                    "id": Value::Null,
+                    "error": { "code": "INVALID_INPUT", "message": "Invalid request id." },
+                }),
             );
             return;
         }
-        let service = match state.lock() {
-            Ok(guard) => guard.update_service.clone(),
-            Err(_) => {
-                write_native(
-                    output,
-                    &json!({ "id": id, "error": { "code": "UNAVAILABLE", "message": "The update service is unavailable." } }),
-                );
-                return;
+        let outcome = match method {
+            "ping" => ping_response(state, origin, map.get("payload")),
+            "status" => service_from(state)
+                .and_then(|service| status_response(map.get("payload"), &service)),
+            "start" => {
+                service_from(state).and_then(|service| start_response(&service, map.get("payload")))
             }
+            other => Err(crate::error::ReviewError::new(
+                "INVALID_INPUT",
+                format!("Unknown host method {other}."),
+            )),
         };
-        let response = if management_method == Some("update.start") {
-            let parsed = serde_json::from_value::<ManagementRequest>(
-                map.get("payload").cloned().unwrap_or(Value::Null),
-            );
-            match parsed {
-                Ok(request) if request.management_protocol_version == 1 && !request.force => {
-                    match (request.extension_min_protocol_version, request.extension_max_protocol_version) {
-                        (Some(min), Some(max)) => service.start_update(min, max)
-                            .map(|operation| json!({ "operationId": operation.operation_id, "state": operation.phase })),
-                        _ => Err(crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")),
-                    }
-                }
-                Ok(request) if request.management_protocol_version != 1 => Err(crate::error::ReviewError::new("UPDATE_EXTENSION", "Update the CoSpace extension.")),
-                _ => Err(crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")),
-            }
-        } else {
-            management_status(
-                map.get("payload"),
-                &service,
-                management_method == Some("update.check"),
-            )
-        };
-        match response {
+        match outcome {
             Ok(result) => write_native(output, &json!({ "id": id, "result": result })),
             Err(error) => write_native(
                 output,
                 &json!({ "id": id, "error": error.public_envelope() }),
-            ),
-        }
-        return;
-    }
-    if map.get("method").and_then(Value::as_str) == Some("ping") {
-        let payload = map.get("payload").and_then(as_object);
-        let Some(payload) = payload else {
-            write_native(
-                output,
-                &json!({ "id": Value::Null, "error": "Invalid message" }),
-            );
-            return;
-        };
-        let range = payload
-            .get("minSupportedProtocolVersion")
-            .and_then(Value::as_u64)
-            .zip(
-                payload
-                    .get("maxSupportedProtocolVersion")
-                    .and_then(Value::as_u64),
-            )
-            .filter(|(min, max)| max >= min)
-            .map(|(min, max)| (min as u32, max as u32))
-            .or_else(|| {
-                payload
-                    .get("protocolVersion")
-                    .and_then(Value::as_u64)
-                    .map(|version| (version as u32, version as u32))
-            });
-        let Some((min, max)) = range else {
-            write_native(
-                output,
-                &json!({
-                    "id": id,
-                    "error": {
-                        "code": "BRIDGE_PROTOCOL_MISMATCH",
-                        "message": "Update the CoSpace browser component shown in popup settings.",
-                    },
-                }),
-            );
-            return;
-        };
-        match negotiate_bridge_protocol(min, max) {
-            Ok(negotiated) => {
-                if let Ok(mut guard) = state.lock() {
-                    guard.native_ready = true;
-                }
-                #[cfg(unix)]
-                confirm_after_handshake();
-                if let Ok(guard) = state.lock() {
-                    let _ = guard.update_service.start_periodic();
-                }
-                let mut result = Map::new();
-                result.insert(
-                    "companionVersion".into(),
-                    Value::String(COMPANION_VERSION.into()),
-                );
-                result.insert(
-                    "protocolVersion".into(),
-                    Value::Number(BRIDGE_PROTOCOL_VERSION.into()),
-                );
-                result.insert(
-                    "negotiatedProtocolVersion".into(),
-                    Value::Number(negotiated.into()),
-                );
-                result.insert(
-                    "minSupportedProtocolVersion".into(),
-                    Value::Number(BRIDGE_PROTOCOL_MIN_SUPPORTED.into()),
-                );
-                result.insert(
-                    "maxSupportedProtocolVersion".into(),
-                    Value::Number(BRIDGE_PROTOCOL_MAX_SUPPORTED.into()),
-                );
-                if let Some(version) = payload.get("extensionVersion").and_then(Value::as_str) {
-                    result.insert("extensionVersion".into(), Value::String(version.into()));
-                }
-                result.insert("extensionOrigin".into(), Value::String(origin.into()));
-                result.insert("exclusiveAccess".into(), Value::Bool(true));
-                write_native(
-                    output,
-                    &json!({ "id": id, "result": Value::Object(result) }),
-                );
-            }
-            Err(code) => write_native(
-                output,
-                &json!({
-                    "id": id,
-                    "error": {
-                        "code": code,
-                        "message": "Update the CoSpace browser component shown in popup settings.",
-                    },
-                }),
             ),
         }
         return;
@@ -621,7 +594,62 @@ fn write_native(output: &Arc<Mutex<std::io::Stdout>>, message: &Value) {
     }
 }
 
-/// Serve one MCP client connection until it closes.
+// Serve one MCP client connection until it closes: one request at a time, and
+// every pending reply owned by this client is dropped on disconnect.
+
+/// Bridge method an MCP session uses to announce itself.
+const RUNTIME_STATUS_METHOD: &str = "runtime.status";
+
+struct RuntimeStatus {
+    instance_id: String,
+    companion_version: String,
+    agent: Option<String>,
+}
+
+/// Validate one session announcement before it reaches the extension.
+fn runtime_status_from(args: Option<&Value>) -> Result<RuntimeStatus, crate::error::ReviewError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RuntimeStatusArgs {
+        instance_id: String,
+        companion_version: String,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        running: bool,
+    }
+    let parsed: RuntimeStatusArgs = serde_json::from_value(args.cloned().unwrap_or(Value::Null))
+        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid runtime status."))?;
+    if !is_bridge_request_id(&parsed.instance_id)
+        || !parsed.running
+        || !stable_version(&parsed.companion_version)
+    {
+        return Err(crate::error::ReviewError::new(
+            "INVALID_INPUT",
+            "Invalid runtime status.",
+        ));
+    }
+    Ok(RuntimeStatus {
+        instance_id: parsed.instance_id,
+        companion_version: parsed.companion_version,
+        agent: parsed.agent.filter(|label| valid_agent_label(label)),
+    })
+}
+
+/// Stable `major.minor.patch`, digits only.
+fn stable_version(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 6 && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// Lowercase label a session may declare for itself.
+fn valid_agent_label(value: &str) -> bool {
+    crate::label::valid(value)
+}
+
 fn serve_client(
     connection: interprocess::local_socket::Stream,
     client: u64,
@@ -653,6 +681,30 @@ fn serve_client(
         };
         if !is_bridge_request_id(id) {
             break;
+        }
+        if method == RUNTIME_STATUS_METHOD {
+            match runtime_status_from(map.get("args")) {
+                Ok(status) => {
+                    let mut message = Map::new();
+                    message.insert("kind".into(), json!("mcp-status"));
+                    message.insert("instanceId".into(), json!(status.instance_id));
+                    message.insert("companionVersion".into(), json!(status.companion_version));
+                    message.insert("running".into(), json!(true));
+                    if let Some(agent) = status.agent {
+                        message.insert("agent".into(), json!(agent));
+                    }
+                    write_native(&output, &Value::Object(message));
+                    write_line(
+                        &mut writer,
+                        &json!({ "id": id, "result": { "accepted": true } }),
+                    );
+                }
+                Err(error) => write_line(
+                    &mut writer,
+                    &json!({ "id": id, "error": error.public_envelope() }),
+                ),
+            }
+            continue;
         }
         let mut reply_now: Option<Value> = None;
         {
