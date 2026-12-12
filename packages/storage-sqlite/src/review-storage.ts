@@ -346,7 +346,9 @@ export class SqliteReviewStorage implements ReviewStorage {
           .prepare(
             'INSERT INTO review_kernel_operations(id,fingerprint,result,legacy) VALUES(?,?,?,0)',
           )
-          .run(operationId, requestFingerprint, JSON.stringify(result));
+          // A mutation may legitimately produce no value; storing `null` keeps
+          // the replay contract (one JSON document per operation) intact.
+          .run(operationId, requestFingerprint, JSON.stringify(result ?? null));
       this.db.exec('COMMIT');
       return clone(result);
     } catch (error) {
@@ -428,7 +430,12 @@ export class SqliteReviewStorage implements ReviewStorage {
       apply: (state) => {
         if (expectedRevision !== undefined && expectedRevision !== state.treeRevision)
           fail('TREE_CONFLICT', 'Tree changed; refresh and retry');
+        const previousIds = new Set(state.documents.map((document) => document.id));
         const result = mutate(state);
+        for (const document of state.documents) previousIds.delete(document.id);
+        // Deleting a document must also drop its document-scoped instructions in
+        // the same commit; the storage owns this invariant, not the caller.
+        for (const id of previousIds) delete state.instructions[`doc:${id}`];
         state.treeRevision += 1;
         for (const document of state.documents) {
           const node = state.nodes.find(
@@ -467,6 +474,8 @@ export class SqliteReviewStorage implements ReviewStorage {
       operationId: input.operationId,
       request,
       apply: (state) => {
+        if (input.scope === 'document' && !state.documents.some((item) => item.id === input.docId))
+          fail('DOCUMENT_NOT_FOUND', 'Document not found');
         const key = input.scope === 'global' ? 'global' : `doc:${input.docId}`;
         const current = state.instructions[key];
         const currentVersion =

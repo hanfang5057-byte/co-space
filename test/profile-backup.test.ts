@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHarness } from './support/storage.ts';
+import type { StorageHarness } from './support/storage.ts';
+import { readRawStores } from './support/indexeddb.ts';
+
+/** Create `count` documents of roughly `size` characters each. */
+async function seedDocuments(
+  harness: StorageHarness,
+  count: number,
+  size: number,
+  prefix = 'seed',
+): Promise<void> {
+  for (let index = 0; index < count; index += 1) {
+    const tree = await harness.kernel.readTree();
+    await harness.kernel.createDocument({
+      content: `${prefix}-${index}-${'x'.repeat(size)}`,
+      baseTreeRevision: tree.treeRevision,
+      operationId: `${prefix}-${index}`,
+    });
+  }
+}
+
+interface BackupDocument {
+  id: string;
+  title: string;
+  body: string;
+  version: number;
+  revision: number;
+  comments: unknown[];
+  suggestions: unknown[];
+  parentId?: string | null;
+}
+
+function storageOf(harness: StorageHarness) {
+  const storage = harness.storage;
+  if (!('estimateBackup' in storage) || typeof storage.estimateBackup !== 'function')
+    throw new Error('expected the IndexedDB backup surface');
+  return storage;
+}
+
+test('the backup estimate tracks the real archive size', async () => {
+  const { harness, dispose } = createHarness('IndexedDB');
+  try {
+    await seedDocuments(harness, 10, 4096);
+    const storage = storageOf(harness);
+    const estimate = await storage.estimateBackup();
+    const text = await storage.exportBackupText();
+    const actual = new TextEncoder().encode(text).byteLength;
+    assert.ok(estimate.documents === 10);
+    assert.ok(estimate.operations >= 10);
+    assert.ok(estimate.historyBytes > 0);
+    const drift = Math.abs(actual - estimate.bytes) / actual;
+    assert.ok(drift < 0.05, `estimate drifted by ${(drift * 100).toFixed(1)}%`);
+  } finally {
+    harness.close();
+    dispose();
+  }
+});
+
+test('an oversized profile fails before the archive is serialized', async () => {
+  const { harness, dispose } = createHarness('IndexedDB', { backupByteLimit: 4096 });
+  try {
+    await seedDocuments(harness, 8, 1024);
+    const storage = storageOf(harness);
+    const estimate = await storage.estimateBackup();
+    await assert.rejects(
+      () => storage.exportBackupText(),
+      (error: { code?: string; details?: { estimatedBytes?: number; historyBytes?: number } }) => {
+        assert.equal(error.code, 'RESULT_TOO_LARGE');
+        assert.ok((error.details?.estimatedBytes ?? 0) > 4096);
+        assert.ok((error.details?.historyBytes ?? 0) > 0);
+        return true;
+      },
+    );
+    assert.ok(estimate.bytes > 4096);
+  } finally {
+    harness.close();
+    dispose();
+  }
+});
+
+test('restoring keeps unreadable documents and reports how many were preserved', async () => {
+  const source = createHarness('IndexedDB');
+  const target = createHarness('IndexedDB');
+  try {
+    await seedDocuments(source.harness, 1, 16, 'original');
+    const sourceStorage = storageOf(source.harness);
+    const backup = JSON.parse(await sourceStorage.exportBackupText()) as {
+      stores: { documents: unknown[] };
+    };
+    const valid = backup.stores.documents[0] as BackupDocument;
+    assert.ok(valid);
+    backup.stores.documents.push({ id: 'broken', body: 'recoverable' });
+
+    const targetStorage = storageOf(target.harness);
+    const restored = await targetStorage.restoreBackupText(JSON.stringify(backup));
+    assert.deepEqual(restored, { documents: 2, folders: 0, preserved: 1 });
+    assert.equal(await target.harness.kernel.readDocument('broken'), null);
+    assert.ok(await target.harness.kernel.readDocument(valid.id));
+
+    const integrity = await targetStorage.inspectIntegrity();
+    assert.equal(integrity.documents, 1);
+    assert.equal(integrity.folders, 0);
+
+    const raw = await readRawStores(target.harness.factory!);
+    assert.deepEqual(raw.documents.map((row) => row.id).sort(), [valid.id, 'broken'].sort());
+  } finally {
+    source.harness.close();
+    source.dispose();
+    target.harness.close();
+    target.dispose();
+  }
+});
+
+test('restoring still rejects a document whose folder is missing', async () => {
+  const source = createHarness('IndexedDB');
+  const target = createHarness('IndexedDB');
+  try {
+    await seedDocuments(source.harness, 1, 16, 'original');
+    const backup = JSON.parse(await storageOf(source.harness).exportBackupText()) as {
+      stores: { documents: unknown[] };
+    };
+    const document = backup.stores.documents[0] as BackupDocument;
+    assert.ok(document);
+    document.parentId = 'ghost-folder';
+    await assert.rejects(
+      () => storageOf(target.harness).restoreBackupText(JSON.stringify(backup)),
+      { code: 'INVALID_INPUT' },
+    );
+    assert.deepEqual(await target.harness.kernel.listDocuments(), []);
+  } finally {
+    source.harness.close();
+    source.dispose();
+    target.harness.close();
+    target.dispose();
+  }
+});
+
+test('repair removes only unreadable rows and unblocks directory writes', async () => {
+  const { harness, dispose } = createHarness('IndexedDB');
+  try {
+    const storage = storageOf(harness);
+    const tree = await harness.kernel.readTree();
+    const healthy = await harness.kernel.createDocument({
+      content: 'healthy',
+      baseTreeRevision: tree.treeRevision,
+      operationId: 'healthy',
+    });
+    const revision = (await harness.kernel.readTree()).treeRevision;
+    const factory = harness.factory!;
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open('cospace-review-prototype');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('documents', 'readwrite');
+      const store = tx.objectStore('documents');
+      for (const row of [
+        { id: 'broken-one', body: 'one' },
+        { id: 'broken-two', body: 'two' },
+      ])
+        store.add(row);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+
+    const changesBefore = harness.changes.length;
+    await assert.rejects(
+      async () =>
+        harness.kernel.createDocument({
+          content: 'blocked',
+          baseTreeRevision: revision,
+          operationId: 'blocked',
+        }),
+      { code: 'UNSUPPORTED_SCHEMA' },
+    );
+    const repaired = await storage.discardUnreadableDocuments();
+    assert.deepEqual(repaired, { discarded: 2 });
+    assert.equal(harness.changes.length, changesBefore + 1);
+    assert.equal((await storage.inspectIntegrity()).documents, 0);
+    assert.deepEqual(
+      (await readRawStores(factory)).documents.map((row) => row.id),
+      [healthy.id],
+    );
+    const nextRevision = (await harness.kernel.readTree()).treeRevision;
+    await harness.kernel.createDocument({
+      content: 'after repair',
+      baseTreeRevision: nextRevision,
+      operationId: 'after-repair',
+    });
+  } finally {
+    harness.close();
+    dispose();
+  }
+});
