@@ -21,6 +21,7 @@
 // request at a time.
 #![allow(clippy::result_large_err)]
 
+pub mod agents;
 pub mod bridge;
 pub mod diagnostics;
 pub mod doctor;

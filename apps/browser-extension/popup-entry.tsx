@@ -5,14 +5,15 @@ import { ConflictPage } from './conflict-page.tsx';
 import { BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED } from './version.ts';
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
 import { reviewDisplayName, translateExtension } from './i18n.ts';
+import { agentAvatars } from '../../packages/review-ui/src/agents.generated.ts';
 import { compareCompanionVersions } from './companion-version.ts';
 import {
+  activeAgentCount,
+  agentRows,
+  assistantPhase,
   promptKind as resolvePromptKind,
-  sessionDisplayName,
-  sortSessions,
-  summarizeAssistant,
+  type AgentReport,
   type AssistantSession,
-  type AssistantState,
   type PromptKind,
 } from './popup-model.ts';
 import { parseCompanionUpdateStatus, type CompanionUpdateStatus } from './companion-update.ts';
@@ -48,7 +49,65 @@ const promptCopiedKey: Record<PromptKind, string> = {
   update: 'popup.copy.updatePromptCopied',
 };
 
-const agentPrompt = (kind: PromptKind) => t(promptTextKey[kind], { extensionId });
+/**
+ * Build the text an Agent is asked to follow.
+ *
+ * Every placeholder is resolved before copying: `<executable>` becomes the
+ * connector path the host reported and `<你的名字>` becomes the Agent's label, so
+ * the copied text needs no editing. The generic entry keeps both placeholders
+ * because it cannot know which Agent will read it.
+ */
+const agentPrompt = (kind: PromptKind, agent: string | null = null): string => {
+  const executable = companionExecutable ?? '<executable>';
+  return t(promptTextKey[kind], { extensionId })
+    .replaceAll('<executable>', executable)
+    .replaceAll('<你的名字>', agent ?? '<你的名字>')
+    .replaceAll('<your-name>', agent ?? '<your-name>');
+};
+
+/** Connector path reported by the host, used to fill `<executable>` in prompts. */
+let companionExecutable: string | null = null;
+
+/** Extension version shown under the product name, like the design's header. */
+const extensionVersion = chrome.runtime.getManifest().version;
+
+/** Detection ids that predate the author vocabulary (`claude-code` → `claude`). */
+const AGENT_VOCABULARY: Record<string, string> = { 'claude-code': 'claude' };
+
+const agentVocabulary = (id: string): string => AGENT_VOCABULARY[id] ?? id;
+
+/** Read the host's Agent inventory; anything malformed is ignored, not guessed. */
+function parseAgents(value: unknown): AgentReport[] {
+  if (!isRecord(value) || value.ok !== true || !isRecord(value.result)) return [];
+  const agents = value.result.agents;
+  if (!Array.isArray(agents)) return [];
+  return agents.flatMap((item): AgentReport[] => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      typeof item.installed !== 'boolean' ||
+      typeof item.configured !== 'boolean' ||
+      typeof item.labelled !== 'boolean'
+    )
+      return [];
+    return [
+      {
+        id: item.id,
+        installed: item.installed,
+        configured: item.configured,
+        labelled: item.labelled,
+      },
+    ];
+  });
+}
+
+/** Read the last Agent that reached this machine, or `null` when there is none. */
+function parseLastSession(value: unknown): { at: number } | null {
+  if (!isRecord(value) || value.ok !== true || !isRecord(value.result)) return null;
+  const record = value.result.lastSession;
+  if (!isRecord(record) || typeof record.at !== 'number') return null;
+  return { at: record.at };
+}
 
 function parseSessions(value: unknown): AssistantSession[] {
   if (!isRecord(value) || value.ok !== true || !isRecord(value.result)) return [];
@@ -139,13 +198,6 @@ async function loadActionIcon(size: number): Promise<HTMLImageElement> {
   return image;
 }
 
-const chipToneByState: Record<AssistantState, ChipTone> = {
-  online: 'success',
-  pending: 'idle',
-  restart: 'warn',
-  reconnecting: 'info',
-};
-
 function StatusChip({ tone, label, ring }: { tone: ChipTone; label: string; ring: boolean }) {
   return (
     <span className={`status-chip tone-${tone}${ring ? ' is-ring' : ''}`}>
@@ -208,6 +260,10 @@ function PopupApp() {
   const [bridgeDetail, setBridgeDetail] = useState(t('popup.bridge.checking'));
   const [hostVersion, setHostVersion] = useState<string | null>(null);
   const [sessions, setSessions] = useState<AssistantSession[]>([]);
+  const [agents, setAgents] = useState<AgentReport[]>([]);
+  const [lastSession, setLastSession] = useState<{ at: number } | null>(null);
+  const [copiedAgent, setCopiedAgent] = useState<string | null>(null);
+  const [agentsFailed, setAgentsFailed] = useState(false);
   const [documents, setDocuments] = useState<ReviewDocumentSummary[]>([]);
   const [documentsLoaded, setDocumentsLoaded] = useState(false);
   const [documentsError, setDocumentsError] = useState(false);
@@ -331,8 +387,24 @@ function PopupApp() {
     try {
       const raw: unknown = await chrome.runtime.sendMessage({ type: 'sessions' });
       setSessions(parseSessions(raw));
+      setLastSession(parseLastSession(raw));
     } catch {
       setSessions([]);
+    }
+    try {
+      const raw: unknown = await chrome.runtime.sendMessage({ type: 'agents' });
+      setAgents(parseAgents(raw));
+      companionExecutable =
+        isRecord(raw) && isRecord(raw.result) && typeof raw.result.executable === 'string'
+          ? raw.result.executable
+          : null;
+      // A request the worker does not answer arrives as `undefined`; that is a
+      // failure, not an empty inventory.
+      setAgentsFailed(
+        !isRecord(raw) || raw.ok !== true || (isRecord(raw.result) && raw.result.failed === true),
+      );
+    } catch {
+      setAgents([]);
     }
   }
 
@@ -417,8 +489,22 @@ function PopupApp() {
     }
   }
 
-  async function copyAgentPrompt() {
+  async function copySetupPrompt() {
     await copyText(agentPrompt(promptKind), t(promptCopiedKey[promptKind]));
+  }
+
+  /**
+   * Copy one Agent's setup text and show "copied" for a moment.
+   *
+   * The label is the only feedback the popup can give: the copy itself happens
+   * through a hidden textarea, so there is nothing else to observe.
+   */
+  async function copyAgentPrompt(agent: string, kind: PromptKind) {
+    await copyText(agentPrompt(kind, agent), t(promptCopiedKey[kind]));
+    setCopiedAgent(agent);
+    window.setTimeout(() => {
+      setCopiedAgent((current) => (current === agent ? null : current));
+    }, 2000);
   }
 
   function openDocument(id: string) {
@@ -454,9 +540,12 @@ function PopupApp() {
     operationPhase === 'retryable' ||
     operationPhase === 'failed' ||
     (!restartNeeded && (versionMismatch || versionBehind));
+  // Detection cannot see every client (remote hosts, in-process plugins), so the
+  // remembered session decides whether this machine has ever been configured.
+  const phase = assistantPhase({ sessions, lastSession, now: Date.now() });
   const setupComplete =
     bridge === 'online' &&
-    mcpVersions.length > 0 &&
+    phase !== 'unconfigured' &&
     !versionMismatch &&
     !versionBehind &&
     !restartNeeded &&
@@ -500,7 +589,6 @@ function PopupApp() {
                               updateStatus.check.state === 'unavailable'
                             ? t('popup.update.unavailable')
                             : null;
-  const assistantSummary = summarizeAssistant(sessions, hostVersion ?? '');
   const connectorChip = updateInProgress
     ? { tone: 'info' as ChipTone, key: 'popup.chip.updating', ring: false }
     : operationPhase === 'failed'
@@ -512,16 +600,31 @@ function PopupApp() {
           : bridge === 'online'
             ? { tone: 'success' as ChipTone, key: 'popup.chip.connected', ring: false }
             : { tone: 'idle' as ChipTone, key: 'popup.chip.notConnected', ring: true };
-  const assistantChip =
-    assistantSummary.state === 'restart'
-      ? { tone: 'warn' as ChipTone, key: 'popup.chip.restart', ring: true }
-      : assistantSummary.state === 'pending'
-        ? { tone: 'idle' as ChipTone, key: 'popup.chip.pending', ring: true }
-        : { tone: chipToneByState.online, key: 'popup.chip.online', ring: false };
-  const restartHint =
-    assistantSummary.state === 'restart'
-      ? t('popup.hint.restart', { count: assistantSummary.pendingCount })
-      : null;
+  // A stale locale catalog (Chrome caches `_locales` until the extension is
+  // reloaded) must not leak a raw message key into the header.
+  const versionText = t('popup.brandVersion', { version: extensionVersion });
+  const versionLabel = versionText === 'popup.brandVersion' ? `v${extensionVersion}` : versionText;
+  const activeAgents = activeAgentCount(sessions);
+  const unconfigured = agents.filter((agent) => !agent.configured).length;
+  const rows = agentRows(agents, sessions);
+  const agentName = (id: string): string =>
+    reviewDisplayName(`agent.${agentVocabulary(id)}`) ?? t(`agent.${agentVocabulary(id)}`) ?? id;
+  const agentMeta = (row: {
+    id: string;
+    state: string;
+    companionVersion: string | null;
+  }): string =>
+    row.state === 'online'
+      ? t('popup.agent.metaOnline', {
+          version: row.companionVersion ?? '',
+          age: heartbeatAge(
+            sessions.find((session) => (session.agent ?? 'agent') === row.id)?.lastSeenAt ??
+              Date.now(),
+          ),
+        })
+      : row.state === 'idle'
+        ? t('popup.agent.metaIdle')
+        : t('popup.agent.metaUnconfigured');
   const mcpVersionLabel = mcpVersions.join(', ');
   const companionStatusMessage =
     updateMessage ??
@@ -556,62 +659,41 @@ function PopupApp() {
     <main className="extension-popup" aria-labelledby="popup-title">
       <header className="popup-header">
         {settingsOpen ? (
-          <button
-            className="back-button"
-            type="button"
-            aria-label={t('popup.settings.back')}
-            onClick={() => setSettingsOpen(false)}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="m12.5 4.5-5.5 5.5 5.5 5.5" />
-            </svg>
-          </button>
+          <>
+            <div className="brand-copy">
+              <h1 id="popup-title">{t('popup.agentSettingsTitle')}</h1>
+              <p className="brand-version">{versionLabel}</p>
+            </div>
+            <button className="settings-back" type="button" onClick={() => setSettingsOpen(false)}>
+              {t('popup.settings.back')}
+            </button>
+          </>
         ) : (
-          <img className="brand-logo" src={brandIcon} alt="" aria-hidden="true" />
+          <>
+            <img className="brand-logo" src={brandIcon} alt="" aria-hidden="true" />
+            <div className="brand-copy">
+              <h1 id="popup-title">{t('popup.workspaceTitle')}</h1>
+              <p className="brand-version">{versionLabel}</p>
+            </div>
+          </>
         )}
-        <div className="brand-copy">
-          <p className="eyebrow">COSPACE</p>
-          <h1 id="popup-title">
-            {settingsOpen ? t('popup.agentSettingsTitle') : t('popup.workspaceTitle')}
-          </h1>
-        </div>
-      </header>
-
-      {!settingsOpen && (
-        <section className="status-section" aria-label={t('popup.module.connector')}>
+        {!settingsOpen && (
           <button
-            className="status-module"
+            className="status-pill"
             type="button"
             title={bridgeDetail}
             onClick={() => setSettingsOpen(true)}
           >
-            <span className="status-pair">
-              <span className="status-node">
-                <span className="status-name">{t('popup.module.connector')}</span>
-                <StatusChip
-                  tone={connectorChip.tone}
-                  ring={connectorChip.ring}
-                  label={t(connectorChip.key)}
-                />
-              </span>
-              <span className="status-node">
-                <span className="status-name">{t('popup.module.assistant')}</span>
-                <StatusChip
-                  tone={assistantChip.tone}
-                  ring={assistantChip.ring}
-                  label={t(assistantChip.key)}
-                />
-              </span>
+            <span className={`status-dot is-${connectorChip.tone}`} aria-hidden="true" />
+            <span className="status-word">{t(connectorChip.key)}</span>
+            <span className="status-separator" aria-hidden="true" />
+            <span className="status-count">
+              {t('popup.module.activeAgents', { count: activeAgents })}
             </span>
             <ChevronRight className="status-chevron" size={12} aria-hidden="true" />
           </button>
-          {restartHint && (
-            <p className="status-hint" role="status">
-              {restartHint}
-            </p>
-          )}
-        </section>
-      )}
+        )}
+      </header>
 
       {settingsOpen ? (
         <section className="settings-screen" aria-label={t('popup.settings.label')}>
@@ -633,67 +715,76 @@ function PopupApp() {
                   label={t(connectorChip.key)}
                 />
               </li>
-              <li className="settings-row">
-                <span className="settings-copy">
-                  <strong>{t('popup.module.assistant')}</strong>
-                  <span>
-                    {assistantSummary.sessionCount === 0
-                      ? t('popup.settings.assistantMetaNone')
-                      : t('popup.settings.assistantMeta', {
-                          count: assistantSummary.sessionCount,
-                          stale: assistantSummary.pendingCount,
-                        })}
-                  </span>
-                </span>
-                <StatusChip
-                  tone={assistantChip.tone}
-                  ring={assistantChip.ring}
-                  label={t(assistantChip.key)}
-                />
-              </li>
             </ul>
           </section>
-          {sessions.length > 0 && (
-            <section className="settings-section">
-              <h2 className="settings-section-title">{t('popup.settings.sessions')}</h2>
-              <ul className="settings-list">
-                {sortSessions(sessions, hostVersion ?? '').map((session) => {
-                  const current = session.companionVersion === hostVersion;
-                  return (
-                    <li className="settings-row" key={session.instanceId}>
-                      <span className="settings-copy">
-                        <strong>
-                          {sessionDisplayName(
-                            session.agent,
-                            reviewDisplayName,
-                            t('popup.settings.unknownAgent'),
-                          )}
-                        </strong>
-                        <span>
-                          {t('popup.settings.sessionMeta', {
-                            version: session.companionVersion,
-                            age: heartbeatAge(session.lastSeenAt),
-                          })}
-                        </span>
-                      </span>
-                      <StatusChip
-                        tone={current ? 'success' : 'warn'}
-                        ring={!current}
-                        label={t(current ? 'popup.chip.online' : 'popup.chip.restart')}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
+          <section className="settings-section">
+            <div className="settings-heading">
+              <h2 className="settings-section-title">{t('popup.settings.agents')}</h2>
+              {rows.length > 0 && (
+                <span className="settings-summary">
+                  {unconfigured === 0
+                    ? t('popup.agent.summaryAll', { total: rows.length })
+                    : t('popup.agent.summary', { total: rows.length, unconfigured })}
+                </span>
+              )}
+            </div>
+            <ul className="settings-list">
+              {rows.map((row) => (
+                <li className="settings-row" key={row.id}>
+                  <img
+                    className="agent-avatar"
+                    src={agentAvatars[agentVocabulary(row.id)] ?? agentAvatars.agent}
+                    alt=""
+                    aria-hidden="true"
+                  />
+                  <span className="settings-copy">
+                    <strong>{agentName(row.id)}</strong>
+                    <span>{agentMeta(row)}</span>
+                  </span>
+                  {row.state === 'unconfigured' ? (
+                    <button
+                      className="agent-copy"
+                      type="button"
+                      onClick={() => void copyAgentPrompt(row.id, 'configure')}
+                    >
+                      {t(copiedAgent === row.id ? 'popup.agent.copied' : 'popup.agent.copy')}
+                    </button>
+                  ) : (
+                    <StatusChip
+                      tone={row.state === 'online' ? 'success' : 'idle'}
+                      ring={row.state !== 'online'}
+                      label={t(
+                        row.state === 'online' ? 'popup.chip.online' : 'popup.chip.configured',
+                      )}
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+            {agentsFailed && rows.length === 0 && (
+              <p className="agent-note" role="status">
+                {t('popup.agent.unavailable')}
+              </p>
+            )}
+            <div className="agent-other-block">
+              <button
+                className="agent-other"
+                type="button"
+                onClick={() => void copyAgentPrompt('other', 'install')}
+              >
+                {t(copiedAgent === 'other' ? 'popup.agent.copied' : 'popup.agent.other')}
+              </button>
+              <p className="agent-other-hint">{t('popup.agent.otherHint')}</p>
+            </div>
+          </section>
           <section
             ref={updateStatusRef}
             tabIndex={-1}
             className="companion-version-status"
             aria-live="polite"
+            hidden={!updateMessage && bridge === 'online'}
           >
-            <span>{companionStatusMessage}</span>
+            {(updateMessage || bridge !== 'online') && <span>{companionStatusMessage}</span>}
             {updateStatus?.capabilities.includes('check') &&
               !updateInProgress &&
               updateStatus.check.state !== 'checking' && (
@@ -729,7 +820,7 @@ function PopupApp() {
                 <button
                   className="copy-prompt-button"
                   type="button"
-                  onClick={() => void copyAgentPrompt()}
+                  onClick={() => void copySetupPrompt()}
                 >
                   <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
                   {t('popup.settings.copyUpdatePrompt')}
@@ -769,7 +860,7 @@ function PopupApp() {
               <button
                 className="copy-prompt-button"
                 type="button"
-                onClick={() => void copyAgentPrompt()}
+                onClick={() => void copySetupPrompt()}
               >
                 <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
                 {t(
@@ -789,11 +880,8 @@ function PopupApp() {
       ) : (
         <>
           <section className="recent-section" aria-labelledby="recent-title">
-            <div className="section-heading">
-              <div>
-                <p className="section-kicker">{t('popup.recent.eyebrow')}</p>
-                <h2 id="recent-title">{t('popup.recent.title')}</h2>
-              </div>
+            <div className="recent-heading">
+              <h2 id="recent-title">{t('popup.recent.title')}</h2>
               <span className="document-count">
                 {documentsLoaded
                   ? t(documents.length === 1 ? 'popup.recent.countOne' : 'popup.recent.countMany', {
@@ -849,7 +937,7 @@ function PopupApp() {
                           {date && <span className="document-date">{date}</span>}
                           {pendingCount > 0 && (
                             <>
-                              {date && <span aria-hidden="true">·</span>}
+                              {date && <span className="document-separator">·</span>}
                               <span className="review-state pending">
                                 {t(
                                   pendingCount === 1

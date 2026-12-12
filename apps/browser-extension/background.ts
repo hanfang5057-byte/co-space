@@ -88,6 +88,7 @@ type ExtensionRequest =
   | { type: 'bridge-ping' }
   | { type: 'change-feed-ping' }
   | { type: 'sessions' }
+  | { type: 'agents' }
   | { type: 'bridge-state-query' }
   | { type: 'companion-status'; force: boolean }
   | { type: 'companion-start' }
@@ -188,6 +189,7 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
     value.type === 'bridge-ping' ||
     value.type === 'change-feed-ping' ||
     value.type === 'sessions' ||
+    value.type === 'agents' ||
     value.type === 'bridge-state-query' ||
     value.type === 'review-change' ||
     value.type === 'bridge-state'
@@ -205,6 +207,10 @@ let port: chrome.runtime.Port | null = null;
 let nextId = 0;
 const pending = new Map<string, PendingReply>();
 const mcpRuntimeStatuses = new Map<string, McpRuntimeStatus>();
+/** Storage key for the last Agent that reached this machine. */
+const LAST_SESSION_KEY = 'cospace.lastSession';
+/** Throttle for that record: the popup only needs minute precision. */
+let lastSessionWriteAt = 0;
 const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
 let bridgeCheck: Promise<unknown> | null = null;
 let bridgeInUse = false;
@@ -381,7 +387,65 @@ function recordSessionStatus(message: Extract<HostReply, { kind: 'mcp-status' }>
     lastSeenAt: Date.now(),
   };
   mcpRuntimeStatuses.set(status.instanceId, status);
+  void rememberSession(status);
   void broadcast({ type: 'sessions-changed', sessions: getActiveMcpRuntimeStatuses() });
+}
+
+/**
+ * Remember that an Agent reached this machine.
+ *
+ * The popup needs it to tell "configured but idle" apart from "never
+ * configured"; the record holds a timestamp and a label, never document data.
+ */
+async function rememberSession(status: McpRuntimeStatus): Promise<void> {
+  const now = Date.now();
+  if (now - lastSessionWriteAt < 60_000) return;
+  lastSessionWriteAt = now;
+  try {
+    await chrome.storage.local.set({
+      [LAST_SESSION_KEY]: { at: now, agent: status.agent },
+    });
+  } catch {}
+}
+
+async function readLastSession(): Promise<{ at: number; agent: string | null } | null> {
+  try {
+    const stored = await chrome.storage.local.get(LAST_SESSION_KEY);
+    const value = stored[LAST_SESSION_KEY];
+    if (typeof value !== 'object' || value === null) return null;
+    const record = value as { at?: unknown; agent?: unknown };
+    if (typeof record.at !== 'number' || !Number.isFinite(record.at)) return null;
+    return { at: record.at, agent: typeof record.agent === 'string' ? record.agent : null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ask the host for the read-only Agent inventory.
+ *
+ * The answer is `{ agents: [{ id, installed, configured, labelled }] }`; it
+ * never carries configuration values, so it can be handed to the popup as is.
+ */
+async function queryAgents(): Promise<{
+  agents: unknown[];
+  executable: string | null;
+  failed: boolean;
+}> {
+  try {
+    const reply = (await hostRequest('agents', {}, 1800)) as {
+      agents?: unknown;
+      executable?: unknown;
+    } | null;
+    const agents = reply?.agents;
+    if (!Array.isArray(agents)) return { agents: [], executable: null, failed: true };
+    const executable = typeof reply?.executable === 'string' ? reply.executable : null;
+    return { agents, executable, failed: false };
+  } catch {
+    // An older Companion answers this method with an error; say so instead of
+    // pretending the computer has no Agents.
+    return { agents: [], executable: null, failed: true };
+  }
 }
 
 function getActiveMcpRuntimeStatuses(): McpRuntimeStatus[] {
@@ -591,7 +655,9 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           anchor: message.anchor,
         });
       else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
-      else if (message.type === 'sessions') result = { sessions: getActiveMcpRuntimeStatuses() };
+      else if (message.type === 'sessions')
+        result = { sessions: getActiveMcpRuntimeStatuses(), lastSession: await readLastSession() };
+      else if (message.type === 'agents') result = await queryAgents();
       else if (message.type === 'bridge-state-query') {
         if (bridgeCheck) await bridgeCheck.catch(() => {});
         result = { connected: bridgeVerified, inUse: bridgeInUse };

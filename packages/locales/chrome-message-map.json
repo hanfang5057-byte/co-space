@@ -1663,6 +1663,10 @@
       "commentIds"
     ]
   },
+  "review.agent.cursor": {
+    "name": "review_agent_cursor",
+    "placeholders": []
+  },
   "extension.name": {
     "name": "extension_name",
     "placeholders": []
@@ -2195,5 +2199,73 @@
   "extension.popup.copy.configurePromptCopied": {
     "name": "extension_popup_copy_configurePromptCopied",
     "placeholders": []
+  },
+  "extension.popup.module.activeAgents": {
+    "name": "extension_popup_module_activeAgents",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "extension.popup.settings.agents": {
+    "name": "extension_popup_settings_agents",
+    "placeholders": []
+  },
+  "extension.popup.chip.configured": {
+    "name": "extension_popup_chip_configured",
+    "placeholders": []
+  },
+  "extension.popup.agent.copy": {
+    "name": "extension_popup_agent_copy",
+    "placeholders": []
+  },
+  "extension.popup.agent.copied": {
+    "name": "extension_popup_agent_copied",
+    "placeholders": []
+  },
+  "extension.popup.agent.other": {
+    "name": "extension_popup_agent_other",
+    "placeholders": []
+  },
+  "extension.popup.agent.metaOnline": {
+    "name": "extension_popup_agent_metaOnline",
+    "placeholders": [
+      "version",
+      "age"
+    ]
+  },
+  "extension.popup.agent.metaIdle": {
+    "name": "extension_popup_agent_metaIdle",
+    "placeholders": []
+  },
+  "extension.popup.agent.metaUnconfigured": {
+    "name": "extension_popup_agent_metaUnconfigured",
+    "placeholders": []
+  },
+  "extension.popup.agent.unavailable": {
+    "name": "extension_popup_agent_unavailable",
+    "placeholders": []
+  },
+  "extension.popup.brandVersion": {
+    "name": "extension_popup_brandVersion",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "extension.popup.agent.otherHint": {
+    "name": "extension_popup_agent_otherHint",
+    "placeholders": []
+  },
+  "extension.popup.agent.summary": {
+    "name": "extension_popup_agent_summary",
+    "placeholders": [
+      "total",
+      "unconfigured"
+    ]
+  },
+  "extension.popup.agent.summaryAll": {
+    "name": "extension_popup_agent_summaryAll",
+    "placeholders": [
+      "total"
+    ]
   }
 }

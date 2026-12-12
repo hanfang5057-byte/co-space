@@ -122,31 +122,72 @@ async function updateWorkbuddyConfig(): Promise<void> {
   );
 }
 
-function chromeHostManifestPath(): string | null {
-  if (process.platform === 'linux')
-    return path.join(
-      process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'),
-      'google-chrome/NativeMessagingHosts',
-      `${nativeHostName}.json`,
-    );
-  if (process.platform === 'darwin')
-    return path.join(
-      os.homedir(),
-      'Library/Application Support/Google/Chrome/NativeMessagingHosts',
-      `${nativeHostName}.json`,
-    );
-  return null;
+/** Every Chromium-family browser that keeps its own Native Messaging manifest. */
+function chromiumHostDirectories(): { label: string; directory: string; create: boolean }[] {
+  if (process.platform === 'linux') {
+    const config = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    return [
+      {
+        label: 'Chrome',
+        directory: path.join(config, 'google-chrome/NativeMessagingHosts'),
+        create: true,
+      },
+      {
+        label: 'Chromium',
+        directory: path.join(config, 'chromium/NativeMessagingHosts'),
+        create: false,
+      },
+      {
+        label: 'Edge',
+        directory: path.join(config, 'microsoft-edge/NativeMessagingHosts'),
+        create: false,
+      },
+      {
+        label: 'Brave',
+        directory: path.join(config, 'BraveSoftware/Brave-Browser/NativeMessagingHosts'),
+        create: false,
+      },
+    ];
+  }
+  if (process.platform === 'darwin') {
+    const support = path.join(os.homedir(), 'Library/Application Support');
+    return [
+      {
+        label: 'Chrome',
+        directory: path.join(support, 'Google/Chrome/NativeMessagingHosts'),
+        create: true,
+      },
+      {
+        label: 'Chromium',
+        directory: path.join(support, 'Chromium/NativeMessagingHosts'),
+        create: false,
+      },
+      {
+        label: 'Edge',
+        directory: path.join(support, 'Microsoft Edge/NativeMessagingHosts'),
+        create: false,
+      },
+      {
+        label: 'Brave',
+        directory: path.join(support, 'BraveSoftware/Brave-Browser/NativeMessagingHosts'),
+        create: false,
+      },
+    ];
+  }
+  return [];
 }
 
-async function updateChromeHost(): Promise<void> {
-  const registrationPath = chromeHostManifestPath();
-  if (!registrationPath) {
-    console.warn(
-      '[dev:browser-extension] automatic Rust Host refresh is supported on Chrome for Linux/macOS only.',
-    );
-    return;
-  }
-  const id = extensionId(JSON.parse(await readFile(extensionManifest, 'utf8')) as unknown);
+/**
+ * Point one browser's registration at the freshly built binary.
+ *
+ * Returns whether the file changed. A registration that belongs to another host
+ * is never overwritten; the caller decides whether that is fatal.
+ */
+async function updateHostRegistration(
+  registrationPath: string,
+  create: boolean,
+  id: string,
+): Promise<boolean> {
   let registration: Record<string, unknown>;
   let mode = 0o600;
   try {
@@ -159,8 +200,11 @@ async function updateChromeHost(): Promise<void> {
     registration = parsed;
     mode = file.mode;
   } catch (error: unknown) {
-    if (!isRecord(error) || error.code !== 'ENOENT')
-      throw new Error('Chrome Native Messaging Host registration is invalid; left it unchanged.');
+    if (!isRecord(error) || error.code !== 'ENOENT' || !create) {
+      if (!isRecord(error) || error.code !== 'ENOENT')
+        throw new Error('Native Messaging Host registration is invalid; left it unchanged.');
+      return false;
+    }
     registration = {
       name: nativeHostName,
       description: 'CoSpace browser review bridge',
@@ -180,24 +224,56 @@ async function updateChromeHost(): Promise<void> {
       registration.path !== legacyHostPath &&
       registration.path !== installedCompanionPath())
   )
-    throw new Error(
-      'Chrome Native Messaging registration belongs to another host; skipped replacement.',
-    );
+    throw new Error('Native Messaging registration belongs to another host; skipped replacement.');
   const origins = registration.allowed_origins;
   if (!Array.isArray(origins) || !origins.every((origin: unknown) => typeof origin === 'string'))
-    throw new Error('Chrome Native Messaging allowed_origins is invalid; left it unchanged.');
+    throw new Error('Native Messaging allowed_origins is invalid; left it unchanged.');
   const next = {
     ...registration,
     path: debugBinary,
     allowed_origins: [...new Set([...origins, `chrome-extension://${id}/`])],
   };
-  if (registration.path !== debugBinary) await replaceJson(registrationPath, next, mode);
-  else if (JSON.stringify(registration.allowed_origins) !== JSON.stringify(next.allowed_origins))
+  if (registration.path !== debugBinary) {
     await replaceJson(registrationPath, next, mode);
-  console.log(
-    `[dev:browser-extension] Chrome Native Messaging Host now points to the Rust debug build for extension ${id}.`,
-  );
+    return true;
+  }
+  if (JSON.stringify(registration.allowed_origins) !== JSON.stringify(next.allowed_origins)) {
+    await replaceJson(registrationPath, next, mode);
+    return true;
+  }
+  return false;
+}
+
+async function updateChromiumHosts(): Promise<void> {
+  const directories = chromiumHostDirectories();
+  if (directories.length === 0) {
+    console.warn(
+      '[dev:browser-extension] automatic Rust Host refresh is supported on Chrome for Linux/macOS only.',
+    );
+    return;
+  }
+  const id = extensionId(JSON.parse(await readFile(extensionManifest, 'utf8')) as unknown);
+  const updated: string[] = [];
+  for (const { label, directory, create } of directories) {
+    const registrationPath = path.join(directory, `${nativeHostName}.json`);
+    try {
+      if (await updateHostRegistration(registrationPath, create, id)) updated.push(label);
+    } catch (error: unknown) {
+      // A browser the developer does not use must not fail the build, but a
+      // broken Chrome registration still does: it is the one we always manage.
+      if (label === 'Chrome') throw error;
+      console.warn(
+        `[dev:browser-extension] ${label} Native Messaging Host left unchanged: ${
+          error instanceof Error ? error.message : 'unexpected failure'
+        }`,
+      );
+    }
+  }
+  if (updated.length > 0)
+    console.log(
+      `[dev:browser-extension] Native Messaging Host now points to the Rust debug build for ${updated.join(', ')} (extension ${id}).`,
+    );
 }
 
 await updateWorkbuddyConfig();
-await updateChromeHost();
+await updateChromiumHosts();

@@ -18,6 +18,90 @@ export interface AssistantSession {
   lastSeenAt: number;
 }
 
+/** What the connector learned about one Agent, without any configuration value. */
+export interface AgentReport {
+  /** Label the Agent uses when it connects, e.g. `claude-code`. */
+  id: string;
+  /** The Agent's directory or configuration exists on this computer. */
+  installed: boolean;
+  /** Its MCP configuration carries a CoSpace entry. */
+  configured: boolean;
+  /** That entry passes `--agent`, so its sessions arrive labelled. */
+  labelled: boolean;
+}
+
+/** One row of the manage page: a detected Agent and what it is doing now. */
+export interface AgentRow {
+  id: string;
+  /** `online` has a live session; `idle` is configured but silent. */
+  state: 'online' | 'idle' | 'unconfigured';
+  /** Companion version of the live session, when there is one. */
+  companionVersion: string | null;
+}
+
+/**
+ * How long "this Agent connected before" still counts as configured.
+ *
+ * Long enough that a normal user never sees the setup prompt twice; short
+ * enough that a machine whose configuration was removed eventually resets.
+ */
+const LAST_SESSION_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Decide whether this machine has an Agent connected, had one, or never had one.
+ *
+ * Detection alone is not enough: a client the connector cannot read, a remote
+ * host or an in-process plugin all look "not configured" even when they are.
+ * The remembered session is the fallback that keeps the setup prompt from
+ * reappearing after the user closes their Agent.
+ */
+export function assistantPhase(input: {
+  sessions: readonly AssistantSession[];
+  lastSession: { at: number } | null;
+  now: number;
+}): 'online' | 'idle' | 'unconfigured' {
+  if (input.sessions.length > 0) return 'online';
+  const at = input.lastSession?.at;
+  if (typeof at === 'number' && input.now - at <= LAST_SESSION_WINDOW_MS) return 'idle';
+  return 'unconfigured';
+}
+
+/** How many distinct Agents have a live session right now. */
+export function activeAgentCount(sessions: readonly AssistantSession[]): number {
+  const labels = new Set<string>();
+  for (const session of sessions) labels.add(session.agent ?? 'agent');
+  return labels.size;
+}
+
+/**
+ * Merge the host's inventory with live sessions into manage-page rows.
+ *
+ * Sessions come first because they prove the Agent works; the inventory only
+ * adds the Agents that are configured but silent, and the ones that are absent.
+ */
+export function agentRows(
+  agents: readonly AgentReport[],
+  sessions: readonly AssistantSession[],
+): AgentRow[] {
+  const live = new Map<string, string>();
+  for (const session of sessions) live.set(session.agent ?? 'agent', session.companionVersion);
+  const rows: AgentRow[] = [];
+  const seen = new Set<string>();
+  for (const [id, companionVersion] of live) {
+    rows.push({ id, state: 'online', companionVersion });
+    seen.add(id);
+  }
+  for (const agent of agents) {
+    if (seen.has(agent.id)) continue;
+    if (agent.configured) rows.push({ id: agent.id, state: 'idle', companionVersion: null });
+  }
+  for (const agent of agents) {
+    if (seen.has(agent.id) || agent.configured) continue;
+    rows.push({ id: agent.id, state: 'unconfigured', companionVersion: null });
+  }
+  return rows;
+}
+
 /** What the popup says about the assistant, never about a specific session. */
 export type AssistantState = 'online' | 'pending' | 'restart' | 'reconnecting';
 

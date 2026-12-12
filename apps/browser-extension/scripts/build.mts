@@ -10,7 +10,9 @@ await mkdir(output, { recursive: true });
 await import('../../../scripts/generate-locales.mjs');
 // Icons are rasterised from the brand master at build time; shipping a
 // hand-exported copy is what let the toolbar mark drift and blur.
-const staticFiles = ['manifest.json', 'popup.html', 'review.html', 'ui.css'];
+// popup-tokens.css is generated from the theme contract; the popup is a
+// standalone document, so it must ship the token defaults itself.
+const staticFiles = ['manifest.json', 'popup.html', 'review.html', 'ui.css', 'popup-tokens.css'];
 await Promise.all([
   ...staticFiles.map((file) =>
     cp(path.join(root, file), path.join(output, file), { recursive: true }),
@@ -48,6 +50,8 @@ await build({
   target: 'chrome120',
   jsx: 'automatic',
   minify: true,
-  loader: { '.svg': 'dataurl' },
+  // Agent avatars are shared with the review UI, so the popup needs the same
+  // image loader as the review bundle.
+  loader: { '.svg': 'dataurl', '.png': 'dataurl' },
 });
 console.log('Built the shared review-ui and extension service worker bundles.');

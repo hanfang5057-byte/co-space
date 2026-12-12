@@ -1,19 +1,21 @@
 :root {
-  --popup-canvas: #f4f6fa;
-  --popup-surface: #fff;
-  --popup-border: #e2e7f0;
-  --popup-ink: #202b3a;
-  --popup-muted: #69778b;
-  --popup-blue: #3158c9;
-  --popup-blue-dark: #2949ab;
-  --popup-blue-soft: #edf2ff;
-  --popup-green: #20865b;
-  --popup-green-soft: #e9f5ee;
-  --popup-amber: #a96d00;
-  --popup-amber-soft: #fff4dc;
-  --popup-red: #bd403b;
-  --popup-red-soft: #fff0ef;
-  --popup-focus: #174ea6;
+  /* Popup roles are aliases of the shared theme contract; the defaults come
+     from the generated popup-tokens.css. No literal colors here. */
+  --popup-canvas: var(--cospace-surface-canvas);
+  --popup-surface: var(--cospace-surface-paper);
+  --popup-border: var(--cospace-border);
+  --popup-ink: var(--cospace-text-primary);
+  --popup-muted: var(--cospace-text-secondary);
+  --popup-blue: var(--cospace-accent);
+  --popup-blue-dark: color-mix(in srgb, var(--cospace-accent) 82%, var(--cospace-text-primary));
+  --popup-blue-soft: color-mix(in srgb, var(--cospace-accent) 10%, var(--cospace-surface-paper));
+  --popup-green: var(--cospace-success);
+  --popup-green-soft: color-mix(in srgb, var(--cospace-success) 12%, var(--cospace-surface-paper));
+  --popup-amber: var(--cospace-comment);
+  --popup-amber-soft: color-mix(in srgb, var(--cospace-comment) 12%, var(--cospace-surface-paper));
+  --popup-red: var(--cospace-danger);
+  --popup-red-soft: color-mix(in srgb, var(--cospace-danger) 10%, var(--cospace-surface-paper));
+  --popup-focus: var(--cospace-accent);
 }
 
 body {
@@ -67,34 +69,37 @@ body {
   min-block-size: 46px;
   align-items: center;
   gap: 9px;
+  /* The design's hairline runs edge to edge, so it escapes the popup padding. */
+  margin-inline: -16px;
+  padding-inline: 16px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--popup-border);
 }
 .brand-logo {
   display: block;
-  inline-size: 40px;
-  block-size: 40px;
-  flex: 0 0 40px;
-  border-radius: 10px;
+  inline-size: 32px;
+  block-size: 32px;
+  flex: 0 0 32px;
+  border-radius: 8px;
   object-fit: contain;
 }
 .brand-copy {
   min-inline-size: 0;
   flex: 1;
 }
-.brand-copy .eyebrow {
-  margin: 0 0 2px;
-  color: var(--popup-blue);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-}
 .brand-copy h1 {
   margin: 0;
   color: var(--popup-ink);
-  font-size: 17px;
-  font-weight: 690;
-  letter-spacing: -0.025em;
-  line-height: 1.25;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
   white-space: nowrap;
+}
+.brand-version {
+  margin: 1px 0 0;
+  color: var(--popup-muted);
+  font-size: 11px;
+  line-height: 1.3;
 }
 .icon-button,
 .back-button {
@@ -352,116 +357,81 @@ body {
 }
 .recent-section {
   flex: 1 0 auto;
-  padding-block-start: 22px;
+  padding-block-start: 12px;
 }
-.section-heading {
+.recent-heading {
   display: flex;
-  align-items: end;
+  align-items: baseline;
   justify-content: space-between;
-  margin-block-end: 9px;
+  padding-block: 12px 8px;
 }
-.section-kicker {
-  margin: 0 0 3px;
-  color: #78869b;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 8px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-}
-.section-heading h2 {
+.recent-heading h2 {
   margin: 0;
-  color: var(--popup-ink);
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  color: var(--popup-muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 .document-count {
-  padding: 4px 7px;
-  border-radius: 6px;
-  background: var(--popup-canvas);
   color: var(--popup-muted);
-  font-size: 10px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .document-list {
   display: grid;
-  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .document-row {
-  position: relative;
   display: flex;
   inline-size: 100%;
-  min-block-size: 58px;
+  min-block-size: 52px;
   align-items: center;
-  gap: 11px;
-  padding: 8px 9px;
-  overflow: hidden;
-  border: 1px solid transparent;
-  border-radius: 10px;
+  gap: 10px;
+  padding: 8px 0;
+  border: 0;
+  border-block-end: 1px solid var(--popup-border);
   background: transparent;
   color: inherit;
   text-align: start;
   cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    transform 0.15s ease;
-}
-.document-row::before {
-  position: absolute;
-  inset-block: 13px;
-  inset-inline-start: 0;
-  inline-size: 2px;
-  border-radius: 2px;
-  background: var(--popup-blue);
-  content: '';
-  opacity: 0;
 }
 .document-row:hover {
-  border-color: #e7ebf3;
-  background: #fafbfe;
+  background: var(--cospace-surface-rail);
 }
-.document-row:hover::before,
-.document-row:focus-visible::before {
-  opacity: 1;
-}
-.document-row:active {
-  transform: scale(0.995);
-}
-.document-mark {
-  display: grid;
-  inline-size: 34px;
-  block-size: 36px;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 1px solid #e4e9f2;
-  border-radius: 9px;
-  background: #f9faff;
-  color: var(--popup-blue);
-}
-.document-mark svg {
-  inline-size: 18px;
-  block-size: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.35;
+.document-row:focus-visible {
+  outline: 2px solid var(--popup-focus);
+  outline-offset: 2px;
 }
 .document-copy {
   display: grid;
   min-inline-size: 0;
   flex: 1;
-  gap: 5px;
+  gap: 2px;
+}
+
+.document-mark {
+  display: grid;
+  inline-size: 16px;
+  block-size: 16px;
+  flex: 0 0 16px;
+  place-items: center;
+  color: var(--popup-muted);
+}
+.document-mark svg {
+  inline-size: 16px;
+  block-size: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.3;
 }
 .document-copy > strong {
   overflow: hidden;
   color: var(--popup-ink);
-  font-size: 12px;
-  font-weight: 640;
+  font-size: 13px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -469,9 +439,9 @@ body {
   display: flex;
   min-inline-size: 0;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   color: var(--popup-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .review-state {
   overflow: hidden;
@@ -483,17 +453,15 @@ body {
 }
 .document-date {
   flex: 0 0 auto;
-  color: #8994a5;
+  color: var(--popup-muted);
   font-variant-numeric: tabular-nums;
 }
-.document-date::before {
-  margin-inline-end: 7px;
-  color: #c4cbd5;
-  content: '·';
+.document-separator {
+  color: var(--popup-muted);
 }
 .row-arrow {
-  inline-size: 15px;
-  block-size: 15px;
+  inline-size: 14px;
+  block-size: 14px;
   flex: 0 0 auto;
   fill: none;
   stroke: #9ba5b3;
@@ -546,17 +514,17 @@ body {
 .primary-button {
   display: flex;
   inline-size: 100%;
-  min-block-size: 42px;
+  min-block-size: 40px;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  margin-block-start: 13px;
+  gap: 8px;
+  margin-block-start: 12px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--cospace-radius-control);
   background: var(--popup-blue);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 680;
+  color: var(--cospace-text-on-accent);
+  font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
@@ -564,8 +532,8 @@ body {
     transform 0.15s ease;
 }
 .extension-page .primary-button {
-  font-size: 12px;
-  font-weight: 680;
+  font-size: 14px;
+  font-weight: 600;
 }
 .primary-button:hover {
   background: var(--popup-blue-dark);
@@ -607,8 +575,10 @@ body {
 .settings-screen {
   display: grid;
   align-content: start;
-  gap: 11px;
-  padding-block-start: 20px;
+  gap: 0;
+  padding-block-start: 0;
+  /* Sections carry their own 16px padding, so cancel the popup's bottom one. */
+  margin-block-end: -16px;
 }
 .settings-prompt-title {
   margin: 0;
@@ -910,15 +880,32 @@ body {
 /* Settings: one section per fact, no prose between them. */
 .settings-section {
   display: grid;
-  gap: 4px;
-  margin-block-end: 14px;
+  gap: 0;
+  margin: 0;
+  padding-block: 16px;
+}
+.settings-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.settings-summary {
+  color: var(--popup-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .settings-section-title {
   margin: 0;
   color: var(--popup-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: 600;
+}
+/* The heading row owns the 8px gap the design gives the label. */
+.settings-heading {
+  margin-block-end: 8px;
+}
+.settings-section > .settings-section-title {
+  margin-block-end: 8px;
 }
 .settings-list {
   margin: 0;
@@ -929,25 +916,166 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 9px 0;
+  gap: 8px;
+  min-block-size: 48px;
+  padding: 0;
   border-block-end: 1px solid var(--popup-border);
 }
 .settings-row:last-child {
   border-block-end: 0;
 }
+.settings-section:first-of-type .settings-row:last-child {
+  border-block-end: 1px solid var(--popup-border);
+}
 .settings-copy {
   display: grid;
+  flex: 1;
   min-inline-size: 0;
   gap: 2px;
 }
 .settings-copy strong {
   color: var(--popup-ink);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
 }
 .settings-copy span {
   color: var(--popup-muted);
   font-size: 11px;
   line-height: 1.4;
+}
+
+/* Home header status: one control, so the chip and the count read as a button. */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  min-block-size: 34px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--popup-border);
+  border-radius: var(--cospace-radius-control);
+  background: var(--cospace-surface-rail);
+  color: var(--popup-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.status-pill:hover {
+  background: color-mix(in srgb, var(--cospace-surface-rail) 70%, var(--cospace-surface-paper));
+}
+.status-pill:focus-visible {
+  outline: 2px solid var(--popup-focus);
+  outline-offset: 2px;
+}
+.status-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: var(--popup-muted);
+}
+.status-dot.is-success {
+  background: var(--popup-green);
+}
+.status-dot.is-warn {
+  background: var(--popup-amber);
+}
+.status-dot.is-danger {
+  background: var(--popup-red);
+}
+.status-dot.is-info {
+  background: var(--popup-blue);
+}
+.status-word {
+  font-size: 12px;
+  font-weight: 700;
+}
+.status-separator {
+  inline-size: 1px;
+  block-size: 12px;
+  background: var(--popup-border);
+}
+.status-count {
+  color: var(--popup-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.status-pill .status-chevron {
+  color: var(--popup-muted);
+}
+
+/* Manage page: one row per Agent, and the generic entry below the list. */
+.agent-copy,
+.agent-other {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--popup-blue);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.agent-copy:focus-visible,
+.agent-other:focus-visible {
+  outline: 2px solid var(--popup-focus);
+  outline-offset: 2px;
+  border-radius: var(--cospace-radius-control);
+}
+
+.agent-note {
+  margin: 8px 0 0;
+  color: var(--popup-amber);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* One avatar per Agent row, matching the review UI's vocabulary. */
+.agent-avatar {
+  inline-size: 18px;
+  block-size: 18px;
+  flex: 0 0 18px;
+  border-radius: 5px;
+  object-fit: contain;
+}
+
+/* Manage page header: the way back is a link on the right, like the design. */
+.settings-back {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--popup-blue);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.settings-back:focus-visible {
+  outline: 2px solid var(--popup-focus);
+  outline-offset: 2px;
+  border-radius: var(--cospace-radius-control);
+}
+
+/* Only the last row closes the list; the button below needs no extra line. */
+.document-list li:last-child .document-row {
+  border-block-end: 0;
+}
+
+/* The generic entry: link plus the design's one-line explanation. */
+.agent-other-block {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  /* The design's divider before this block spans the whole popup width. */
+  margin-inline: -16px;
+  padding: 12px 16px 16px;
+  border-block-start: 1px solid var(--popup-border);
+}
+.agent-other-hint {
+  margin: 0;
+  color: var(--popup-muted);
+  font-size: 11px;
+  text-align: start;
+}
+
+.companion-version-status[hidden] {
+  display: none;
 }

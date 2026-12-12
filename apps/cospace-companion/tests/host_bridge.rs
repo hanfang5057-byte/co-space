@@ -204,6 +204,24 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     assert_eq!(handshake["result"]["negotiatedProtocolVersion"], 1);
     assert_eq!(handshake["result"]["extensionOrigin"], ORIGIN);
     assert_eq!(handshake["result"]["exclusiveAccess"], true);
+    // The popup asks for a read-only Agent inventory: booleans only, no values.
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{"cospace":{"command":"x","args":["mcp","--agent","claude-code"],"env":{"TOKEN":"hunter2"}}}}"#,
+    )
+    .expect("write fixture");
+    host.frame(&json!({ "id": "agents1", "method": "agents" }));
+    let agents = host.read_frame();
+    let claude = agents["result"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|agent| agent["id"] == "claude-code")
+        .expect("claude entry");
+    assert_eq!(claude["configured"], true);
+    assert_eq!(claude["labelled"], true);
+    assert!(!agents.to_string().contains("hunter2"));
+
     let mut second = Command::new(env!("CARGO_BIN_EXE_cospace-companion"))
         .arg(ORIGIN)
         .env("HOME", &home)

@@ -388,5 +388,6 @@
   "suggestion.addedLabel": "Suggested addition: {replacement}",
   "agentPrompt.reviewAction": "Get review prompt",
   "agentPrompt.review": "Review the text of {documentReference}, suggest edits, and skip comments.",
-  "send.commentProcessingPrompt": "In CoSpace, suggest edits for {documentReference} based only on these pending comments: {commentIds}."
+  "send.commentProcessingPrompt": "In CoSpace, suggest edits for {documentReference} based only on these pending comments: {commentIds}.",
+  "agent.cursor": "Cursor"
 }

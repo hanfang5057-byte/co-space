@@ -495,6 +495,7 @@ fn handle_browser_message(
             return;
         }
         let outcome = match method {
+            "agents" => Ok(crate::agents::report()),
             "ping" => ping_response(state, origin, map.get("payload")),
             "status" => service_from(state)
                 .and_then(|service| status_response(map.get("payload"), &service)),
