@@ -13,6 +13,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 await mkdir(dist, { recursive: true });
 const archive = path.join(dist, 'cospace-browser-extension.zip');
 await rm(archive, { force: true });
+/**
+ * Every local asset the extension pages reference must ship.
+ *
+ * The allowlist below is the store contract; this scan keeps a page from
+ * pointing at a file the archive forgot, which only shows up after install.
+ */
+async function referencedAssets(page: string): Promise<string[]> {
+  const html = await readFile(path.join(unpacked, page), 'utf8');
+  const refs = [...html.matchAll(/(?:href|src)="([^"]+)"/g)]
+    .map((match) => match[1] ?? '')
+    .filter((ref) => ref.length > 0 && !ref.includes('://') && !ref.startsWith('data:'));
+  return refs;
+}
+
 const files = [
   'manifest.json',
   '_locales/en/messages.json',
@@ -30,6 +44,11 @@ const files = [
   'icons/icon48.png',
   'icons/icon128.png',
 ];
+for (const page of ['popup.html', 'review.html']) {
+  for (const asset of await referencedAssets(page)) {
+    if (!files.includes(asset)) files.push(asset);
+  }
+}
 const entries: Zippable = {};
 for (const file of files) {
   const content = await readFile(path.join(unpacked, file));
