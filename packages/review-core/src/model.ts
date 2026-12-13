@@ -239,4 +239,12 @@ export interface ReviewStorage {
     request: unknown,
     mutate: (currentVersion: number) => T,
   ): T | Promise<T>;
+  /**
+   * Drop the retained payload of a deleted document's operations.
+   *
+   * Optional: a backend may keep history in a form it cannot prune cheaply.
+   * Replays of a pruned operation must report `OPERATION_EXPIRED` instead of
+   * running again. Backends that omit this method simply keep their history.
+   */
+  purgeDocumentHistory?(docId: string): { purged: number } | Promise<{ purged: number }>;
 }

@@ -196,3 +196,85 @@ test('repair removes only unreadable rows and unblocks directory writes', async 
     dispose();
   }
 });
+
+test('deleting a document prunes its retained payload and leaves a tombstone', async () => {
+  const { harness, dispose } = createHarness('IndexedDB');
+  try {
+    const storage = storageOf(harness);
+    const tree = await harness.kernel.readTree();
+    const document = await harness.kernel.createDocument({
+      content: 'SECRET-BODY-MARKER',
+      baseTreeRevision: tree.treeRevision,
+      operationId: 'op-secret',
+    });
+    const revision = (await harness.kernel.readTree()).treeRevision;
+    await harness.kernel.deleteDocument({
+      docId: document.id,
+      baseTreeRevision: revision,
+      operationId: 'op-delete-secret',
+    });
+
+    const raw = await readRawStores(harness.factory!);
+    const createRow = raw.operations.find((row) => row.id === 'op-secret');
+    assert.ok(createRow);
+    assert.equal(createRow.expired, true);
+    assert.equal(Object.hasOwn(createRow, 'result'), false);
+    assert.equal(typeof createRow.fingerprint, 'object');
+
+    const text = await storage.exportBackupText();
+    assert.equal(text.includes('SECRET-BODY-MARKER'), false);
+
+    const next = (await harness.kernel.readTree()).treeRevision;
+    await assert.rejects(
+      async () =>
+        harness.kernel.createDocument({
+          content: 'another body',
+          baseTreeRevision: next,
+          operationId: 'op-secret',
+        }),
+      { code: 'OPERATION_EXPIRED' },
+    );
+    assert.deepEqual(await harness.kernel.listDocuments(), []);
+  } finally {
+    harness.close();
+    dispose();
+  }
+});
+
+test('pruning one document keeps the history of the others', async () => {
+  const { harness, dispose } = createHarness('IndexedDB');
+  try {
+    const storage = storageOf(harness);
+    let tree = await harness.kernel.readTree();
+    const kept = await harness.kernel.createDocument({
+      content: 'KEPT-BODY',
+      baseTreeRevision: tree.treeRevision,
+      operationId: 'op-kept',
+    });
+    tree = await harness.kernel.readTree();
+    const removed = await harness.kernel.createDocument({
+      content: 'REMOVED-BODY',
+      baseTreeRevision: tree.treeRevision,
+      operationId: 'op-removed',
+    });
+    tree = await harness.kernel.readTree();
+    await harness.kernel.deleteDocument({
+      docId: removed.id,
+      baseTreeRevision: tree.treeRevision,
+      operationId: 'op-delete-removed',
+    });
+
+    const raw = await readRawStores(harness.factory!);
+    const keptRow = raw.operations.find((row) => row.id === 'op-kept');
+    assert.ok(keptRow);
+    assert.equal(keptRow.expired, undefined);
+    assert.ok(keptRow.result);
+    const text = await storage.exportBackupText();
+    assert.equal(text.includes('KEPT-BODY'), true);
+    assert.equal(text.includes('REMOVED-BODY'), false);
+    assert.ok(await harness.kernel.readDocument(kept.id));
+  } finally {
+    harness.close();
+    dispose();
+  }
+});

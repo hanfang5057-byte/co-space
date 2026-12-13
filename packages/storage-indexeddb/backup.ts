@@ -38,6 +38,16 @@ const encoder = new TextEncoder();
 export const recordBytes = (record: unknown): number =>
   encoder.encode(JSON.stringify(record) ?? '').byteLength;
 
+function isStoredFingerprint(value: unknown): boolean {
+  if (typeof value === 'string') return true;
+  return (
+    isRecord(value) &&
+    value.algorithm === 'sha256' &&
+    typeof value.value === 'string' &&
+    isNonNegativeInteger(value.length)
+  );
+}
+
 function isJsonValue(value: unknown, depth = 0): boolean {
   if (depth > 64) return false;
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
@@ -198,11 +208,11 @@ export function validateBackup(
       fail('INVALID_INPUT', 'The backup contains a document with a missing parent.');
   }
   for (const value of entries.operations as unknown[]) {
-    if (
-      !isRecord(value) ||
-      typeof value.fingerprint !== 'string' ||
-      !Object.hasOwn(value, 'result')
-    )
+    // Operations carry either the legacy request string or a digest object, and
+    // a pruned operation keeps its row without a payload.
+    if (!isRecord(value) || !isStoredFingerprint(value.fingerprint))
+      fail('INVALID_INPUT', 'The backup contains an invalid operation record.');
+    if (value.expired !== true && !Object.hasOwn(value, 'result'))
       fail('INVALID_INPUT', 'The backup contains an invalid operation record.');
   }
   const treeRevision = (entries.meta as unknown[]).find(

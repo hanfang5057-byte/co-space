@@ -401,9 +401,9 @@ withBackends('saving document instructions for a missing document is rejected', 
   );
 });
 
-withBackends('a saved instruction still replays after its document is deleted', async (harness) => {
+withBackends('a pruned operation reports expiry instead of running again', async (harness) => {
   const document = await createDocument(harness, 'op-replay-instructions');
-  const saved = await harness.kernel.saveInstructions({
+  await harness.kernel.saveInstructions({
     scope: 'document',
     docId: document.id,
     content: 'rule',
@@ -416,14 +416,28 @@ withBackends('a saved instruction still replays after its document is deleted', 
     baseTreeRevision: tree.treeRevision,
     operationId: 'op-delete-replay',
   });
-  const replay = await harness.kernel.saveInstructions({
-    scope: 'document',
-    docId: document.id,
-    content: 'rule',
-    baseVersion: 0,
-    operationId: 'op-instructions-replay',
-  });
-  assert.deepEqual(replay, saved);
+  // Deleting the document prunes its retained payload; the ID stays recorded so
+  // the retry cannot be mistaken for a fresh write.
+  await assert.rejects(
+    async () =>
+      harness.kernel.saveInstructions({
+        scope: 'document',
+        docId: document.id,
+        content: 'rule',
+        baseVersion: 0,
+        operationId: 'op-instructions-replay',
+      }),
+    { code: 'OPERATION_EXPIRED' },
+  );
+  await assert.rejects(
+    async () =>
+      harness.kernel.createDocument({
+        content: 'hello world',
+        baseTreeRevision: (await harness.kernel.readTree()).treeRevision,
+        operationId: 'op-replay-instructions',
+      }),
+    { code: 'OPERATION_EXPIRED' },
+  );
 });
 
 withBackends('an omitted tree revision is not a precondition', async (harness) => {

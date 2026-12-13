@@ -18,6 +18,7 @@ import {
 } from './backup.ts';
 import type { BackupEstimate, BackupStores } from './backup.ts';
 import { fail } from './errors.ts';
+import { describeRequest, matchesFingerprint, storedFingerprint } from './fingerprint.ts';
 import { canonical, isNonNegativeInteger, isRecord, stored, treeNodes } from './records.ts';
 import type { StoredDocument } from './records.ts';
 
@@ -27,7 +28,7 @@ interface ChangeSet {
 }
 
 const DB_NAME = 'cospace-review-prototype';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 function requestValue<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -93,6 +94,11 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           value.createObjectStore('folders', { keyPath: 'id' });
         if (!value.objectStoreNames.contains('meta'))
           value.createObjectStore('meta', { keyPath: 'key' });
+        // Version 3: locate a document's retained operations when it is deleted.
+        // Rows written before the property existed are simply absent from it.
+        const operations = request.transaction?.objectStore('operations');
+        if (operations && !operations.indexNames.contains('documentId'))
+          operations.createIndex('documentId', 'documentId', { unique: false });
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
@@ -368,6 +374,51 @@ export class IndexedDbReviewStorage implements ReviewStorage {
       };
     });
   }
+  /**
+   * Replace a deleted document's retained operation results with tombstones.
+   *
+   * Rows keep their ID and fingerprint, so a replay reports `OPERATION_EXPIRED`
+   * rather than looking like a fresh write, but the retained payload — which
+   * contains the document body — is dropped. Rows written before operations
+   * carried a document ID are not found and stay as they are.
+   */
+  async purgeDocumentHistory(docId: string): Promise<{ purged: number }> {
+    const db = await this.#open();
+    try {
+      return await new Promise<{ purged: number }>((resolve, reject) => {
+        const tx = db.transaction('operations', 'readwrite');
+        const ops = tx.objectStore('operations');
+        let purged = 0;
+        let failure: unknown = null;
+        const abort = (error: unknown) => {
+          failure = error;
+          try {
+            tx.abort();
+          } catch {}
+        };
+        const keys = ops.index('documentId').getAllKeys(docId);
+        keys.onsuccess = () => {
+          for (const key of keys.result) {
+            const read = ops.get(key);
+            read.onsuccess = () => {
+              const row = read.result;
+              if (!isRecord(row) || row.expired === true) return;
+              const { result: _dropped, ...rest } = row;
+              ops.put({ ...rest, documentId: docId, expired: true });
+              purged += 1;
+            };
+            read.onerror = () => abort(read.error);
+          }
+        };
+        keys.onerror = () => abort(keys.error);
+        tx.oncomplete = () => resolve({ purged });
+        tx.onabort = tx.onerror = () =>
+          reject(failure || tx.error || new Error('IndexedDB purge failed'));
+      });
+    } finally {
+      db.close();
+    }
+  }
   async transactDocument<T>(
     id: string,
     expectedVersion: number | undefined,
@@ -376,6 +427,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     mutate: (document: ReviewDocument) => T,
     outcome?: { replayed: boolean },
   ): Promise<T> {
+    const fingerprint = await describeRequest(requestPayload);
     const db = await this.#open();
     return new Promise<T>((resolve, reject) => {
       const tx = db.transaction(['documents', 'operations'], 'readwrite');
@@ -391,7 +443,12 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         if (++ready <= (operation ? 1 : 0)) return;
         try {
           if (operation?.result) {
-            if (operation.result.fingerprint !== JSON.stringify(requestPayload))
+            if (operation.result.expired === true)
+              fail(
+                'OPERATION_EXPIRED',
+                'This operation cannot be replayed because its document was deleted',
+              );
+            if (!matchesFingerprint(operation.result.fingerprint, fingerprint))
               fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
             if (outcome) outcome.replayed = true;
             result = operation.result.result as T;
@@ -416,7 +473,8 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           if (operationId)
             ops.put({
               id: operationId,
-              fingerprint: JSON.stringify(requestPayload),
+              fingerprint: storedFingerprint(fingerprint),
+              documentId: id,
               result: result ?? null,
             });
         } catch (error) {
@@ -459,6 +517,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     requestPayload: unknown,
     mutate: (tree: ReviewTree) => T,
   ): Promise<T> {
+    const fingerprint = await describeRequest(requestPayload);
     const db = await this.#open();
     return new Promise<T>((resolve, reject) => {
       const tx = db.transaction(['documents', 'folders', 'operations', 'meta'], 'readwrite');
@@ -478,7 +537,12 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         if (++count !== (op ? 4 : 3)) return;
         try {
           if (op?.result) {
-            if (op.result.fingerprint !== JSON.stringify(requestPayload))
+            if (op.result.expired === true)
+              fail(
+                'OPERATION_EXPIRED',
+                'This operation cannot be replayed because its document was deleted',
+              );
+            if (!matchesFingerprint(op.result.fingerprint, fingerprint))
               fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
             result = op.result.result as T;
             return;
@@ -518,13 +582,24 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           meta.put({ key: 'treeRevision', value: revision + 1 });
           if (result && typeof result === 'object' && !Array.isArray(result))
             result = { ...result, treeRevision: revision + 1 };
+          const next = new Map(tree.documents.map((item) => [item.id, item]));
+          // Remember which document a create produced so deleting it can drop the
+          // retained payload. Folder results are not in `next` and stay out.
+          const resultId =
+            result && typeof result === 'object' && !Array.isArray(result)
+              ? (result as { id?: unknown }).id
+              : undefined;
+          const documentId =
+            typeof resultId === 'string' && next.has(resultId) && !oldDocuments.has(resultId)
+              ? resultId
+              : undefined;
           if (operationId)
             ops.put({
               id: operationId,
-              fingerprint: JSON.stringify(requestPayload),
+              fingerprint: storedFingerprint(fingerprint),
+              ...(documentId === undefined ? {} : { documentId }),
               result: result ?? null,
             });
-          const next = new Map(tree.documents.map((item) => [item.id, item]));
           // A deleted document must not leave its document-scoped collaboration
           // instructions behind; the review kernel relies on this contract.
           for (const id of oldDocuments.keys())
@@ -570,6 +645,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   ): Promise<T> {
     if (input.scope === 'document' && (typeof input.docId !== 'string' || input.docId === ''))
       fail('INVALID_INPUT', 'A document-scoped instruction needs a document ID.');
+    const fingerprint = await describeRequest(requestPayload);
     const db = await this.#open();
     return new Promise<T>((resolve, reject) => {
       const tx = db.transaction(['documents', 'meta', 'operations'], 'readwrite'),
@@ -595,7 +671,12 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         if (++ready !== requests.length) return;
         try {
           if (operation?.result) {
-            if (operation.result.fingerprint !== JSON.stringify(requestPayload))
+            if (operation.result.expired === true)
+              fail(
+                'OPERATION_EXPIRED',
+                'This operation cannot be replayed because its document was deleted',
+              );
+            if (!matchesFingerprint(operation.result.fingerprint, fingerprint))
               fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
             result = operation.result.result;
             return;
@@ -611,7 +692,8 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           if (input.operationId)
             ops.put({
               id: input.operationId,
-              fingerprint: JSON.stringify(requestPayload),
+              fingerprint: storedFingerprint(fingerprint),
+              ...(input.scope === 'document' ? { documentId: String(input.docId) } : {}),
               result: result ?? null,
             });
         } catch (error) {

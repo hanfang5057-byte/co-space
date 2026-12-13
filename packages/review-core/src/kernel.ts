@@ -478,7 +478,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     );
   }
 
-  deleteDocument({
+  async deleteDocument({
     docId,
     baseTreeRevision,
     operationId,
@@ -487,7 +487,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     baseTreeRevision: number;
     operationId: string;
   }) {
-    return this.transactTree(
+    const result = await this.transactTree(
       baseTreeRevision,
       operationId,
       payload('deleteDocument', { docId }),
@@ -500,6 +500,12 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
         return { id: docId, deleted: true };
       },
     );
+    // Best effort: a failure to prune history must not turn a successful delete
+    // into an error, but the retained payload should not survive the document.
+    try {
+      await this.storage.purgeDocumentHistory?.(docId);
+    } catch {}
+    return result;
   }
 
   saveInstructions(input: SaveInstructionsInput) {

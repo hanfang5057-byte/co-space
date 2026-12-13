@@ -337,6 +337,11 @@ export class SqliteReviewStorage implements ReviewStorage {
             fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
           onReplay?.();
           const result = JSON.parse(previous.result) as T;
+          if (isRecord(result) && (result as { cospaceExpired?: unknown }).cospaceExpired === true)
+            fail(
+              'OPERATION_EXPIRED',
+              'This operation cannot be replayed because its document was deleted',
+            );
           this.db.exec('COMMIT');
           return result;
         }
@@ -468,6 +473,35 @@ export class SqliteReviewStorage implements ReviewStorage {
     if (after.treeRevision !== before.treeRevision)
       this.onCommit({ treeRevision: after.treeRevision, documentsChanged });
     return result;
+  }
+
+  /**
+   * Drop the retained payload of a deleted document's operations.
+   *
+   * Rows keep their ID and fingerprint but carry a tombstone marker, so a replay
+   * reports `OPERATION_EXPIRED` instead of running again. The scan matches the
+   * document ID in the recorded results (`id` for document writes, `docId` for
+   * instruction saves); rows written before that shape existed are left alone.
+   */
+  purgeDocumentHistory(docId: string): { purged: number } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM review_kernel_operations
+           WHERE json_extract(result, '$.id') = ? OR json_extract(result, '$.docId') = ?`,
+        )
+        .all(docId, docId) as { id: string }[];
+      const update = this.db.prepare('UPDATE review_kernel_operations SET result=? WHERE id=?');
+      for (const row of rows) update.run(JSON.stringify({ cospaceExpired: true }), row.id);
+      this.db.exec('COMMIT');
+      return { purged: rows.length };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {}
+      throw error;
+    }
   }
 
   transactInstructions<T>(

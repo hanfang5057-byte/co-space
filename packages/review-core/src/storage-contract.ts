@@ -1,7 +1,7 @@
 import type { ReviewStorage } from './model.ts';
 
 /**
- * Review storage contract v2.
+ * Review storage contract v3.
  *
  * Version 2 adds required semantics, not methods:
  * - a directory (tree) write refuses to run when any stored row cannot be
@@ -11,10 +11,14 @@ import type { ReviewStorage } from './model.ts';
  * - saving document-scoped instructions for a missing document fails;
  * - an omitted tree revision means "no precondition", identically on every
  *   backend;
- * - a transaction result is JSON-serializable; `undefined` is stored as `null`.
+ * - a transaction result is JSON-serializable; `undefined` is stored as `null`;
+ * - operation rows are identified by a digest and, where the backend supports
+ *   it, pruned when their document is deleted (`purgeDocumentHistory`), so a
+ *   replayed pruned operation reports `OPERATION_EXPIRED` rather than writing
+ *   again.
  */
 export const REVIEW_STORAGE_CONTRACT = Object.freeze({
-  version: 2,
+  version: 3,
   methods: Object.freeze([
     'readDocument',
     'listDocuments',

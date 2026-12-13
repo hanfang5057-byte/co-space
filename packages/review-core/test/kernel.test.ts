@@ -328,7 +328,7 @@ test('kernel applies decisions atomically and storage retries replay the origina
   );
 });
 
-test('kernel rejects malformed comments before mutation and prevents deleting an in-flight comment document', () => {
+test('kernel rejects malformed comments before mutation and prevents deleting an in-flight comment document', async () => {
   let seq = 0;
   const storage = new MemoryReviewStorage();
   const kernel = new ReviewKernel(storage, { createId: () => `core-${++seq}` });
@@ -350,8 +350,8 @@ test('kernel rejects malformed comments before mutation and prevents deleting an
   );
   assert.equal(kernel.readDocument(created.id)!.comments.length, 0);
   kernel.storage.documents[0]!.comments.push({ id: 'sending', status: 'sending' });
-  assert.throws(
-    () =>
+  await assert.rejects(
+    async () =>
       kernel.deleteDocument({ docId: created.id, baseTreeRevision: 1, operationId: 'delete-busy' }),
     error('COMMENT_BUSY'),
   );
