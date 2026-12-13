@@ -333,19 +333,20 @@ Wave 0 与 Wave 1 的细化设计（校验顺序、错误形状、恢复/清理�
 |---|---|---|
 | Wave 2 · A3 | 完成 | `transactDocument` 出参 `outcome`、`prepareSend` 用事务结果、去掉持久化的 `replay`、Host 合并同操作在途请求、unknown 可显式重发（UI 提示条） |
 | Wave 3 · A4 | 完成 | `framing.rs` 三条通道限长、连接/在途上限、读写期限、`reserve_reply` 单临界区、超时按 owner 清理、超时映射 `EXTENSION_OFFLINE`；`tests/host_limits.rs` |
-| Wave 4 · A2 | 部分 | 指纹摘要、删除级联墓碑（`OPERATION_EXPIRED`）、双后端清理；**分块导出/恢复（v2 格式）未做** |
+| Wave 4 · A2 | 完成 | 指纹摘要、删除级联墓碑（`OPERATION_EXPIRED`）、双后端清理、分块导出/恢复（parts + manifest；单文件与 v1 备份仍兼容） |
 | Wave 5 · E1/E2/E6/E7 | 完成（A7 除外） | 图片外置（popup.js -60%）、打包拒绝 `..`/非发布文件、`verify-extension-package` 进 CI 与发布流、CI 生成物 diff 门禁、`check:locales` 校验消息映射、MSRV job、发布 `--locked` + 测试 + build-info、`check-node-floor` |
 | Wave 6 · A6/E4/E5 | 完成（E3 部分） | 写路径解析 3→1 次（500 篇写 44.8→31.6 ms）、构建内存输出与原子替换（并发构建 5/5 失败 → 0 失败）、依赖按包声明、内核纯度规则 |
 
 新增门禁结果：G1–G7、G9、G12 已由测试/脚本覆盖；G8 由 `verify-extension-package` 覆盖；G11 的基准脚本可用但阈值尚未纳入 CI；G10（端到端）未做。
 
+A2 的分块备份是同一份 JSON 的纯文本切片：`exportBackupChunks` 按部分大小切片并生成带逐片摘要的 manifest，`restoreBackupParts` 按顺序合并后走同一套校验与空库单事务恢复。单文件导出仍是默认路径，v1 备份可直接导入。
+
 ### 剩余工作
 
 | 项 | 规模 | 说明 |
 |---|---|---|
-| A2 分块导出/恢复 | L | 备份格式 v2、逐片摘要、空库单事务恢复、多文件下载；现有 32 MiB 上限仍会让超限资料无法导出（仅能提前报错） |
 | A7 真实宿主 e2e | M–L | `--load-extension` + CDP 的安装→协商→回读→离线→重连流程 |
 | A8 共享 UI 拆分 | M | 先补三个行为测试，再拆 `useSpaceDocument`/`useDocumentEditing`/`useCommentSending` |
-| E3 per-package tsconfig | M | 当前用边界脚本守内核；未按包限制 `lib`/`types` |
+| E3 per-package tsconfig | M | 内核纯度规则（Node 内建/第三方/宿主全局）已加；按包限制 `lib`/`types` 仍未做（共享 tsconfig 打开 DOM+Node+Chrome） |
 | E6 剩余 | M | `.mjs/.cjs` 未进 lint、`no-floating-promises` 仍整体豁免测试目录、Rust 平台运行与 DSH Node 下限 job 未加 |
 | A6 阶段 2 | L | 分表；触发条件见 A6 |

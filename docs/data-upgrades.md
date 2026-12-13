@@ -112,4 +112,9 @@ filter must never shrink it. Three consequences:
 
 Export estimates the archive with a cursor before serializing it, so an
 oversized profile fails with `RESULT_TOO_LARGE` plus `estimatedBytes` instead of
-allocating the whole archive twice.
+allocating the whole archive twice. A profile above the single-file ceiling can
+still leave through parts: `exportBackupChunks` slices one JSON document into
+ordered text parts and a manifest with per-part digests, and
+`restoreBackupParts` joins them in order before running the same validation and
+single-transaction restore. A missing or reordered part therefore fails as
+invalid input instead of importing half a profile.
