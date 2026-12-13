@@ -47,6 +47,15 @@ test('the architecture command checks source dependencies before TypeScript eras
     assert.match(run.output, /review-ui/);
   }
 
+  for (const load of ['import', 'require']) {
+    const run = verify(
+      `const specifier = '../../review-core/src/kernel.ts'; export const load = () => ${load}(specifier);`,
+      'packages/review-ui/src/architecture-probe.mts',
+    );
+    assert.equal(run.status, 1, run.output);
+    assert.match(run.output, /module specifier must be a string literal/);
+  }
+
   const privateImport = verify(
     `import type { ReviewKernel } from '../../review-core/src/kernel.ts';`,
     'packages/review-ui/src/architecture-probe.mts',

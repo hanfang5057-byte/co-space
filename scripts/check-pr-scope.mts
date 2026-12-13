@@ -52,6 +52,7 @@ const extension: CheckPaths = {
     '.github/workflows/e2e-companion.yml',
     '.github/workflows/publish-browser-extension.yml',
     'apps/agent-co-space/native-host-config.ts',
+    'assets/cospace-icon.svg',
     'release/agent-co-space-version.json',
     'release/browser-extension-version.json',
     'scripts/e2e-companion.mts',

@@ -32,7 +32,12 @@ export function moduleDependencies(file: string, source: string): ModuleDependen
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
     ) {
-      collect(node.arguments[0]);
+      const specifier = node.arguments[0];
+      assert.ok(
+        specifier && ts.isStringLiteralLike(specifier),
+        `${file} module specifier must be a string literal`,
+      );
+      collect(specifier);
     }
     ts.forEachChild(node, visit);
   }

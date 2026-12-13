@@ -37,6 +37,14 @@ test('PR paths select the affected high-risk checks', () => {
   }
 });
 
+test('a standalone change to the extension icon source selects the packaged extension E2E', () => {
+  assert.deepEqual(prChecks(['assets/cospace-icon.svg']), {
+    migration: false,
+    sending: false,
+    extension: true,
+  });
+});
+
 test('PR risk checks run inside the required workspace check', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const workspace = /^  verify:\n([\s\S]*?)(?=^  \w+:\n)/mu.exec(workflow)?.[1];

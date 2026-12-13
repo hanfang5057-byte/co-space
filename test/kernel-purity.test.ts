@@ -12,6 +12,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 test('the kernel purity rule rejects its counterexamples', () => {
   const probes: [string, string][] = [
     ['node built-in', `import 'node:fs';`],
+    ['computed import', `const specifier = 'node:fs'; void import(specifier);`],
     ['third-party module', `import { z } from 'zod';`],
     ['host global', `export const storage = window.localStorage;`],
     ['chrome global', `export const id = chrome.runtime.id;`],
