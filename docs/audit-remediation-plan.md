@@ -349,3 +349,22 @@ A2 的分块备份是同一份 JSON 的纯文本切片：`exportBackupChunks` �
 | 项 | 规模 | 说明 |
 |---|---|---|
 | A6 阶段 2 | L | 分表；触发条件见 A6 |
+
+## 十一、验收记录（2026-12-13）
+
+在 `fix/audit-remediation` 分支上按 Wave 0–6 分批提交，最终全量验证：
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 工作区 | `npm run check` | 376/376 通过（含 3 个浏览器行为测试、内核纯度反例、存储契约与备份用例） |
+| Rust | `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` | 干净；74 项通过 |
+| 扩展包 | `npm run build:browser-extension` + `verify-extension-package --store` | 23 个文件（含 7 个共享图片），引用全部解析 |
+| 端到端 | `COSPACE_E2E_CHROME=… node scripts/e2e-companion.mts` | 安装→协商→创建→回读→离线→重连全部通过 |
+| 构建隔离 | 两个并发 `build-client`；`npm ci --install-strategy=nested` 后构建 | 均 exit 0；嵌套安装下 `build:client` 与 `build:browser-extension` 成功 |
+
+已知残留（均为计划内选择，不是遗漏）：
+
+- **A6 阶段 2（分表）**：按触发条件（真实资料达到单表容量/解析瓶颈）再启动。
+- **G6 的断连 RSS 上界**：通道限额、重复 ID、超时映射已自动化；100 轮断连后的 RSS 仍为人工观察。
+- **G10 的“接受”动作**：e2e 覆盖安装、协商、创建、回读、离线、重连；建议接受由内核与 UI 测试覆盖，未在 e2e 中驱动 UI 决策。
+- **E6 的 `.mjs` 规则**：手写 JS 已纳入 lint，但只启用不需要类型信息的规则。
