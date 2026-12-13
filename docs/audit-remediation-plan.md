@@ -346,6 +346,6 @@ A2 的分块备份是同一份 JSON 的纯文本切片：`exportBackupChunks` �
 
 | 项 | 规模 | 说明 |
 |---|---|---|
-| A8 共享 UI 拆分 | M | 三个行为测试已完成：双击发送只提示一次（含重入修复）、切换文档期间保存不串台（含 `reload` 过期守卫）、取消监听后迟到的变更不再生效；待拆 `useSpaceDocument`/`useDocumentEditing`/`useCommentSending` |
+| A8 共享 UI 拆分 | M | 三个行为测试已完成（双击发送、切换文档保存、停止监听后的迟到变更）；`useCommentSending` 已拆出，`SpaceApp` 委托调用；待拆 `useDocumentEditing` 与 `useDocumentSession`（两者与 `reload` 的编辑态对账相互依赖，需用回调/引用打破循环） |
 | E6 剩余 | S–M | Windows/macOS 的 Rust 运行 job 未加（`cli.rs` 的安装测试依赖机器上的浏览器，需先支持注入注册根）；`.mjs` 只有非类型感知规则 |
 | A6 阶段 2 | L | 分表；触发条件见 A6 |
