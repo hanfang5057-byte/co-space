@@ -398,7 +398,9 @@ export class SqliteReviewStorage implements ReviewStorage {
     mutate: (document: ReviewDocument) => T,
     outcome?: { replayed: boolean },
   ): T {
-    const before = this.readDocument(id);
+    // One parse per write: the change set is recorded inside the transaction
+    // instead of re-reading the whole state before and after it.
+    let committed: ChangeSet | null = null;
     const result = this.#transaction({
       operationId,
       request,
@@ -416,14 +418,13 @@ export class SqliteReviewStorage implements ReviewStorage {
           fail('VERSION_CONFLICT', 'Document changed');
         const result = mutate(document);
         document.revision = (document.revision ?? document.version ?? 0) + 1;
+        committed = { documentsChanged: [{ id, revision: document.revision }] };
         if (result && typeof result === 'object' && !Array.isArray(result))
           return { ...result, revision: document.revision };
         return result;
       },
     });
-    const document = this.readDocument(id);
-    if (document && document.revision !== before?.revision)
-      this.onCommit({ documentsChanged: [{ id, revision: document.revision ?? null }] });
+    if (committed) this.onCommit(committed);
     return result;
   }
 
@@ -433,19 +434,22 @@ export class SqliteReviewStorage implements ReviewStorage {
     request: unknown,
     mutate: (state: KernelState) => T,
   ): T {
-    const before = this.readTree();
+    let committed: ChangeSet | null = null;
     const result = this.#transaction({
       operationId,
       request,
       apply: (state) => {
         if (expectedRevision !== undefined && expectedRevision !== state.treeRevision)
           fail('TREE_CONFLICT', 'Tree changed; refresh and retry');
-        const previousIds = new Set(state.documents.map((document) => document.id));
+        const previousRevisions = new Map(
+          state.documents.map((document) => [document.id, document.revision ?? null]),
+        );
+        const removed = new Set(state.documents.map((document) => document.id));
         const result = mutate(state);
-        for (const document of state.documents) previousIds.delete(document.id);
+        for (const document of state.documents) removed.delete(document.id);
         // Deleting a document must also drop its document-scoped instructions in
         // the same commit; the storage owns this invariant, not the caller.
-        for (const id of previousIds) delete state.instructions[`doc:${id}`];
+        for (const id of removed) delete state.instructions[`doc:${id}`];
         state.treeRevision += 1;
         for (const document of state.documents) {
           const node = state.nodes.find(
@@ -456,22 +460,20 @@ export class SqliteReviewStorage implements ReviewStorage {
             document.sortOrder = node.sortOrder;
           }
         }
+        const documentsChanged: NonNullable<ChangeSet['documentsChanged']> = [];
+        for (const document of state.documents) {
+          const previous = previousRevisions.get(document.id);
+          if (previous === undefined || previous !== (document.revision ?? null))
+            documentsChanged.push({ id: document.id, revision: document.revision ?? null });
+        }
+        for (const id of removed) documentsChanged.push({ id, revision: null, deleted: true });
+        committed = { treeRevision: state.treeRevision, documentsChanged };
         if (result && typeof result === 'object' && !Array.isArray(result))
           return { ...result, treeRevision: state.treeRevision };
         return result;
       },
     });
-    const after = this.readTree();
-    const oldDocuments = new Map(before.documents.map((document) => [document.id, document]));
-    const newDocuments = new Map(after.documents.map((document) => [document.id, document]));
-    const documentsChanged: NonNullable<ChangeSet['documentsChanged']> = [];
-    for (const [id, document] of newDocuments)
-      if (!oldDocuments.has(id) || oldDocuments.get(id)?.revision !== document.revision)
-        documentsChanged.push({ id, revision: document.revision ?? null });
-    for (const id of oldDocuments.keys())
-      if (!newDocuments.has(id)) documentsChanged.push({ id, revision: null, deleted: true });
-    if (after.treeRevision !== before.treeRevision)
-      this.onCommit({ treeRevision: after.treeRevision, documentsChanged });
+    if (committed) this.onCommit(committed);
     return result;
   }
 
