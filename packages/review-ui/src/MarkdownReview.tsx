@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { Suggestion } from '../../review-core/src/model.ts';
+import type { Suggestion } from '@cospace/review-core';
 import { renderMarkdown } from './markdown.ts';
 
 interface MarkdownReviewProps {

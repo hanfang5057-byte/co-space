@@ -69,7 +69,7 @@ import type {
   ReviewDocument,
   ReviewTreeNode,
   Suggestion,
-} from '../../review-core/src/model.ts';
+} from '@cospace/review-core';
 import { SpaceAlertDialog, SpaceDialog } from './SpaceDialog.tsx';
 import userDefaultAvatar from './assets/avatars/user-default.png';
 import { agentAvatars } from './agents.generated.ts';
