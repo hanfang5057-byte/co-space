@@ -6,7 +6,7 @@
 #
 # Usage:
 #   & ([scriptblock]::Create((Invoke-RestMethod '<site>/install/install.ps1'))) -ExtensionId 'abc...' 
-#   .\install.ps1 -ExtensionId abc... [-Browser chrome,edge] [-Version 0.3.4]
+#   .\install.ps1 -ExtensionId abc... [-Browser chrome,edge] [-Version 0.3.4] [-Agent claude-code]
 #   .\install.ps1 -Uninstall
 #
 # Every download is pinned to an explicit version and verified against the
@@ -15,6 +15,8 @@ param(
   [string[]]$ExtensionId = @(),
   [string]$Browser,
   [string]$Version,
+  # Display label for this Agent, forwarded into the printed MCP configuration.
+  [string]$Agent,
   [switch]$Uninstall
 )
 
@@ -110,10 +112,26 @@ finally {
 $hostArgs = @('install-host')
 if ($Browser) { $hostArgs += @('--browser', $Browser) }
 foreach ($id in $ExtensionId) { $hostArgs += @('--extension-id', $id) }
+if ($Agent) { $hostArgs += @('--agent', $Agent) }
 Write-Output ''
 & $binPath @hostArgs
 if ($LASTEXITCODE -ne 0) {
   throw 'Browser registration failed.'
+}
+
+# Record which bytes CoSpace installed, in the same marker format the Companion writes.
+function Write-SkillMarker {
+  param([string]$Directory, [string]$Digest)
+  $marker = Join-Path $Directory '.cospace-install.json'
+  $temp = Join-Path $Directory ('.cospace-install.json.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+  try {
+    Set-Content -LiteralPath $temp -NoNewline -Encoding ascii `
+      -Value "{`n  `"schema`": 1,`n  `"sha256`": `"$Digest`"`n}`n"
+    Move-Item -LiteralPath $temp -Destination $marker -Force
+  }
+  finally {
+    Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+  }
 }
 
 function Install-Skill {
@@ -134,12 +152,25 @@ function Install-Skill {
       $destination = Join-Path $base 'skills\cospace-review'
       New-Item -ItemType Directory -Path $destination -Force | Out-Null
       $existing = Join-Path $destination 'SKILL.md'
-      if ((Test-Path -LiteralPath $existing -PathType Leaf) -and
-          ((Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash.ToLowerInvariant() -ne $actual)) {
-        Write-Warning "Kept your edited skill at $existing"
-        continue
+      if (Test-Path -LiteralPath $existing -PathType Leaf) {
+        $existingHash = (Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($existingHash -eq $actual) {
+          try { Write-SkillMarker -Directory $destination -Digest $existingHash }
+          catch { Write-Warning "Could not record the CoSpace skill marker in $destination" }
+          Write-Output "  CoSpace skill is current for $agentDir"
+          continue
+        }
+        # CoSpace owns this file and a stale skill changes what the Agent does, so it is
+        # replaced; the previous text stays beside it and is never deleted.
+        $stamp = Get-Date -Format 'yyyyMMddTHHmmss'
+        $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+        $backup = Join-Path $destination ".SKILL.md.cospace-bak.$stamp.$suffix"
+        Copy-Item -LiteralPath $existing -Destination $backup -Force
+        Write-Output "  Kept the previous skill at $backup"
       }
       Copy-Item -LiteralPath $skillTemp -Destination $existing -Force
+      try { Write-SkillMarker -Directory $destination -Digest $actual }
+      catch { Write-Warning "Could not record the CoSpace skill marker in $destination" }
       Write-Output "  Installed the CoSpace skill for $agentDir"
     }
   }

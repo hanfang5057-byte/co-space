@@ -9,6 +9,7 @@
  * @module
  */
 import { z } from 'zod';
+import { agentLabelPattern, agentLabelMaxLength } from '../agents/label.generated.ts';
 import { createHash } from 'node:crypto';
 import { createId } from '@cospace/id';
 import { TOOL } from '../agent-contract/src/index.ts';
@@ -189,6 +190,16 @@ const status = z
   .optional()
   .describe('Decision status; omit or use "all" for history.');
 const id = z.string().min(1).max(200);
+/**
+ * Self-declared Agent label. It is a display name, never authorization: the
+ * companion falls back to its session identity when a call omits it, and an
+ * unknown label is shown verbatim rather than being coerced.
+ */
+const agentLabel = z
+  .string()
+  .max(agentLabelMaxLength)
+  .regex(agentLabelPattern)
+  .describe('Calling Agent identity; omit to use the session identity.');
 const docId = id.describe('space:<docId> reference or decoded document ID.');
 const version = z.number().int().nonnegative();
 
@@ -586,10 +597,7 @@ export function createToolSpecs(
         .max(200)
         .optional()
         .describe('Brief reason for this suggestion, up to 200 characters.'),
-      author: z
-        .enum(['workbuddy', 'claude', 'codex', 'deepseek', 'glm', 'agent'])
-        .optional()
-        .describe('Calling Agent identity; use agent when unknown.'),
+      author: agentLabel.optional(),
       commentId: id
         .optional()
         .describe(
@@ -665,7 +673,7 @@ export function createToolSpecs(
       expected: z.string().max(100000),
       replacement: z.string().max(100000),
       explanation: z.string().max(200).optional(),
-      author: z.enum(['workbuddy', 'claude', 'codex', 'deepseek', 'glm', 'agent']).optional(),
+      author: agentLabel.optional(),
     })
     .strict();
   specs.set(TOOL.suggestBatch, {

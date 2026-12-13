@@ -78,6 +78,11 @@ jobs:
             exit 1
           fi
           unzip -t "$archive"
+          package_dir="$RUNNER_TEMP/extension-package"
+          rm -rf "$package_dir"
+          mkdir -p "$package_dir"
+          unzip -q "$archive" -d "$package_dir"
+          node scripts/verify-extension-package.mts "$package_dir" --store
           unzip -p "$archive" manifest.json > "$RUNNER_TEMP/browser-extension-manifest.json"
           manifest_version="$(node -p "require(process.env.RUNNER_TEMP + '/browser-extension-manifest.json').version")"
           if [ "$version" != "$manifest_version" ]; then

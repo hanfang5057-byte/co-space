@@ -94,12 +94,14 @@ class MemoryReviewStorage implements ReviewStorage {
     operationId: string | undefined,
     request: unknown,
     mutate: (document: ReviewDocument) => T,
+    outcome?: { replayed: boolean },
   ): T {
     const fingerprint = JSON.stringify(request);
     if (operationId && this.operations.has(operationId)) {
       const prior = this.operations.get(operationId)!;
       if (prior.fingerprint !== fingerprint)
         throw Object.assign(new Error(), { code: 'OPERATION_ID_CONFLICT' });
+      if (outcome) outcome.replayed = true;
       return structuredClone(prior.result) as T;
     }
     const index = this.documents.findIndex((item) => item.id === id);
@@ -171,10 +173,12 @@ test('kernel source has no host or storage dependencies', async () => {
     assert.doesNotMatch(source, /DatabaseSync|indexedDB|chrome\./, path.relative(root, file));
   }
   const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  // `@cospace/id` is the one runtime dependency: compact IDs are generated inside
+  // the kernel. Storage, host, transport and UI packages must stay out.
   assert.deepEqual(
-    manifest.dependencies || {},
-    {},
-    'kernel runtime must stay independent of workspace packages',
+    Object.keys(manifest.dependencies ?? {}).sort(),
+    ['@cospace/id'],
+    'kernel runtime may only depend on the pure id package',
   );
 });
 
@@ -326,7 +330,7 @@ test('kernel applies decisions atomically and storage retries replay the origina
   );
 });
 
-test('kernel rejects malformed comments before mutation and prevents deleting an in-flight comment document', () => {
+test('kernel rejects malformed comments before mutation and prevents deleting an in-flight comment document', async () => {
   let seq = 0;
   const storage = new MemoryReviewStorage();
   const kernel = new ReviewKernel(storage, { createId: () => `core-${++seq}` });
@@ -348,8 +352,8 @@ test('kernel rejects malformed comments before mutation and prevents deleting an
   );
   assert.equal(kernel.readDocument(created.id)!.comments.length, 0);
   kernel.storage.documents[0]!.comments.push({ id: 'sending', status: 'sending' });
-  assert.throws(
-    () =>
+  await assert.rejects(
+    async () =>
       kernel.deleteDocument({ docId: created.id, baseTreeRevision: 1, operationId: 'delete-busy' }),
     error('COMMENT_BUSY'),
   );

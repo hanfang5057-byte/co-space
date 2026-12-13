@@ -26,6 +26,8 @@ interface Options {
     | Array<{ id: string; revision?: number }>
     | void;
   onDeleted?: (docId: string) => void;
+  /** Apply live events even when the document surface is in a background tab. */
+  receiveWhileHidden?: boolean;
 }
 
 /**
@@ -59,6 +61,7 @@ export function useDocumentChangeSync(adapter: AdapterBridge, options: Options =
   latest.current = options;
   const capabilities = adapter?.capabilities;
   const reviewApi = adapter?.reviewApi;
+  const receiveWhileHidden = options.receiveWhileHidden;
   useEffect(() => {
     const api = adapter?.reviewApi;
     if (!api || typeof api.request !== 'function') return undefined;
@@ -77,6 +80,7 @@ export function useDocumentChangeSync(adapter: AdapterBridge, options: Options =
           args as never,
         )) as import('./document-change-sync.ts').Request,
       subscribe,
+      receiveWhileHidden,
       getTarget: () => target.current,
       onListRefresh: async () => latest.current.onListRefresh?.(),
       onDeleted: (docId) => latest.current.onDeleted?.(docId),
@@ -99,5 +103,5 @@ export function useDocumentChangeSync(adapter: AdapterBridge, options: Options =
     });
     sync.start();
     return () => sync.stop();
-  }, [capabilities, reviewApi]);
+  }, [capabilities, reviewApi, receiveWhileHidden]);
 }

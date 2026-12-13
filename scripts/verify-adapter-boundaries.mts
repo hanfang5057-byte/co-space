@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
+import { assertKernelPurity } from './lib/kernel-purity.mts';
 import {
   HOST_CAPABILITIES,
   resolveAdapterCapabilities,
@@ -104,6 +105,11 @@ assert.match(
   await readFile(path.join(root, 'packages/adapter-contract/src/review-api.ts'), 'utf8'),
   /REVIEW_API_METHODS/,
 );
+// The kernel runs in Node, a Chrome service worker and two storage backends at
+// once. The rule lives in `lib/kernel-purity.mts` so its counterexamples can be
+// exercised by the test suite too.
+for (const [file, source] of await sourceFiles('packages/review-core/src'))
+  assertKernelPurity(file, source);
 assert.match(
   await readFile(path.join(root, 'packages/review-ui/src/use-document-change-sync.ts'), 'utf8'),
   // The hook must take the change feed from the shared Review API, never from a
@@ -185,18 +191,28 @@ for (const [directory, forbidden] of boundaries) {
 // dynamic imports. Resolve workspace aliases and relative paths before checking
 // the allowed package graph, so spelling an edge differently cannot bypass it.
 const allowed: Record<string, string[]> = {
+  // `agents` holds the label shape and the known-Agent list; it has no host,
+  // transport or storage dependency, so the neutral packages may share it.
+  agents: [],
   diagnostics: ['id'],
   'agent-contract': [],
-  'review-core': ['id'],
+  'review-core': ['agents', 'id'],
   'storage-sqlite': ['diagnostics', 'id', 'review-core'],
   'storage-indexeddb': ['review-core'],
   profile: [],
   'adapter-contract': ['agent-contract'],
   'host-api': ['adapter-contract', 'id', 'review-core'],
   locales: [],
-  'review-ui': ['adapter-contract', 'brand', 'diagnostics', 'id', 'locales'],
+  'review-ui': ['adapter-contract', 'agents', 'brand', 'diagnostics', 'id', 'locales'],
   'transport-http': ['diagnostics', 'id'],
-  'transport-mcp': ['adapter-contract', 'agent-contract', 'diagnostics', 'id', 'review-core'],
+  'transport-mcp': [
+    'adapter-contract',
+    'agent-contract',
+    'agents',
+    'diagnostics',
+    'id',
+    'review-core',
+  ],
 };
 const packageOf = (file: string): string | undefined => {
   const match = file.replaceAll('\\', '/').match(/(?:^|\/)packages\/([^/]+)\//);

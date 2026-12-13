@@ -20,6 +20,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AGENT_CO_SPACE_VERSION } from '../apps/agent-co-space/version.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixturePath = path.join(root, 'apps/cospace-companion/contract/contract.json');
@@ -312,14 +313,26 @@ try {
   await rm(home, { recursive: true, force: true });
 }
 
-const initialize = transcript.find((entry) => entry.label === 'initialize')?.response as
-  { result?: { capabilities?: unknown; instructions?: unknown } } | undefined;
-const tools = transcript.find((entry) => entry.label === 'tools/list')?.response as
-  { result?: { tools?: unknown } } | undefined;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function capturedResult(label: string): Record<string, unknown> | undefined {
+  const response = transcript.find((entry) => entry.label === label)?.response;
+  return isRecord(response) && isRecord(response.result) ? response.result : undefined;
+}
+
+const initialize = capturedResult('initialize');
+const serverInfo = initialize?.serverInfo;
+if (!isRecord(serverInfo) || serverInfo.version !== AGENT_CO_SPACE_VERSION) {
+  throw new Error(
+    `The reference server did not report version ${AGENT_CO_SPACE_VERSION}. Run npm run build:browser-companion before capturing or checking the contract.`,
+  );
+}
 const catalog = {
-  capabilities: initialize?.result?.capabilities,
-  instructions: initialize?.result?.instructions,
-  tools: tools?.result?.tools,
+  capabilities: initialize?.capabilities,
+  instructions: initialize?.instructions,
+  tools: capturedResult('tools/list')?.tools,
 };
 
 /** Replace values the companion generates per run so the fixture is stable. */

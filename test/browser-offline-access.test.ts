@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 interface RequestEnvelope {
   ok: boolean;
@@ -14,8 +15,13 @@ type RuntimeListener = (
 ) => boolean | undefined;
 type HostListener = (value: unknown) => void;
 
+/** Narrow a native message payload without leaking `any` into the harness. */
+function isRecordPayload(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** Exercise actual worker dispatch with simulated native messaging and IndexedDB. */
-test('local operations remain available offline and on old hosts, but confirmed conflicts block them', async () => {
+test('local operations remain available offline and on old hosts, but confirmed conflicts block them', async (context) => {
   let mode: 'missing' | 'old' | 'conflict' | 'current' = 'missing';
   let worker: RuntimeListener | undefined;
   let activeDisconnect: (() => void) | undefined;
@@ -25,7 +31,43 @@ test('local operations remain available offline and on old hosts, but confirmed 
   let connections = 0;
   let lastUpdatePayload: unknown;
   const sessionValues: Record<string, unknown> = {};
+  let iconColor: string | undefined;
+  const assertIconColor = async (color: string) => {
+    await setImmediate();
+    assert.equal(iconColor, color);
+  };
+  context.mock.method(globalThis, 'fetch', async () => ({
+    blob: async () => new Blob(),
+  }));
+  const canvas = class {
+    getContext() {
+      return {
+        fillStyle: '',
+        drawImage() {},
+        beginPath() {},
+        arc() {},
+        fill() {},
+        getImageData() {
+          return this.fillStyle;
+        },
+      };
+    }
+  };
+  Object.defineProperties(globalThis, {
+    OffscreenCanvas: { value: canvas, configurable: true },
+    createImageBitmap: { value: async () => ({ close() {} }), configurable: true },
+  });
+  context.after(() => {
+    Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
+    Reflect.deleteProperty(globalThis, 'createImageBitmap');
+  });
   const chromeMock = {
+    action: {
+      async setIcon({ imageData }: { imageData: Record<number, string> }) {
+        iconColor = imageData[16];
+      },
+    },
+    i18n: { getMessage: () => 'en' },
     runtime: {
       id: 'test-extension',
       getURL: (page: string) => `chrome-extension://test-extension/${page}`,
@@ -55,16 +97,13 @@ test('local operations remain available offline and on old hosts, but confirmed 
             },
           },
           postMessage(message: { id: string; method: string; payload?: unknown }) {
-            if (
-              (message.method === 'update.status' || message.method === 'update.check') &&
-              mode === 'current'
-            ) {
-              if (message.method === 'update.check') updateChecks++;
+            if (message.method === 'status' && mode === 'current') {
+              if (isRecordPayload(message.payload) && message.payload.force === true)
+                updateChecks++;
               queueMicrotask(() =>
                 onMessage?.({
                   id: message.id,
                   result: {
-                    managementProtocolVersion: 1,
                     currentVersion: '1.0.0',
                     capabilities: ['status', 'check', 'start'],
                     check: { state: 'available', currentVersion: '1.0.0', latestVersion: '1.1.0' },
@@ -74,7 +113,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
               );
               return;
             }
-            if (message.method === 'update.start' && mode === 'current') {
+            if (message.method === 'start' && mode === 'current') {
               updateStarts++;
               lastUpdatePayload = message.payload;
               queueMicrotask(() =>
@@ -85,11 +124,15 @@ test('local operations remain available offline and on old hosts, but confirmed 
               );
               return;
             }
+            if (message.method === 'previewReady') {
+              queueMicrotask(() => onMessage?.({ id: message.id, result: {} }));
+              return;
+            }
             if (message.method !== 'ping') return;
             queueMicrotask(() => {
               if (mode === 'missing') onDisconnect?.();
               else if (mode === 'conflict') {
-                onMessage?.({ kind: 'bridge-in-use' });
+                onMessage?.({ kind: 'lifecycle', event: 'bridge-in-use' });
                 onDisconnect?.();
               } else
                 onMessage?.({
@@ -152,19 +195,21 @@ test('local operations remain available offline and on old hosts, but confirmed 
   };
   const first = await create();
   assert.equal(first.ok, true, JSON.stringify(first));
+  await assertIconColor('#c74640');
   mode = 'old';
   assert.equal((await send({ type: 'bridge-ping' })).code, 'UPDATE_COMPANION');
+  await assertIconColor('#cc8a12');
   assert.equal((await create()).ok, true, 'old host allows document creation');
   activeDisconnect?.();
   mode = 'conflict';
   assert.equal((await send({ type: 'bridge-ping' })).code, 'BRIDGE_IN_USE');
+  await assertIconColor('#cc8a12');
   const blocked = await create();
   assert.equal(blocked.ok, false);
   assert.equal(blocked.code, 'BRIDGE_IN_USE');
-  assert.equal((await send({ type: 'companion-update-query' })).code, 'BRIDGE_IN_USE');
+  assert.equal((await send({ type: 'companion-status', force: false })).code, 'BRIDGE_IN_USE');
   assert.equal(
-    (await send({ type: 'companion-update-start' }, 'chrome-extension://test-extension/popup.html'))
-      .code,
+    (await send({ type: 'companion-start' }, 'chrome-extension://test-extension/popup.html')).code,
     'BRIDGE_IN_USE',
   );
   assert.equal(updateStarts, 0);
@@ -173,36 +218,77 @@ test('local operations remain available offline and on old hosts, but confirmed 
   assert.equal((await create()).ok, true, 'a failed retry clears an unconfirmed old conflict');
   const backup = await send({ type: 'backup-export' });
   assert.equal(backup.ok, true, 'local backups are available without a host');
+  // A profile above the single-file ceiling leaves through parts: the worker
+  // hands out one part per message and keeps the rest behind a token.
+  const plan = await send({ type: 'backup-export-plan' });
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  const planResult = plan.result as { token?: unknown; parts?: unknown };
+  assert.equal(typeof planResult.token, 'string');
+  assert.equal(typeof planResult.parts, 'number');
+  assert.ok(Number(planResult.parts) >= 1);
+  const firstPart = await send({
+    type: 'backup-export-part',
+    token: planResult.token,
+    index: 0,
+  });
+  assert.equal(firstPart.ok, true);
+  assert.equal(typeof firstPart.result, 'string');
+  assert.equal(
+    (await send({ type: 'backup-export-part', token: planResult.token, index: 99 })).code,
+    'INVALID_INPUT',
+  );
+  assert.equal(
+    (await send({ type: 'backup-export-part', token: 'wrong-token', index: 0 })).code,
+    'INVALID_INPUT',
+  );
   mode = 'current';
   assert.equal((await send({ type: 'bridge-ping' })).ok, true);
+  await assertIconColor('#21845a');
+  activeDisconnect?.();
+  await assertIconColor('#c74640');
+  assert.equal((await send({ type: 'bridge-ping' })).ok, true);
+  await assertIconColor('#21845a');
   assert.equal((await create()).ok, true, 'verified host allows local operations');
   const summaries = await send({ type: 'review-api', method: 'getDocumentSummaries' });
   assert.equal(summaries.ok, true);
   assert.ok(Array.isArray(summaries.result));
   assert.equal(summaries.result.length, 4);
-  assert.equal((await send({ type: 'companion-update-query' })).ok, true);
-  assert.equal((await send({ type: 'companion-update-check' })).ok, true);
+  assert.equal((await send({ type: 'companion-status', force: false })).ok, true);
+  assert.equal((await send({ type: 'companion-status', force: true })).ok, true);
   assert.equal(updateChecks, 1);
-  assert.equal((await send({ type: 'companion-update-start' })).code, 'FORBIDDEN');
+  assert.equal((await send({ type: 'companion-start' })).code, 'FORBIDDEN');
   assert.equal(
-    (await send({ type: 'companion-update-start' }, 'chrome-extension://test-extension/popup.html'))
-      .ok,
+    (await send({ type: 'companion-start' }, 'chrome-extension://test-extension/popup.html')).ok,
     true,
   );
   assert.equal(updateStarts, 1);
-  assert.deepEqual(lastUpdatePayload, {
-    managementProtocolVersion: 1,
-    extensionMinProtocolVersion: 1,
-    extensionMaxProtocolVersion: 1,
+  assert.deepEqual(lastUpdatePayload, { extensionProtocol: { min: 1, max: 1 } });
+
+  // Session announcements are their own message kind, never kernel calls.
+  activeNativeMessage?.({
+    kind: 'mcp-status',
+    instanceId: 'AbCdEf0123456789',
+    companionVersion: '1.0.0',
+    agent: 'claude-code',
+    running: true,
   });
-  activeNativeMessage?.({ kind: 'update-switching' });
+  const listed = await send({ type: 'sessions' });
+  assert.equal(listed.ok, true);
+  const sessions = (listed.result as { sessions: Array<Record<string, unknown>> }).sessions;
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0]?.instanceId, 'AbCdEf0123456789');
+  assert.equal(sessions[0]?.agent, 'claude-code');
+  assert.equal(sessions[0]?.companionVersion, '1.0.0');
+
+  activeNativeMessage?.({ kind: 'lifecycle', event: 'restarting' });
+  await assertIconColor('#cc8a12');
   assert.equal(typeof sessionValues.companionUpdateReconnectAfter, 'number');
-  assert.equal((await send({ type: 'companion-update-query' })).code, 'SERVICE_DRAINING');
+  assert.equal((await send({ type: 'companion-status', force: false })).code, 'SERVICE_DRAINING');
   assert.equal((await create()).ok, true, 'local documents stay available while switching');
   const beforeRestart = connections;
   const workerModule = new URL('../apps/browser-extension/background.ts', import.meta.url);
   workerModule.searchParams.set('restart', '1');
   await import(workerModule.href);
-  assert.equal((await send({ type: 'companion-update-query' })).code, 'SERVICE_DRAINING');
+  assert.equal((await send({ type: 'companion-status', force: false })).code, 'SERVICE_DRAINING');
   assert.equal(connections, beforeRestart, 'worker restart respects the saved reconnect window');
 });

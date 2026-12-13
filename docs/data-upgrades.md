@@ -92,3 +92,29 @@ cache it in memory for the life of a connection.
 a direct call is smaller and clearer than a planner. Introduce a registry when a
 second axis actually needs runtime conversion — and only then, with two real
 steps to shape it.
+
+## Browser profile backup
+
+`IndexedDbReviewStorage` exports every store verbatim, including rows the
+current rules cannot parse: a backup is the user's last copy, so a read-time
+filter must never shrink it. Three consequences:
+
+- **Restore keeps unreadable rows** and reports `preserved`. Structural damage
+  (a folder cycle, a missing parent folder, a document pointing at a missing
+  folder) still rejects the file, because it cannot be repaired row by row.
+- **Writes fail closed while such a row exists.** A directory write replaces the
+  whole document set, so rewriting a partial tree would silently delete what
+  this build could not parse. The transaction aborts with `UNSUPPORTED_SCHEMA`
+  and reports row counts only.
+- **Repair is explicit.** The backup dialog offers "Remove unreadable records"
+  only after a successful export in the same session; it deletes just those rows
+  and bumps the tree revision. Nothing prunes them automatically.
+
+Export estimates the archive with a cursor before serializing it, so an
+oversized profile fails with `RESULT_TOO_LARGE` plus `estimatedBytes` instead of
+allocating the whole archive twice. A profile above the single-file ceiling can
+still leave through parts: `exportBackupChunks` slices one JSON document into
+ordered text parts and a manifest with per-part digests, and
+`restoreBackupParts` joins them in order before running the same validation and
+single-transaction restore. A missing or reordered part therefore fails as
+invalid input instead of importing half a profile.

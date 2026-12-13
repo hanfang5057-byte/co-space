@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -19,6 +20,10 @@ use interprocess::TryClone;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::framing::{
+    read_line_bounded, LineError, BROWSER_REPLY_TIMEOUT, CLIENT_READ_TIMEOUT, CLIENT_WRITE_TIMEOUT,
+    MAX_BRIDGE_CLIENTS, MAX_CLIENT_LINE_BYTES, MAX_PENDING_REPLIES,
+};
 use crate::ids::is_bridge_request_id;
 use crate::json::{as_object, compact};
 use crate::paths;
@@ -46,43 +51,67 @@ struct Pending {
 /// Shared host state between the browser reader and client connections.
 struct State {
     native_ready: bool,
+    preview_ready: bool,
+    preview: Option<Arc<crate::preview::Preview>>,
     pending: HashMap<String, Pending>,
     update_service: crate::update::UpdateService,
+}
+
+/// Whether this client may send its request to the browser.
+enum Reservation {
+    Ready,
+    Offline,
+    Duplicate,
+    Full,
+}
+
+impl State {
+    /// Check readiness, duplicates, capacity and insertion in one critical
+    /// section. Splitting the check from the insert let two connections claim
+    /// the same ID and let `insert` silently replace the first entry.
+    fn reserve_reply(&mut self, id: &str, owner: u64, reply: mpsc::Sender<Value>) -> Reservation {
+        if !self.native_ready {
+            return Reservation::Offline;
+        }
+        if self.pending.contains_key(id) {
+            return Reservation::Duplicate;
+        }
+        if self.pending.len() >= MAX_PENDING_REPLIES {
+            return Reservation::Full;
+        }
+        self.pending.insert(id.to_owned(), Pending { owner, reply });
+        Reservation::Ready
+    }
 }
 
 type Shared = Arc<Mutex<State>>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ManagementRequest {
-    management_protocol_version: u32,
-    #[serde(default)]
-    force: bool,
-    extension_min_protocol_version: Option<u32>,
-    extension_max_protocol_version: Option<u32>,
+struct StartRequest {
+    extension_protocol: ProtocolRange,
 }
 
-fn management_status(
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProtocolRange {
+    min: u32,
+    max: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StatusRequest {
+    #[serde(default)]
+    force: bool,
+}
+
+fn status_response(
     payload: Option<&Value>,
     service: &crate::update::UpdateService,
-    check: bool,
 ) -> Result<Value, crate::error::ReviewError> {
-    let request: ManagementRequest =
-        serde_json::from_value(payload.cloned().unwrap_or(Value::Null)).map_err(|_| {
-            crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")
-        })?;
-    if request.management_protocol_version != 1 {
-        return Err(crate::error::ReviewError::new(
-            "UPDATE_EXTENSION",
-            "Update the CoSpace extension.",
-        ));
-    }
-    if request.force && !check {
-        return Err(crate::error::ReviewError::new(
-            "INVALID_INPUT",
-            "Invalid update request.",
-        ));
-    }
+    let request: StatusRequest = serde_json::from_value(payload.cloned().unwrap_or(Value::Null))
+        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid status request."))?;
     let root = paths::install_root().ok_or_else(|| {
         crate::error::ReviewError::new("IO_ERROR", "The update state is unavailable.")
     })?;
@@ -93,16 +122,8 @@ fn management_status(
     let update_check = if reconnecting {
         service.status()
     } else {
-        service.check(check && request.force)
+        service.check(request.force)
     };
-    if request.extension_min_protocol_version.is_some()
-        || request.extension_max_protocol_version.is_some()
-    {
-        return Err(crate::error::ReviewError::new(
-            "INVALID_INPUT",
-            "Invalid update request.",
-        ));
-    }
     let capabilities = if service.can_apply() {
         vec!["status", "check", "start"]
     } else if service.can_check() {
@@ -111,12 +132,110 @@ fn management_status(
         vec!["status"]
     };
     Ok(json!({
-        "managementProtocolVersion": 1,
         "currentVersion": COMPANION_VERSION,
         "capabilities": capabilities,
         "check": update_check,
         "operation": operation,
     }))
+}
+
+fn valid_request_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn service_from(state: &Shared) -> Result<crate::update::UpdateService, crate::error::ReviewError> {
+    state
+        .lock()
+        .map(|guard| guard.update_service.clone())
+        .map_err(|_| {
+            crate::error::ReviewError::new("UNAVAILABLE", "The update service is unavailable.")
+        })
+}
+
+fn ping_response(
+    state: &Shared,
+    origin: &str,
+    payload: Option<&Value>,
+) -> Result<Value, crate::error::ReviewError> {
+    let payload = payload
+        .and_then(as_object)
+        .ok_or_else(|| crate::error::ReviewError::new("INVALID_INPUT", "Invalid ping request."))?;
+    let range = payload
+        .get("minSupportedProtocolVersion")
+        .and_then(Value::as_u64)
+        .zip(
+            payload
+                .get("maxSupportedProtocolVersion")
+                .and_then(Value::as_u64),
+        )
+        .filter(|(min, max)| max >= min)
+        .map(|(min, max)| (min as u32, max as u32))
+        .or_else(|| {
+            payload
+                .get("protocolVersion")
+                .and_then(Value::as_u64)
+                .map(|version| (version as u32, version as u32))
+        })
+        .ok_or_else(|| {
+            crate::error::ReviewError::new(
+                "BRIDGE_PROTOCOL_MISMATCH",
+                "Update the CoSpace browser component shown in popup settings.",
+            )
+        })?;
+    let negotiated = negotiate_bridge_protocol(range.0, range.1).map_err(|code| {
+        crate::error::ReviewError::new(
+            code,
+            "Update the CoSpace browser component shown in popup settings.",
+        )
+    })?;
+    if let Ok(mut guard) = state.lock() {
+        guard.native_ready = true;
+    }
+    #[cfg(unix)]
+    confirm_after_handshake();
+    if let Ok(guard) = state.lock() {
+        let _ = guard.update_service.start_periodic();
+    }
+    let mut result = Map::new();
+    result.insert("companionVersion".into(), json!(COMPANION_VERSION));
+    result.insert("protocolVersion".into(), json!(BRIDGE_PROTOCOL_VERSION));
+    result.insert("negotiatedProtocolVersion".into(), json!(negotiated));
+    result.insert(
+        "minSupportedProtocolVersion".into(),
+        json!(BRIDGE_PROTOCOL_MIN_SUPPORTED),
+    );
+    result.insert(
+        "maxSupportedProtocolVersion".into(),
+        json!(BRIDGE_PROTOCOL_MAX_SUPPORTED),
+    );
+    result.insert("extensionOrigin".into(), json!(origin));
+    result.insert("exclusiveAccess".into(), json!(true));
+    result.insert("profile".into(), json!(paths::profile_name()));
+    if let Some(version) = payload.get("extensionVersion").and_then(Value::as_str) {
+        result.insert("extensionVersion".into(), json!(version));
+    }
+    Ok(Value::Object(result))
+}
+
+fn start_response(
+    service: &crate::update::UpdateService,
+    payload: Option<&Value>,
+) -> Result<Value, crate::error::ReviewError> {
+    let request: StartRequest = serde_json::from_value(payload.cloned().unwrap_or(Value::Null))
+        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid start request."))?;
+    let range = request.extension_protocol;
+    if range.max < range.min {
+        return Err(crate::error::ReviewError::new(
+            "INVALID_INPUT",
+            "Invalid start request.",
+        ));
+    }
+    let operation = service.start_update(range.min, range.max)?;
+    Ok(json!({ "operationId": operation.operation_id, "state": operation.phase }))
 }
 
 /// Run the Native Messaging Host for one extension origin.
@@ -209,8 +328,11 @@ pub fn serve(extension_origin: &str) -> i32 {
     if !pending_handshake {
         let _ = update_service.start_periodic();
     }
+    let preview = crate::preview::Preview::start(crate::bridge::Bridge::for_profile(&profile)).ok();
     let state: Shared = Arc::new(Mutex::new(State {
         native_ready: false,
+        preview_ready: false,
+        preview: preview.clone(),
         pending: HashMap::new(),
         update_service,
     }));
@@ -221,12 +343,22 @@ pub fn serve(extension_origin: &str) -> i32 {
     {
         let state = Arc::clone(&state);
         let output = Arc::clone(&output);
+        let active = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
             for (client, connection) in (1u64..).zip(listener.incoming()) {
                 let Ok(connection) = connection else { break };
+                if active.fetch_add(1, Ordering::SeqCst) >= MAX_BRIDGE_CLIENTS {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    reject_client(connection);
+                    continue;
+                }
                 let state = Arc::clone(&state);
                 let output = Arc::clone(&output);
-                std::thread::spawn(move || serve_client(connection, client, state, output));
+                let active = Arc::clone(&active);
+                std::thread::spawn(move || {
+                    serve_client(connection, client, state, output);
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
             }
         });
     }
@@ -243,6 +375,9 @@ pub fn serve(extension_origin: &str) -> i32 {
         })
         .is_err()
     {
+        if let Some(preview) = &preview {
+            preview.stop();
+        }
         cleanup(&profile);
         return EXIT_BAD_USAGE;
     }
@@ -262,17 +397,26 @@ pub fn serve(extension_origin: &str) -> i32 {
                 })
         });
         if should_exit {
-            write_native(&output, &json!({ "kind": "update-switching" }));
+            write_native(
+                &output,
+                &json!({ "kind": "lifecycle", "event": "restarting" }),
+            );
             break 0;
         }
     };
+    if let Some(preview) = &preview {
+        preview.stop();
+    }
     cleanup(&profile);
     result
 }
 
 fn report_bridge_in_use() {
     let output = Arc::new(Mutex::new(std::io::stdout()));
-    write_native(&output, &json!({ "kind": "bridge-in-use" }));
+    write_native(
+        &output,
+        &json!({ "kind": "lifecycle", "event": "bridge-in-use" }),
+    );
 }
 
 #[cfg(windows)]
@@ -385,6 +529,15 @@ fn handle_browser_message(
         );
         return;
     };
+    if map.get("kind").and_then(Value::as_str) == Some("preview-change") {
+        if let Some(document) = map.get("docId").and_then(Value::as_str) {
+            let preview = state.lock().ok().and_then(|guard| guard.preview.clone());
+            if let Some(preview) = preview {
+                preview.changed(document);
+            }
+        }
+        return;
+    }
     let Some(id) = map.get("id").and_then(Value::as_str) else {
         write_native(
             output,
@@ -392,152 +545,49 @@ fn handle_browser_message(
         );
         return;
     };
-    let management_method = map.get("method").and_then(Value::as_str);
-    if matches!(
-        management_method,
-        Some("update.status" | "update.check" | "update.start")
-    ) {
-        if id.is_empty()
-            || id.len() > 64
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
+    if let Some(method) = map.get("method").and_then(Value::as_str) {
+        if !valid_request_id(id) {
             write_native(
                 output,
-                &json!({ "id": Value::Null, "error": "Invalid message" }),
+                &json!({
+                    "id": Value::Null,
+                    "error": { "code": "INVALID_INPUT", "message": "Invalid request id." },
+                }),
             );
             return;
         }
-        let service = match state.lock() {
-            Ok(guard) => guard.update_service.clone(),
-            Err(_) => {
-                write_native(
-                    output,
-                    &json!({ "id": id, "error": { "code": "UNAVAILABLE", "message": "The update service is unavailable." } }),
-                );
-                return;
-            }
-        };
-        let response = if management_method == Some("update.start") {
-            let parsed = serde_json::from_value::<ManagementRequest>(
-                map.get("payload").cloned().unwrap_or(Value::Null),
-            );
-            match parsed {
-                Ok(request) if request.management_protocol_version == 1 && !request.force => {
-                    match (request.extension_min_protocol_version, request.extension_max_protocol_version) {
-                        (Some(min), Some(max)) => service.start_update(min, max)
-                            .map(|operation| json!({ "operationId": operation.operation_id, "state": operation.phase })),
-                        _ => Err(crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")),
+        let outcome = match method {
+            "previewReady" => {
+                if let Ok(mut guard) = state.lock() {
+                    guard.preview_ready = guard.native_ready;
+                    if let Some(preview) = &guard.preview {
+                        preview.set_chinese(
+                            map.get("payload")
+                                .and_then(|value| value.get("language"))
+                                .and_then(Value::as_str)
+                                .is_some_and(|value| value.starts_with("zh")),
+                        );
                     }
                 }
-                Ok(request) if request.management_protocol_version != 1 => Err(crate::error::ReviewError::new("UPDATE_EXTENSION", "Update the CoSpace extension.")),
-                _ => Err(crate::error::ReviewError::new("INVALID_INPUT", "Invalid update request.")),
+                Ok(Value::Null)
             }
-        } else {
-            management_status(
-                map.get("payload"),
-                &service,
-                management_method == Some("update.check"),
-            )
+            "agents" => Ok(crate::agents::report()),
+            "ping" => ping_response(state, origin, map.get("payload")),
+            "status" => service_from(state)
+                .and_then(|service| status_response(map.get("payload"), &service)),
+            "start" => {
+                service_from(state).and_then(|service| start_response(&service, map.get("payload")))
+            }
+            other => Err(crate::error::ReviewError::new(
+                "INVALID_INPUT",
+                format!("Unknown host method {other}."),
+            )),
         };
-        match response {
+        match outcome {
             Ok(result) => write_native(output, &json!({ "id": id, "result": result })),
             Err(error) => write_native(
                 output,
                 &json!({ "id": id, "error": error.public_envelope() }),
-            ),
-        }
-        return;
-    }
-    if map.get("method").and_then(Value::as_str) == Some("ping") {
-        let payload = map.get("payload").and_then(as_object);
-        let Some(payload) = payload else {
-            write_native(
-                output,
-                &json!({ "id": Value::Null, "error": "Invalid message" }),
-            );
-            return;
-        };
-        let range = payload
-            .get("minSupportedProtocolVersion")
-            .and_then(Value::as_u64)
-            .zip(
-                payload
-                    .get("maxSupportedProtocolVersion")
-                    .and_then(Value::as_u64),
-            )
-            .filter(|(min, max)| max >= min)
-            .map(|(min, max)| (min as u32, max as u32))
-            .or_else(|| {
-                payload
-                    .get("protocolVersion")
-                    .and_then(Value::as_u64)
-                    .map(|version| (version as u32, version as u32))
-            });
-        let Some((min, max)) = range else {
-            write_native(
-                output,
-                &json!({
-                    "id": id,
-                    "error": {
-                        "code": "BRIDGE_PROTOCOL_MISMATCH",
-                        "message": "Update the CoSpace browser component shown in popup settings.",
-                    },
-                }),
-            );
-            return;
-        };
-        match negotiate_bridge_protocol(min, max) {
-            Ok(negotiated) => {
-                if let Ok(mut guard) = state.lock() {
-                    guard.native_ready = true;
-                }
-                #[cfg(unix)]
-                confirm_after_handshake();
-                if let Ok(guard) = state.lock() {
-                    let _ = guard.update_service.start_periodic();
-                }
-                let mut result = Map::new();
-                result.insert(
-                    "companionVersion".into(),
-                    Value::String(COMPANION_VERSION.into()),
-                );
-                result.insert(
-                    "protocolVersion".into(),
-                    Value::Number(BRIDGE_PROTOCOL_VERSION.into()),
-                );
-                result.insert(
-                    "negotiatedProtocolVersion".into(),
-                    Value::Number(negotiated.into()),
-                );
-                result.insert(
-                    "minSupportedProtocolVersion".into(),
-                    Value::Number(BRIDGE_PROTOCOL_MIN_SUPPORTED.into()),
-                );
-                result.insert(
-                    "maxSupportedProtocolVersion".into(),
-                    Value::Number(BRIDGE_PROTOCOL_MAX_SUPPORTED.into()),
-                );
-                if let Some(version) = payload.get("extensionVersion").and_then(Value::as_str) {
-                    result.insert("extensionVersion".into(), Value::String(version.into()));
-                }
-                result.insert("extensionOrigin".into(), Value::String(origin.into()));
-                result.insert("exclusiveAccess".into(), Value::Bool(true));
-                write_native(
-                    output,
-                    &json!({ "id": id, "result": Value::Object(result) }),
-                );
-            }
-            Err(code) => write_native(
-                output,
-                &json!({
-                    "id": id,
-                    "error": {
-                        "code": code,
-                        "message": "Update the CoSpace browser component shown in popup settings.",
-                    },
-                }),
             ),
         }
         return;
@@ -621,24 +671,95 @@ fn write_native(output: &Arc<Mutex<std::io::Stdout>>, message: &Value) {
     }
 }
 
-/// Serve one MCP client connection until it closes.
+// Serve one MCP client connection until it closes: one request at a time, and
+// every pending reply owned by this client is dropped on disconnect.
+
+/// Bridge method an MCP session uses to announce itself.
+const RUNTIME_STATUS_METHOD: &str = "runtime.status";
+
+struct RuntimeStatus {
+    instance_id: String,
+    companion_version: String,
+    agent: Option<String>,
+}
+
+/// Validate one session announcement before it reaches the extension.
+fn runtime_status_from(args: Option<&Value>) -> Result<RuntimeStatus, crate::error::ReviewError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RuntimeStatusArgs {
+        instance_id: String,
+        companion_version: String,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        running: bool,
+    }
+    let parsed: RuntimeStatusArgs = serde_json::from_value(args.cloned().unwrap_or(Value::Null))
+        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid runtime status."))?;
+    if !is_bridge_request_id(&parsed.instance_id)
+        || !parsed.running
+        || !stable_version(&parsed.companion_version)
+    {
+        return Err(crate::error::ReviewError::new(
+            "INVALID_INPUT",
+            "Invalid runtime status.",
+        ));
+    }
+    Ok(RuntimeStatus {
+        instance_id: parsed.instance_id,
+        companion_version: parsed.companion_version,
+        agent: parsed.agent.filter(|label| valid_agent_label(label)),
+    })
+}
+
+/// Stable `major.minor.patch`, digits only.
+fn stable_version(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 6 && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// Lowercase label a session may declare for itself.
+fn valid_agent_label(value: &str) -> bool {
+    crate::label::valid(value)
+}
+
 fn serve_client(
     connection: interprocess::local_socket::Stream,
     client: u64,
     state: Shared,
     output: Arc<Mutex<std::io::Stdout>>,
 ) {
-    use std::io::{BufRead, BufReader};
-    let reader = BufReader::new(connection);
+    use std::io::BufReader;
+    // A peer that connects and stays silent must not pin this thread; a peer
+    // that stops reading must not pin it on write either.
+    let _ = connection.set_recv_timeout(Some(CLIENT_READ_TIMEOUT));
+    let _ = connection.set_send_timeout(Some(CLIENT_WRITE_TIMEOUT));
+    let mut reader = BufReader::new(connection);
     let mut writer = reader.get_ref().try_clone().ok();
-    let mut line = String::new();
-    let mut reader = reader;
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
+        let line = match read_line_bounded(&mut reader, MAX_CLIENT_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(LineError::TooLong) => {
+                // The stream cannot be resynchronised after a refused line.
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": Value::Null,
+                        "error": {
+                            "code": "REQUEST_TOO_LARGE",
+                            "message": "This request exceeds the bridge client line limit.",
+                        },
+                    }),
+                );
+                break;
+            }
+            Err(_) => break,
+        };
         let Ok(request) = serde_json::from_str::<Value>(line.trim_end()) else {
             break;
         };
@@ -654,36 +775,66 @@ fn serve_client(
         if !is_bridge_request_id(id) {
             break;
         }
-        let mut reply_now: Option<Value> = None;
-        {
-            let Ok(guard) = state.lock() else { break };
-            if !guard.native_ready {
-                reply_now = Some(json!({
-                    "id": id,
-                    "error": {
-                        "code": "EXTENSION_OFFLINE",
-                        "message": "Open the CoSpace extension popup and connect the browser bridge.",
-                    },
-                }));
-            } else if guard.pending.contains_key(id) {
-                reply_now = Some(json!({
-                    "id": id,
-                    "error": {
-                        "code": "INVALID_INPUT",
-                        "message": "Duplicate bridge request ID.",
-                    },
-                }));
-            }
-        }
-        if let Some(reply) = reply_now {
-            write_line(&mut writer, &reply);
+        if method == crate::preview::ISSUE_METHOD {
+            let url = state.lock().ok().and_then(|guard| {
+                if !guard.native_ready || !guard.preview_ready {
+                    return None;
+                }
+                let document = map.get("args")?.get("docId")?.as_str()?;
+                guard.preview.as_ref()?.issue(document)
+            });
+            write_line(&mut writer, &json!({ "id": id, "result": url }));
             continue;
+        }
+        if method == RUNTIME_STATUS_METHOD {
+            match runtime_status_from(map.get("args")) {
+                Ok(status) => {
+                    let mut message = Map::new();
+                    message.insert("kind".into(), json!("mcp-status"));
+                    message.insert("instanceId".into(), json!(status.instance_id));
+                    message.insert("companionVersion".into(), json!(status.companion_version));
+                    message.insert("running".into(), json!(true));
+                    if let Some(agent) = status.agent {
+                        message.insert("agent".into(), json!(agent));
+                    }
+                    write_native(&output, &Value::Object(message));
+                    write_line(
+                        &mut writer,
+                        &json!({ "id": id, "result": { "accepted": true } }),
+                    );
+                }
+                Err(error) => write_line(
+                    &mut writer,
+                    &json!({ "id": id, "error": error.public_envelope() }),
+                ),
+            }
+            continue;
+        }
+        let mut args = map.get("args").cloned().unwrap_or(Value::Null);
+        if method == "previewReviewApi" {
+            let credential = args
+                .as_object_mut()
+                .and_then(|args| args.remove("relayCredential"));
+            let admitted = state.lock().ok().is_some_and(|guard| {
+                guard.preview.as_ref().is_some_and(|preview| {
+                    preview.admits_relay(credential.as_ref().and_then(Value::as_str))
+                })
+            });
+            if !admitted {
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": id, "error": { "code": "FORBIDDEN", "message": "Access denied." },
+                    }),
+                );
+                continue;
+            }
         }
         let message = json!({
             "id": id,
             "kind": "mcp-request",
             "method": method,
-            "args": map.get("args").cloned().unwrap_or(Value::Null),
+            "args": args,
         });
         if compact(&message).len() > MAX_BRIDGE_MESSAGE {
             write_line(
@@ -699,23 +850,68 @@ fn serve_client(
             continue;
         }
         let (sender, receiver) = mpsc::channel();
-        if let Ok(mut guard) = state.lock() {
-            guard.pending.insert(
-                id.to_string(),
-                Pending {
-                    owner: client,
-                    reply: sender,
-                },
-            );
+        let reservation = match state.lock() {
+            Ok(mut guard) => guard.reserve_reply(id, client, sender),
+            Err(_) => break,
+        };
+        match reservation {
+            Reservation::Ready => {}
+            Reservation::Offline => {
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": id,
+                        "error": {
+                            "code": "EXTENSION_OFFLINE",
+                            "message": "Open the CoSpace extension popup and connect the browser bridge.",
+                        },
+                    }),
+                );
+                continue;
+            }
+            Reservation::Duplicate => {
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": id,
+                        "error": {
+                            "code": "INVALID_INPUT",
+                            "message": "Duplicate bridge request ID.",
+                        },
+                    }),
+                );
+                continue;
+            }
+            Reservation::Full => {
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": id,
+                        "error": {
+                            "code": "LIMIT_EXCEEDED",
+                            "message": "Too many pending browser requests.",
+                        },
+                    }),
+                );
+                continue;
+            }
         }
         write_native(&output, &message);
         // Wait for the browser, but never forever: a disconnected extension would
         // otherwise pin this thread and its pending entry for the host lifetime.
-        match receiver.recv_timeout(std::time::Duration::from_secs(60)) {
+        match receiver.recv_timeout(BROWSER_REPLY_TIMEOUT) {
             Ok(reply) => write_line(&mut writer, &reply),
             Err(_) => {
                 if let Ok(mut guard) = state.lock() {
-                    guard.pending.remove(id);
+                    // Only the owner may clear this entry; another connection may
+                    // already hold a newer request under the same ID.
+                    if guard
+                        .pending
+                        .get(id)
+                        .is_some_and(|pending| pending.owner == client)
+                    {
+                        guard.pending.remove(id);
+                    }
                 }
                 write_line(
                     &mut writer,
@@ -734,6 +930,21 @@ fn serve_client(
     if let Ok(mut guard) = state.lock() {
         guard.pending.retain(|_, pending| pending.owner != client);
     }
+}
+
+/// Refuse a client without spawning a thread for it.
+fn reject_client(connection: interprocess::local_socket::Stream) {
+    let mut connection = connection;
+    let mut line = compact(&json!({
+        "id": Value::Null,
+        "error": {
+            "code": "LIMIT_EXCEEDED",
+            "message": "Too many local bridge clients.",
+        },
+    }));
+    line.push('\n');
+    let _ = connection.write_all(line.as_bytes());
+    let _ = connection.flush();
 }
 
 fn write_line(writer: &mut Option<interprocess::local_socket::Stream>, message: &Value) {

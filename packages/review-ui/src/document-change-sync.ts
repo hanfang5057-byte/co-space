@@ -102,6 +102,8 @@ interface Options {
   delayMs?: number;
   maxDelayMs?: number;
   isHidden?: () => boolean;
+  /** Deliver pushed changes in the background while keeping fallback polling paused. */
+  receiveWhileHidden?: boolean;
   timers?: TimerSet;
 }
 
@@ -141,6 +143,7 @@ export function createDocumentChangeSync({
   delayMs = DEFAULT_DELAY_MS,
   maxDelayMs = DEFAULT_MAX_DELAY_MS,
   isHidden = hiddenByDefault,
+  receiveWhileHidden = false,
   timers = defaultTimers,
 }: Options) {
   if (typeof request !== 'function') throw new TypeError('request must be a function');
@@ -329,7 +332,7 @@ export function createDocumentChangeSync({
 
   const deliver = (event: import('../../adapter-contract/src/index.ts').ReviewChangeEvent) => {
     if (!started || !event || typeof event.type !== 'string') return undefined;
-    if (isHidden()) return undefined;
+    if (isHidden() && !receiveWhileHidden) return undefined;
     if (event.type === 'ready' || event.type === 'reset') needsSummaries = true;
     else if (event.type === 'tree.changed') needsTree = true;
     else if (event.type === 'changed' && event.documentId) pending.set(event.documentId, event);

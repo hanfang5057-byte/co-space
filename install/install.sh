@@ -22,6 +22,7 @@ SITE_BASE=${SITE_BASE%/}
 DOWNLOAD_BASE="$SITE_BASE/downloads/browser-companion"
 
 EXTENSION_IDS=""
+AGENT_LABEL=
 BROWSERS=""
 VERSION=""
 UNINSTALL=false
@@ -33,6 +34,8 @@ Install the CoSpace Companion for an AI assistant.
 Options:
   --extension-id <id>   Allow one browser extension id (32 letters a-p).
                         Repeat for more than one extension.
+  --agent <id>          Label this assistant in the popup (for example claude-code).
+                        Only a display name; it grants nothing.
   --browser <list>      chrome,edge,brave,chromium or all (default: detected).
   --version <version>   Install a specific version instead of the latest.
   --uninstall           Remove the Companion and its browser registration.
@@ -66,6 +69,14 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       BROWSERS=$2
+      shift 2
+      ;;
+    --agent)
+      if [ "$#" -lt 2 ]; then
+        echo 'Missing value for --agent.' >&2
+        exit 2
+      fi
+      AGENT_LABEL=$2
       shift 2
       ;;
     --version)
@@ -184,11 +195,30 @@ set -- install-host
 if [ -n "$BROWSERS" ]; then
   set -- "$@" --browser "$BROWSERS"
 fi
+if [ -n "$AGENT_LABEL" ]; then
+  set -- "$@" --agent "$AGENT_LABEL"
+fi
 for EXTENSION_ID in $EXTENSION_IDS; do
   set -- "$@" --extension-id "$EXTENSION_ID"
 done
 echo
 "$BIN_LINK" "$@" || fail 'browser registration failed'
+
+# Record which bytes CoSpace installed, in the same marker format the Companion writes.
+write_skill_marker() {
+  # $1 destination directory, $2 lowercase SHA-256 of the installed SKILL.md.
+  SKILL_MARKER="$1/.cospace-install.json"
+  SKILL_MARKER_TEMP="$1/.cospace-install.json.$$"
+  printf '{\n  "schema": 1,\n  "sha256": "%s"\n}\n' "$2" > "$SKILL_MARKER_TEMP" || {
+    rm -f "$SKILL_MARKER_TEMP"
+    return 1
+  }
+  chmod 600 "$SKILL_MARKER_TEMP"
+  mv "$SKILL_MARKER_TEMP" "$SKILL_MARKER" || {
+    rm -f "$SKILL_MARKER_TEMP"
+    return 1
+  }
+}
 
 install_skill() {
   SKILL_URL="$DOWNLOAD_BASE/$VERSION/skills/cospace-review/SKILL.md"
@@ -209,12 +239,28 @@ install_skill() {
     fi
     DESTINATION="$BASE/skills/cospace-review"
     mkdir -p "$DESTINATION"
-    if [ -f "$DESTINATION/SKILL.md" ] && ! cmp -s "$SKILL_TEMP" "$DESTINATION/SKILL.md"; then
-      echo "  Kept your edited skill at $DESTINATION/SKILL.md" >&2
+    INSTALLED="$DESTINATION/SKILL.md"
+    if [ -f "$INSTALLED" ] && cmp -s "$SKILL_TEMP" "$INSTALLED"; then
+      write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
+        echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
+      echo "  CoSpace skill is current for $AGENT_DIR"
       continue
     fi
-    cp "$SKILL_TEMP" "$DESTINATION/SKILL.md"
-    chmod 600 "$DESTINATION/SKILL.md"
+    if [ -f "$INSTALLED" ]; then
+      # CoSpace owns this file and a stale skill changes what the Agent does, so it is
+      # replaced; the previous text stays beside it and is never deleted.
+      KEPT="$DESTINATION/.SKILL.md.cospace-bak.$(date +%Y%m%dT%H%M%S).$$"
+      if cp "$INSTALLED" "$KEPT" && chmod 600 "$KEPT"; then
+        echo "  Kept the previous skill at $KEPT" >&2
+      else
+        rm -f "$KEPT"
+        echo "  Could not keep a copy of $INSTALLED" >&2
+      fi
+    fi
+    cp "$SKILL_TEMP" "$INSTALLED"
+    chmod 600 "$INSTALLED"
+    write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
+      echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
     echo "  Installed the CoSpace skill for $AGENT_DIR"
   done
 }

@@ -40,17 +40,28 @@ rm -rf artifacts/companion apps/site/downloads
 
 **方式 A：连接 Git 仓库构建**（Makers 提供构建环境时）
 
-| 配置项 | 值 |
-|---|---|
-| 仓库 | `hanfang5057-byte/co-space` |
-| 分支 | 发布分支（通常 `main`） |
-| 构建命令 | `npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts --base-url https://<最终域名>/ --registry-latest && node scripts/verify-site-install-command.mts --built` |
-| 输出目录 | `apps/site/dist` |
-| Node 版本 | 24 |
+| 配置项    | 值                                                                                                                                                                                          |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 仓库      | `hanfang5057-byte/co-space`                                                                                                                                                                 |
+| 分支      | 发布分支（通常 `main`）                                                                                                                                                                     |
+| 构建命令  | `npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts --base-url https://<最终域名>/ --registry-latest && node scripts/verify-site-install-command.mts --built` |
+| 输出目录  | `apps/site/dist`                                                                                                                                                                            |
+| Node 版本 | 24                                                                                                                                                                                          |
 
 要求：构建环境能访问 `api.github.com` 与 `github.com` 的 Release 下载地址。若被墙或限流，改用方式 B，或给 `fetch-companion-assets.mts` 传 `--base https://<镜像>/<tag>`。
 
+**构建环境变量（必需）**：从 Companion 0.3.6 起，Release 里带 `update.json` 与 `update.sig`，`fetch-companion-assets.mts` 会强制验签，因此构建环境必须提供下面两个变量，缺一个就让构建失败：
+
+| 变量                            | 取值                                         |
+| ------------------------------- | -------------------------------------------- |
+| `COSPACE_UPDATE_KEY_ID`         | 与 GitHub Actions Variables 中的同名变量一致 |
+| `COSPACE_UPDATE_PUBLIC_KEY_HEX` | 同上                                         |
+
+两者都是公开信息（公钥被编译进每个发行版二进制，key id 写在签名信封里），不是 secret；私钥只存在于 GitHub Secrets，**不要**放进构建环境。缺变量时的报错是 `configure COSPACE_UPDATE_PUBLIC_KEY_HEX and COSPACE_UPDATE_KEY_ID to verify signed Companion updates`——看到它先去补环境变量，不要去改构建命令。
+
 **方式 B：上传构建产物**（Makers 只托管静态文件时）
+
+同样需要上面那两个环境变量；验签失败时 `fetch-companion-assets.mts` 不会写出 `apps/site/downloads`。
 
 ```bash
 npm ci

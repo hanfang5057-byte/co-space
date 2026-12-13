@@ -4,6 +4,7 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+- Replay a comment send without prompting the assistant a second time when two requests use the same operation ID. If delivery was uncertain, the user can explicitly retry with a new operation ID.
 - Convert a profile written by an earlier release instead of refusing it. Opening the plugin now upgrades the former normalized SQLite schema in place: it keeps and verifies a backup beside the database, writes the aggregate state, and leaves every source row readable, so an upgrade no longer turns existing documents into a workspace that only offers "retry". Invalid legacy rows still abort before anything is written, and a failed conversion keeps the source intact.
 - Run that conversion without the legacy services, so the plugin bundle stays on the aggregate path and the conversion no longer depends on code the runtime has retired.
 - Offer `npm run migrate:review-kernel-state` for an operator who needs the same conversion offline; it now shares the runtime implementation.
@@ -11,6 +12,12 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 - Read a profile's data coordinate in one place: `readDataState` reports the recorded layout version, the representation (`kernel`, `normalized` or `empty`), the document count, and whether opening needs a conversion. The open path and the offline CLI both use it, and `migrate-review-kernel-state --plan` inspects a profile without taking the lock or writing anything.
 - Refuse an import the runtime would never read. `npm run migrate-data` now declines a source that already uses the current data layout, and a target that does, instead of merging normalized rows into a profile that only reads the aggregate state and then reporting success.
 - Keep the upgrade path from disappearing again: a test iterates every stored representation the open path can meet (a new one fails to compile without a fixture), and the package check asserts that the published `index.js` still ships the conversion and no longer carries the retired services. `docs/data-upgrades.md` records which mechanism owns which kind of change.
+- Keep the DSH floor at `0.2.3-alpha.2` and verify the plugin against DSH `0.3.0-alpha.1`: the seam suite passes on that host, its authenticated routes and native tools answer, and every Client service, slot, and module-loader registration the plugin binds to still matches. Extend that guard to the two Client slots the list omitted, the services the Client entry injects, and the Web module-loader contract (the `__ModuleLoader__.load({ id, factory })` entry and the platform module table), so a host release that renames one fails the check instead of leaving the UI inert.
+
+### Browser extension and Companion
+
+- Browser extension 0.1.6 brings the full document review editor to compatible assistant sidebars, synchronizes edits and review decisions with the browser workbench, and shows local connector status in the popup and toolbar.
+- Companion 0.3.7 opens local review links for documents returned by MCP tools. Each link gives the review editor access to that document while the browser bridge is available.
 
 ## 0.3.0
 

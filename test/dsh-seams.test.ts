@@ -29,7 +29,9 @@ const SLOTS = [
   'conversation.user.text.node',
   'sidebar.right.pane.tab',
   'sidebar.right.pane.tab.title',
+  'sidebar.right.tab.menu.item',
   'shell.overlay',
+  'tool.call.toolview',
 ];
 
 interface Install {
@@ -156,6 +158,138 @@ function coveredByClientSources(sourceRoot: string, wanted: readonly string[]): 
   return covered;
 }
 
+/**
+ * Client services the Client entry injects, read from its source so the list
+ * cannot drift: the exported `inject` array plus every nested `ctx.inject([...])`.
+ * The entry talks to a hand-written context shape, so a host release that
+ * renames one of these leaves the plugin waiting forever without a type error.
+ */
+function clientServices(): string[] {
+  const text = readFileSync(path.join(root, 'adapters/dsh/client/index.tsx'), 'utf8');
+  const blocks = [
+    /export const inject = \[([^\]]*)\]/.exec(text)?.[1] ?? '',
+    ...[...text.matchAll(/ctx\.inject\(\[([^\]]*)\]/g)].map((match) => match[1] ?? ''),
+  ];
+  const names = new Set<string>();
+  for (const block of blocks) {
+    for (const match of block.matchAll(/'([A-Za-z][A-Za-z0-9.]*)'/g)) {
+      const name = match[1];
+      if (name) names.add(name);
+    }
+  }
+  return [...names].sort();
+}
+
+/** Bodies of every `interface Context` declaration in one source file. */
+function contextBodies(text: string): string[] {
+  const bodies: string[] = [];
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf('interface Context', from);
+    if (at === -1) return bodies;
+    const open = text.indexOf('{', at);
+    if (open === -1) return bodies;
+    let depth = 0;
+    let end = -1;
+    for (let index = open; index < text.length; index += 1) {
+      const char = text[index];
+      if (char === '{') depth += 1;
+      else if (char === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = index;
+          break;
+        }
+      }
+    }
+    if (end === -1) return bodies;
+    bodies.push(text.slice(open + 1, end));
+    from = end + 1;
+  }
+}
+
+/** Top-level member names of one interface body; nested members are skipped. */
+function topLevelMembers(body: string): string[] {
+  const names: string[] = [];
+  let depth = 0;
+  for (const line of body.split('\n')) {
+    if (depth === 0) {
+      const name = /^(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*[?:]/.exec(line.trim())?.[1];
+      if (name) names.push(name);
+    }
+    for (const char of line) {
+      if (char === '{') depth += 1;
+      else if (char === '}') depth = Math.max(0, depth - 1);
+    }
+  }
+  return names;
+}
+
+/** Which of `wanted` a DSH Client source declares on the Cordis Context. */
+function declaresServices(sourceRoot: string, wanted: readonly string[]): Set<string> {
+  const found = new Set<string>();
+  for (const base of ['packages/client', 'packages/api']) {
+    const pending: string[] = [path.join(sourceRoot, base)];
+    while (pending.length > 0 && found.size < wanted.length) {
+      const directory = pending.pop()!;
+      let entries;
+      try {
+        entries = readdirSync(directory, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (found.size === wanted.length) break;
+        const target = path.join(directory, entry.name);
+        if (entry.isDirectory()) {
+          if (['node_modules', 'lib', 'dist', 'tests', 'test'].includes(entry.name)) continue;
+          pending.push(target);
+          continue;
+        }
+        if (!/\.tsx?$/.test(entry.name)) continue;
+        let text: string;
+        try {
+          if (statSync(target).size > 2_000_000) continue;
+          text = readFileSync(target, 'utf8');
+        } catch {
+          continue;
+        }
+        if (!text.includes("declare module '@deepseek-ai/cordis'")) continue;
+        for (const body of contextBodies(text)) {
+          for (const name of topLevelMembers(body)) {
+            if (wanted.includes(name)) found.add(name);
+          }
+        }
+      }
+    }
+  }
+  return found;
+}
+
+/** Read one DSH source file, falling back to its published declaration file. */
+function readFromSource(sourceRoot: string, ...candidates: string[]): string {
+  const relative = candidates.find((candidate) => existsSync(path.join(sourceRoot, candidate)));
+  assert.ok(relative, `none of the DSH source files exist: ${candidates.join(', ')}`);
+  if (!relative) throw new Error('DSH source file missing');
+  return readFileSync(path.join(sourceRoot, relative), 'utf8');
+}
+
+/** Module specifiers every dynamic Client bundle may require from the module table. */
+function platformModules(sourceRoot: string): Set<string> {
+  const text = readFromSource(
+    sourceRoot,
+    'packages/client/web/src/platform.ts',
+    'packages/client/web/lib/types/platform.d.ts',
+  );
+  const listed = /PLATFORM_MODULES[\s\S]*?\[([\s\S]*?)\]/.exec(text)?.[1] ?? '';
+  const names = new Set<string>();
+  for (const match of listed.matchAll(/['"]([^'"]+)['"]/g)) {
+    const name = match[1];
+    if (name) names.add(name);
+  }
+  return names;
+}
+
 const install = locateInstall();
 const sourceRoot = install ? locateSourceRoot(install.directory) : null;
 
@@ -209,12 +343,7 @@ test('the host seams the plugin binds to still exist', (t) => {
     return;
   }
   if (!install) return;
-  const read = (...candidates: string[]): string => {
-    const relative = candidates.find((candidate) => existsSync(path.join(sourceRoot, candidate)));
-    assert.ok(relative, `none of the DSH source files exist: ${candidates.join(', ')}`);
-    if (!relative) throw new Error('DSH source file missing');
-    return readFileSync(path.join(sourceRoot, relative), 'utf8');
-  };
+  const read = (...candidates: string[]): string => readFromSource(sourceRoot, ...candidates);
 
   // Route admission: the plugin registers `auth: 'required'` and relies on the
   // Host passing the admitted Peer as the handler's trailing argument.
@@ -268,5 +397,83 @@ test('every Client slot the plugin registers still exists', (t) => {
     missing,
     [],
     'the installed DSH no longer declares these slots; update the client entry',
+  );
+});
+
+test('every Client service the plugin injects is still provided', (t) => {
+  if (skipWithoutInstall(t)) return;
+  if (!install) return;
+  const wanted = clientServices();
+  assert.ok(
+    wanted.length >= 10,
+    `the Client entry declares ${wanted.length} services; update the reader before trusting this check`,
+  );
+  if (!sourceRoot) {
+    t.skip('the installed DSH ships no Client sources; rely on the isolated-host smoke check');
+    return;
+  }
+  const found = declaresServices(sourceRoot, wanted);
+  assert.deepEqual(
+    wanted.filter((name) => !found.has(name)),
+    [],
+    'the installed DSH no longer provides these Client services; the plugin would wait forever',
+  );
+});
+
+test('the Client bundle registers through the Web module loader', (t) => {
+  if (skipWithoutInstall(t)) return;
+  if (!install) return;
+  const bundle = readFileSync(path.join(root, 'adapters/dsh/client.js'), 'utf8');
+  // The wrapper DSH evaluates for a package Client entry: the global loader,
+  // the package id, and a factory that receives the module table's `require`.
+  assert.match(
+    bundle,
+    /window\.__ModuleLoader__\.load\(\{id:'dsh-plugin-space',factory\(require\)\{/,
+    'the Client bundle no longer registers the way DSH loads package Client entries',
+  );
+  // Every external the factory requires must come from the platform module
+  // table; a specifier the host stopped providing fails at page boot, and no
+  // build or type check reports it because the bundle resolves at runtime.
+  const external = [
+    ...new Set(
+      [...bundle.matchAll(/require\("([^"]+)"\)/g)]
+        .map((match) => match[1] ?? '')
+        .filter((specifier) => !specifier.startsWith('.') && specifier !== 'dsh-plugin-space')
+        .map((specifier) =>
+          specifier.endsWith('/client') ? specifier.slice(0, -'/client'.length) : specifier,
+        ),
+    ),
+  ];
+  if (!sourceRoot) {
+    t.skip('the installed DSH ships no Client sources; rely on the isolated-host smoke check');
+    return;
+  }
+  const platform = platformModules(sourceRoot);
+  assert.ok(platform.size > 0, 'the platform module table is empty');
+  assert.deepEqual(
+    external.filter((specifier) => !platform.has(specifier)),
+    [],
+    'the Client bundle requires modules the host no longer provides',
+  );
+  // The loader contract the wrapper above relies on.
+  const manifest = readFromSource(
+    sourceRoot,
+    'packages/client/modules/src/client/manifest.ts',
+    'packages/client/modules/lib/types/client/manifest.d.ts',
+  );
+  assert.match(
+    manifest,
+    /__ModuleLoader__\?: ClientModuleLoaderTarget/,
+    'the Web module loader global changed',
+  );
+  assert.match(
+    manifest,
+    /load\(registration: ClientBundleRegistration\)/,
+    'the module loader no longer takes one bundle registration',
+  );
+  assert.match(
+    manifest,
+    /ClientBundleRegistration = DshClientModuleManifest/,
+    'a bundle registration is no longer the id/factory manifest',
   );
 });

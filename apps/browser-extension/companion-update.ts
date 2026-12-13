@@ -2,7 +2,6 @@ import { compareCompanionVersions } from './companion-version.ts';
 
 /** Validated, path-free update state received from the local Companion. */
 export interface CompanionUpdateStatus {
-  managementProtocolVersion: 1;
   currentVersion: string;
   capabilities: string[];
   check: {
@@ -72,7 +71,6 @@ function operationPhase(
 export function parseCompanionUpdateStatus(value: unknown): CompanionUpdateStatus | null {
   if (
     !record(value) ||
-    value.managementProtocolVersion !== 1 ||
     typeof value.currentVersion !== 'string' ||
     !validVersion(value.currentVersion) ||
     !Array.isArray(value.capabilities) ||
@@ -124,7 +122,6 @@ export function parseCompanionUpdateStatus(value: unknown): CompanionUpdateStatu
     };
   }
   return {
-    managementProtocolVersion: 1,
     currentVersion: value.currentVersion,
     capabilities: value.capabilities.filter((item): item is string => typeof item === 'string'),
     check: {

@@ -23,6 +23,7 @@ const ERROR_KEYS = {
   EDIT_REQUIRES_UNANNOTATED_DOCUMENT: 'edit.unavailable',
   INVALID_INPUT: 'edit.titleEmpty',
   VERSION_CONFLICT: 'edit.versionConflict',
+  UNSUPPORTED_SCHEMA: 'error.storageCorrupt',
 };
 
 const PLACEHOLDER = /\{([A-Za-z0-9_]+)\}/g;
