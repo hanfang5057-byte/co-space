@@ -35,9 +35,16 @@ export type SpaceAdapter = AdapterBridge & {
       partCount: number;
       part(index: number): Promise<string>;
     }>;
-    /** Restore parts produced by `exportParts`, in order. */
+    /**
+     * Restore parts produced by `exportParts`, in order.
+     *
+     * `manifestText` is the manifest written beside the parts. When it is
+     * supplied the host verifies the part count, sizes and digests before
+     * writing anything.
+     */
     restoreParts?(
       parts: string[],
+      manifestText?: string,
     ): Promise<{ documents: number; folders: number; preserved?: number }>;
   };
   navigation?: AdapterBridge['navigation'] & {

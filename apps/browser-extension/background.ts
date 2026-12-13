@@ -91,7 +91,7 @@ type ExtensionRequest =
   | { type: 'backup-export-part'; token: string; index: number }
   | { type: 'backup-import-begin' }
   | { type: 'backup-import-part'; token: string; index: number; text: string }
-  | { type: 'backup-import-finish'; token: string }
+  | { type: 'backup-import-finish'; token: string; manifestText?: string }
   | { type: 'read-document'; id: string }
   | {
       type: 'decide';
@@ -178,8 +178,14 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
     typeof value.text === 'string'
   )
     return { type: value.type, token: value.token, index: value.index, text: value.text };
-  if (value.type === 'backup-import-finish' && typeof value.token === 'string')
-    return { type: value.type, token: value.token };
+  if (value.type === 'backup-import-finish' && typeof value.token === 'string') {
+    if (value.manifestText !== undefined && typeof value.manifestText !== 'string') return null;
+    return {
+      type: value.type,
+      token: value.token,
+      ...(value.manifestText === undefined ? {} : { manifestText: value.manifestText }),
+    };
+  }
   if (value.type === 'backup-import' && typeof value.backupText === 'string')
     return { type: value.type, backupText: value.backupText };
   if (value.type === 'review-api') {
@@ -800,7 +806,19 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           throw Object.assign(new Error('The backup is missing a part'), {
             code: 'INVALID_INPUT',
           });
-        result = await reviewStorage.restoreBackupParts(parts);
+        // The manifest travels as text so it is parsed at this boundary; the
+        // storage layer validates its shape and every digest before writing.
+        let manifest: unknown;
+        if (message.manifestText !== undefined) {
+          try {
+            manifest = JSON.parse(message.manifestText) as unknown;
+          } catch {
+            throw Object.assign(new Error('The backup manifest is not valid JSON'), {
+              code: 'INVALID_INPUT',
+            });
+          }
+        }
+        result = await reviewStorage.restoreBackupParts(parts, manifest);
         importSession = null;
         await broadcast({ type: 'review-change', event: { type: 'reset' } });
       } else if (message.type === 'backup-repair') {

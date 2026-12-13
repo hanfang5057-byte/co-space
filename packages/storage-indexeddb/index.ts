@@ -16,6 +16,7 @@ import {
   inspectTreeStores,
   MAX_BACKUP_BYTES,
   MAX_CHUNKED_BACKUP_BYTES,
+  readBackupManifest,
   recordBytes,
   validateBackup,
 } from './backup.ts';
@@ -45,6 +46,61 @@ interface ChangeSet {
 
 const DB_NAME = 'cospace-review-prototype';
 const DB_VERSION = 3;
+
+/**
+ * Compare the parts and their joined archive with the exported manifest.
+ *
+ * Sizes are checked before digests so a truncated file fails without hashing the
+ * rest. Every failure names the part index and never includes file contents.
+ * When the runtime cannot compute SHA-256 the verification fails closed instead
+ * of accepting a manifest it cannot check.
+ */
+async function verifyBackupParts(
+  parts: readonly string[],
+  joined: string,
+  manifest: BackupManifest,
+): Promise<void> {
+  if (parts.length !== manifest.parts)
+    fail('BACKUP_INTEGRITY', 'The backup parts do not match the manifest.', {
+      expectedParts: manifest.parts,
+      actualParts: parts.length,
+    });
+  const encoder = new TextEncoder();
+  let totalBytes = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index] ?? '';
+    const bytes = encoder.encode(part).byteLength;
+    totalBytes += bytes;
+    const file = manifest.files[index];
+    if (!file || bytes !== file.bytes)
+      fail('BACKUP_INTEGRITY', `Backup part ${index + 1} has an unexpected size.`, {
+        part: index,
+        expectedBytes: file?.bytes ?? null,
+        actualBytes: bytes,
+      });
+    if (file.sha256 === null) continue;
+    const digest = await digestText(part);
+    if (digest === null)
+      fail('BACKUP_INTEGRITY', 'This environment cannot verify the backup checksum.', {
+        part: index,
+      });
+    if (digest !== file.sha256)
+      fail('BACKUP_INTEGRITY', `Backup part ${index + 1} does not match its checksum.`, {
+        part: index,
+      });
+  }
+  if (totalBytes !== manifest.totalBytes)
+    fail('BACKUP_INTEGRITY', 'The backup parts do not add up to the recorded size.', {
+      expectedBytes: manifest.totalBytes,
+      actualBytes: totalBytes,
+    });
+  if (manifest.sha256 === null) return;
+  const digest = await digestText(joined);
+  if (digest === null)
+    fail('BACKUP_INTEGRITY', 'This environment cannot verify the backup checksum.');
+  if (digest !== manifest.sha256)
+    fail('BACKUP_INTEGRITY', 'The joined backup does not match its checksum.');
+}
 
 function requestValue<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -352,13 +408,32 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   ): Promise<{ documents: number; folders: number; preserved: number }> {
     return this.#restoreWithin(text, this.backupByteLimit);
   }
-  /** Restore a backup exported as parts, joined in order. */
+  /**
+   * Restore a backup exported as parts, joined in order.
+   *
+   * Pass the manifest written beside the parts to verify them before anything
+   * is written: the part count, each part's size and SHA-256, the total byte
+   * count and the digest of the joined archive are all checked. A part that was
+   * edited into still-valid JSON, a missing part or a mismatched digest fails
+   * without opening the database. Without a manifest the parts are joined and
+   * only the archive structure is validated, which keeps backups exported
+   * before the manifest existed restorable.
+   */
   async restoreBackupParts(
     parts: string[],
+    manifest?: unknown,
   ): Promise<{ documents: number; folders: number; preserved: number }> {
     if (!Array.isArray(parts) || parts.length === 0)
       fail('INVALID_INPUT', 'No backup parts were provided.');
-    return this.#restoreWithin(parts.join(''), MAX_CHUNKED_BACKUP_BYTES);
+    if (parts.some((part) => typeof part !== 'string'))
+      fail('INVALID_INPUT', 'A backup part is not text.');
+    const joined = parts.join('');
+    if (manifest !== undefined) {
+      const parsed = readBackupManifest(manifest);
+      if (!parsed) fail('INVALID_INPUT', 'The backup manifest is invalid.');
+      await verifyBackupParts(parts, joined, parsed);
+    }
+    return this.#restoreWithin(joined, MAX_CHUNKED_BACKUP_BYTES);
   }
   async #restoreWithin(
     text: string,
