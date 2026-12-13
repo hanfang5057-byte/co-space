@@ -58,6 +58,6 @@ Issue-fixing and PR-reviewer agents follow [docs/agent-automation.md](docs/agent
 
 - Only issues labelled `agent:ready` may be claimed; one issue maps to one branch, worktree and PR.
 - Agent PRs target `dev`, link their issue with `Closes #...`, and never target `main`.
-- `.github/`, `release/`, `install/`, release scripts and the Companion contract need the `human-approved` label; the PR guard fails otherwise.
+- [The PR Guard](scripts/agent/pr-guard.mts) identifies Agent PRs by GitHub App author. Protected paths need a maintainer review on the current commit and the `human-approved` label. [CODEOWNERS](.github/CODEOWNERS) covers the same paths; the workflow runs the target branch’s guard.
 - The reviewer agent may merge ordinary `dev` PRs after CI and its own review, but never merges a `needs-human`, `risk:high` or protected-path PR without human approval.
 - Issues enter `release:pending` after the dev merge and close only after a successful promotion; `tracker` issues are always closed manually.
