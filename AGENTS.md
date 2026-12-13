@@ -51,3 +51,13 @@ Build outputs are scoped to their owning product: the DSH package is `adapters/d
 Use `packages/diagnostics/`. Emit named events with stable error codes, validated fields, and `faultDomain` (`core`, `edge`, `external`, or `unknown`). Never log document/comment content, suggestions, prompts, tool arguments/results, credentials, cookies, local paths, full URLs, or raw exception messages/stacks. Use safe error mapping; validate correlation IDs and never treat them as authorization. Log operation IDs only when they pass shared UUID validation. Logging must be bounded and best-effort, and must not affect requests or transactions.
 
 DSH uses its host logger. Browser diagnostics stay in a bounded memory buffer until the user chooses to copy/export validated events. MCP stdout is reserved for protocol frames; diagnostics use stderr where available. Do not claim host or platform support without testing it in that host/platform.
+
+## Autonomous maintenance
+
+Issue-fixing and PR-reviewer agents follow [docs/agent-automation.md](docs/agent-automation.md). In short:
+
+- Only issues labelled `agent:ready` may be claimed; one issue maps to one branch, worktree and PR.
+- Agent PRs target `dev`, link their issue with `Closes #...`, and never target `main`.
+- `.github/`, `release/`, `install/`, release scripts and the Companion contract need the `human-approved` label; the PR guard fails otherwise.
+- The reviewer agent may merge ordinary `dev` PRs after CI and its own review, but never merges a `needs-human`, `risk:high` or protected-path PR without human approval.
+- Issues enter `release:pending` after the dev merge and close only after a successful promotion; `tracker` issues are always closed manually.
