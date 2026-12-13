@@ -1,5 +1,7 @@
 # Autonomous maintenance
 
+The full prompts used by the scheduled tasks are in [agent-prompts.md](agent-prompts.md).
+
 This document defines the contract for two scheduled agents:
 
 - **Issue agent**: claims `agent:ready` issues, creates one worktree and branch per issue, implements the change and opens a PR to `dev`.
