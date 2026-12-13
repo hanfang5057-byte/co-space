@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
@@ -10,8 +10,7 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 // Use npm itself: this test drives `npx --prefer-online`, and a package-manager
-// wrapper in `npm_execpath` (pnpm/yarn) does not implement that flag or the
-// `pack --json` shape the test reads.
+// wrapper in `npm_execpath` (pnpm/yarn) does not implement that flag.
 const npmCommand = [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
 interface NpmOptions {
   cwd?: string;
@@ -54,20 +53,17 @@ test('npx --prefer-online refreshes cached latest metadata and runs the newly pu
       `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(version)} + "\\n");\n`,
     );
     await chmod(entry, 0o755);
-    const packed = runNpmSync(['pack', directory, '--json', '--pack-destination', root], {
+    // Read the artifact from its destination instead of parsing CLI output:
+    // npm versions differ in whether they print the tarball name, a report or
+    // warnings to stdout, and CI runners add their own notices.
+    const destination = path.join(root, `packed-${version}`);
+    await mkdir(destination, { recursive: true });
+    runNpmSync(['pack', directory, '--silent', '--pack-destination', destination], {
       encoding: 'utf8',
     });
-    // Older npm versions print a warning before the JSON payload.
-    const jsonStart = packed.indexOf('[');
-    if (jsonStart < 0) throw new Error('npm pack reported no JSON');
-    const jsonEnd = packed.lastIndexOf(']');
-    const reported: unknown = JSON.parse(packed.slice(jsonStart, jsonEnd + 1));
-    const filename =
-      Array.isArray(reported) && reported[0] && typeof reported[0] === 'object'
-        ? (reported[0] as { filename?: unknown }).filename
-        : undefined;
-    if (typeof filename !== 'string') throw new Error('npm pack reported no filename');
-    const tarball = await readFile(path.join(root, filename));
+    const [filename] = (await readdir(destination)).filter((file) => file.endsWith('.tgz'));
+    if (!filename) throw new Error('npm pack wrote no tarball');
+    const tarball = await readFile(path.join(destination, filename));
     packages.set(version, { tarball, shasum: createHash('sha1').update(tarball).digest('hex') });
   }
 
