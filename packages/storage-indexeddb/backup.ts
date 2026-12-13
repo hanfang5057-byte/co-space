@@ -4,6 +4,14 @@ import { canonical, canonicalFolder, isNonNegativeInteger, isRecord } from './re
 
 export const BACKUP_FORMAT = 'cospace-browser-backup';
 export const BACKUP_FORMAT_VERSION = 1;
+/**
+ * Logical profile version recorded in a backup.
+ *
+ * Placements are derived state, so adding the internal store does not change
+ * the file format: older backups with this version stay restorable and a new
+ * backup stays readable by a build that has no placements store.
+ */
+export const BACKUP_DATABASE_VERSION = 3;
 export const BACKUP_STORES = ['documents', 'folders', 'meta', 'operations'] as const;
 /** One profile backup must stay below this many UTF-8 bytes. */
 export const MAX_BACKUP_BYTES = 32 * 1024 * 1024;

@@ -12,5 +12,6 @@
 
 - [2026-12-12 架构审计](architecture-audit-2026-12-12.md)保留原始结论和对应提交的源码引用。
 - [修复与验收计划](audit-remediation-plan.md)保留 Wave 0–6 的处置与验收结果。[Wave 0/1 实施设计](audit-wave-0-1-implementation.md)保留完整性校验和恢复规则的细化决策。
-- 原验收记录之后，SQLite 已拆分文档与目录存储，IndexedDB 目录写入已改为按变化记录更新。扩展发布现由 Rust Companion 与浏览器端到端验收把关。验证入口见[存储基准](../../scripts/bench-storage.mts)、[目录写入回归](../../test/indexeddb-directory-writes.test.ts)和[扩展发布工作流](../../.github/workflows/publish-browser-extension.yml)。
+- [Agent 侧边栏本机审阅验收记录](agent-sidebar-acceptance.md)保留 URL-only 侧边栏、扩展审阅页和宿主限制的验收计划，现行行为与自动覆盖见[Companion 说明](../../apps/cospace-companion/README.md#review-links)。
+- 原验收记录之后，SQLite 已拆分文档与目录存储，IndexedDB 目录写入和读取已按影响范围收敛。扩展发布现由 Rust Companion 与浏览器端到端验收把关。验证入口见[存储基准](../../scripts/bench-storage.mts)、[目录写入回归](../../test/indexeddb-directory-writes.test.ts)和[扩展发布工作流](../../.github/workflows/publish-browser-extension.yml)。
 - 原计划中关于长时间资源占用和平台实机表现的观察，以相应平台的实测记录为准。

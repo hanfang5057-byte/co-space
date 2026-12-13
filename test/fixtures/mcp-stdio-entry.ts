@@ -9,10 +9,9 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SpaceService } from '../../packages/storage-sqlite/src/space-service.ts';
 import { createMcpServer } from '../../packages/transport-mcp/server.ts';
-import { CollaborationStore } from '../../packages/storage-sqlite/src/collaboration-store.ts';
 import { dshSpaceResourceFor } from '../../adapters/dsh/client/resource-reference.ts';
+import { createDshLocalSpace } from '../../adapters/dsh/server/local-space.ts';
 
 export function resolveHome(env = process.env) {
   return path.resolve(
@@ -24,21 +23,18 @@ export async function startMcpServer({
   home = resolveHome(),
   transport = new StdioServerTransport(),
 } = {}) {
-  const service = new SpaceService(home);
-  const collaboration = new CollaborationStore(home);
-  const server = createMcpServer(service, collaboration, { documentLinkFor: dshSpaceResourceFor });
+  // Drive the same kernel-backed local space the DSH plugin uses, so a stdio
+  // contract run cannot exercise a retired storage service.
+  const local = createDshLocalSpace({ home });
+  const server = createMcpServer(local.space, null, { documentLinkFor: dshSpaceResourceFor });
   process.once('SIGTERM', () => {
-    collaboration.close();
-    service.close();
-    process.exit(0);
+    void local.close().finally(() => process.exit(0));
   });
   process.once('SIGINT', () => {
-    collaboration.close();
-    service.close();
-    process.exit(0);
+    void local.close().finally(() => process.exit(0));
   });
   await server.connect(transport);
-  return { service, server };
+  return { space: local.space, server, close: local.close };
 }
 
 // A workspace `link:` install exposes this entry through a symlink, so compare

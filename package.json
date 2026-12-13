@@ -17,7 +17,8 @@
     "packages/storage-sqlite",
     "packages/storage-indexeddb",
     "packages/profile",
-    "packages/id"
+    "packages/id",
+    "packages/skill-install"
   ],
   "engines": {
     "node": ">=22.22.2"

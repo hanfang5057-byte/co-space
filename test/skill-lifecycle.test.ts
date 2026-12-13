@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { installSkill, syncManagedSkill } from '../apps/agent-co-space/skill-lifecycle.ts';
+import { installSkill, syncManagedSkill } from '../packages/skill-install/src/index.ts';
 
 const desired = '# CoSpace review\n\nNever invent document ids.\n';
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');

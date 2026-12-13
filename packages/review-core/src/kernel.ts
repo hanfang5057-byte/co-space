@@ -40,6 +40,7 @@ import type {
   SendInput,
   SuggestionBatchInput,
   SuggestionInput,
+  TreeTransactionScope,
   TreeMutationInput,
 } from './model.ts';
 
@@ -131,11 +132,15 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     operationId: string,
     request: unknown,
     mutate: (tree: ReviewTree) => Result,
+    scope?: TreeTransactionScope,
   ): StorageResult<TStorage['transactTree'], Result> {
-    return this.storage.transactTree(revision, operationId, request, mutate) as StorageResult<
-      TStorage['transactTree'],
-      Result
-    >;
+    return this.storage.transactTree(
+      revision,
+      operationId,
+      request,
+      mutate,
+      scope,
+    ) as StorageResult<TStorage['transactTree'], Result>;
   }
   private transactInstructions<Result>(
     input: SaveInstructionsInput,
@@ -431,6 +436,8 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
         });
         return { id, title: documentTitle(content), version: 0, content };
       },
+      // The new document is appended by the mutator; existing bodies are not read.
+      {},
     );
   }
 
@@ -448,6 +455,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
         tree.nodes = nodes;
         return result;
       },
+      {},
     );
   }
 
@@ -475,6 +483,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
         }
         return result;
       },
+      mutationScope(input),
     );
   }
 
@@ -499,6 +508,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
         if (tree.instructions) delete tree.instructions[`doc:${docId}`];
         return { id: docId, deleted: true };
       },
+      { documentIds: [docId] },
     );
   }
 
@@ -507,4 +517,20 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
       updateCollaborationInstructions({ ...input, currentVersion, updatedAt: this.now }),
     );
   }
+}
+
+/**
+ * Documents a move may touch: the moved document and the destination siblings
+ * whose order is renumbered. A folder move changes no document placement, so it
+ * reads no document bodies.
+ */
+function mutationScope(input: TreeMutationInput): TreeTransactionScope {
+  if (input.type !== 'moveNode') return {};
+  const documentId = input.nodeId.startsWith('document:')
+    ? input.nodeId.slice('document:'.length)
+    : null;
+  // A folder move renumbers folder placements only. A document move also
+  // renumbers its destination siblings, whose bodies the kernel updates.
+  if (!documentId) return {};
+  return { documentIds: [documentId], parents: [input.parentId ?? null] };
 }

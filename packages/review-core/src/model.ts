@@ -196,6 +196,21 @@ export interface SendInput {
 }
 
 /**
+ * The part of a tree a mutator may read or change.
+ *
+ * Directory commands need the folder graph and the placements of the affected
+ * children, but not the body of every document. A storage backend may use this
+ * hint to read only the documents a transaction can touch; without it, the
+ * backend must load the complete tree so older callers keep their semantics.
+ */
+export interface TreeTransactionScope {
+  /** Documents the mutator needs even when their parent is not selected. */
+  documentIds?: readonly string[];
+  /** Parent folders whose child document placements the mutator needs. */
+  parents?: readonly (string | null)[];
+}
+
+/**
  * Persistence port shared by the SQLite and IndexedDB backends.
  *
  * Contract v2 (`storage-contract.ts`) also fixes behaviour that used to differ
@@ -235,6 +250,7 @@ export interface ReviewStorage {
     operationId: string,
     request: unknown,
     mutate: (tree: ReviewTree) => T,
+    scope?: TreeTransactionScope,
   ): T | Promise<T>;
   /** Save collaboration instructions; document scope requires a live document. */
   transactInstructions<T>(

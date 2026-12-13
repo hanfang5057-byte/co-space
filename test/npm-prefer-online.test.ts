@@ -9,9 +9,10 @@ import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const npmCommand = process.env.npm_execpath
-  ? [process.execPath, process.env.npm_execpath]
-  : [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
+// Use npm itself: this test drives `npx --prefer-online`, and a package-manager
+// wrapper in `npm_execpath` (pnpm/yarn) does not implement that flag or the
+// `pack --json` shape the test reads.
+const npmCommand = [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
 interface NpmOptions {
   cwd?: string;
   encoding?: 'utf8';
@@ -53,10 +54,20 @@ test('npx --prefer-online refreshes cached latest metadata and runs the newly pu
       `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(version)} + "\\n");\n`,
     );
     await chmod(entry, 0o755);
-    const packed = runNpmSync(['pack', directory, '--silent', '--pack-destination', root], {
+    const packed = runNpmSync(['pack', directory, '--json', '--pack-destination', root], {
       encoding: 'utf8',
-    }).trim();
-    const tarball = await readFile(path.join(root, packed));
+    });
+    // Older npm versions print a warning before the JSON payload.
+    const jsonStart = packed.indexOf('[');
+    if (jsonStart < 0) throw new Error('npm pack reported no JSON');
+    const jsonEnd = packed.lastIndexOf(']');
+    const reported: unknown = JSON.parse(packed.slice(jsonStart, jsonEnd + 1));
+    const filename =
+      Array.isArray(reported) && reported[0] && typeof reported[0] === 'object'
+        ? (reported[0] as { filename?: unknown }).filename
+        : undefined;
+    if (typeof filename !== 'string') throw new Error('npm pack reported no filename');
+    const tarball = await readFile(path.join(root, filename));
     packages.set(version, { tarball, shasum: createHash('sha1').update(tarball).digest('hex') });
   }
 

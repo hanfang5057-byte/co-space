@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { createServices, SpaceService } from './support/node-services.ts';
+import { createServices } from './support/node-services.ts';
 import { createMcpServer } from '../packages/transport-mcp/server.ts';
 import { createToolSpecs } from '../packages/transport-mcp/handlers.ts';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -99,18 +99,26 @@ test('Agent write tools generate operation IDs by default and allow explicit rep
     stringField(suggestions[1] as JsonRecord, 'operationId'),
   );
 });
-async function connectMcp(home: string, client: Client): Promise<() => Promise<void>> {
+async function connectMcp(
+  home: string,
+  client: Client,
+): Promise<{
+  space: ReturnType<typeof createServices>['space'];
+  close(): Promise<void>;
+}> {
   const services = createServices(home);
-  const server = createMcpServer(services.space, services.collaboration, {
+  const server = createMcpServer(services.space, null, {
     documentLinkFor: (id: string) => `dsh-resource://space/${encodeURIComponent(id)}`,
   });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  return async () => {
-    await client.close().catch(() => {});
-    await server.close().catch(() => {});
-    services.collaboration.close();
-    services.space.close();
+  return {
+    space: services.space,
+    async close() {
+      await client.close().catch(() => {});
+      await server.close().catch(() => {});
+      services.close();
+    },
   };
 }
 
@@ -118,8 +126,11 @@ test('the Space MCP server scopes tools to named documents and processes comment
   const home = mkdtempSync(path.join(tmpdir(), 'space-mcp-'));
   const client = new Client({ name: 'space-test', version: '1.0.0' });
   let close: (() => Promise<void>) | undefined;
+  let space: ReturnType<typeof createServices>['space'] | undefined;
   try {
-    close = await connectMcp(home, client);
+    const connected = await connectMcp(home, client);
+    close = connected.close;
+    space = connected.space;
 
     const tools = await client.listTools();
     const names = tools.tools.map((tool) => tool.name);
@@ -153,14 +164,14 @@ test('the Space MCP server scopes tools to named documents and processes comment
       operationId: 'agent-create-1',
     });
     assert.equal(replayed.id, created.id);
-    const commentService = new SpaceService(home);
-    const comment = commentService.createComment({
+    assert.ok(space);
+    const comment = space.createComment({
       docId: created.id,
       quote: 'world',
       body: 'Clarify the ending',
       anchor: { from: 24, to: 29, version: 0 },
+      operationId: 'user-comment-1',
     });
-    commentService.close();
 
     const read = await call(client, 'space_document_read', { id: created.reference });
     assert.equal(read.version, 0);
@@ -197,17 +208,12 @@ test('the Space MCP server scopes tools to named documents and processes comment
     assert.equal(pending.suggestions[0].status, 'pending');
 
     // The user accepts in the UI; the Agent can then observe the decision.
-    const service = new SpaceService(home);
-    try {
-      service.decide({
-        docId: created.id,
-        suggestionId: proposed.suggestion.id,
-        decision: 'accept',
-        operationId: 'user-accept-1',
-      });
-    } finally {
-      service.close();
-    }
+    space.decide({
+      docId: created.id,
+      suggestionId: proposed.suggestion.id,
+      decision: 'accept',
+      operationId: 'user-accept-1',
+    });
     const decided = await call(client, 'space_suggestion_list', { docId: created.id });
     assert.equal(decided.suggestions[0].status, 'accepted');
     const accepted = await call(client, 'space_document_read', { id: created.id });
@@ -225,24 +231,23 @@ test('space_suggest links a comment and settles it one suggestion at a time', as
   const home = mkdtempSync(path.join(tmpdir(), 'space-mcp-link-'));
   const client = new Client({ name: 'space-link-test', version: '1.0.0' });
   let close: (() => Promise<void>) | undefined;
+  let space: ReturnType<typeof createServices>['space'] | undefined;
   try {
-    close = await connectMcp(home, client);
+    const connected = await connectMcp(home, client);
+    close = connected.close;
+    space = connected.space;
     const created = await call(client, 'space_document_create', {
       text: '# Link\n\nOne two',
       operationId: 'link-create',
     });
-    const service = new SpaceService(home);
-    let comment: ReturnType<SpaceService['createComment']>;
-    try {
-      comment = service.createComment({
-        docId: created.id,
-        quote: 'One',
-        body: 'Be specific',
-        anchor: { from: 8, to: 11, version: 0 },
-      });
-    } finally {
-      service.close();
-    }
+    assert.ok(space);
+    const comment = space.createComment({
+      docId: created.id,
+      quote: 'One',
+      body: 'Be specific',
+      anchor: { from: 8, to: 11, version: 0 },
+      operationId: 'user-comment-2',
+    });
 
     const first = await call(client, 'space_suggest', {
       docId: created.reference,
@@ -254,9 +259,11 @@ test('space_suggest links a comment and settles it one suggestion at a time', as
       operationId: 'link-suggest-1',
       commentId: comment.id,
     });
-    assert.equal(first.comment.commentId, comment.id);
-    assert.deepEqual(first.comment.suggestionIds, [first.suggestion.id]);
-    assert.equal(first.comment.replay, false);
+    const linkedOnce = (await space.readReviewDocument(created.id))?.comments.find(
+      (item) => item.id === comment.id,
+    );
+    assert.equal(linkedOnce?.status, 'processed');
+    assert.deepEqual(linkedOnce?.suggestionIds, [first.suggestion.id]);
 
     // A comment that needs two edits settles through two suggestions.
     const second = await call(client, 'space_suggest', {
@@ -269,10 +276,10 @@ test('space_suggest links a comment and settles it one suggestion at a time', as
       operationId: 'link-suggest-2',
       commentId: comment.id,
     });
-    assert.deepEqual(
-      second.comment.suggestionIds,
-      [first.suggestion.id, second.suggestion.id].sort((a, b) => a - b),
+    const linkedTwice = (await space.readReviewDocument(created.id))?.comments.find(
+      (item) => item.id === comment.id,
     );
+    assert.deepEqual(linkedTwice?.suggestionIds, [first.suggestion.id, second.suggestion.id]);
 
     // Retrying the same suggestion is a replay, not a duplicate link.
     const replay = await call(client, 'space_suggest', {
@@ -286,18 +293,10 @@ test('space_suggest links a comment and settles it one suggestion at a time', as
       commentId: comment.id,
     });
     assert.equal(replay.suggestion.id, first.suggestion.id);
-    assert.equal(replay.comment.replay, true);
-    assert.deepEqual(replay.comment.suggestionIds, second.comment.suggestionIds);
-
-    const check = new SpaceService(home);
-    try {
-      const [linked] = check.listComments(created.id);
-      assert.ok(linked);
-      assert.equal(linked.status, 'processed');
-      assert.deepEqual(linked.processing.suggestionIds, second.comment.suggestionIds);
-    } finally {
-      check.close();
-    }
+    const linkedAfterReplay = (await space.readReviewDocument(created.id))?.comments.find(
+      (item) => item.id === comment.id,
+    );
+    assert.deepEqual(linkedAfterReplay?.suggestionIds, linkedTwice?.suggestionIds);
 
     const read = await call(client, 'space_document_read', { id: created.reference });
     assert.equal(read.comments.length, 1);
