@@ -126,7 +126,13 @@ test('the persisted send result no longer carries an eligibility flag', async ()
         .prepare('SELECT result FROM review_kernel_operations WHERE id=?')
         .get('send-recorded') as { result: string } | undefined;
       assert.ok(row);
-      assert.equal(Object.hasOwn(JSON.parse(row.result) as object, 'replay'), false);
+      const result = JSON.parse(row.result) as {
+        cospaceDocumentId: string;
+        value: { requestId: string };
+      };
+      assert.equal(result.cospaceDocumentId, docId);
+      assert.equal(result.value.requestId, 'send-recorded');
+      assert.equal(Object.hasOwn(result.value, 'replay'), false);
     } finally {
       db.close();
     }

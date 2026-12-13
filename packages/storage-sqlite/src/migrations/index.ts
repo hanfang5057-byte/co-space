@@ -9,7 +9,8 @@ import {
 } from '@cospace/review-core';
 import { DATA_LAYOUT_VERSION } from '../data-layout.ts';
 
-const REVIEW_SCHEMA = 'markdown-text-v4';
+/** Schema consumed by the normalized-to-kernel converter. */
+export const REVIEW_SCHEMA = 'markdown-text-v4';
 const DATA_LAYOUT = DATA_LAYOUT_VERSION;
 const MIGRATION_ID = 'sqlite-schema-v4';
 const LEGACY_COLLABORATION_ID = 'legacy-collaboration-v1';
