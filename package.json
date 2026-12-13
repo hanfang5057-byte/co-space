@@ -29,7 +29,7 @@
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts && npm run check:copy",
     "check:kernel": "npm run test --workspace @cospace/review-core",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint \"**/*.{ts,tsx,mts,cts}\"",
+    "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,mjs,cjs}\"",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts}\"",
     "build:client": "node scripts/build-client.mts",

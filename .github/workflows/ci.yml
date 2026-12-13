@@ -129,6 +129,20 @@ jobs:
       # compiles, which is what the README claims.
       - run: cargo check --manifest-path apps/cospace-companion/Cargo.toml --target x86_64-pc-windows-gnu
 
+  dsh-floor:
+    name: DSH on its declared Node floor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          # The plugin declares `^24.22.3 || >=26.13.1`; the main job always runs
+          # the newest 24.x, so this job is what actually proves the floor.
+          node-version: '24.22.3'
+          cache: npm
+      - run: npm ci
+      - run: npm run verify:dsh-package
+
   msrv:
     name: Minimum Rust version (1.85)
     runs-on: ubuntu-latest
