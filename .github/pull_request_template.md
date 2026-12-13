@@ -2,14 +2,33 @@
 
 Describe the user-visible behavior and why it is needed.
 
-## Checks
+## Linked issue
 
-- [ ] `npm run build:dsh`
+Closes #<!-- issue number; the reviewer agent requires this for agent PRs -->
+
+## Scope and risk
+
+- What this PR changes:
+- What it intentionally does not change:
+- Risk: low / normal / high
+- Rollback:
+
+## Verification
+
+List the exact commands and results. Do not paste credentials or private document text.
+
 - [ ] `npm run check`
+- [ ] `npm run build:dsh` when DSH output changes
+- [ ] Item-specific tests:
 
 ## Host verification
 
 State which DSH version and host (Desktop / Web) you verified. List anything that was not verified end to end.
+
+## Protected paths
+
+- [ ] This PR does not touch `.github/`, `release/`, `install/`, `docs/releasing.md`, the Companion contract or release scripts.
+- [ ] If it does, a human has approved it and added the `human-approved` label.
 
 ## Screenshots
 

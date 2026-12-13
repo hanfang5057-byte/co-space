@@ -29,3 +29,6 @@ apps/site/downloads/
 
 # Local Cargo home used when the machine cannot write ~/.cargo.
 /.cache/
+
+# Per-issue agent worktrees (one branch each).
+/.worktrees/

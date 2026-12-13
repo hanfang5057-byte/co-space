@@ -23,6 +23,46 @@ body:
       label: Alternatives considered
     validations:
       required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - dsh
+        - extension
+        - companion
+        - site
+        - docs
+        - multiple
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options:
+        - p1
+        - p2
+        - p3
+    validations:
+      required: true
+  - type: dropdown
+    id: risk
+    attributes:
+      label: Risk
+      options:
+        - low
+        - normal
+        - high
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria and verification
+      description: Describe the product entry point, the expected result and the commands or host checks that prove it.
+    validations:
+      required: true
   - type: input
     id: dsh-version
     attributes:
@@ -30,3 +70,10 @@ body:
       placeholder: "0.2.3-alpha.2"
     validations:
       required: false
+  - type: checkboxes
+    id: automation
+    attributes:
+      label: Automation readiness
+      options:
+        - label: The proposal is scoped and has no unresolved product decision, so an autonomous agent may implement it after triage.
+          required: false

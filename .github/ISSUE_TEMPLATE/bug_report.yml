@@ -40,6 +40,39 @@ body:
       placeholder: "macOS 15.2 (arm64)"
     validations:
       required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - dsh
+        - extension
+        - companion
+        - site
+        - docs
+        - multiple
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options:
+        - p1
+        - p2
+        - p3
+    validations:
+      required: true
+  - type: dropdown
+    id: risk
+    attributes:
+      label: Risk
+      options:
+        - low
+        - normal
+        - high
+    validations:
+      required: true
   - type: textarea
     id: steps
     attributes:
@@ -72,3 +105,20 @@ body:
       render: text
     validations:
       required: false
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria and verification
+      description: One checkable outcome per bullet, plus the command or host check that proves the fix.
+      placeholder: |
+        - [ ] Reproduce the bug and confirm the corrected behavior.
+        - [ ] Run npm run check.
+    validations:
+      required: false
+  - type: checkboxes
+    id: automation
+    attributes:
+      label: Automation readiness
+      options:
+        - label: Scope and acceptance are complete enough for an autonomous agent to start.
+          required: false

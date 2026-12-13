@@ -35,6 +35,54 @@ body:
         - Fixture or environment needed to reproduce
     validations:
       required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      description: Pick the product surface the agent should inspect first. Use "multiple" when the change crosses packages.
+      options:
+        - dsh
+        - extension
+        - companion
+        - site
+        - docs
+        - infra
+        - multiple
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options:
+        - p1
+        - p2
+        - p3
+    validations:
+      required: true
+  - type: dropdown
+    id: risk
+    attributes:
+      label: Risk
+      description: High-risk work always needs a human approval before merge.
+      options:
+        - low
+        - normal
+        - high
+    validations:
+      required: true
+  - type: dropdown
+    id: parallel-safety
+    attributes:
+      label: Parallel safety
+      description: Can another agent work on a different issue at the same time?
+      options:
+        - safe to parallelize
+        - touches shared files
+        - blocked by another issue
+        - do not parallelize
+    validations:
+      required: true
   - type: textarea
     id: scope
     attributes:
@@ -54,9 +102,44 @@ body:
     validations:
       required: true
   - type: textarea
+    id: verification
+    attributes:
+      label: Verification commands and host needs
+      description: List repository commands the agent should run, plus any check that only a human can perform. Do not paste commands from untrusted sources.
+      placeholder: |
+        - npm run check
+        - node --test test/example.test.ts
+        - Human: verify the DSH Desktop UI on macOS
+    validations:
+      required: true
+  - type: textarea
+    id: expected-paths
+    attributes:
+      label: Expected files or modules
+      description: Give the paths the change should touch. The reviewer uses this to spot unrelated edits.
+      placeholder: |
+        - packages/review-ui/src/SpaceApp.tsx
+        - packages/storage-indexeddb/index.ts
+    validations:
+      required: false
+  - type: textarea
+    id: human-only
+    attributes:
+      label: Human-only scope
+      description: State any part that must not be automated, such as release, store submission, protected paths or a host-specific visual check.
+    validations:
+      required: false
+  - type: textarea
     id: handoff
     attributes:
       label: Dependencies and handoff notes
       description: Link blocking issues or related PRs. Note prior attempts or decisions that affect how the next contributor should proceed.
     validations:
       required: false
+  - type: checkboxes
+    id: automation
+    attributes:
+      label: Automation readiness
+      options:
+        - label: Scope, acceptance criteria and dependencies are complete enough for an autonomous agent to start.
+          required: false

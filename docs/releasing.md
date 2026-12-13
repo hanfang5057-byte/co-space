@@ -17,6 +17,11 @@
    Bring any exceptional change on `main` back to `dev` separately before the
    next promotion.
 
+Agent-maintained issues enter `release:pending` when their PR merges to `dev`.
+The `Agent close released issues` workflow closes those issues only after this
+promotion succeeds; protected or host-specific work stays open until its manual
+verification is complete. Tracking issues stay manual.
+
 ## Product publishers
 
 | Product | Version marker and commands | Publisher |
