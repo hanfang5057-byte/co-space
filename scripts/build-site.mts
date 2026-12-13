@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
 import { fileURLToPath } from 'node:url';
-import { readCompanionDownloads } from './build-companion-assets.mts';
+import { verifyLocalCompanionDownloads } from './verify-companion-assets.mts';
 import type { CompanionDownloads, ExtensionDownload } from '../apps/site/companion-downloads.ts';
 import { npmLatest, validateStableSite } from './site-install-policy.mts';
 
@@ -61,28 +61,29 @@ async function fileExists(target: string): Promise<boolean> {
   );
 }
 
-/**
- * Copy a published downloads tree into the site output and describe it for the
- * page. Returns null when nothing has been published, which keeps the install
- * page in its pending state instead of linking to missing files.
- */
-async function prepareCompanionDownloads(
-  outputDirectory: string,
-): Promise<CompanionDownloads | null> {
-  if (!(await fileExists(downloads))) return null;
+/** Validate downloads before replacing the existing site output. */
+async function prepareCompanionDownloads(): Promise<CompanionDownloads | null> {
   const companionDirectory = path.join(downloads, 'browser-companion');
-  // A stray empty staging directory is not a publish; only a browser-companion
-  // directory without a manifest is treated as an incomplete publication.
-  if (!(await fileExists(companionDirectory))) return null;
-  const published = await readCompanionDownloads(companionDirectory);
-  if (!published)
+  const requireAllPlatforms = process.argv.includes('--require-companion-downloads');
+  if (!(await fileExists(companionDirectory))) {
+    if (requireAllPlatforms)
+      throw new Error(
+        'Companion downloads are missing. Run `node scripts/fetch-companion-assets.mts` before publishing the site.',
+      );
+    return null;
+  }
+  const published = await verifyLocalCompanionDownloads(companionDirectory, {
+    requireAllPlatforms,
+  }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `${path.relative(root, path.join(companionDirectory, 'latest.json'))} is missing; ` +
-        'run `node scripts/build-companion-assets.mts` or `node scripts/fetch-companion-assets.mts`, or remove apps/site/downloads.',
+      `${message}\nRestore the complete tree with \`node scripts/fetch-companion-assets.mts\`.`,
+      { cause: error },
     );
+  });
   const versionDirectory = `downloads/browser-companion/${published.version}/`;
   const base = siteBaseUrl();
-  const view: CompanionDownloads = {
+  return {
     companionVersion: published.version,
     manifestUrl: new URL(`${versionDirectory}manifest.json`, base).href,
     assets: published.manifest.assets.map((asset) => ({
@@ -95,8 +96,6 @@ async function prepareCompanionDownloads(
       sha256: asset.sha256,
     })),
   };
-  await cp(downloads, path.join(outputDirectory, 'downloads'), { recursive: true });
-  return view;
 }
 
 /**
@@ -216,6 +215,7 @@ async function publishInstallers(outputDirectory: string): Promise<string> {
   return base;
 }
 
+const companion = await prepareCompanionDownloads();
 await rm(output, { recursive: true, force: true });
 await mkdir(path.join(output, 'assets'), { recursive: true });
 await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true });
@@ -237,7 +237,7 @@ await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true })
 await mkdir(path.join(output, 'market'), { recursive: true });
 await cp(path.join(root, 'market/icons'), path.join(output, 'market/icons'), { recursive: true });
 await cp(path.join(root, 'market/index.json'), path.join(output, 'market/index.json'));
-const companion = await prepareCompanionDownloads(output);
+if (companion) await cp(downloads, path.join(output, 'downloads'), { recursive: true });
 const extension = await prepareExtensionDownload(output);
 const installerBase = await publishInstallers(output);
 const dshVersion = await resolveDshVersion();

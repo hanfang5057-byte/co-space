@@ -578,51 +578,6 @@ export async function buildCompanionAssets(
   return { version, directory, manifest, skipped };
 }
 
-/** Data the site build renders, read from a finished downloads tree. */
-export interface CompanionDownloads {
-  readonly version: string;
-  /** Absolute path of the browser-companion directory this data came from. */
-  readonly directory: string;
-  readonly manifest: CompanionManifest;
-}
-
-/**
- * Read and validate `<downloads>/latest.json` and the manifest it points at.
- *
- * @param directory browser-companion directory, e.g. `apps/site/downloads/browser-companion`
- */
-export async function readCompanionDownloads(
-  directory: string,
-): Promise<CompanionDownloads | undefined> {
-  const latestPath = path.join(directory, 'latest.json');
-  const latestBytes = await readIfExists(latestPath);
-  if (!latestBytes) return undefined;
-  let latest: CompanionLatestManifest;
-  try {
-    latest = parseCompanionLatest(JSON.parse(latestBytes.toString('utf8')));
-  } catch (error) {
-    throw new Error(
-      `${path.relative(root, latestPath)} is invalid (${error instanceof Error ? error.message : String(error)}). Re-run \`node scripts/build-companion-assets.mts\`.`,
-    );
-  }
-  if (latest.manifest !== `${latest.companionVersion}/manifest.json`)
-    throw new Error(
-      `${path.relative(root, latestPath)} must point at ${latest.companionVersion}/manifest.json`,
-    );
-  const manifestPath = path.join(directory, ...latest.manifest.split('/'));
-  const manifestBytes = await readIfExists(manifestPath);
-  if (!manifestBytes)
-    throw new Error(
-      `${path.relative(root, manifestPath)} is missing; the downloads tree is incomplete. Re-run \`node scripts/fetch-companion-assets.mts\` or \`node scripts/build-companion-assets.mts\`.`,
-    );
-  const manifest = parseCompanionManifest(JSON.parse(manifestBytes.toString('utf8')));
-  if (manifest.companionVersion !== latest.companionVersion)
-    throw new Error(
-      `${path.relative(root, latestPath)} points at version ${latest.companionVersion} but the manifest declares ${manifest.companionVersion}`,
-    );
-  return { version: latest.companionVersion, directory, manifest };
-}
-
 function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;

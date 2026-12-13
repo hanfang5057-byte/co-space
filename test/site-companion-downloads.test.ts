@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  buildCompanionAssets,
+  COMPANION_PLATFORMS,
+  COMPANION_SKILL_NAME,
+  COMPANION_SKILL_PATH,
+} from '../scripts/build-companion-assets.mts';
+
+test('the site release requires a complete Companion tree and preserves the last output on failure', async (t) => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-build-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  for (const relative of [
+    'package.json',
+    'tsconfig.json',
+    'scripts',
+    'apps/site',
+    'packages/brand',
+    'assets',
+    'market',
+    'install',
+    'release/npm-version.json',
+  ]) {
+    const destination = path.join(fixture, relative);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await cp(path.join(root, relative), destination, {
+      recursive: true,
+      filter: (source) => !['dist', 'downloads'].includes(path.basename(source)),
+    });
+  }
+  await symlink(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), 'junction');
+
+  const downloads = path.join(fixture, 'apps/site/downloads/browser-companion');
+  const output = path.join(fixture, 'apps/site/dist');
+  const previousPage = path.join(output, 'index.html');
+  const previous = 'Previous successful site build';
+  await mkdir(output, { recursive: true });
+  await writeFile(previousPage, previous);
+
+  const build = (release = true) =>
+    spawnSync(
+      process.execPath,
+      [
+        'scripts/build-site.mts',
+        '--offline',
+        ...(release ? ['--require-companion-downloads'] : []),
+      ],
+      { cwd: fixture, encoding: 'utf8', timeout: 30_000 },
+    );
+  const expectFailure = async (missing: RegExp, release = true) => {
+    const result = build(release);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, missing);
+    assert.equal(await readFile(previousPage, 'utf8'), previous);
+  };
+
+  await expectFailure(/Companion downloads are missing/);
+  const preview = build(false);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /install page shows the pending state/);
+  await writeFile(previousPage, previous);
+
+  const input = path.join(fixture, 'binaries');
+  const skills = path.join(fixture, 'skills');
+  for (const { os, arch, binary } of COMPANION_PLATFORMS) {
+    const directory = path.join(input, `${os}-${arch}`);
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, binary), `fixture binary for ${os}-${arch}`);
+  }
+  await mkdir(path.join(skills, COMPANION_SKILL_NAME), { recursive: true });
+  await writeFile(path.join(skills, COMPANION_SKILL_NAME, 'SKILL.md'), '# Fixture skill\n');
+  const earlier = await buildCompanionAssets({
+    input,
+    skills,
+    output: downloads,
+    version: '1.2.2',
+  });
+  const current = await buildCompanionAssets({
+    input,
+    skills,
+    output: downloads,
+    version: '1.2.3',
+  });
+  const archive = current.manifest.assets[0]?.file;
+  assert.ok(archive);
+  const missingFiles = [
+    { file: 'latest.txt', error: /latest\.txt is missing/ },
+    { file: `1.2.3/${archive}.sha256`, error: /\.tar\.gz\.sha256 is missing/ },
+    { file: `1.2.3/${COMPANION_SKILL_PATH}`, error: /SKILL\.md is missing/ },
+    { file: `1.2.3/${COMPANION_SKILL_PATH}.sha256`, error: /SKILL\.md\.sha256 is missing/ },
+  ];
+  for (const { file, error } of missingFiles) {
+    const original = path.join(downloads, file);
+    const parked = path.join(fixture, 'missing-file');
+    await rename(original, parked);
+    try {
+      await expectFailure(error);
+      if (file.endsWith('SKILL.md')) await expectFailure(error, false);
+    } finally {
+      await rename(parked, original);
+    }
+  }
+
+  const checksum = path.join(current.directory, `${archive}.sha256`);
+  const checksumBytes = await readFile(checksum);
+  await writeFile(checksum, 'corrupt checksum\n');
+  await expectFailure(/\.sha256 must be/);
+  await writeFile(checksum, checksumBytes);
+
+  const updateMetadata = [
+    path.join(downloads, 'update.json'),
+    path.join(current.directory, 'update.json'),
+  ];
+  for (const file of updateMetadata) await writeFile(file, '{}');
+  await expectFailure(/update\.sig is missing for signed Companion updates/);
+  for (const file of updateMetadata) await rm(file);
+
+  const manifestPath = path.join(current.directory, 'manifest.json');
+  const manifestBytes = await readFile(manifestPath);
+  await writeFile(
+    manifestPath,
+    JSON.stringify({ ...current.manifest, assets: current.manifest.assets.slice(1) }),
+  );
+  await expectFailure(/manifest\.json: does not list cospace-companion-darwin-arm64/);
+  await writeFile(manifestPath, manifestBytes);
+
+  const built = build();
+  assert.ifError(built.error);
+  assert.equal(built.status, 0, built.stdout + built.stderr);
+  assert.match(built.stdout, /Copied Companion 1\.2\.3 downloads \(5 platform\(s\)\)/);
+  const published = path.join(output, 'downloads/browser-companion');
+  for (const relative of [
+    'latest.json',
+    'latest.txt',
+    '1.2.3/manifest.json',
+    ...current.manifest.assets.flatMap(({ file }) => [`1.2.3/${file}`, `1.2.3/${file}.sha256`]),
+    `1.2.3/${COMPANION_SKILL_PATH}`,
+    `1.2.3/${COMPANION_SKILL_PATH}.sha256`,
+    `${earlier.version}/${archive}`,
+  ]) {
+    assert.deepEqual(
+      await readFile(path.join(published, relative)),
+      await readFile(path.join(downloads, relative)),
+      relative,
+    );
+  }
+});

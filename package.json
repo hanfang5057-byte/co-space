@@ -41,6 +41,7 @@
     "dev:dsh": "node scripts/dev-dsh.mts",
     "dev:skill": "node scripts/dev-skill.mts",
     "build:site": "node scripts/build-site.mts",
+    "build:site:release": "node scripts/build-site.mts --require-companion-downloads",
     "build:browser-extension": "npm run package --prefix apps/browser-extension",
     "dev:browser-extension": "node scripts/dev-browser-extension.mts watch",
     "check:browser-extension": "node scripts/dev-browser-extension.mts check",
