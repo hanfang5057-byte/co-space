@@ -760,6 +760,10 @@ export function useSpaceReview(
   const [zoom, setZoom] = useState(1);
   const [busy, setBusy] = useState(false);
   const sendingRef = useRef(false);
+  // Several actions reload from their `finally`; a result for a document the
+  // user already left must never replace the one on screen.
+  const activeDocIdRef = useRef<string | null>(docId);
+  activeDocIdRef.current = docId;
   const [message, setMessage] = useState('');
   // Failures are reported through the shared alert dialog; `message` keeps
   // only non-blocking notices such as "prompt copied".
@@ -814,6 +818,7 @@ export function useSpaceReview(
       const sequence = ++loadSequence.current;
       const next = await call('readDocument', { docId: id });
       if (sequence !== loadSequence.current) return;
+      if (activeDocIdRef.current !== id) return null;
       if (
         next &&
         revisionRef.current !== null &&
