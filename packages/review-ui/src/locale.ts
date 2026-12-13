@@ -72,3 +72,15 @@ export function errorText(
       : null;
   return `${message}${safeCode ? ` (${safeCode})` : ''}${requestId ? ` · ${requestId}` : ''}`;
 }
+
+/** Fallback translator keeps the panel renderable outside a locale seat, as in the DOM smoke test. */
+export const defaultT = (key: string, vars?: Record<string, string | number>) =>
+  translate(zh, key, vars);
+
+export type Translator = (key: string, vars?: Record<string, string | number>) => string;
+
+export const errorHasCode = (value: unknown, code: string): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  'code' in value &&
+  Reflect.get(value, 'code') === code;
