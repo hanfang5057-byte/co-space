@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createHarness } from './support/storage.ts';
 import type { StorageHarness } from './support/storage.ts';
 import { readRawStores } from './support/indexeddb.ts';
@@ -276,5 +277,71 @@ test('pruning one document keeps the history of the others', async () => {
   } finally {
     harness.close();
     dispose();
+  }
+});
+
+test('a profile above the single-file limit can still be exported in parts', async () => {
+  const source = createHarness('IndexedDB', { backupByteLimit: 4096 });
+  const target = createHarness('IndexedDB', { backupByteLimit: 4096 });
+  try {
+    await seedDocuments(source.harness, 6, 2048, 'chunked');
+    const storage = storageOf(source.harness);
+    await assert.rejects(() => storage.exportBackupText(), { code: 'RESULT_TOO_LARGE' });
+
+    const { parts, manifest } = await storage.exportBackupChunks(1024);
+    assert.ok(parts.length > 1, `expected several parts, got ${parts.length}`);
+    for (const part of parts)
+      assert.ok(new TextEncoder().encode(part).byteLength <= 1024, 'part exceeds its budget');
+    assert.equal(manifest.parts, parts.length);
+    assert.equal(manifest.documents, 6);
+    assert.equal(manifest.files.length, parts.length);
+    assert.equal(new Set(manifest.files.map((file) => file.name)).size, parts.length);
+    const joined = parts.join('');
+    assert.equal(manifest.totalBytes, new TextEncoder().encode(joined).byteLength);
+    const digest = createHash('sha256').update(joined).digest('hex');
+    assert.equal(manifest.sha256, digest);
+    assert.equal(
+      manifest.files[0]?.sha256,
+      createHash('sha256')
+        .update(parts[0] ?? '')
+        .digest('hex'),
+    );
+
+    // Restoring parts uses the chunked ceiling, not the single-file one, and
+    // rebuilds the same profile.
+    const restored = await storageOf(target.harness).restoreBackupParts(parts);
+    assert.equal(restored.documents, 6);
+    assert.equal(restored.preserved, 0);
+    const documents = await target.harness.kernel.listDocuments();
+    assert.equal(documents.length, 6);
+    assert.ok(documents.every((document) => document.content.startsWith('chunked-')));
+  } finally {
+    source.harness.close();
+    source.dispose();
+    target.harness.close();
+    target.dispose();
+  }
+});
+
+test('parts are plain slices, so a missing or reordered part is rejected', async () => {
+  const source = createHarness('IndexedDB');
+  const target = createHarness('IndexedDB');
+  try {
+    await seedDocuments(source.harness, 4, 1024, 'sliced');
+    const { parts } = await storageOf(source.harness).exportBackupChunks(512);
+    assert.ok(parts.length > 2);
+    await assert.rejects(
+      () => storageOf(target.harness).restoreBackupParts([parts[1] ?? '', parts[0] ?? '']),
+      { code: 'INVALID_INPUT' },
+    );
+    await assert.rejects(() => storageOf(target.harness).restoreBackupParts(parts.slice(0, -1)), {
+      code: 'INVALID_INPUT',
+    });
+    assert.deepEqual(await target.harness.kernel.listDocuments(), []);
+  } finally {
+    source.harness.close();
+    source.dispose();
+    target.harness.close();
+    target.dispose();
   }
 });

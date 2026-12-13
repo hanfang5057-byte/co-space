@@ -9,16 +9,24 @@ import {
   BACKUP_FORMAT,
   BACKUP_FORMAT_VERSION,
   BACKUP_ENVELOPE_OVERHEAD,
+  BACKUP_PART_BYTES,
   BACKUP_STORE_OVERHEAD,
   BACKUP_STORES,
+  backupPartName,
   inspectTreeStores,
   MAX_BACKUP_BYTES,
+  MAX_CHUNKED_BACKUP_BYTES,
   recordBytes,
   validateBackup,
 } from './backup.ts';
-import type { BackupEstimate, BackupStores } from './backup.ts';
+import type { BackupEstimate, BackupManifest, BackupStores } from './backup.ts';
 import { fail } from './errors.ts';
-import { describeRequest, matchesFingerprint, storedFingerprint } from './fingerprint.ts';
+import {
+  describeRequest,
+  digestText,
+  matchesFingerprint,
+  storedFingerprint,
+} from './fingerprint.ts';
 import { canonical, isNonNegativeInteger, isRecord, stored, treeNodes } from './records.ts';
 import type { StoredDocument } from './records.ts';
 
@@ -197,13 +205,11 @@ export class IndexedDbReviewStorage implements ReviewStorage {
       db.close();
     }
   }
-  async exportBackupText(): Promise<string> {
-    const estimate = await this.estimateBackup();
-    if (estimate.bytes > this.backupByteLimit)
-      fail('RESULT_TOO_LARGE', 'The browser profile is too large to export as one backup file.', {
-        estimatedBytes: estimate.bytes,
-        historyBytes: estimate.historyBytes,
-      });
+  /** Serialize every store once; callers decide how to bound the result. */
+  async #exportText(): Promise<{
+    text: string;
+    counts: { documents: number; folders: number; operations: number };
+  }> {
     const db = await this.#open();
     try {
       const tx = db.transaction([...BACKUP_STORES], 'readonly');
@@ -215,26 +221,106 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           ]),
         ),
       ) as BackupStores;
-      const text = JSON.stringify({
-        format: BACKUP_FORMAT,
-        formatVersion: BACKUP_FORMAT_VERSION,
-        databaseVersion: DB_VERSION,
-        exportedAt: new Date().toISOString(),
-        stores,
-      });
-      if (new TextEncoder().encode(text).byteLength > this.backupByteLimit)
-        fail('RESULT_TOO_LARGE', 'The browser profile is too large to export as one backup file.', {
-          estimatedBytes: new TextEncoder().encode(text).byteLength,
-        });
-      return text;
+      return {
+        text: JSON.stringify({
+          format: BACKUP_FORMAT,
+          formatVersion: BACKUP_FORMAT_VERSION,
+          databaseVersion: DB_VERSION,
+          exportedAt: new Date().toISOString(),
+          stores,
+        }),
+        counts: {
+          documents: stores.documents.length,
+          folders: stores.folders.length,
+          operations: stores.operations.length,
+        },
+      };
     } finally {
       db.close();
     }
   }
+  async exportBackupText(): Promise<string> {
+    const estimate = await this.estimateBackup();
+    if (estimate.bytes > this.backupByteLimit)
+      fail('RESULT_TOO_LARGE', 'The browser profile is too large to export as one backup file.', {
+        estimatedBytes: estimate.bytes,
+        historyBytes: estimate.historyBytes,
+      });
+    const { text } = await this.#exportText();
+    const bytes = new TextEncoder().encode(text).byteLength;
+    if (bytes > this.backupByteLimit)
+      fail('RESULT_TOO_LARGE', 'The browser profile is too large to export as one backup file.', {
+        estimatedBytes: bytes,
+      });
+    return text;
+  }
+  /**
+   * Export the same archive split into independent text parts.
+   *
+   * A profile above the single-file ceiling used to have no exit at all. The
+   * parts are plain slices of one JSON document, so restoring only has to join
+   * them in order; the manifest records sizes and digests for the user and for a
+   * future integrity check.
+   */
+  async exportBackupChunks(
+    maxPartBytes: number = BACKUP_PART_BYTES,
+  ): Promise<{ parts: string[]; manifest: BackupManifest }> {
+    if (!Number.isSafeInteger(maxPartBytes) || maxPartBytes <= 0)
+      fail('INVALID_INPUT', 'The backup part size must be a positive integer.');
+    const { text, counts } = await this.#exportText();
+    const bytes = new TextEncoder().encode(text).byteLength;
+    if (bytes > MAX_CHUNKED_BACKUP_BYTES)
+      fail('RESULT_TOO_LARGE', 'The browser profile is too large to export at all.', {
+        estimatedBytes: bytes,
+      });
+    // Characters, not bytes, are the split unit; three bytes per character is the
+    // worst case for UTF-8, so a part never exceeds `maxPartBytes`.
+    const charsPerPart = Math.max(1, Math.floor(maxPartBytes / 3));
+    const parts: string[] = [];
+    for (let offset = 0; offset < text.length; offset += charsPerPart)
+      parts.push(text.slice(offset, offset + charsPerPart));
+    if (parts.length === 0) parts.push(text);
+    const exportedAt = JSON.parse(text).exportedAt as string;
+    const files = await Promise.all(
+      parts.map(async (part, index) => ({
+        name: backupPartName(exportedAt, index + 1, parts.length),
+        sha256: await digestText(part),
+        bytes: new TextEncoder().encode(part).byteLength,
+      })),
+    );
+    return {
+      parts,
+      manifest: {
+        format: BACKUP_FORMAT,
+        formatVersion: 2,
+        databaseVersion: DB_VERSION,
+        exportedAt,
+        parts: parts.length,
+        totalBytes: bytes,
+        sha256: await digestText(text),
+        ...counts,
+        files,
+      },
+    };
+  }
   async restoreBackupText(
     text: string,
   ): Promise<{ documents: number; folders: number; preserved: number }> {
-    if (new TextEncoder().encode(text).byteLength > this.backupByteLimit)
+    return this.#restoreWithin(text, this.backupByteLimit);
+  }
+  /** Restore a backup exported as parts, joined in order. */
+  async restoreBackupParts(
+    parts: string[],
+  ): Promise<{ documents: number; folders: number; preserved: number }> {
+    if (!Array.isArray(parts) || parts.length === 0)
+      fail('INVALID_INPUT', 'No backup parts were provided.');
+    return this.#restoreWithin(parts.join(''), MAX_CHUNKED_BACKUP_BYTES);
+  }
+  async #restoreWithin(
+    text: string,
+    limit: number,
+  ): Promise<{ documents: number; folders: number; preserved: number }> {
+    if (new TextEncoder().encode(text).byteLength > limit)
       fail('LIMIT_EXCEEDED', 'The backup file is too large.');
     let backup: unknown;
     try {

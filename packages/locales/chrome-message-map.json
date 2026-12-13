@@ -1404,6 +1404,33 @@
     "name": "review_backup_status",
     "placeholders": []
   },
+  "review.backup.exportedPart": {
+    "name": "review_backup_exportedPart",
+    "placeholders": [
+      "current",
+      "total"
+    ]
+  },
+  "review.backup.exportedParts": {
+    "name": "review_backup_exportedParts",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.backup.selectedFiles": {
+    "name": "review_backup_selectedFiles",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.backup.partsHint": {
+    "name": "review_backup_partsHint",
+    "placeholders": []
+  },
+  "review.backup.partsUnsupported": {
+    "name": "review_backup_partsUnsupported",
+    "placeholders": []
+  },
   "review.backup.integrityWarning": {
     "name": "review_backup_integrityWarning",
     "placeholders": [

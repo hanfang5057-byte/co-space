@@ -434,6 +434,19 @@ export type SpaceAdapter = AdapterBridge & {
     integrity?(): Promise<{ documents: number; folders: number }>;
     /** Delete unreadable rows after an explicit user confirmation. */
     repair?(): Promise<{ discarded: number }>;
+    /**
+     * Export the profile as ordered parts, so a profile above the single-file
+     * ceiling can still leave the browser. The manifest describes the files.
+     */
+    exportParts?(): Promise<{
+      manifest: Record<string, unknown>;
+      partCount: number;
+      part(index: number): Promise<string>;
+    }>;
+    /** Restore parts produced by `exportParts`, in order. */
+    restoreParts?(
+      parts: string[],
+    ): Promise<{ documents: number; folders: number; preserved?: number }>;
   };
   navigation?: AdapterBridge['navigation'] & {
     getDocumentId?(): string | null;
@@ -470,7 +483,7 @@ function SpaceProfileBackupDialog({
   open: boolean;
   onClose(): void;
 }) {
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [integrity, setIntegrity] = useState<{ documents: number; folders: number } | null>(null);
@@ -478,6 +491,7 @@ function SpaceProfileBackupDialog({
   const fileInput = useRef<HTMLInputElement | null>(null);
   const titleId = useId();
   const maxBytes = 32 * 1024 * 1024;
+  const selectedTooLarge = selectedFiles.some((file) => file.size > maxBytes);
 
   useEffect(() => {
     if (!open) return;
@@ -497,20 +511,52 @@ function SpaceProfileBackupDialog({
     };
   }, [open, adapter]);
 
+  const download = (name: string, text: string) => {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const exportBackup = async () => {
     if (!adapter.profileBackup) return;
     setBusy(true);
     setStatus(t('backup.generating'));
     try {
+      const exportParts = adapter.profileBackup.exportParts;
+      if (exportParts) {
+        const plan = await exportParts.call(adapter.profileBackup);
+        const manifest = plan.manifest;
+        const files: unknown[] = Array.isArray(manifest.files) ? manifest.files : [];
+        for (let index = 0; index < plan.partCount; index += 1) {
+          const text = await plan.part(index);
+          const named = files[index];
+          const name =
+            named !== null &&
+            typeof named === 'object' &&
+            'name' in named &&
+            typeof named.name === 'string'
+              ? named.name
+              : `cospace-browser-backup-part${index + 1}.json`;
+          download(name, text);
+          setStatus(t('backup.exportedPart', { current: index + 1, total: plan.partCount }));
+        }
+        const date =
+          typeof manifest.exportedAt === 'string'
+            ? manifest.exportedAt.slice(0, 10)
+            : new Date().toISOString().slice(0, 10);
+        download(
+          `cospace-browser-backup-${date}.manifest.json`,
+          `${JSON.stringify(manifest, null, 2)}\n`,
+        );
+        setStatus(t('backup.exportedParts', { count: plan.partCount }));
+        setExported(true);
+        return;
+      }
       const backup = await adapter.profileBackup.export();
-      const url = URL.createObjectURL(
-        new Blob([backup], { type: 'application/json;charset=utf-8' }),
-      );
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `cospace-browser-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      download(`cospace-browser-backup-${new Date().toISOString().slice(0, 10)}.json`, backup);
       setStatus(t('backup.exported'));
       setExported(true);
     } catch (error: unknown) {
@@ -537,12 +583,24 @@ function SpaceProfileBackupDialog({
   };
 
   const restoreBackup = async () => {
-    if (!adapter.profileBackup || !selectedFile || selectedFile.size > maxBytes) return;
+    if (!adapter.profileBackup || selectedFiles.length === 0 || selectedTooLarge) return;
     if (!window.confirm(t('backup.restoreConfirm'))) return;
     setBusy(true);
     setStatus(t('backup.restoring'));
     try {
-      const result = await adapter.profileBackup.restore(await selectedFile.text());
+      // Part names carry a zero-padded index, so a directory selection can be
+      // sorted by name and joined in order.
+      const ordered = selectedFiles.toSorted((left, right) => left.name.localeCompare(right.name));
+      let result: { documents: number; folders: number; preserved?: number };
+      if (ordered.length === 1) {
+        const [file] = ordered;
+        result = await adapter.profileBackup.restore(await file!.text());
+      } else if (adapter.profileBackup.restoreParts) {
+        const texts = await Promise.all(ordered.map((file) => file.text()));
+        result = await adapter.profileBackup.restoreParts(texts);
+      } else {
+        throw Object.assign(new Error(t('backup.partsUnsupported')), { code: 'INVALID_INPUT' });
+      }
       setStatus(
         result.preserved
           ? t('backup.restoredWithPreserved', {
@@ -552,7 +610,7 @@ function SpaceProfileBackupDialog({
             })
           : t('backup.restored', { documents: result.documents, folders: result.folders }),
       );
-      setSelectedFile(null);
+      setSelectedFiles([]);
       if (fileInput.current) fileInput.current.value = '';
       const inspect = adapter.profileBackup.integrity;
       const next = inspect ? await inspect.call(adapter.profileBackup).catch(() => null) : null;
@@ -603,7 +661,7 @@ function SpaceProfileBackupDialog({
           <button type="button" disabled={busy} onClick={onClose}>
             {t('backup.close')}
           </button>
-          {selectedFile && selectedFile.size <= maxBytes && (
+          {selectedFiles.length > 0 && !selectedTooLarge && (
             <button
               type="button"
               className="is-primary"
@@ -643,27 +701,34 @@ function SpaceProfileBackupDialog({
           {t('backup.download')}
         </button>
         <label className="space-profile-backup-file">
-          <span>{selectedFile ? t('backup.replaceFile') : t('backup.selectFile')}</span>
+          <span>{selectedFiles.length ? t('backup.replaceFile') : t('backup.selectFile')}</span>
           <input
             ref={fileInput}
             type="file"
             accept=".json,application/json"
+            multiple
             disabled={busy}
             onChange={(event) => {
-              const file = event.currentTarget.files?.item(0) ?? null;
-              setSelectedFile(file);
+              const files = Array.from(event.currentTarget.files ?? []);
+              setSelectedFiles(files);
+              const tooLarge = files.some((file) => file.size > maxBytes);
               setStatus(
-                file && file.size > maxBytes
+                tooLarge
                   ? t('backup.fileTooLarge')
-                  : file
-                    ? t('backup.selectedFile', { name: file.name })
-                    : '',
+                  : files.length === 1
+                    ? t('backup.selectedFile', { name: files[0]?.name ?? '' })
+                    : files.length > 1
+                      ? t('backup.selectedFiles', { count: files.length })
+                      : '',
               );
             }}
           />
         </label>
       </div>
-      {selectedFile && selectedFile.size > maxBytes && (
+      {selectedFiles.length > 1 && (
+        <p className="space-profile-backup-status">{t('backup.partsHint')}</p>
+      )}
+      {selectedTooLarge && (
         <p className="space-profile-backup-error" role="alert">
           {t('backup.tooLargeHelp')}
         </p>

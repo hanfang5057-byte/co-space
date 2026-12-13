@@ -34,7 +34,38 @@ type ProfileBackupRequest =
   | { type: 'backup-export' }
   | { type: 'backup-import'; backupText: string }
   | { type: 'backup-integrity' }
-  | { type: 'backup-repair' };
+  | { type: 'backup-repair' }
+  | { type: 'backup-export-plan' }
+  | { type: 'backup-export-part'; token: string; index: number }
+  | { type: 'backup-import-begin' }
+  | { type: 'backup-import-part'; token: string; index: number; text: string }
+  | { type: 'backup-import-finish'; token: string };
+
+function readRestoreResult(result: unknown): {
+  documents: number;
+  folders: number;
+  preserved?: number;
+} {
+  if (
+    !isRecord(result) ||
+    typeof result.documents !== 'number' ||
+    !Number.isSafeInteger(result.documents) ||
+    result.documents < 0 ||
+    typeof result.folders !== 'number' ||
+    !Number.isSafeInteger(result.folders) ||
+    result.folders < 0 ||
+    (result.preserved !== undefined &&
+      (typeof result.preserved !== 'number' ||
+        !Number.isSafeInteger(result.preserved) ||
+        result.preserved < 0))
+  )
+    throw Object.assign(new Error('Invalid profile restore result'), { code: 'INVALID_INPUT' });
+  return {
+    documents: result.documents,
+    folders: result.folders,
+    ...(typeof result.preserved === 'number' ? { preserved: result.preserved } : {}),
+  };
+}
 
 async function requestProfileBackup(request: ProfileBackupRequest): Promise<unknown> {
   let raw: unknown;
@@ -139,27 +170,50 @@ const adapter = {
     },
     restore: async (
       backupText: string,
-    ): Promise<{ documents: number; folders: number; preserved?: number }> => {
-      const result = await requestProfileBackup({ type: 'backup-import', backupText });
+    ): Promise<{ documents: number; folders: number; preserved?: number }> =>
+      readRestoreResult(await requestProfileBackup({ type: 'backup-import', backupText })),
+    exportParts: async (): Promise<{
+      manifest: Record<string, unknown>;
+      partCount: number;
+      part(index: number): Promise<string>;
+    }> => {
+      const plan = await requestProfileBackup({ type: 'backup-export-plan' });
       if (
-        !isRecord(result) ||
-        typeof result.documents !== 'number' ||
-        !Number.isSafeInteger(result.documents) ||
-        result.documents < 0 ||
-        typeof result.folders !== 'number' ||
-        !Number.isSafeInteger(result.folders) ||
-        result.folders < 0 ||
-        (result.preserved !== undefined &&
-          (typeof result.preserved !== 'number' ||
-            !Number.isSafeInteger(result.preserved) ||
-            result.preserved < 0))
+        !isRecord(plan) ||
+        typeof plan.token !== 'string' ||
+        typeof plan.parts !== 'number' ||
+        !Number.isSafeInteger(plan.parts) ||
+        plan.parts < 1 ||
+        !isRecord(plan.manifest)
       )
-        throw Object.assign(new Error('Invalid profile restore result'), { code: 'INVALID_INPUT' });
+        throw Object.assign(new Error('Invalid backup plan'), { code: 'INVALID_INPUT' });
+      const token = plan.token;
       return {
-        documents: result.documents,
-        folders: result.folders,
-        ...(typeof result.preserved === 'number' ? { preserved: result.preserved } : {}),
+        manifest: plan.manifest,
+        partCount: plan.parts,
+        part: async (index: number) => {
+          const text = await requestProfileBackup({ type: 'backup-export-part', token, index });
+          if (typeof text !== 'string')
+            throw Object.assign(new Error('Invalid backup part'), { code: 'INVALID_INPUT' });
+          return text;
+        },
       };
+    },
+    restoreParts: async (
+      parts: string[],
+    ): Promise<{ documents: number; folders: number; preserved?: number }> => {
+      const begin = await requestProfileBackup({ type: 'backup-import-begin' });
+      if (!isRecord(begin) || typeof begin.token !== 'string')
+        throw Object.assign(new Error('Invalid backup import'), { code: 'INVALID_INPUT' });
+      const token = begin.token;
+      for (let index = 0; index < parts.length; index += 1)
+        await requestProfileBackup({
+          type: 'backup-import-part',
+          token,
+          index,
+          text: parts[index] ?? '',
+        });
+      return readRestoreResult(await requestProfileBackup({ type: 'backup-import-finish', token }));
     },
     integrity: async (): Promise<{ documents: number; folders: number }> => {
       const result = await requestProfileBackup({ type: 'backup-integrity' });

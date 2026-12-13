@@ -30,6 +30,21 @@ import { safeErrorCode, safeFaultDomain } from '../../packages/diagnostics/src/i
 import type { ChangeSet } from '../../packages/transport-http/change-feed.ts';
 const reviewStorage = new IndexedDbReviewStorage({ onCommit: publishCommittedChange });
 const reviewKernel = new ReviewKernel(reviewStorage);
+
+// One chunked transfer at a time. A token keeps every message to one part, so a
+// large profile never has to cross the message boundary in a single value; the
+// worker holds the parts only while the user is downloading or importing.
+interface ExportSession {
+  token: string;
+  parts: string[];
+  manifest: unknown;
+}
+interface ImportSession {
+  token: string;
+  parts: string[];
+}
+let exportSession: ExportSession | null = null;
+let importSession: ImportSession | null = null;
 const reviewApi = createReviewApi({
   request: async <K extends ReviewApiMethod>(
     method: K,
@@ -69,6 +84,11 @@ type ExtensionRequest =
   | { type: 'backup-import'; backupText: string }
   | { type: 'backup-integrity' }
   | { type: 'backup-repair' }
+  | { type: 'backup-export-plan' }
+  | { type: 'backup-export-part'; token: string; index: number }
+  | { type: 'backup-import-begin' }
+  | { type: 'backup-import-part'; token: string; index: number; text: string }
+  | { type: 'backup-import-finish'; token: string }
   | { type: 'read-document'; id: string }
   | {
       type: 'decide';
@@ -136,6 +156,27 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
   if (value.type === 'backup-export') return { type: value.type };
   if (value.type === 'backup-integrity' || value.type === 'backup-repair')
     return { type: value.type };
+  if (value.type === 'backup-export-plan') return { type: value.type };
+  if (value.type === 'backup-import-begin') return { type: value.type };
+  if (
+    value.type === 'backup-export-part' &&
+    typeof value.token === 'string' &&
+    typeof value.index === 'number' &&
+    Number.isSafeInteger(value.index) &&
+    value.index >= 0
+  )
+    return { type: value.type, token: value.token, index: value.index };
+  if (
+    value.type === 'backup-import-part' &&
+    typeof value.token === 'string' &&
+    typeof value.index === 'number' &&
+    Number.isSafeInteger(value.index) &&
+    value.index >= 0 &&
+    typeof value.text === 'string'
+  )
+    return { type: value.type, token: value.token, index: value.index, text: value.text };
+  if (value.type === 'backup-import-finish' && typeof value.token === 'string')
+    return { type: value.type, token: value.token };
   if (value.type === 'backup-import' && typeof value.backupText === 'string')
     return { type: value.type, backupText: value.backupText };
   if (value.type === 'review-api') {
@@ -621,6 +662,11 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           'backup-import',
           'backup-integrity',
           'backup-repair',
+          'backup-export-plan',
+          'backup-export-part',
+          'backup-import-begin',
+          'backup-import-part',
+          'backup-import-finish',
           'read-document',
           'decide',
           'comment',
@@ -638,7 +684,43 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
         result = await reviewApi.request(method, message.args || {});
       } else if (message.type === 'backup-export') result = await reviewStorage.exportBackupText();
       else if (message.type === 'backup-integrity') result = await reviewStorage.inspectIntegrity();
-      else if (message.type === 'backup-repair') {
+      else if (message.type === 'backup-export-plan') {
+        const { parts, manifest } = await reviewStorage.exportBackupChunks();
+        exportSession = { token: crypto.randomUUID(), parts, manifest };
+        result = { token: exportSession.token, parts: parts.length, manifest };
+      } else if (message.type === 'backup-export-part') {
+        if (!exportSession || exportSession.token !== message.token)
+          throw Object.assign(new Error('Backup export session is not available'), {
+            code: 'INVALID_INPUT',
+          });
+        const part = exportSession.parts[message.index];
+        if (typeof part !== 'string')
+          throw Object.assign(new Error('Backup part is out of range'), { code: 'INVALID_INPUT' });
+        result = part;
+      } else if (message.type === 'backup-import-begin') {
+        importSession = { token: crypto.randomUUID(), parts: [] };
+        result = { token: importSession.token };
+      } else if (message.type === 'backup-import-part') {
+        if (!importSession || importSession.token !== message.token)
+          throw Object.assign(new Error('Backup import session is not available'), {
+            code: 'INVALID_INPUT',
+          });
+        importSession.parts[message.index] = message.text;
+        result = { received: importSession.parts.length };
+      } else if (message.type === 'backup-import-finish') {
+        if (!importSession || importSession.token !== message.token)
+          throw Object.assign(new Error('Backup import session is not available'), {
+            code: 'INVALID_INPUT',
+          });
+        const parts = importSession.parts;
+        if (parts.some((part) => typeof part !== 'string'))
+          throw Object.assign(new Error('The backup is missing a part'), {
+            code: 'INVALID_INPUT',
+          });
+        result = await reviewStorage.restoreBackupParts(parts);
+        importSession = null;
+        await broadcast({ type: 'review-change', event: { type: 'reset' } });
+      } else if (message.type === 'backup-repair') {
         result = await reviewStorage.discardUnreadableDocuments();
         await broadcast({ type: 'review-change', event: { type: 'reset' } });
       } else if (message.type === 'backup-import') {

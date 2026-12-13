@@ -25,6 +25,14 @@ export async function describeRequest(payload: unknown): Promise<RequestFingerpr
   return { json, digest: { algorithm: 'sha256', length: bytes.byteLength, value } };
 }
 
+/** SHA-256 of a text value as lowercase hex, or `null` without WebCrypto. */
+export async function digestText(value: string): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const hash = await subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 /** What to store on the operation row. */
 export function storedFingerprint(fingerprint: RequestFingerprint): string | object {
   return fingerprint.digest ?? fingerprint.json;

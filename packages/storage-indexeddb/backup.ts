@@ -7,6 +7,10 @@ export const BACKUP_FORMAT_VERSION = 1;
 export const BACKUP_STORES = ['documents', 'folders', 'meta', 'operations'] as const;
 /** One profile backup must stay below this many UTF-8 bytes. */
 export const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
+/** A chunked export may exceed the single-file limit, up to this size. */
+export const MAX_CHUNKED_BACKUP_BYTES = 256 * 1024 * 1024;
+/** Default size of one exported part, before character/byte conversion. */
+export const BACKUP_PART_BYTES = 4 * 1024 * 1024;
 /** Estimated JSON scaffolding per store: keys, brackets and separators. */
 export const BACKUP_STORE_OVERHEAD = 64;
 /** Estimated bytes for the archive envelope (format, version, timestamp, keys). */
@@ -22,6 +26,28 @@ export interface TreeSnapshot {
   invalidDocuments: number;
   invalidFolders: number;
   misplacedDocuments: number;
+}
+
+/** What the parts of a chunked export cover, for the accompanying manifest. */
+export interface BackupManifest {
+  format: string;
+  formatVersion: 2;
+  databaseVersion: number;
+  exportedAt: string;
+  parts: number;
+  totalBytes: number;
+  sha256: string | null;
+  documents: number;
+  folders: number;
+  operations: number;
+  files: { name: string; sha256: string | null; bytes: number }[];
+}
+
+/** File name of one part; zero-padded so a directory listing sorts correctly. */
+export function backupPartName(exportedAt: string, index: number, total: number): string {
+  const date = exportedAt.slice(0, 10);
+  const width = Math.max(2, String(total).length);
+  return `cospace-browser-backup-${date}.part${String(index).padStart(width, '0')}-of-${String(total).padStart(width, '0')}.json`;
 }
 
 export interface BackupEstimate {

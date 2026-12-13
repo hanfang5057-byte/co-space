@@ -174,6 +174,29 @@ test('local operations remain available offline and on old hosts, but confirmed 
   assert.equal((await create()).ok, true, 'a failed retry clears an unconfirmed old conflict');
   const backup = await send({ type: 'backup-export' });
   assert.equal(backup.ok, true, 'local backups are available without a host');
+  // A profile above the single-file ceiling leaves through parts: the worker
+  // hands out one part per message and keeps the rest behind a token.
+  const plan = await send({ type: 'backup-export-plan' });
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  const planResult = plan.result as { token?: unknown; parts?: unknown };
+  assert.equal(typeof planResult.token, 'string');
+  assert.equal(typeof planResult.parts, 'number');
+  assert.ok(Number(planResult.parts) >= 1);
+  const firstPart = await send({
+    type: 'backup-export-part',
+    token: planResult.token,
+    index: 0,
+  });
+  assert.equal(firstPart.ok, true);
+  assert.equal(typeof firstPart.result, 'string');
+  assert.equal(
+    (await send({ type: 'backup-export-part', token: planResult.token, index: 99 })).code,
+    'INVALID_INPUT',
+  );
+  assert.equal(
+    (await send({ type: 'backup-export-part', token: 'wrong-token', index: 0 })).code,
+    'INVALID_INPUT',
+  );
   mode = 'current';
   assert.equal((await send({ type: 'bridge-ping' })).ok, true);
   assert.equal((await create()).ok, true, 'verified host allows local operations');
