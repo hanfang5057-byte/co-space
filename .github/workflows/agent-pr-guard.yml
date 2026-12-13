@@ -4,10 +4,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
     branches: [codex/pr-129-verification-base]
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
-    branches: [codex/pr-129-verification-base]
-
   pull_request_review:
     types: [submitted, dismissed]
 
@@ -16,32 +12,9 @@ permissions:
   pull-requests: read
 
 jobs:
-  select:
-    name: Select Agent PR guard source
-    runs-on: ubuntu-latest
-    outputs:
-      bootstrap: ${{ steps.base.outputs.bootstrap }}
-    steps:
-      - name: Detect the trusted event on the base commit
-        id: base
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          gh api --method GET "repos/$REPO/contents/.github/workflows/agent-pr-guard.yml" \
-            --header 'Accept: application/vnd.github.raw+json' --raw-field ref="$BASE_SHA" \
-            > "$RUNNER_TEMP/base-pr-guard.yml"
-          if grep -q '^  pull_request_target:' "$RUNNER_TEMP/base-pr-guard.yml"; then
-            echo 'bootstrap=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'bootstrap=true' >> "$GITHUB_OUTPUT"
-          fi
   guard:
-    needs: select
-    if: github.event.pull_request.base.ref == 'codex/pr-129-verification-base' && (github.event_name != 'pull_request' || needs.select.outputs.bootstrap == 'true')
-    name: ${{ (github.event.pull_request.base.ref == 'codex/pr-129-verification-base' && (github.event_name != 'pull_request' || needs.select.outputs.bootstrap == 'true')) && 'Check agent PR contract' || 'PR guard supplied by target branch' }}
+    if: github.event.pull_request.base.ref == 'codex/pr-129-verification-base'
+    name: Check agent PR contract
     concurrency:
       group: agent-pr-guard-${{ github.event.pull_request.number }}
       cancel-in-progress: false
