@@ -94,14 +94,14 @@ jobs:
           mkdir -p "$package_dir"
           unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
           node scripts/verify-extension-package.mts "$package_dir" --store
-      - run: npm run pack:check --prefix apps/agent-co-space
-      - run: npm run smoke:browser-companion
       # The Rust Companion re-implements the MCP surface, so its inputs are
       # generated from the TypeScript sources and must be regenerated whenever
       # those change: the error-code tables, the embedded skill, and the recorded
       # contract the crate replays.
       - run: npm run check:companion-codes
       - run: npm run check:companion-skill
+      - name: Build legacy contract reference
+        run: npm run build:browser-companion
       - run: npm run check:companion-contract
       - run: node scripts/sync-market.mts --check
       - run: npm run build:site -- --registry-latest

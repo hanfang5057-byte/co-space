@@ -1,3 +1,7 @@
+/**
+ * Historical-format fixture: SpaceService writes the retired schema so the
+ * current open path can prove it upgrades in place.
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readdirSync } from 'node:fs';

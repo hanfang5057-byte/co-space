@@ -3,31 +3,32 @@ import type {
   ReviewStorage,
   ReviewTree,
   SaveInstructionsInput,
+  TreeTransactionScope,
 } from '@cospace/review-core';
+import { estimateBackup, exportBackupChunks, exportBackupText } from './backup-export.ts';
+import { restoreBackupParts, restoreBackupText } from './backup-restore.ts';
 import {
   assertTreeIntegrity,
-  BACKUP_FORMAT,
-  BACKUP_FORMAT_VERSION,
-  BACKUP_ENVELOPE_OVERHEAD,
   BACKUP_PART_BYTES,
-  BACKUP_STORE_OVERHEAD,
-  BACKUP_STORES,
-  backupPartName,
   inspectTreeStores,
   MAX_BACKUP_BYTES,
-  MAX_CHUNKED_BACKUP_BYTES,
-  recordBytes,
-  validateBackup,
 } from './backup.ts';
-import type { BackupEstimate, BackupManifest, BackupStores } from './backup.ts';
+import type { BackupEstimate, BackupManifest } from './backup.ts';
 import { fail } from './errors.ts';
+import { requestValue } from './idb.ts';
+import { expireOperations } from './operations.ts';
+import { placementNodes, placementOf, placementOfRow, storedPlacement } from './placements.ts';
+import type { DocumentPlacement } from './placements.ts';
+import { describeRequest, matchesFingerprint, storedFingerprint } from './fingerprint.ts';
 import {
-  describeRequest,
-  digestText,
-  matchesFingerprint,
-  storedFingerprint,
-} from './fingerprint.ts';
-import { canonical, isNonNegativeInteger, isRecord, stored, treeNodes } from './records.ts';
+  canonical,
+  documentNeedsWrite,
+  documentWriteSnapshot,
+  isNonNegativeInteger,
+  isRecord,
+  stored,
+  treeNodes,
+} from './records.ts';
 import type { StoredDocument } from './records.ts';
 
 interface ChangeSet {
@@ -36,35 +37,7 @@ interface ChangeSet {
 }
 
 const DB_NAME = 'cospace-review-prototype';
-const DB_VERSION = 3;
-
-function requestValue<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-/** Walk one store and add up the bytes its rows contribute to the archive. */
-function countStore(store: IDBObjectStore): Promise<{ records: number; bytes: number }> {
-  return new Promise((resolve, reject) => {
-    let records = 0;
-    let bytes = 0;
-    const request = store.openCursor();
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) {
-        resolve({ records, bytes });
-        return;
-      }
-      records += 1;
-      // +1 for the separator JSON.stringify inserts between rows.
-      bytes += recordBytes(cursor.value) + 1;
-      cursor.continue();
-    };
-    request.onerror = () => reject(request.error);
-  });
-}
+const DB_VERSION = 4;
 
 export class IndexedDbReviewStorage implements ReviewStorage {
   indexedDB: IDBFactory;
@@ -107,6 +80,21 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         const operations = request.transaction?.objectStore('operations');
         if (operations && !operations.indexNames.contains('documentId'))
           operations.createIndex('documentId', 'documentId', { unique: false });
+        // Version 4: directory commands read placements instead of every body.
+        // Existing rows are projected here, once, under the upgrade transaction.
+        if (!value.objectStoreNames.contains('placements')) {
+          const placements = value.createObjectStore('placements', { keyPath: 'id' });
+          const documents = request.transaction?.objectStore('documents');
+          const cursor = documents?.openCursor();
+          if (cursor)
+            cursor.onsuccess = () => {
+              const row = cursor.result;
+              if (!row) return;
+              const placement = placementOfRow(row.value);
+              if (placement) placements.put(placement);
+              row.continue();
+            };
+        }
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
@@ -174,207 +162,52 @@ export class IndexedDbReviewStorage implements ReviewStorage {
       db.close();
     }
   }
-  /**
-   * Estimate the archive size without building it.
-   *
-   * The export path uses this to fail before allocating the whole profile as one
-   * string plus one encoded buffer; the numbers are also shown to the user.
-   */
   async estimateBackup(): Promise<BackupEstimate> {
     const db = await this.#open();
     try {
-      const tx = db.transaction([...BACKUP_STORES], 'readonly');
-      const measured = await Promise.all(
-        BACKUP_STORES.map((name) => countStore(tx.objectStore(name))),
-      );
-      const byStore = new Map(BACKUP_STORES.map((name, index) => [name, measured[index]]));
-      let bytes = BACKUP_ENVELOPE_OVERHEAD;
-      for (const name of BACKUP_STORES) {
-        const entry = byStore.get(name);
-        bytes += (entry?.bytes ?? 0) + BACKUP_STORE_OVERHEAD;
-      }
-      const historyBytes = byStore.get('operations')?.bytes ?? 0;
-      return {
-        bytes,
-        documents: byStore.get('documents')?.records ?? 0,
-        folders: byStore.get('folders')?.records ?? 0,
-        operations: byStore.get('operations')?.records ?? 0,
-        historyBytes,
-      };
-    } finally {
-      db.close();
-    }
-  }
-  /** Serialize every store once; callers decide how to bound the result. */
-  async #exportText(): Promise<{
-    text: string;
-    counts: { documents: number; folders: number; operations: number };
-  }> {
-    const db = await this.#open();
-    try {
-      const tx = db.transaction([...BACKUP_STORES], 'readonly');
-      const stores = Object.fromEntries(
-        await Promise.all(
-          BACKUP_STORES.map(async (name) => [
-            name,
-            await requestValue(tx.objectStore(name).getAll()),
-          ]),
-        ),
-      ) as BackupStores;
-      return {
-        text: JSON.stringify({
-          format: BACKUP_FORMAT,
-          formatVersion: BACKUP_FORMAT_VERSION,
-          databaseVersion: DB_VERSION,
-          exportedAt: new Date().toISOString(),
-          stores,
-        }),
-        counts: {
-          documents: stores.documents.length,
-          folders: stores.folders.length,
-          operations: stores.operations.length,
-        },
-      };
+      return await estimateBackup(db);
     } finally {
       db.close();
     }
   }
   async exportBackupText(): Promise<string> {
-    const estimate = await this.estimateBackup();
-    if (estimate.bytes > this.backupByteLimit)
-      fail('RESULT_TOO_LARGE', 'The browser profile is too large to export as one backup file.', {
-        estimatedBytes: estimate.bytes,
-        historyBytes: estimate.historyBytes,
-      });
-    const { text } = await this.#exportText();
-    const bytes = new TextEncoder().encode(text).byteLength;
-    if (bytes > this.backupByteLimit)
-      fail('RESULT_TOO_LARGE', 'The browser profile is too large to export as one backup file.', {
-        estimatedBytes: bytes,
-      });
-    return text;
+    const db = await this.#open();
+    try {
+      return await exportBackupText(db, this.backupByteLimit);
+    } finally {
+      db.close();
+    }
   }
-  /**
-   * Export the same archive split into independent text parts.
-   *
-   * A profile above the single-file ceiling used to have no exit at all. The
-   * parts are plain slices of one JSON document, so restoring only has to join
-   * them in order; the manifest records sizes and digests for the user and for a
-   * future integrity check.
-   */
   async exportBackupChunks(
     maxPartBytes: number = BACKUP_PART_BYTES,
   ): Promise<{ parts: string[]; manifest: BackupManifest }> {
-    if (!Number.isSafeInteger(maxPartBytes) || maxPartBytes <= 0)
-      fail('INVALID_INPUT', 'The backup part size must be a positive integer.');
-    const { text, counts } = await this.#exportText();
-    const bytes = new TextEncoder().encode(text).byteLength;
-    if (bytes > MAX_CHUNKED_BACKUP_BYTES)
-      fail('RESULT_TOO_LARGE', 'The browser profile is too large to export at all.', {
-        estimatedBytes: bytes,
-      });
-    // Characters, not bytes, are the split unit; three bytes per character is the
-    // worst case for UTF-8, so a part never exceeds `maxPartBytes`.
-    const charsPerPart = Math.max(1, Math.floor(maxPartBytes / 3));
-    const parts: string[] = [];
-    for (let offset = 0; offset < text.length; offset += charsPerPart)
-      parts.push(text.slice(offset, offset + charsPerPart));
-    if (parts.length === 0) parts.push(text);
-    const exportedAt = JSON.parse(text).exportedAt as string;
-    const files = await Promise.all(
-      parts.map(async (part, index) => ({
-        name: backupPartName(exportedAt, index + 1, parts.length),
-        sha256: await digestText(part),
-        bytes: new TextEncoder().encode(part).byteLength,
-      })),
-    );
-    return {
-      parts,
-      manifest: {
-        format: BACKUP_FORMAT,
-        formatVersion: 2,
-        databaseVersion: DB_VERSION,
-        exportedAt,
-        parts: parts.length,
-        totalBytes: bytes,
-        sha256: await digestText(text),
-        ...counts,
-        files,
-      },
-    };
+    const db = await this.#open();
+    try {
+      return await exportBackupChunks(db, maxPartBytes);
+    } finally {
+      db.close();
+    }
   }
   async restoreBackupText(
     text: string,
   ): Promise<{ documents: number; folders: number; preserved: number }> {
-    return this.#restoreWithin(text, this.backupByteLimit);
+    const db = await this.#open();
+    try {
+      return await restoreBackupText(db, text, this.backupByteLimit);
+    } finally {
+      db.close();
+    }
   }
-  /** Restore a backup exported as parts, joined in order. */
   async restoreBackupParts(
     parts: string[],
+    manifest?: unknown,
   ): Promise<{ documents: number; folders: number; preserved: number }> {
-    if (!Array.isArray(parts) || parts.length === 0)
-      fail('INVALID_INPUT', 'No backup parts were provided.');
-    return this.#restoreWithin(parts.join(''), MAX_CHUNKED_BACKUP_BYTES);
-  }
-  async #restoreWithin(
-    text: string,
-    limit: number,
-  ): Promise<{ documents: number; folders: number; preserved: number }> {
-    if (new TextEncoder().encode(text).byteLength > limit)
-      fail('LIMIT_EXCEEDED', 'The backup file is too large.');
-    let backup: unknown;
-    try {
-      backup = JSON.parse(text);
-    } catch {
-      fail('INVALID_INPUT', 'The backup file is not valid JSON.');
-    }
-    const { stores, preserved } = validateBackup(backup, DB_VERSION);
     const db = await this.#open();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction([...BACKUP_STORES], 'readwrite');
-      const counts: number[] = [];
-      let remaining = BACKUP_STORES.length;
-      let failure: unknown = null;
-      const abort = (error: unknown) => {
-        failure = error;
-        try {
-          tx.abort();
-        } catch {}
-      };
-      for (const name of BACKUP_STORES) {
-        const request = tx.objectStore(name).count();
-        request.onsuccess = () => {
-          counts.push(request.result);
-          if (--remaining !== 0) return;
-          if (counts.some((count) => count !== 0)) {
-            abort(
-              Object.assign(new Error('Restore requires an empty CoSpace browser profile.'), {
-                code: 'ALREADY_EXISTS',
-                faultDomain: 'core',
-              }),
-            );
-            return;
-          }
-          try {
-            for (const storeName of BACKUP_STORES) {
-              const store = tx.objectStore(storeName);
-              for (const record of stores[storeName]) store.add(record);
-            }
-          } catch (error) {
-            abort(error);
-          }
-        };
-        request.onerror = () => abort(request.error);
-      }
-      tx.oncomplete = () => {
-        db.close();
-        resolve({ documents: stores.documents.length, folders: stores.folders.length, preserved });
-      };
-      tx.onabort = tx.onerror = () => {
-        db.close();
-        reject(failure || tx.error || new Error('IndexedDB backup restore failed'));
-      };
-    });
+    try {
+      return await restoreBackupParts(db, parts, manifest);
+    } finally {
+      db.close();
+    }
   }
   /** Count the stored rows this build cannot read, without exposing them. */
   async inspectIntegrity(): Promise<{ documents: number; folders: number; misplaced: number }> {
@@ -406,9 +239,14 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   async discardUnreadableDocuments(): Promise<{ discarded: number }> {
     const db = await this.#open();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(['documents', 'meta'], 'readwrite');
+      // Repair follows the same rule as deleting a document: the document row
+      // and the operations that can no longer be replayed leave in one commit.
+      // An operation that cannot be attributed to a document stays untouched.
+      const tx = db.transaction(['documents', 'meta', 'operations', 'placements'], 'readwrite');
       const documents = tx.objectStore('documents');
       const meta = tx.objectStore('meta');
+      const operations = tx.objectStore('operations');
+      const placements = tx.objectStore('placements');
       const all = documents.getAll() as IDBRequest<unknown[]>;
       const revisionRow = meta.get('treeRevision') as IDBRequest<
         { key: string; value: number } | undefined
@@ -431,7 +269,12 @@ export class IndexedDbReviewStorage implements ReviewStorage {
             if (canonical(row) === null && isRecord(row) && typeof row.id === 'string')
               unreadable.push(row.id);
           if (unreadable.length === 0) return;
-          for (const id of unreadable) documents.delete(id);
+          for (const id of unreadable) {
+            documents.delete(id);
+            placements.delete(id);
+          }
+          const removed = new Set(unreadable);
+          expireOperations(operations, removed, abort);
           const revision = isNonNegativeInteger(revisionRow.result?.value)
             ? revisionRow.result.value
             : 0;
@@ -460,51 +303,6 @@ export class IndexedDbReviewStorage implements ReviewStorage {
       };
     });
   }
-  /**
-   * Replace a deleted document's retained operation results with tombstones.
-   *
-   * Rows keep their ID and fingerprint, so a replay reports `OPERATION_EXPIRED`
-   * rather than looking like a fresh write, but the retained payload — which
-   * contains the document body — is dropped. Rows written before operations
-   * carried a document ID are not found and stay as they are.
-   */
-  async purgeDocumentHistory(docId: string): Promise<{ purged: number }> {
-    const db = await this.#open();
-    try {
-      return await new Promise<{ purged: number }>((resolve, reject) => {
-        const tx = db.transaction('operations', 'readwrite');
-        const ops = tx.objectStore('operations');
-        let purged = 0;
-        let failure: unknown = null;
-        const abort = (error: unknown) => {
-          failure = error;
-          try {
-            tx.abort();
-          } catch {}
-        };
-        const keys = ops.index('documentId').getAllKeys(docId);
-        keys.onsuccess = () => {
-          for (const key of keys.result) {
-            const read = ops.get(key);
-            read.onsuccess = () => {
-              const row = read.result;
-              if (!isRecord(row) || row.expired === true) return;
-              const { result: _dropped, ...rest } = row;
-              ops.put({ ...rest, documentId: docId, expired: true });
-              purged += 1;
-            };
-            read.onerror = () => abort(read.error);
-          }
-        };
-        keys.onerror = () => abort(keys.error);
-        tx.oncomplete = () => resolve({ purged });
-        tx.onabort = tx.onerror = () =>
-          reject(failure || tx.error || new Error('IndexedDB purge failed'));
-      });
-    } finally {
-      db.close();
-    }
-  }
   async transactDocument<T>(
     id: string,
     expectedVersion: number | undefined,
@@ -516,9 +314,10 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     const fingerprint = await describeRequest(requestPayload);
     const db = await this.#open();
     return new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(['documents', 'operations'], 'readwrite');
+      const tx = db.transaction(['documents', 'operations', 'placements'], 'readwrite');
       const docs = tx.objectStore('documents'),
-        ops = tx.objectStore('operations');
+        ops = tx.objectStore('operations'),
+        placements = tx.objectStore('placements');
       let result: T | undefined,
         failure: unknown = null,
         committed: ChangeSet | null = null;
@@ -553,6 +352,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           result = mutate(doc);
           doc.revision = (doc.revision ?? doc.version) + 1;
           docs.put(stored(doc));
+          placements.put(placementOf(doc));
           committed = { documentsChanged: [{ id, revision: doc.revision }] };
           if (result && typeof result === 'object' && !Array.isArray(result))
             result = { ...result, revision: doc.revision };
@@ -602,38 +402,114 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     operationId: string,
     requestPayload: unknown,
     mutate: (tree: ReviewTree) => T,
+    scope?: TreeTransactionScope,
   ): Promise<T> {
     const fingerprint = await describeRequest(requestPayload);
     const db = await this.#open();
     return new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(['documents', 'folders', 'operations', 'meta'], 'readwrite');
+      const tx = db.transaction(
+        ['documents', 'folders', 'operations', 'meta', 'placements'],
+        'readwrite',
+      );
       const docs = tx.objectStore('documents'),
         folders = tx.objectStore('folders'),
         ops = tx.objectStore('operations'),
-        meta = tx.objectStore('meta');
-      const dr = docs.getAll() as IDBRequest<StoredDocument[]>,
-        fr = folders.getAll() as IDBRequest<unknown[]>,
-        rr = meta.get('treeRevision') as IDBRequest<{ key: string; value: number } | undefined>,
-        op = operationId ? ops.get(operationId) : null;
-      let count = 0,
-        result: T | undefined,
+        meta = tx.objectStore('meta'),
+        placements = tx.objectStore('placements');
+      let result: T | undefined,
         failure: unknown = null,
         committed: ChangeSet | null = null;
-      const apply = () => {
-        if (++count !== (op ? 4 : 3)) return;
+      const abort = (error: unknown) => {
+        failure = error;
         try {
-          if (op?.result) {
-            if (op.result.expired === true)
-              fail(
-                'OPERATION_EXPIRED',
-                'This operation cannot be replayed because its document was deleted',
-              );
-            if (!matchesFingerprint(op.result.fingerprint, fingerprint))
-              fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
-            result = op.result.result as T;
-            return;
-          }
-          const storedRevision = rr.result?.value;
+          tx.abort();
+        } catch {}
+      };
+      const request = operationId ? ops.get(operationId) : null;
+      const load = () => {
+        try {
+          const placementsRequest = placements.getAll() as IDBRequest<unknown[]>;
+          placementsRequest.onerror = () => abort(placementsRequest.error);
+          placementsRequest.onsuccess = () => {
+            try {
+              const allPlacements = placementsRequest.result
+                .map(storedPlacement)
+                .filter((placement): placement is DocumentPlacement => placement !== null);
+              const needed = new Set(scope?.documentIds ?? []);
+              if (scope?.parents) {
+                const parents = new Set(scope.parents.map((parent) => parent ?? null));
+                for (const placement of allPlacements)
+                  if (placement.invalid !== true && parents.has(placement.parentId))
+                    needed.add(placement.id);
+              }
+              const documentRequests = scope
+                ? [...needed].map((id) => docs.get(id))
+                : [docs.getAll()];
+              const foldersRequest = folders.getAll() as IDBRequest<unknown[]>;
+              const revisionRequest = meta.get('treeRevision') as IDBRequest<
+                { key: string; value: number } | undefined
+              >;
+              const countRequest = scope ? docs.count() : null;
+              const documentValues: unknown[] = new Array(documentRequests.length);
+              let remaining = 2 + documentRequests.length + (countRequest === null ? 0 : 1);
+              const finish = () => {
+                if (--remaining !== 0) return;
+                const folderValues = foldersRequest.result;
+                const revision = revisionRequest.result?.value;
+                if (scope && countRequest && countRequest.result !== allPlacements.length) {
+                  // A row was added or removed outside this build: the placement
+                  // cache cannot vouch for the tree, so validate the full store
+                  // once and rebuild the cache from it.
+                  const fallback = docs.getAll() as IDBRequest<unknown[]>;
+                  fallback.onerror = () => abort(fallback.error);
+                  fallback.onsuccess = () => {
+                    try {
+                      apply(allPlacements, folderValues, revision, fallback.result, true);
+                    } catch (error) {
+                      abort(error);
+                    }
+                  };
+                  return;
+                }
+                apply(
+                  allPlacements,
+                  folderValues,
+                  revision,
+                  scope ? documentValues : ((documentValues[0] as unknown[]) ?? []),
+                  false,
+                );
+              };
+              foldersRequest.onsuccess = finish;
+              foldersRequest.onerror = () => abort(foldersRequest.error);
+              revisionRequest.onsuccess = finish;
+              revisionRequest.onerror = () => abort(revisionRequest.error);
+              if (countRequest) {
+                countRequest.onsuccess = finish;
+                countRequest.onerror = () => abort(countRequest.error);
+              }
+              documentRequests.forEach((documentRequest, index) => {
+                documentRequest.onsuccess = () => {
+                  documentValues[index] = documentRequest.result;
+                  finish();
+                };
+                documentRequest.onerror = () => abort(documentRequest.error);
+              });
+            } catch (error) {
+              abort(error);
+            }
+          };
+        } catch (error) {
+          abort(error);
+        }
+      };
+      const apply = (
+        allPlacements: DocumentPlacement[],
+        folderValues: unknown[],
+        storedRevision: unknown,
+        documentValues: unknown[],
+        full: boolean,
+      ) => {
+        try {
           if (storedRevision !== undefined && !isNonNegativeInteger(storedRevision))
             fail('UNSUPPORTED_SCHEMA', 'The stored tree revision is invalid.');
           const revision = storedRevision ?? 0;
@@ -641,21 +517,66 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           // backend and the optional port signature.
           if (expectedRevision !== undefined && expectedRevision !== revision)
             fail('TREE_CONFLICT', 'Tree changed; refresh and retry');
-          const snapshot = inspectTreeStores(dr.result, fr.result);
+          if (!full && allPlacements.some((placement) => placement.invalid === true))
+            fail(
+              'UNSUPPORTED_SCHEMA',
+              'Some stored records cannot be read, so the change was not applied.',
+            );
+          const snapshot = inspectTreeStores(documentValues, folderValues);
           assertTreeIntegrity(snapshot);
           const documents = snapshot.documents;
-          const oldDocuments = new Map(documents.map((item) => [item.id, item]));
+          const oldPlacements = new Map(
+            allPlacements.map((placement) => [placement.id, placement]),
+          );
+          const oldSnapshots = new Map(
+            documents.map((document) => [document.id, documentWriteSnapshot(document)]),
+          );
+          const oldFolders = new Map(snapshot.folders.map((item) => [item.id, item]));
           const tree: ReviewTree = {
             documents,
-            nodes: treeNodes(documents, snapshot.folders),
+            nodes: full
+              ? treeNodes(documents, snapshot.folders)
+              : placementNodes(allPlacements, snapshot.folders),
             treeRevision: revision,
           };
           result = mutate(tree);
-          docs.clear();
-          folders.clear();
-          for (const document of tree.documents) docs.put(stored(document));
+          const next = new Map(tree.documents.map((item) => [item.id, item]));
+          const nextNodes = new Map(
+            tree.nodes.flatMap((node) =>
+              node.kind === 'document' ? [[node.documentId, node] as const] : [],
+            ),
+          );
+          const added = new Set([...nextNodes.keys()].filter((id) => !oldPlacements.has(id)));
+          const removed = new Set([...oldPlacements.keys()].filter((id) => !nextNodes.has(id)));
+          for (const id of removed) {
+            docs.delete(id);
+            placements.delete(id);
+          }
+          for (const [id, document] of next) {
+            const prior = oldSnapshots.get(id);
+            const node = nextNodes.get(id);
+            const placement = oldPlacements.get(id);
+            const moved =
+              node !== undefined &&
+              (!placement ||
+                placement.parentId !== (node.parentId || null) ||
+                placement.sortOrder !== (node.sortOrder || 0));
+            if (prior && !moved && !documentNeedsWrite(document, prior)) continue;
+            docs.put(stored(document));
+            placements.put(placementOf(document));
+          }
           for (const node of tree.nodes) {
-            if (node.kind === 'folder')
+            if (node.kind !== 'folder') continue;
+            const prior = oldFolders.get(node.id);
+            oldFolders.delete(node.id);
+            if (
+              !prior ||
+              prior.name !== node.name ||
+              prior.parentId !== (node.parentId || null) ||
+              prior.sortOrder !== (node.sortOrder || 0) ||
+              prior.createdAt !== node.createdAt ||
+              prior.updatedAt !== node.updatedAt
+            )
               folders.put({
                 id: node.id,
                 name: node.name,
@@ -665,10 +586,10 @@ export class IndexedDbReviewStorage implements ReviewStorage {
                 updatedAt: node.updatedAt || new Date().toISOString(),
               });
           }
+          for (const id of oldFolders.keys()) folders.delete(id);
           meta.put({ key: 'treeRevision', value: revision + 1 });
           if (result && typeof result === 'object' && !Array.isArray(result))
             result = { ...result, treeRevision: revision + 1 };
-          const next = new Map(tree.documents.map((item) => [item.id, item]));
           // Remember which document a create produced so deleting it can drop the
           // retained payload. Folder results are not in `next` and stay out.
           const resultId =
@@ -676,9 +597,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
               ? (result as { id?: unknown }).id
               : undefined;
           const documentId =
-            typeof resultId === 'string' && next.has(resultId) && !oldDocuments.has(resultId)
-              ? resultId
-              : undefined;
+            typeof resultId === 'string' && added.has(resultId) ? resultId : undefined;
           if (operationId)
             ops.put({
               id: operationId,
@@ -686,39 +605,47 @@ export class IndexedDbReviewStorage implements ReviewStorage {
               ...(documentId === undefined ? {} : { documentId }),
               result: result ?? null,
             });
-          // A deleted document must not leave its document-scoped collaboration
-          // instructions behind; the review kernel relies on this contract.
-          for (const id of oldDocuments.keys())
-            if (!next.has(id)) meta.delete(`instructions:doc:${id}`);
+          for (const id of removed) meta.delete(`instructions:doc:${id}`);
+          expireOperations(ops, removed, abort);
           const documentsChanged: NonNullable<ChangeSet['documentsChanged']> = [];
           for (const [id, document] of next)
-            if (!oldDocuments.has(id) || oldDocuments.get(id)?.revision !== document.revision)
+            if (!oldPlacements.has(id) || oldPlacements.get(id)?.revision !== document.revision)
               documentsChanged.push({ id, revision: document.revision ?? null });
-          for (const id of oldDocuments.keys())
-            if (!next.has(id)) documentsChanged.push({ id, revision: null, deleted: true });
+          for (const id of removed) documentsChanged.push({ id, revision: null, deleted: true });
           committed = { treeRevision: revision + 1, documentsChanged };
         } catch (error) {
-          failure = error;
-          try {
-            tx.abort();
-          } catch {}
+          abort(error);
         }
       };
-      for (const request of [dr, fr, rr, ...(op ? [op] : [])]) {
-        request.onsuccess = apply;
-        request.onerror = () => {
-          failure = request.error;
+      if (request) {
+        request.onsuccess = () => {
           try {
-            tx.abort();
-          } catch {}
+            if (request.result) {
+              if (request.result.expired === true)
+                fail(
+                  'OPERATION_EXPIRED',
+                  'This operation cannot be replayed because its document was deleted',
+                );
+              if (!matchesFingerprint(request.result.fingerprint, fingerprint))
+                fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
+              result = request.result.result as T;
+              return;
+            }
+            load();
+          } catch (error) {
+            abort(error);
+          }
         };
+        request.onerror = () => abort(request.error);
+      } else {
+        load();
       }
       tx.oncomplete = () => {
         db.close();
         if (committed) this.onCommit(committed);
         resolve(result as T);
       };
-      tx.onabort = tx.onerror = () => {
+      tx.onabort = () => {
         db.close();
         reject(failure || tx.error || new Error('IndexedDB tree transaction failed'));
       };

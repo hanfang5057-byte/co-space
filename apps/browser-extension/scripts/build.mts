@@ -3,6 +3,7 @@ import { cp, mkdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeIcons } from './icons.mts';
+import { BROWSER_EXTENSION_VERSION } from '../version.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'dist/unpacked');
@@ -50,6 +51,9 @@ try {
     ...assetOptions,
     entryPoints: [{ in: path.join(root, 'review-entry.tsx'), out: 'review.bundle' }],
     format: 'iife',
+    // The workbench prints this next to the brand; without the define a packaged
+    // build advertises itself as “development”.
+    define: { __COSPACE_BUILD_VERSION__: JSON.stringify(BROWSER_EXTENSION_VERSION) },
   });
   await build({
     ...assetOptions,
