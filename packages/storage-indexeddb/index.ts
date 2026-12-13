@@ -242,6 +242,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   /** Serialize every store once; callers decide how to bound the result. */
   async #exportText(): Promise<{
     text: string;
+    exportedAt: string;
     counts: { documents: number; folders: number; operations: number };
   }> {
     const db = await this.#open();
@@ -255,14 +256,16 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           ]),
         ),
       ) as BackupStores;
+      const exportedAt = new Date().toISOString();
       return {
         text: JSON.stringify({
           format: BACKUP_FORMAT,
           formatVersion: BACKUP_FORMAT_VERSION,
           databaseVersion: DB_VERSION,
-          exportedAt: new Date().toISOString(),
+          exportedAt,
           stores,
         }),
+        exportedAt,
         counts: {
           documents: stores.documents.length,
           folders: stores.folders.length,
@@ -301,20 +304,27 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   ): Promise<{ parts: string[]; manifest: BackupManifest }> {
     if (!Number.isSafeInteger(maxPartBytes) || maxPartBytes <= 0)
       fail('INVALID_INPUT', 'The backup part size must be a positive integer.');
-    const { text, counts } = await this.#exportText();
-    const bytes = new TextEncoder().encode(text).byteLength;
-    if (bytes > MAX_CHUNKED_BACKUP_BYTES)
+    const { text: serialized, exportedAt, counts } = await this.#exportText();
+    // File.text() strips an initial BOM, so escape any U+FEFF that could
+    // become the first character of a part. The decoded JSON is unchanged.
+    const text = serialized.replaceAll('\uFEFF', '\\uFEFF');
+    const encoded = new TextEncoder().encode(text);
+    if (encoded.byteLength > MAX_CHUNKED_BACKUP_BYTES)
       fail('RESULT_TOO_LARGE', 'The browser profile is too large to export at all.', {
-        estimatedBytes: bytes,
+        estimatedBytes: encoded.byteLength,
       });
-    // Characters, not bytes, are the split unit; three bytes per character is the
-    // worst case for UTF-8, so a part never exceeds `maxPartBytes`.
-    const charsPerPart = Math.max(1, Math.floor(maxPartBytes / 3));
+    // Each part is independently encoded as a file. A boundary must therefore
+    // fall between UTF-8 code points, including for characters with surrogate pairs.
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     const parts: string[] = [];
-    for (let offset = 0; offset < text.length; offset += charsPerPart)
-      parts.push(text.slice(offset, offset + charsPerPart));
-    if (parts.length === 0) parts.push(text);
-    const exportedAt = JSON.parse(text).exportedAt as string;
+    for (let offset = 0; offset < encoded.byteLength;) {
+      let end = Math.min(offset + maxPartBytes, encoded.byteLength);
+      while (end > offset && ((encoded[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+      if (end === offset)
+        fail('INVALID_INPUT', 'The backup part size cannot fit a UTF-8 character.');
+      parts.push(decoder.decode(encoded.subarray(offset, end)));
+      offset = end;
+    }
     const files = await Promise.all(
       parts.map(async (part, index) => ({
         name: backupPartName(exportedAt, index + 1, parts.length),
@@ -330,7 +340,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         databaseVersion: DB_VERSION,
         exportedAt,
         parts: parts.length,
-        totalBytes: bytes,
+        totalBytes: encoded.byteLength,
         sha256: await digestText(text),
         ...counts,
         files,
