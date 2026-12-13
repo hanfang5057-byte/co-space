@@ -78,11 +78,12 @@ try {
   // state used to "succeed" while the runtime never read a single imported row.
   // Refuse the combinations this tool cannot make meaningful instead.
   const sourceState = readDataState(sourceDb);
-  if (sourceState.representation === 'kernel')
+  if (sourceState.representation === 'kernel' || sourceState.representation === 'aggregate')
     fail(
       'The source profile already uses the current data layout; move the profile directory or open it where it is.',
     );
-  if (existsSync(targetDb) && readDataState(targetDb).representation === 'kernel')
+  const targetRepresentation = readDataState(targetDb).representation;
+  if (targetRepresentation === 'kernel' || targetRepresentation === 'aggregate')
     fail(
       'The target profile already uses the current data layout; importing normalized rows would not be read.',
     );

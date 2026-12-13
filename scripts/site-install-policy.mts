@@ -4,10 +4,15 @@ import { pinInstallCommands, reviewInstallCommands } from './sync-install-comman
 const STABLE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 
 export function validateStableSite(html: string): string {
-  const match = /dsh plugin add dsh-plugin-space@([^\s<"'`]+)/.exec(html);
+  // The rendered page splits the command into spans so it can wrap on narrow
+  // screens; strip tags before matching so the pin is still found.
+  const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  // Capture only version characters: stripping tags removes the `<` that used
+  // to stop the match before following copy such as “复制”.
+  const match = /dsh plugin add dsh-plugin-space@([0-9A-Za-z.\-]+)/.exec(text);
   const version = match?.[1];
   if (!version || !STABLE.test(version)) throw new Error('Pages must pin a stable DSH version');
-  const review = reviewInstallCommands(html, version);
+  const review = reviewInstallCommands(text, version);
   if (review.stale.length || review.floating.length || review.missing)
     throw new Error('Pages contains inconsistent or floating DSH install commands');
   return version;

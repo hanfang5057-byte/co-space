@@ -1,12 +1,25 @@
 import { useState } from 'react';
-import { companionDownloads } from './companion-downloads.ts';
-import type { CompanionDownloads } from './companion-downloads.ts';
+import { companionDownloads, extensionDownload } from './companion-downloads.ts';
+import type { SiteCopy } from './copy.tsx';
+import { SITE_COPY, agentInstallInstruction, osLabel } from './copy.tsx';
+import type { Lang } from './copy.tsx';
 
-const OS_LABELS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', windows: 'Windows' };
-
-function osLabel(os: string): string {
-  return OS_LABELS[os] ?? os;
+declare global {
+  /** Replaced by the site build with the published DSH version. */
+  var __COSPACE_DSH_VERSION__: string | undefined;
 }
+
+/**
+ * Fallback pin for offline builds and tests.
+ *
+ * `scripts/sync-install-commands.mts` rewrites this literal with the release
+ * version, and `scripts/build-site.mts` replaces it with the latest published
+ * version at build time. It exists so the source is valid without a network.
+ */
+const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.3';
+
+/** Version parsed from the fallback command, used when no build version is passed. */
+const DSH_PLUGIN_VERSION = /@([^\s]+)$/.exec(DSH_INSTALL_COMMAND)?.[1] ?? '0.3.3';
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -14,62 +27,41 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** Copyable instruction the user hands to their Agent for a local install. */
-function agentInstallInstruction(downloads: CompanionDownloads): string {
-  const platforms = downloads.assets
-    .map((asset) => `- ${osLabel(asset.os)} ${asset.arch}：${asset.file}`)
-    .join('\n');
-  return [
-    '请帮我安装 CoSpace 浏览器连接器（Rust Companion），并保留我已有的 MCP、skill 和浏览器设置。',
-    '',
-    `版本清单：${downloads.manifestUrl}`,
-    '',
-    '1. 打开清单，按当前系统和 CPU 架构选择压缩包：',
-    platforms,
-    '2. 下载后先核对清单里的 size 和 sha256，再解压出清单里的 binary（Windows 是 .exe）。校验不通过就停止，不要跳过。',
-    '3. 把可执行文件安装到用户目录下的稳定路径并加入 PATH（不需要管理员权限），保留执行权限；只改动 CoSpace 相关文件。',
-    '4. 按清单里的 skills 下载 SKILL.md，安装为名为 cospace-review 的 skill。',
-    '5. 在 MCP 配置里新增一个 stdio 服务，命令为 cospace-companion mcp。写配置前先备份，只新增 CoSpace 条目。',
-    '6. 运行 cospace-companion install-host --extension-id <扩展页面显示的 ID> 注册浏览器 Native Messaging Host；只注册 CoSpace 这一项。',
-    '7. 完成后告诉我需要重启哪个助手，以及在浏览器扩展里做一次只读验收的步骤；任一步失败时给出具体命令和错误。',
-  ].join('\n');
-}
-
-function Brand({ href, icon = 'assets/cospace-icon.svg' }: { href: string; icon?: string }) {
+function Brand({ href }: { href: string }) {
   return (
     <a className="brand" href={href}>
-      <img src={icon} alt="" />
+      <img src="/assets/cospace-icon.svg" alt="" />
       <span>CoSpace</span>
     </a>
   );
 }
 
-function Footer({ privacy = false }: { privacy?: boolean }) {
-  const home = privacy ? '../../' : '#top';
+function Footer({ lang = 'zh', privacy = false }: { lang?: Lang; privacy?: boolean }) {
+  const t = SITE_COPY[lang];
   return (
     <footer className="foot">
       <div className="foot-inner">
-        <Brand href={home} icon={privacy ? '../../assets/cospace-icon.svg' : undefined} />
-        <span className="foot-note">AI 帮你完善文档，采纳与否由你决定。</span>
+        <Brand href={privacy ? '/' : '#top'} />
+        <span className="foot-note">{t.footer.note}</span>
         {!privacy && (
           <div className="foot-links">
-            <a href="privacy/browser-extension/">浏览器插件隐私说明</a>
+            <a href="/privacy/browser-extension/">{t.footer.privacy}</a>
             <a href="https://github.com/hanfang5057-byte/co-space" target="_blank" rel="noreferrer">
-              GitHub
+              {t.footer.github}
             </a>
             <a
               href="https://www.npmjs.com/package/dsh-plugin-space"
               target="_blank"
               rel="noreferrer"
             >
-              npm
+              {t.footer.npm}
             </a>
             <a
               href="https://github.com/hanfang5057-byte/co-space/blob/main/LICENSE"
               target="_blank"
               rel="noreferrer"
             >
-              MIT
+              {t.footer.license}
             </a>
           </div>
         )}
@@ -78,16 +70,16 @@ function Footer({ privacy = false }: { privacy?: boolean }) {
   );
 }
 
-function CopyButton({ command }: { command: string }) {
-  const [label, setLabel] = useState('复制');
+function CopyButton({ command, labels }: { command: string; labels: SiteCopy['copy'] }) {
+  const [label, setLabel] = useState(labels.copy);
   async function copy() {
     try {
       await navigator.clipboard.writeText(command);
-      setLabel('已复制');
+      setLabel(labels.copied);
     } catch {
-      setLabel('请手动复制');
+      setLabel(labels.manual);
     }
-    window.setTimeout(() => setLabel('复制'), 1600);
+    window.setTimeout(() => setLabel(labels.copy), 1600);
   }
   return (
     <button className="copy" type="button" onClick={() => void copy()}>
@@ -96,204 +88,252 @@ function CopyButton({ command }: { command: string }) {
   );
 }
 
-export function SiteApp() {
+/** Link to the same page in the other language. */
+function LangSwitch({ lang }: { lang: Lang }) {
+  const t = SITE_COPY[lang];
+  return (
+    <a
+      className="lang-switch"
+      href={lang === 'zh' ? '/en/' : '/'}
+      hrefLang={t.lang.hreflang}
+      lang={t.lang.hreflang}
+      aria-label={t.lang.aria}
+    >
+      {t.lang.label}
+    </a>
+  );
+}
+
+export function SiteApp({
+  lang = 'zh',
+  version = DSH_PLUGIN_VERSION,
+}: {
+  lang?: Lang;
+  version?: string;
+}) {
+  const t = SITE_COPY[lang];
   const downloads = companionDownloads;
-  const instruction = downloads ? agentInstallInstruction(downloads) : '';
+  const heroImage = `/assets/extension-workbench-${lang}.png`;
+  // Kept out of the sync pattern on purpose: the build supplies the version,
+  // while `DSH_INSTALL_COMMAND` above is the checked-in offline fallback.
+  const command = ['dsh plugin add', `dsh-plugin-space@${version}`].join(' ');
+  const instruction = downloads ? agentInstallInstruction(lang, downloads) : '';
   return (
     <>
       <a className="skip" href="#install">
-        跳到安装
+        {t.skip}
       </a>
       <header className="bar">
-        <Brand href="#top" />
-        <nav aria-label="主导航">
-          <a href="#install">下载</a>
-          <a href="#use">使用</a>
-          <a href="https://github.com/hanfang5057-byte/co-space" target="_blank" rel="noreferrer">
-            GitHub<span aria-hidden="true">&#8599;</span>
-          </a>
-        </nav>
-        <a className="bar-cta" href="#dsh">
-          安装 DSH 插件
-        </a>
+        <div className="bar-sticky">
+          <div className="bar-inner">
+            <Brand href="#top" />
+            <nav aria-label={t.nav.aria}>
+              <a href="#install">{t.nav.install}</a>
+              <a href="#use">{t.nav.use}</a>
+              <a
+                href="https://github.com/hanfang5057-byte/co-space"
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t.nav.github}
+                <span aria-hidden="true">&#8599;</span>
+              </a>
+            </nav>
+            <div className="bar-actions">
+              <LangSwitch lang={lang} />
+              <a className="bar-cta" href="#dsh">
+                {t.nav.cta}
+              </a>
+            </div>
+          </div>
+          <span className="bar-shadow" aria-hidden="true" />
+        </div>
       </header>
 
       <main id="top">
         <section className="hero">
-          <p className="tag">CoSpace</p>
-          <h1>
-            和 AI 一起写，
-            <br />
-            把决定权留给<em>自己</em>。
-          </h1>
-          <p className="lead">
-            让 AI 助手起草并提出修改建议。每一处变化都清晰可见，由你决定是否采纳。
-          </p>
+          <p className="tag">{t.hero.tag}</p>
+          <h1>{t.hero.title}</h1>
+          <p className="lead">{t.hero.lead}</p>
           <div className="cta-row">
             <a className="btn primary" href="#dsh">
-              安装 DSH 插件
+              {t.hero.primary}
             </a>
-            <a className="btn ghost" href="#dsh">
-              在 DSH 中安装
+            <a className="btn ghost" href="#browser-extension">
+              {t.hero.secondary}
             </a>
           </div>
+          <ul className="trust" role="list">
+            {t.hero.trust.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
           <figure className="shot">
-            <img
-              src="assets/preview-desktop.png"
-              width="1920"
-              height="1170"
-              alt="CoSpace 文档工作台展示修改建议和评论。"
-            />
-            <figcaption>在文档中留下评论，逐条决定是否采纳 AI 助手提出的修改。</figcaption>
+            <img src={heroImage} width="1280" height="800" alt={t.hero.figureAlt} />
+            <figcaption>
+              {t.hero.figureCaption}{' '}
+              <a className="zoom" href={heroImage} target="_blank" rel="noreferrer">
+                {t.hero.fullSize}
+                <span aria-hidden="true">&#8599;</span>
+              </a>
+            </figcaption>
           </figure>
         </section>
 
-        <section className="install" id="install">
+        <section className="install" id="install" tabIndex={-1}>
           <header className="section-head">
-            <h2>选择你的入口</h2>
-            <p>选择 DSH 插件，或使用独立的浏览器插件。</p>
+            <h2>{t.install.heading}</h2>
+            <p>{t.install.sub}</p>
           </header>
           <div className="cards">
             <article className="card" id="dsh">
               <div className="card-head">
-                <span className="mark">DSH 插件</span>
+                <span className="mark">{t.install.dsh.mark}</span>
               </div>
-              <h3>dsh-plugin-space</h3>
-              <p className="card-lead">
-                在 DSH 对话中引用文档，让 AI 助手提出修改建议，再逐条决定是否采纳。
-              </p>
-              <ol className="steps">
-                <li>
-                  打开 DSH 左侧 <b>Plugins</b>，点 <b>Add plugin</b>。
-                </li>
-                <li>输入下方命令中的插件和版本，确认安装后启用。</li>
-                <li>
-                  从左侧栏进入 <b>CoSpace</b>。
-                </li>
+              <h3>{t.install.dsh.title}</h3>
+              <p className="card-lead">{t.install.dsh.lead}</p>
+              <ol className="steps" role="list">
+                {t.install.dsh.steps.map((step, index) => (
+                  <li key={index}>{step}</li>
+                ))}
               </ol>
+              <ul className="features" role="list">
+                {t.install.dsh.features.map((feature) => (
+                  <li key={feature}>{feature}</li>
+                ))}
+              </ul>
+              <p className="field-label">{t.install.dsh.commandLabel}</p>
               <div className="command">
-                <code>dsh plugin add dsh-plugin-space@0.3.2</code>
-                <CopyButton command="dsh plugin add dsh-plugin-space@0.3.2" />
+                <code>
+                  <span>dsh plugin add </span>
+                  <span>{`dsh-plugin-space@${version}`}</span>
+                </code>
+                <CopyButton command={command} labels={t.copy} />
               </div>
-              <p className="note">
-                支持 DSH <code>0.2.3-alpha.2</code> 及以上（已实测 <code>0.2.3-alpha.2</code>–
-                <code>0.3.0-alpha.1</code>，后续版本同样加载）· · Node.js 24.x（≥24.22.3）或
-                ≥26.13.1（与宿主引擎范围一致）
-              </p>
-              <p className="note">
-                想从市场发现：在 <b>Experimental plugins</b> 开启 <b>Custom plugin indexes</b>
-                ，再添加
-                <a
-                  href="https://cospace.hakov.cn/market/index.json"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  索引源<span aria-hidden="true">&#8599;</span>
-                </a>
-                。
-              </p>
+              <p className="note">{t.install.dsh.supportNote}</p>
+              <p className="note">{t.install.dsh.runtimeNote}</p>
+              <p className="note">{t.install.dsh.marketNote}</p>
             </article>
             <article className="card" id="browser-extension">
               <div className="card-head">
-                <span className="mark">浏览器插件</span>
-                <span className="badge">商店审核中</span>
+                <span className="mark">{t.install.browser.mark}</span>
+                <span className="badge">{t.install.browser.badge}</span>
               </div>
-              <h3>CoSpace · AI 文档协作</h3>
-              <p className="card-lead">
-                独立的 Chromium 浏览器扩展。连接本机 Rust Companion 后，你配置的 AI
-                助手可以读取指定文档并提出修改建议；文档保存在当前浏览器中，由你决定是否采纳。
-              </p>
-              <ol className="steps">
-                <li>
-                  扩展正在 Chrome
-                  应用商店审核中，通过后这里会换成商店安装按钮；在此之前不提供安装链接。
-                </li>
-                <li>复制下面的安装指引，交给你的 AI 助手（Agent）。</li>
-                <li>
-                  Agent 会下载对应平台的 Rust Companion 和 skill，配置
-                  MCP，并注册浏览器桥接；完成后重启助手，在扩展里做一次只读验收。
-                </li>
+              <h3>{t.install.browser.title}</h3>
+              <p className="card-lead">{t.install.browser.lead}</p>
+              <ol className="steps" role="list">
+                {t.install.browser.steps.map((step, index) => (
+                  <li key={index}>{step}</li>
+                ))}
               </ol>
-              {downloads ? (
+              <p className="field-label">{t.install.browser.storesLabel}</p>
+              <div className="stores">
+                <div className="store">
+                  <span className="store-name">{t.install.browser.chrome}</span>
+                  <span className="store-state">{t.install.browser.pending}</span>
+                </div>
+                <div className="store">
+                  <span className="store-name">{t.install.browser.edge}</span>
+                  <span className="store-state">{t.install.browser.pending}</span>
+                </div>
+              </div>
+              <p className="note">{t.install.browser.storeNote}</p>
+              {extensionDownload ? (
                 <>
-                  <p className="version">
-                    当前连接器版本 <code>{downloads.companionVersion}</code> ·{' '}
-                    <a href={downloads.manifestUrl}>版本清单</a>
-                  </p>
-                  <div className="guide-prompt">
-                    <pre>{instruction}</pre>
-                    <div className="prompt-actions">
-                      <CopyButton command={instruction} />
-                    </div>
-                  </div>
-                  <h4>手动下载</h4>
-                  <div className="downloads">
-                    {downloads.assets.map((asset) => (
-                      <a className="dl" key={asset.file} href={asset.href} download>
-                        <span className="dl-name">
-                          {osLabel(asset.os)} · {asset.arch}
-                        </span>
-                        <span className="dl-meta">{asset.file}</span>
-                        <span className="dl-meta">
-                          {formatBytes(asset.size)} · sha256 {asset.sha256.slice(0, 12)}
-                        </span>
-                      </a>
-                    ))}
-                  </div>
+                  <a className="btn primary download-btn" href={extensionDownload.href} download>
+                    {t.install.browser.downloadLabel}
+                  </a>
+                  <p className="note">{t.install.browser.downloadMeta}</p>
                   <p className="note">
-                    压缩包、skill 和清单来自同一站点；Agent 会先核对 SHA-256，再安装到用户目录。
+                    {t.install.browser.extensionVersionLabel} {extensionDownload.version} ·{' '}
+                    {formatBytes(extensionDownload.size)} · sha256{' '}
+                    {extensionDownload.sha256.slice(0, 12)}
                   </p>
                 </>
               ) : (
                 <p className="note">
-                  连接器下载尚未发布：发布后这里会显示各平台的压缩包、大小与
-                  SHA-256。扩展商店审核通过前也不会提供安装链接。
+                  {t.install.browser.downloadPending}{' '}
+                  <a
+                    href="https://github.com/hanfang5057-byte/co-space/tree/main/apps/browser-extension"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t.install.browser.sourceLink}
+                    <span aria-hidden="true">&#8599;</span>
+                  </a>
                 </p>
               )}
-              <p className="note">浏览器插件与 DSH 插件使用独立数据，不共享或复制彼此的文档。</p>
+              {downloads ? (
+                <>
+                  <p className="version">
+                    {t.install.browser.versionLabel} <code>{downloads.companionVersion}</code> ·{' '}
+                    <a href={downloads.manifestUrl}>{t.install.browser.manifestLabel}</a>
+                  </p>
+                  <details className="guide">
+                    <summary>{t.install.browser.guideSummary}</summary>
+                    <p className="note">{t.install.browser.guideHint}</p>
+                    <div className="guide-prompt">
+                      <pre>{instruction}</pre>
+                      <div className="prompt-actions">
+                        <CopyButton command={instruction} labels={t.copy} />
+                      </div>
+                    </div>
+                  </details>
+                  <details className="guide">
+                    <summary>{t.install.browser.manualHeading}</summary>
+                    <div className="downloads">
+                      {downloads.assets.map((asset) => (
+                        <a className="dl" key={asset.file} href={asset.href} download>
+                          <span className="dl-name">
+                            {osLabel(asset.os)} · {asset.arch}
+                          </span>
+                          <span className="dl-meta">{asset.file}</span>
+                          <span className="dl-meta">
+                            {formatBytes(asset.size)} · sha256 {asset.sha256.slice(0, 12)}
+                          </span>
+                        </a>
+                      ))}
+                    </div>
+                    <p className="note">{t.install.browser.downloadNote}</p>
+                  </details>
+                </>
+              ) : (
+                <p className="note">{t.install.browser.pendingNote}</p>
+              )}
+              <p className="note">{t.install.browser.dataNote}</p>
             </article>
           </div>
         </section>
 
         <section className="use" id="use">
           <header className="section-head">
-            <h2>工作方式</h2>
+            <h2>{t.use.heading}</h2>
           </header>
-          <ol className="flow">
-            <li>
-              <span>01</span>
-              <h3>选择文档</h3>
-              <p>新建一份文档，或选择你想继续完善的内容。</p>
-            </li>
-            <li>
-              <span>02</span>
-              <h3>提出建议</h3>
-              <p>告诉 AI 助手你的想法，也可以在文档里留下评论。</p>
-            </li>
-            <li>
-              <span>03</span>
-              <h3>由你决定</h3>
-              <p>逐条查看修改，采纳你认可的内容，其余保持原样。</p>
-            </li>
+          <ol className="flow" role="list">
+            {t.use.steps.map((step, index) => (
+              <li key={step.title}>
+                <span>{String(index + 1).padStart(2, '0')}</span>
+                <h3>{step.title}</h3>
+                <p>{step.body}</p>
+              </li>
+            ))}
           </ol>
-          <figure className="shot use-shot">
-            <img
-              src="assets/preview.png"
-              width="2114"
-              height="1242"
-              alt="在 DeepSeek Harness 中打开 CoSpace：AI 助手提出修改建议，正文标出增删内容，由用户逐条决定是否采纳。"
-            />
-            <figcaption>
-              同一个流程也在 DSH 里：AI 助手提出建议，正文标出修改位置，你逐条决定是否采纳。
-            </figcaption>
+          <figure className="demo">
+            <div className="demo-doc" aria-hidden="true">
+              <p className="demo-line">
+                <del>{t.use.demoBefore}</del> <ins>{t.use.demoAfter}</ins>
+              </p>
+              <div className="demo-actions">
+                <span className="chip primary">{t.use.demoKeep}</span>
+                <span className="chip">{t.use.demoReject}</span>
+              </div>
+            </div>
+            <figcaption>{t.use.demoCaption}</figcaption>
           </figure>
-          <p className="privacy">
-            DSH 插件的数据保存在本机 SQLite；浏览器插件的数据保存在浏览器
-            IndexedDB。两个入口各自独立。
-          </p>
+          <p className="privacy">{t.use.privacyNote}</p>
         </section>
       </main>
-      <Footer />
+      <Footer lang={lang} />
     </>
   );
 }
@@ -302,17 +342,22 @@ export function PrivacyPage() {
   return (
     <>
       <header className="bar">
-        <Brand href="../../" icon="../../assets/cospace-icon.svg" />
-        <nav aria-label="主导航">
-          <a href="../../">返回首页</a>
-          <a
-            href="https://github.com/hanfang5057-byte/co-space/issues"
-            target="_blank"
-            rel="noreferrer"
-          >
-            联系支持
-          </a>
-        </nav>
+        <div className="bar-sticky">
+          <div className="bar-inner">
+            <Brand href="/" />
+            <nav aria-label="主导航">
+              <a href="/">返回首页</a>
+              <a
+                href="https://github.com/hanfang5057-byte/co-space/issues"
+                target="_blank"
+                rel="noreferrer"
+              >
+                联系支持
+              </a>
+            </nav>
+          </div>
+          <span className="bar-shadow" aria-hidden="true" />
+        </div>
       </header>
       <main className="privacy-page">
         <p className="tag">隐私与数据</p>

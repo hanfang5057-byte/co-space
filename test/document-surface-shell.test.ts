@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = (relative: string) => readFile(path.join(root, relative), 'utf8');
-const [app, sidebar, css] = await Promise.all([
-  source('packages/review-ui/src/SpaceApp.tsx'),
+const [documentView, sidebar, css] = await Promise.all([
+  source('packages/review-ui/src/SpaceDocumentView.tsx'),
   source('packages/review-ui/src/SpaceSidebar.tsx'),
   source('packages/review-ui/src/space.css'),
 ]);
@@ -17,8 +17,8 @@ test('both surfaces mount the same document shell and scroll container', () => {
   // what keeps the docked editor toolbar, the sticky rails and scroll restore on
   // one geometry. A second main class is how the toolbar ended up parked above
   // the scrollport and clipped.
-  assert.match(app, /<main className="space-main">/);
-  assert.doesNotMatch(app, /space-sidebar-main/);
+  assert.match(documentView, /<main className="space-main">/);
+  assert.doesNotMatch(documentView, /space-sidebar-main/);
   assert.doesNotMatch(sidebar, /space-sidebar-main/);
   assert.doesNotMatch(css, /\.space-sidebar-main\b/);
 });

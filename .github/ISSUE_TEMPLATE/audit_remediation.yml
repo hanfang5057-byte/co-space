@@ -1,0 +1,62 @@
+name: Audit remediation
+description: Track one audit finding with enough context for a contributor to take it over.
+title: "[Audit] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Open one issue per finding. Use a title that names the affected component and the desired change.
+        Link the tracking issue when available.
+        Sanitize evidence before posting and use the private security reporting link for vulnerabilities.
+  - type: input
+    id: tracking-issue
+    attributes:
+      label: Tracking issue or audit reference
+      description: Link the parent issue or give the path and item number in the audit checklist.
+      placeholder: "Part of #123 · docs/audit-open-items.md, item 1"
+    validations:
+      required: false
+  - type: textarea
+    id: finding
+    attributes:
+      label: Finding and impact
+      description: Describe the observed behavior, its impact, and the expected outcome. Include reproducible steps, a measurement, or concrete code evidence. State which part is still unverified, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: starting-point
+    attributes:
+      label: Where to start
+      description: Give repository-relative paths and relevant symbols or test names. Include the product entry point and any required version, fixture, or setup when relevant.
+      placeholder: |
+        - Entry point or test to run
+        - path/to/file.ts and symbol name
+        - Fixture or environment needed to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and constraints
+      description: Define the change this issue covers and list behavior it must preserve. If the work is partial, identify which parts are already fixed. Call out compatibility, data integrity, or release constraints where applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria and verification
+      description: Use one checkable outcome per bullet. Include relevant regression cases and exact repository test or build commands when known. State any validation that requires a specific host or deployment.
+      placeholder: |
+        - [ ] Describe the expected result through the relevant product entry point.
+        - [ ] Verify a failure case and the expected successful behavior when applicable.
+        - [ ] Run the relevant checks and record the commands and results in the PR.
+    validations:
+      required: true
+  - type: textarea
+    id: handoff
+    attributes:
+      label: Dependencies and handoff notes
+      description: Link blocking issues or related PRs. Note prior attempts or decisions that affect how the next contributor should proceed.
+    validations:
+      required: false

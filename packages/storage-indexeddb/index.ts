@@ -28,7 +28,15 @@ import {
   matchesFingerprint,
   storedFingerprint,
 } from './fingerprint.ts';
-import { canonical, isNonNegativeInteger, isRecord, stored, treeNodes } from './records.ts';
+import {
+  canonical,
+  documentNeedsWrite,
+  documentWriteSnapshot,
+  isNonNegativeInteger,
+  isRecord,
+  stored,
+  treeNodes,
+} from './records.ts';
 import type { StoredDocument } from './records.ts';
 
 interface ChangeSet {
@@ -120,6 +128,32 @@ function countStore(store: IDBObjectStore): Promise<{ records: number; bytes: nu
     };
     request.onerror = () => reject(request.error);
   });
+}
+
+// IndexedDB v1/v2 kept the request as JSON and lacked the documentId index key.
+function operationBelongsTo(row: Record<string, unknown>, removed: ReadonlySet<string>): boolean {
+  const removedId = (id: unknown) => typeof id === 'string' && removed.has(id);
+  if (typeof row.documentId === 'string') return removedId(row.documentId);
+  const result = row.result;
+  if (isRecord(result)) {
+    // Keep the deletion acknowledgement so retrying a delete can replay it.
+    if (result.deleted === true && typeof result.id === 'string') return false;
+    if (removedId(result.docId) || removedId(result.id)) return true;
+  }
+  if (typeof row.fingerprint !== 'string') return false;
+  try {
+    const request: unknown = JSON.parse(row.fingerprint);
+    if (!isRecord(request) || request.operation === 'deleteDocument') return false;
+    const inputs = Array.isArray(request.input) ? request.input : [request.input];
+    return inputs.some(
+      (input: unknown) =>
+        isRecord(input) &&
+        (request.operation !== 'saveInstructions' || input.scope === 'document') &&
+        removedId(input.docId),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export class IndexedDbReviewStorage implements ReviewStorage {
@@ -264,6 +298,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   /** Serialize every store once; callers decide how to bound the result. */
   async #exportText(): Promise<{
     text: string;
+    exportedAt: string;
     counts: { documents: number; folders: number; operations: number };
   }> {
     const db = await this.#open();
@@ -277,14 +312,16 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           ]),
         ),
       ) as BackupStores;
+      const exportedAt = new Date().toISOString();
       return {
         text: JSON.stringify({
           format: BACKUP_FORMAT,
           formatVersion: BACKUP_FORMAT_VERSION,
           databaseVersion: DB_VERSION,
-          exportedAt: new Date().toISOString(),
+          exportedAt,
           stores,
         }),
+        exportedAt,
         counts: {
           documents: stores.documents.length,
           folders: stores.folders.length,
@@ -323,20 +360,27 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   ): Promise<{ parts: string[]; manifest: BackupManifest }> {
     if (!Number.isSafeInteger(maxPartBytes) || maxPartBytes <= 0)
       fail('INVALID_INPUT', 'The backup part size must be a positive integer.');
-    const { text, counts } = await this.#exportText();
-    const bytes = new TextEncoder().encode(text).byteLength;
-    if (bytes > MAX_CHUNKED_BACKUP_BYTES)
+    const { text: serialized, exportedAt, counts } = await this.#exportText();
+    // File.text() strips an initial BOM, so escape any U+FEFF that could
+    // become the first character of a part. The decoded JSON is unchanged.
+    const text = serialized.replaceAll('\uFEFF', '\\uFEFF');
+    const encoded = new TextEncoder().encode(text);
+    if (encoded.byteLength > MAX_CHUNKED_BACKUP_BYTES)
       fail('RESULT_TOO_LARGE', 'The browser profile is too large to export at all.', {
-        estimatedBytes: bytes,
+        estimatedBytes: encoded.byteLength,
       });
-    // Characters, not bytes, are the split unit; three bytes per character is the
-    // worst case for UTF-8, so a part never exceeds `maxPartBytes`.
-    const charsPerPart = Math.max(1, Math.floor(maxPartBytes / 3));
+    // Each part is independently encoded as a file. A boundary must therefore
+    // fall between UTF-8 code points, including for characters with surrogate pairs.
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     const parts: string[] = [];
-    for (let offset = 0; offset < text.length; offset += charsPerPart)
-      parts.push(text.slice(offset, offset + charsPerPart));
-    if (parts.length === 0) parts.push(text);
-    const exportedAt = JSON.parse(text).exportedAt as string;
+    for (let offset = 0; offset < encoded.byteLength;) {
+      let end = Math.min(offset + maxPartBytes, encoded.byteLength);
+      while (end > offset && ((encoded[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+      if (end === offset)
+        fail('INVALID_INPUT', 'The backup part size cannot fit a UTF-8 character.');
+      parts.push(decoder.decode(encoded.subarray(offset, end)));
+      offset = end;
+    }
     const files = await Promise.all(
       parts.map(async (part, index) => ({
         name: backupPartName(exportedAt, index + 1, parts.length),
@@ -352,7 +396,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         databaseVersion: DB_VERSION,
         exportedAt,
         parts: parts.length,
-        totalBytes: bytes,
+        totalBytes: encoded.byteLength,
         sha256: await digestText(text),
         ...counts,
         files,
@@ -535,51 +579,6 @@ export class IndexedDbReviewStorage implements ReviewStorage {
       };
     });
   }
-  /**
-   * Replace a deleted document's retained operation results with tombstones.
-   *
-   * Rows keep their ID and fingerprint, so a replay reports `OPERATION_EXPIRED`
-   * rather than looking like a fresh write, but the retained payload — which
-   * contains the document body — is dropped. Rows written before operations
-   * carried a document ID are not found and stay as they are.
-   */
-  async purgeDocumentHistory(docId: string): Promise<{ purged: number }> {
-    const db = await this.#open();
-    try {
-      return await new Promise<{ purged: number }>((resolve, reject) => {
-        const tx = db.transaction('operations', 'readwrite');
-        const ops = tx.objectStore('operations');
-        let purged = 0;
-        let failure: unknown = null;
-        const abort = (error: unknown) => {
-          failure = error;
-          try {
-            tx.abort();
-          } catch {}
-        };
-        const keys = ops.index('documentId').getAllKeys(docId);
-        keys.onsuccess = () => {
-          for (const key of keys.result) {
-            const read = ops.get(key);
-            read.onsuccess = () => {
-              const row = read.result;
-              if (!isRecord(row) || row.expired === true) return;
-              const { result: _dropped, ...rest } = row;
-              ops.put({ ...rest, documentId: docId, expired: true });
-              purged += 1;
-            };
-            read.onerror = () => abort(read.error);
-          }
-        };
-        keys.onerror = () => abort(keys.error);
-        tx.oncomplete = () => resolve({ purged });
-        tx.onabort = tx.onerror = () =>
-          reject(failure || tx.error || new Error('IndexedDB purge failed'));
-      });
-    } finally {
-      db.close();
-    }
-  }
   async transactDocument<T>(
     id: string,
     expectedVersion: number | undefined,
@@ -686,7 +685,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         folders = tx.objectStore('folders'),
         ops = tx.objectStore('operations'),
         meta = tx.objectStore('meta');
-      const dr = docs.getAll() as IDBRequest<StoredDocument[]>,
+      const dr = docs.getAll() as IDBRequest<unknown[]>,
         fr = folders.getAll() as IDBRequest<unknown[]>,
         rr = meta.get('treeRevision') as IDBRequest<{ key: string; value: number } | undefined>,
         op = operationId ? ops.get(operationId) : null;
@@ -719,18 +718,35 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           const snapshot = inspectTreeStores(dr.result, fr.result);
           assertTreeIntegrity(snapshot);
           const documents = snapshot.documents;
-          const oldDocuments = new Map(documents.map((item) => [item.id, item]));
+          const oldDocuments = new Map(
+            documents.map((item) => [item.id, documentWriteSnapshot(item)]),
+          );
+          const oldFolders = new Map(snapshot.folders.map((item) => [item.id, item]));
           const tree: ReviewTree = {
             documents,
             nodes: treeNodes(documents, snapshot.folders),
             treeRevision: revision,
           };
           result = mutate(tree);
-          docs.clear();
-          folders.clear();
-          for (const document of tree.documents) docs.put(stored(document));
+          const next = new Map(tree.documents.map((item) => [item.id, item]));
+          const removed = new Set([...oldDocuments.keys()].filter((id) => !next.has(id)));
+          for (const id of removed) docs.delete(id);
+          for (const [id, document] of next) {
+            const prior = oldDocuments.get(id);
+            if (!prior || documentNeedsWrite(document, prior)) docs.put(stored(document));
+          }
           for (const node of tree.nodes) {
-            if (node.kind === 'folder')
+            if (node.kind !== 'folder') continue;
+            const prior = oldFolders.get(node.id);
+            oldFolders.delete(node.id);
+            if (
+              !prior ||
+              prior.name !== node.name ||
+              prior.parentId !== (node.parentId || null) ||
+              prior.sortOrder !== (node.sortOrder || 0) ||
+              prior.createdAt !== node.createdAt ||
+              prior.updatedAt !== node.updatedAt
+            )
               folders.put({
                 id: node.id,
                 name: node.name,
@@ -740,10 +756,10 @@ export class IndexedDbReviewStorage implements ReviewStorage {
                 updatedAt: node.updatedAt || new Date().toISOString(),
               });
           }
+          for (const id of oldFolders.keys()) folders.delete(id);
           meta.put({ key: 'treeRevision', value: revision + 1 });
           if (result && typeof result === 'object' && !Array.isArray(result))
             result = { ...result, treeRevision: revision + 1 };
-          const next = new Map(tree.documents.map((item) => [item.id, item]));
           // Remember which document a create produced so deleting it can drop the
           // retained payload. Folder results are not in `next` and stay out.
           const resultId =
@@ -761,16 +777,35 @@ export class IndexedDbReviewStorage implements ReviewStorage {
               ...(documentId === undefined ? {} : { documentId }),
               result: result ?? null,
             });
-          // A deleted document must not leave its document-scoped collaboration
-          // instructions behind; the review kernel relies on this contract.
-          for (const id of oldDocuments.keys())
-            if (!next.has(id)) meta.delete(`instructions:doc:${id}`);
+          for (const id of removed) meta.delete(`instructions:doc:${id}`);
+          if (removed.size) {
+            const scan = ops.openCursor();
+            scan.onsuccess = () => {
+              try {
+                const cursor = scan.result;
+                if (!cursor) return;
+                const row: unknown = cursor.value;
+                if (isRecord(row) && row.expired !== true && operationBelongsTo(row, removed)) {
+                  // Pre-digest fingerprints contain the request, including its
+                  // content. Expired IDs never compare fingerprints on replay.
+                  cursor.update({
+                    id: cursor.primaryKey,
+                    fingerprint: typeof row.fingerprint === 'string' ? '' : row.fingerprint,
+                    expired: true,
+                  });
+                }
+                cursor.continue();
+              } catch (error) {
+                failure = error;
+                tx.abort();
+              }
+            };
+          }
           const documentsChanged: NonNullable<ChangeSet['documentsChanged']> = [];
           for (const [id, document] of next)
             if (!oldDocuments.has(id) || oldDocuments.get(id)?.revision !== document.revision)
               documentsChanged.push({ id, revision: document.revision ?? null });
-          for (const id of oldDocuments.keys())
-            if (!next.has(id)) documentsChanged.push({ id, revision: null, deleted: true });
+          for (const id of removed) documentsChanged.push({ id, revision: null, deleted: true });
           committed = { treeRevision: revision + 1, documentsChanged };
         } catch (error) {
           failure = error;
@@ -793,7 +828,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         if (committed) this.onCommit(committed);
         resolve(result as T);
       };
-      tx.onabort = tx.onerror = () => {
+      tx.onabort = () => {
         db.close();
         reject(failure || tx.error || new Error('IndexedDB tree transaction failed'));
       };

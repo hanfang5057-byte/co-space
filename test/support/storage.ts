@@ -68,12 +68,16 @@ async function snapshotIndexedDb(factory: IDBFactory): Promise<string> {
 function snapshotSqlite(databasePath: string): string {
   const db = new DatabaseSync(databasePath);
   try {
-    const state = db.prepare('SELECT payload FROM review_kernel_state WHERE id=1').get() as
-      { payload: string } | undefined;
+    const layout = db.prepare('SELECT * FROM review_kernel_layout WHERE id=1').get();
+    const documents = db.prepare('SELECT * FROM review_kernel_documents ORDER BY position').all();
+    const nodes = db.prepare('SELECT * FROM review_kernel_nodes ORDER BY position').all();
+    const instructions = db
+      .prepare('SELECT * FROM review_kernel_instructions ORDER BY scope')
+      .all();
     const operations = db
       .prepare('SELECT id, fingerprint, result, legacy FROM review_kernel_operations ORDER BY id')
       .all();
-    return JSON.stringify({ state: state?.payload ?? null, operations });
+    return JSON.stringify({ layout, documents, nodes, instructions, operations });
   } finally {
     db.close();
   }
@@ -175,12 +179,10 @@ export async function seedUnreadableDocument(
   const databasePath = harness.databasePath!;
   const db = new DatabaseSync(databasePath);
   try {
-    const current = db.prepare('SELECT payload FROM review_kernel_state WHERE id=1').get() as {
-      payload: string;
-    };
-    const state = JSON.parse(current.payload) as { documents: unknown[] };
-    state.documents.push(row);
-    db.prepare('UPDATE review_kernel_state SET payload=? WHERE id=1').run(JSON.stringify(state));
+    db.prepare(
+      `INSERT INTO review_kernel_documents(id,position,payload)
+       SELECT ?,coalesce(max(position)+1,0),? FROM review_kernel_documents`,
+    ).run(String(row.id), JSON.stringify(row));
   } finally {
     db.close();
   }

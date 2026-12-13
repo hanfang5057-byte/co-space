@@ -55,7 +55,7 @@ test('every install surface advertises the same DSH floor', async () => {
     'README.md',
     'README.en.md',
     'adapters/dsh/README.md',
-    'apps/site/Site.tsx',
+    'apps/site/copy.tsx',
   ]) {
     const text = await readFile(path.join(root, file), 'utf8');
     assert.ok(

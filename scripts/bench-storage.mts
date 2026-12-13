@@ -96,7 +96,9 @@ try {
       const db = new DatabaseSync(databasePath);
       try {
         const row = db
-          .prepare('SELECT length(payload) AS bytes FROM review_kernel_state WHERE id=1')
+          .prepare(
+            'SELECT sum(length(CAST(payload AS BLOB))) AS bytes FROM review_kernel_documents',
+          )
           .get() as { bytes: number } | undefined;
         rows.push({
           documents: count,

@@ -13,16 +13,21 @@
  *   node scripts/verify-companion-assets.mts --base https://example.com/co-space/downloads/browser-companion
  *   node scripts/verify-companion-assets.mts --version 0.3.4
  */
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+  archiveFileName,
+  COMPANION_PLATFORMS,
+  COMPANION_SKILL_NAME,
+  COMPANION_SKILL_PATH,
   parseCompanionLatest,
   parseCompanionManifest,
   readCompanionArchiveBinary,
   sha256Sidecar,
   sha256Hex,
+  type CompanionManifest,
 } from './build-companion-assets.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -52,18 +57,30 @@ function resolveInside(base: string, relativePath: string): string {
   return target;
 }
 
-function localSource(directory: string): DownloadsSource {
-  const base = path.resolve(directory);
+async function localSource(
+  directory: string,
+): Promise<DownloadsSource & { readOptional(relativePath: string): Promise<Buffer | undefined> }> {
+  const base = await realpath(directory);
+  const readOptional = async (relativePath: string): Promise<Buffer | undefined> => {
+    const target = resolveInside(base, relativePath);
+    try {
+      if ((await realpath(target)) !== target)
+        throw new Error(`${target} must not be a symbolic link`);
+      const info = await stat(target);
+      if (!info.isFile()) throw new Error(`${target} is not a regular file`);
+      return await readFile(target);
+    } catch (error: unknown) {
+      if (isMissingFile(error)) return undefined;
+      throw error;
+    }
+  };
   return {
     label: base,
-    async read(relativePath: string): Promise<Uint8Array> {
-      const target = resolveInside(base, relativePath);
-      const info = await stat(target).catch((error: unknown) => {
-        if (isMissingFile(error)) throw new Error(`${target} is missing`);
-        throw error;
-      });
-      if (!info.isFile()) throw new Error(`${target} is not a regular file`);
-      return readFile(target);
+    readOptional,
+    async read(relativePath: string): Promise<Buffer> {
+      const bytes = await readOptional(relativePath);
+      if (bytes === undefined) throw new Error(`${resolveInside(base, relativePath)} is missing`);
+      return bytes;
     },
   };
 }
@@ -107,22 +124,24 @@ function describeBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-async function main(): Promise<void> {
-  const { values } = parseArgs({
-    options: {
-      dir: { type: 'string' },
-      base: { type: 'string' },
-      version: { type: 'string' },
-    },
-    strict: true,
-    allowPositionals: false,
-  });
-  if (values.dir !== undefined && values.base !== undefined)
-    throw new Error('pass either --dir or --base, not both');
-  const source = values.base
-    ? httpSource(values.base)
-    : localSource(path.resolve(root, values.dir ?? 'apps/site/downloads/browser-companion'));
+interface VerifyOptions {
+  /** Expected version, if the caller pins one. */
+  version?: string;
+  /** Production releases need every supported platform and the review skill. */
+  requireAllPlatforms?: boolean;
+  /** Optional CLI progress output. */
+  report?: (message: string) => void;
+}
 
+interface VerifiedDownloads {
+  version: string;
+  manifest: CompanionManifest;
+}
+
+async function verifyDownloads(
+  source: DownloadsSource,
+  { version, requireAllPlatforms = false, report = () => {} }: VerifyOptions = {},
+): Promise<VerifiedDownloads> {
   const issues: string[] = [];
   const check = async (label: string, task: () => Promise<void>): Promise<void> => {
     try {
@@ -132,43 +151,36 @@ async function main(): Promise<void> {
     }
   };
 
-  let latestBytes: Uint8Array | undefined;
-  await check('latest.json', async () => {
-    latestBytes = await source.read('latest.json');
-  });
-  if (!latestBytes) {
-    console.error(`verify-companion-assets: nothing to verify at ${source.label}`);
-    for (const issue of issues) console.error(`verify-companion-assets: ${issue}`);
-    process.exit(1);
-  }
-
+  const latestBytes = await source.read('latest.json');
   const latest = parseCompanionLatest(JSON.parse(Buffer.from(latestBytes).toString('utf8')));
-  if (values.version !== undefined && values.version !== latest.companionVersion)
-    issues.push(
-      `latest.json: advertises ${latest.companionVersion} instead of the expected ${values.version}`,
-    );
+  if (version !== undefined && version !== latest.companionVersion)
+    throw new Error(`latest.json advertises ${latest.companionVersion} instead of ${version}`);
   if (latest.manifest !== `${latest.companionVersion}/manifest.json`)
-    issues.push(
-      `latest.json: manifest must be ${latest.companionVersion}/manifest.json, found ${latest.manifest}`,
-    );
+    throw new Error(`latest.json must point at ${latest.companionVersion}/manifest.json`);
 
-  const manifestBytes = await source.read(latest.manifest).catch((error: unknown) => {
-    issues.push(`${latest.manifest}: ${error instanceof Error ? error.message : String(error)}`);
-    return undefined;
-  });
-  if (!manifestBytes) {
-    for (const issue of issues) console.error(`verify-companion-assets: ${issue}`);
-    process.exit(1);
-  }
+  const manifestBytes = await source.read(latest.manifest);
   const manifest = parseCompanionManifest(JSON.parse(Buffer.from(manifestBytes).toString('utf8')));
   if (manifest.companionVersion !== latest.companionVersion)
     issues.push(
       `${latest.manifest}: declares ${manifest.companionVersion} but latest.json points at ${latest.companionVersion}`,
     );
+  if (requireAllPlatforms) {
+    for (const platform of COMPANION_PLATFORMS) {
+      const file = archiveFileName(platform);
+      if (!manifest.assets.some((asset) => asset.file === file))
+        issues.push(`${latest.manifest}: does not list ${file}`);
+    }
+    if (
+      !manifest.skills.some(
+        (skill) => skill.name === COMPANION_SKILL_NAME && skill.path === COMPANION_SKILL_PATH,
+      )
+    )
+      issues.push(`${latest.manifest}: does not list ${COMPANION_SKILL_PATH}`);
+  }
   // Manifest paths are relative to the version directory, not the tree root.
   const versionDirectory = `${latest.companionVersion}/`;
 
-  console.log(`Companion ${latest.companionVersion} at ${source.label}`);
+  report(`Companion ${latest.companionVersion} at ${source.label}`);
   await check('latest.txt', async () => {
     const text = Buffer.from(await source.read('latest.txt')).toString('utf8');
     if (text !== `${latest.companionVersion}\n`)
@@ -176,7 +188,7 @@ async function main(): Promise<void> {
         `must contain only ${latest.companionVersion} followed by a newline; found ${JSON.stringify(text)}`,
       );
   });
-  console.log('platform        file                             size      sha256');
+  report('platform        file                             size      sha256');
   for (const asset of manifest.assets) {
     await check(asset.file, async () => {
       const bytes = await source.read(`${versionDirectory}${asset.file}`);
@@ -195,7 +207,7 @@ async function main(): Promise<void> {
         );
       // Proves the archive installs as `tar -xzf <file> -C <dir>` / unzip.
       readCompanionArchiveBinary(bytes, asset);
-      console.log(
+      report(
         `${`${asset.os}-${asset.arch}`.padEnd(15)} ${asset.file.padEnd(32)} ${describeBytes(asset.size).padEnd(9)} ${digest.slice(0, 16)}`,
       );
     });
@@ -214,19 +226,69 @@ async function main(): Promise<void> {
         throw new Error(
           `${skill.path}.sha256 must be ${JSON.stringify(expectedSidecar)}; found ${JSON.stringify(sidecar)}`,
         );
-      console.log(`skill ${skill.name}: ${skill.path} sha256 ${digest.slice(0, 16)}`);
+      report(`skill ${skill.name}: ${skill.path} sha256 ${digest.slice(0, 16)}`);
     });
   }
 
-  if (issues.length > 0) {
-    for (const issue of issues) console.error(`verify-companion-assets: ${issue}`);
-    console.error(
-      `verify-companion-assets: ${issues.length} problem(s); the downloads tree at ${source.label} is not publishable`,
+  if (issues.length > 0)
+    throw new Error(
+      `Companion downloads at ${source.label} are incomplete or invalid:\n${issues.map((issue) => `  - ${issue}`).join('\n')}`,
     );
-    process.exit(1);
+  return { version: latest.companionVersion, manifest };
+}
+
+/** Verify the local installer files and any associated signed update metadata. */
+export async function verifyLocalCompanionDownloads(
+  directory: string,
+  options?: VerifyOptions,
+): Promise<VerifiedDownloads> {
+  const source = await localSource(directory);
+  const result = await verifyDownloads(source, options);
+  const checkUpdateFile = async (name: string): Promise<boolean> => {
+    const root = await source.readOptional(name);
+    const versioned = await source.readOptional(`${result.version}/${name}`);
+    if (Boolean(root) !== Boolean(versioned) || (root && versioned && !root.equals(versioned)))
+      throw new Error(
+        `${source.label}: ${name} and ${result.version}/${name} must both exist and match`,
+      );
+    if (root?.length === 0) throw new Error(`${source.label}: ${name} is empty`);
+    return root !== undefined;
+  };
+  const [hasMetadata, hasSignature] = await Promise.all([
+    checkUpdateFile('update.json'),
+    checkUpdateFile('update.sig'),
+  ]);
+  if (hasMetadata !== hasSignature) {
+    const missing = hasMetadata ? 'update.sig' : 'update.json';
+    throw new Error(`${source.label}: ${missing} is missing for signed Companion updates`);
   }
+  return result;
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      dir: { type: 'string' },
+      base: { type: 'string' },
+      version: { type: 'string' },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
+  if (values.dir !== undefined && values.base !== undefined)
+    throw new Error('pass either --dir or --base, not both');
+  const options = {
+    ...(values.version === undefined ? {} : { version: values.version }),
+    report: console.log,
+  };
+  const { manifest, version } = values.base
+    ? await verifyDownloads(httpSource(values.base), options)
+    : await verifyLocalCompanionDownloads(
+        path.resolve(root, values.dir ?? 'apps/site/downloads/browser-companion'),
+        options,
+      );
   console.log(
-    `Verified ${manifest.assets.length} asset(s) and ${manifest.skills.length} skill(s) for ${latest.companionVersion}`,
+    `Verified ${manifest.assets.length} asset(s) and ${manifest.skills.length} skill(s) for ${version}`,
   );
 }
 

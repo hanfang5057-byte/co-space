@@ -1,10 +1,11 @@
 /**
  * Keep every published URL pointing at one site.
  *
- * The site base appears in four places that must change together when CoSpace
+ * The site base appears in several places that must change together when CoSpace
  * moves to its EdgeOne Makers domain: the site build default, both installer
- * fallbacks, and the Agent instruction copied from the popup. A release with a
- * stale value silently sends users to the wrong host, so fail loudly here.
+ * fallbacks, the Agent instruction copied from the popup, and both page
+ * templates. A release with a stale value silently sends users to the wrong
+ * host, so fail loudly here.
  *
  * Usage: node scripts/check-site-base.mts
  */
@@ -57,6 +58,16 @@ for (const { file, pattern, label } of surfaces) {
     continue;
   }
   if (normalise(found) !== expected) problems.push(`${file}: ${normalise(found)} != ${expected}`);
+}
+
+// Canonical, hreflang, and social-preview URLs must also stay on one host.
+for (const file of ['apps/site/index.html', 'apps/site/en.html']) {
+  const text = await readFile(path.join(root, file), 'utf8');
+  for (const match of text.matchAll(/https:\/\/[^"'\s]+/g)) {
+    const url = match[0];
+    if (url === expected || url.startsWith(`${expected}/`)) continue;
+    problems.push(`${file}: ${url} is not under ${expected}`);
+  }
 }
 
 if (problems.length > 0) {
