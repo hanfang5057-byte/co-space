@@ -70,7 +70,7 @@ Only review PRs with `agent:pr-open` or `agent:review` that target `dev`.
 
 Required checks:
 
-- all four CI checks are green;
+- all five required checks are green, including `Check agent PR contract`;
 - the PR links an issue with `Closes #<n>`;
 - the diff stays within the issue's expected paths and does not include unrelated rewrites;
 - tests cover the behavior and failure path;
@@ -109,7 +109,7 @@ One-time setup after this document lands:
    ```
 2. Protect `dev` with a ruleset:
    - require a pull request before merging;
-   - required checks: `Verify workspace (ubuntu-latest, Node 24)`, `Verify Rust Companion (ubuntu-latest)`, `Minimum Rust version (1.85)`, `DSH on its declared Node floor`;
+   - required checks: `Verify workspace (ubuntu-latest, Node 24)`, `Verify Rust Companion (ubuntu-latest)`, `Minimum Rust version (1.85)`, `DSH on its declared Node floor`, `Check agent PR contract`;
    - require conversation resolution;
    - block force pushes and deletions;
    - allow only squash merges;
@@ -129,7 +129,7 @@ Verify these once after the setup above, and again whenever the identities, labe
 1. **Token and wrappers** — `issue-gh pr list --base dev --limit 1` and `issue-git fetch origin --prune` both succeed from the agent environment. A broken token or wrapper looks like an empty queue, so rule it out before blaming the labels.
 2. **Single-flight lock** — start two runs at the same time: exactly one proceeds and the other prints `LOCKED` and exits without claiming. A lock older than 120 minutes was abandoned and is safe to replace.
 3. **Labels present** — `npm run check:agent-labels` reports no drift. A missing `agent:*` label makes claims, reviews and release closure invisible even when the work succeeds.
-4. **`dev` ruleset** — `dev` requires a pull request, the four required checks, resolved conversations and squash-only merges; force pushes and deletions are blocked, and the release app is the only bypass actor.
+4. **`dev` ruleset** — `dev` requires a pull request, the five required checks (including `Check agent PR contract`), resolved conversations and squash-only merges; force pushes and deletions are blocked, and the release app is the only bypass actor.
 5. **PR guard** — save a real payload with `gh pr view <n> --json files,labels,body,author,baseRefName,title,additions,deletions > pr.json`, then run `node scripts/agent/pr-guard.mts pr.json`. It fails for a protected path without `human-approved` and for a non-`dev` base, and passes for an ordinary agent PR; `node --test test/agent-pr-guard.test.ts` covers the same cases.
 6. **First PR and merge** — the first agent PR targets `dev`, contains `Closes #<n>`, carries `agent:pr-open` and `agent:review`, and moves its issue to `agent:pr-open`. After the reviewer squash-merges it, the issue gains `release:pending` and stays open until a successful promotion closes it.
 
