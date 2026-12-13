@@ -1,5 +1,6 @@
 import { createId } from '@cospace/id';
 import { ServiceGate } from './ServiceGate.tsx';
+import { useCommentSending } from './use-comment-sending.ts';
 import { browserDiagnosticsSnapshot } from '../../diagnostics/src/browser.ts';
 import {
   useCallback,
@@ -455,7 +456,7 @@ export type SpaceAdapter = AdapterBridge & {
     openDocumentInPage?(id: string): void;
   };
 };
-type ReviewSendAdapter = Pick<SpaceAdapter, 'conversation' | 'clipboard' | 'capabilities'>;
+import type { ReviewSendAdapter } from './use-comment-sending.ts';
 
 function backupErrorCode(error: unknown): string | null {
   if (error === null || typeof error !== 'object' || !('code' in error)) return null;
@@ -748,7 +749,6 @@ export function useSpaceReview(
   adapter: ReviewSendAdapter | null = null,
   autoEditDocId: string | null = null,
 ) {
-  const sendTarget = adapter?.conversation || null;
   const [doc, setDoc] = useState<ReviewDocument | null>(null);
   const [comments, setComments] = useState<ReviewComment[]>([]);
   const [active, setActive] = useState<string | null>(null);
@@ -759,7 +759,6 @@ export function useSpaceReview(
   );
   const [zoom, setZoom] = useState(1);
   const [busy, setBusy] = useState(false);
-  const sendingRef = useRef(false);
   // Several actions reload from their `finally`; a result for a document the
   // user already left must never replace the one on screen.
   const activeDocIdRef = useRef<string | null>(docId);
@@ -1208,107 +1207,20 @@ export function useSpaceReview(
       },
       { inline: true },
     );
-  const canCopy =
-    supportsCapability(adapter?.capabilities, 'clipboard.write') &&
-    typeof adapter?.clipboard?.writeText === 'function';
-  const canSend = supportsCapability(adapter?.capabilities, 'conversation.send');
-  const canCreate =
-    supportsCapability(adapter?.capabilities, 'conversation.create') &&
-    sendTarget?.canCreate === true;
-  const send = (
-    mode: 'current' | 'new' | 'copy' | 'unavailable' = sessionId && canSend
-      ? 'current'
-      : canCreate
-        ? 'new'
-        : canCopy
-          ? 'copy'
-          : 'unavailable',
-  ) => {
-    // The dialog closes before React re-renders the disabled send button, so a
-    // double click can reach this twice. The first call owns the operation until
-    // it settles, which also keeps the prompt count at one.
-    if (sendingRef.current) return Promise.resolve(null);
-    sendingRef.current = true;
-    return perform(async () => {
-      if (!docId) throw Object.assign(new Error(t('send.none')), { code: 'DOCUMENT_NOT_FOUND' });
-      // Unknown results are retryable only through this explicit action; the
-      // caller confirms it in the send dialog.
-      const ids = comments
-        .filter((item) => ['pending', 'failed', 'unknown'].includes(item.status))
-        .map((item) => item.id);
-      if (!ids.length) throw Error(t('send.none'));
-      if (mode === 'copy') {
-        if (!canCopy)
-          throw Object.assign(new Error(t('send.clipboardUnavailable')), {
-            code: 'CLIPBOARD_UNAVAILABLE',
-          });
-        if (typeof adapter?.clipboard?.writeText !== 'function')
-          throw Object.assign(new Error(t('send.clipboardUnavailable')), {
-            code: 'CLIPBOARD_UNAVAILABLE',
-          });
-        const text = t('send.commentProcessingPrompt', {
-          documentReference: `space:${encodeURIComponent(docId)}`,
-          commentIds: JSON.stringify(ids),
-        });
-        await adapter.clipboard.writeText(text);
-        setMessage(t('send.copied'));
-        setActiveComment(null);
-        return { copied: true };
-      }
-      if (mode !== 'current' && mode !== 'new')
-        throw Object.assign(new Error(t('send.createUnavailable')), {
-          code: 'SESSION_UNAVAILABLE',
-        });
-      if (!canSend)
-        throw Object.assign(new Error(t('send.createUnavailable')), {
-          code: 'SESSION_UNAVAILABLE',
-        });
-      // The current conversation wins. Without one, the Host resolves the most
-      // recent workspace (creating a default one when necessary), creates or
-      // reuses a Session, and returns the exact identity it used. The client only
-      // opens that identity, so creation and retry cannot disagree.
-      if (mode === 'current' && !sessionId)
-        throw Object.assign(new Error(t('send.noSession')), { code: 'SESSION_UNAVAILABLE' });
-      if (mode === 'new' && !canCreate)
-        throw Object.assign(new Error(t('send.createUnavailable')), {
-          code: 'SESSION_UNAVAILABLE',
-        });
-      const targetSessionId = mode === 'current' ? sessionId : undefined;
-      try {
-        if (typeof sendTarget?.send !== 'function')
-          throw Object.assign(new Error(t('send.createUnavailable')), {
-            code: 'SESSION_UNAVAILABLE',
-          });
-        const result = await sendTarget.send({
-          intent: 'process-comments',
-          documentId: docId,
-          commentIds: ids,
-          ...(targetSessionId
-            ? { conversationId: targetSessionId }
-            : {
-                createConversation: true,
-                ...(sessionId ? { excludeConversationId: sessionId } : {}),
-              }),
-          requestId: requestId(),
-        });
-        if (
-          !targetSessionId &&
-          result?.createdConversation &&
-          result.conversationId &&
-          typeof sendTarget?.open === 'function'
-        )
-          void Promise.resolve(sendTarget.open(result.conversationId)).catch((error: unknown) => {
-            setError(errorText(error, translateNow.current));
-          });
-        return result;
-      } finally {
-        await reload(docId);
-        setActiveComment(null);
-      }
-    }).finally(() => {
-      sendingRef.current = false;
-    });
-  };
+  const { send, canCopy, canSend, canCreate } = useCommentSending({
+    docId,
+    sessionId,
+    comments,
+    adapter,
+    perform,
+    reload,
+    requestId,
+    t,
+    setActiveComment,
+    setMessage,
+    setError,
+    formatError: (error: unknown) => errorText(error, translateNow.current),
+  });
   const deleteComment = (id: string) =>
     perform(async () => {
       if (!docId)
