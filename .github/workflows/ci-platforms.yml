@@ -45,3 +45,24 @@ jobs:
         run: npm run build:browser-companion
       - if: matrix.os == 'windows-latest'
         run: node apps/agent-co-space/scripts/windows-native-host-acceptance.mts
+
+  companion:
+    name: Companion (${{ matrix.os }})${{ matrix.advisory == true && ' (advisory)' || '' }}
+    # The crate is built for macOS and Windows but its tests only ran on Linux.
+    # These jobs execute them on the platforms users actually install, in the
+    # weekly compatibility run rather than on every pull request.
+    continue-on-error: ${{ matrix.advisory == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            advisory: true
+          - os: windows-latest
+            advisory: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      # The install tests detect whether a Chromium-family browser exists; without
+      # one they assert the documented "no installed browser" failure instead.
+      - run: cargo test --locked --manifest-path apps/cospace-companion/Cargo.toml

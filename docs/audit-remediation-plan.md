@@ -335,6 +335,7 @@ Wave 0 与 Wave 1 的细化设计（校验顺序、错误形状、恢复/清理�
 | Wave 3 · A4 | 完成 | `framing.rs` 三条通道限长、连接/在途上限、读写期限、`reserve_reply` 单临界区、超时按 owner 清理、超时映射 `EXTENSION_OFFLINE`；`tests/host_limits.rs` |
 | Wave 4 · A2 | 完成 | 指纹摘要、删除级联墓碑（`OPERATION_EXPIRED`）、双后端清理、分块导出/恢复（parts + manifest；单文件与 v1 备份仍兼容） |
 | Wave 5 · E1/E2/E6/E7 | 完成（A7 除外） | 图片外置（popup.js -60%）、打包拒绝 `..`/非发布文件、`verify-extension-package` 进 CI 与发布流、CI 生成物 diff 门禁、`check:locales` 校验消息映射、MSRV job、发布 `--locked` + 测试 + build-info、`check-node-floor`；E6 补：手写 JS 纳入 lint、DSH 24.22.3 下限 job |
+| Wave 5 · E6 | 完成 | 手写 JS 进 lint、DSH 24.22.3 下限 job、测试目录浮动 Promise 收窄、`ci-platforms` 增加 macOS/Windows 的 `cargo test`（macOS 先观察，Windows 为门禁） |
 | Wave 5 · A7 | 完成 | `scripts/e2e-companion.mts` + 夜间 `e2e-companion.yml`：临时 HOME、Chrome for Testing、安装宿主 → MCP 协商 → 写入 → 读回 → 杀浏览器断言 `EXTENSION_OFFLINE` → 重连再读 |
 | Wave 6 · A8 | 完成 | 三个行为测试（双击发送、切换文档保存、停止监听后的迟到变更）+ `useCommentSending`/`useDocumentEditing`/`useDocumentSession` 拆出，`SpaceApp` 减少约 340 行 |
 | Wave 6 · A6/E3/E4/E5 | 完成（A6 阶段 2 除外） | 写路径解析 3→1 次（500 篇写 44.8→31.6 ms）、构建内存输出与原子替换（并发构建 5/5 失败 → 0 失败）、依赖按包声明、内核纯度规则 + 内核独立 `tsconfig`（`lib: ES2023`、`types: []`，`document` 已是类型错误） |
@@ -347,5 +348,4 @@ A2 的分块备份是同一份 JSON 的纯文本切片：`exportBackupChunks` �
 
 | 项 | 规模 | 说明 |
 |---|---|---|
-| E6 剩余 | S–M | Windows/macOS 的 Rust 运行 job 未加（`cli.rs` 的安装测试依赖机器上的浏览器，需先支持注入注册根）；`.mjs` 只有非类型感知规则 |
 | A6 阶段 2 | L | 分表；触发条件见 A6 |
