@@ -43,6 +43,55 @@ export interface BackupManifest {
   files: { name: string; sha256: string | null; bytes: number }[];
 }
 
+/**
+ * Read and validate the manifest written beside the parts of a chunked export.
+ *
+ * The manifest is untrusted input: the user selects it as a file and it may have
+ * been edited or replaced. Only the documented fields are read, and a manifest
+ * must describe at least one part with one file entry per part. A `null` digest
+ * is accepted for a manifest written where WebCrypto was unavailable; the restore
+ * then verifies sizes and part count only. Callers still compare the digests in
+ * `restoreBackupParts` before writing anything.
+ */
+export function readBackupManifest(value: unknown): BackupManifest | null {
+  if (!isRecord(value)) return null;
+  if (value.format !== BACKUP_FORMAT || value.formatVersion !== 2) return null;
+  if (!isNonNegativeInteger(value.databaseVersion)) return null;
+  if (typeof value.exportedAt !== 'string') return null;
+  if (!isNonNegativeInteger(value.parts) || value.parts < 1) return null;
+  if (!isNonNegativeInteger(value.totalBytes)) return null;
+  if (value.sha256 !== null && typeof value.sha256 !== 'string') return null;
+  const counts: Record<'documents' | 'folders' | 'operations', number> = {
+    documents: 0,
+    folders: 0,
+    operations: 0,
+  };
+  for (const key of ['documents', 'folders', 'operations'] as const) {
+    const count = value[key];
+    if (!isNonNegativeInteger(count)) return null;
+    counts[key] = count;
+  }
+  if (!Array.isArray(value.files) || value.files.length !== value.parts) return null;
+  const files: BackupManifest['files'] = [];
+  for (const entry of value.files) {
+    if (!isRecord(entry) || typeof entry.name !== 'string' || entry.name === '') return null;
+    if (!isNonNegativeInteger(entry.bytes)) return null;
+    if (entry.sha256 !== null && typeof entry.sha256 !== 'string') return null;
+    files.push({ name: entry.name, sha256: entry.sha256, bytes: entry.bytes });
+  }
+  return {
+    format: BACKUP_FORMAT,
+    formatVersion: 2,
+    databaseVersion: value.databaseVersion,
+    exportedAt: value.exportedAt,
+    parts: value.parts,
+    totalBytes: value.totalBytes,
+    sha256: value.sha256,
+    ...counts,
+    files,
+  };
+}
+
 /** File name of one part; zero-padded so a directory listing sorts correctly. */
 export function backupPartName(exportedAt: string, index: number, total: number): string {
   const date = exportedAt.slice(0, 10);

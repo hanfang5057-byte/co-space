@@ -448,9 +448,16 @@ export type SpaceAdapter = AdapterBridge & {
       partCount: number;
       part(index: number): Promise<string>;
     }>;
-    /** Restore parts produced by `exportParts`, in order. */
+    /**
+     * Restore parts produced by `exportParts`, in order.
+     *
+     * `manifestText` is the manifest written beside the parts. When it is
+     * supplied the host verifies the part count, sizes and digests before
+     * writing anything.
+     */
     restoreParts?(
       parts: string[],
+      manifestText?: string,
     ): Promise<{ documents: number; folders: number; preserved?: number }>;
   };
   navigation?: AdapterBridge['navigation'] & {
@@ -596,8 +603,26 @@ function SpaceProfileBackupDialog({
       // Part names carry a zero-padded index, so a directory selection can be
       // sorted by name and joined in order.
       const ordered = selectedFiles.toSorted((left, right) => left.name.localeCompare(right.name));
+      // The export writes one manifest beside the parts. Selecting it with the
+      // parts lets the host verify them before writing; a selection without it
+      // still restores through the join-and-validate path.
+      const manifests = ordered.filter((file) =>
+        file.name.toLowerCase().endsWith('.manifest.json'),
+      );
+      if (manifests.length > 1)
+        throw Object.assign(new Error(t('backup.invalid')), { code: 'INVALID_INPUT' });
+      const [manifestFile] = manifests;
+      const partFiles = ordered.filter((file) => !manifests.includes(file));
       let result: { documents: number; folders: number; preserved?: number };
-      if (ordered.length === 1) {
+      if (manifestFile) {
+        if (partFiles.length === 0 || !adapter.profileBackup.restoreParts)
+          throw Object.assign(new Error(t('backup.invalid')), { code: 'INVALID_INPUT' });
+        const [texts, manifestText] = await Promise.all([
+          Promise.all(partFiles.map((file) => file.text())),
+          manifestFile.text(),
+        ]);
+        result = await adapter.profileBackup.restoreParts(texts, manifestText);
+      } else if (ordered.length === 1) {
         const [file] = ordered;
         result = await adapter.profileBackup.restore(await file!.text());
       } else if (adapter.profileBackup.restoreParts) {
@@ -625,6 +650,7 @@ function SpaceProfileBackupDialog({
         ALREADY_EXISTS: t('backup.restoreExisting'),
         INVALID_INPUT: t('backup.invalid'),
         LIMIT_EXCEEDED: t('backup.restoreTooLarge'),
+        BACKUP_INTEGRITY: t('backup.integrityFailed'),
       };
       setStatus(messages[backupErrorCode(error) ?? ''] ?? t('backup.restoreFailed'));
     } finally {

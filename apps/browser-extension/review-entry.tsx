@@ -202,6 +202,7 @@ const adapter = {
     },
     restoreParts: async (
       parts: string[],
+      manifestText?: string,
     ): Promise<{ documents: number; folders: number; preserved?: number }> => {
       const begin = await requestProfileBackup({ type: 'backup-import-begin' });
       if (!isRecord(begin) || typeof begin.token !== 'string')
@@ -214,7 +215,13 @@ const adapter = {
           index,
           text: parts[index] ?? '',
         });
-      return readRestoreResult(await requestProfileBackup({ type: 'backup-import-finish', token }));
+      return readRestoreResult(
+        await requestProfileBackup({
+          type: 'backup-import-finish',
+          token,
+          ...(manifestText === undefined ? {} : { manifestText }),
+        }),
+      );
     },
     integrity: async (): Promise<{ documents: number; folders: number }> => {
       const result = await requestProfileBackup({ type: 'backup-integrity' });
