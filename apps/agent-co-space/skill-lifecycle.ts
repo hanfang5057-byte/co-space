@@ -11,6 +11,17 @@ interface InstallMarker {
 export type SkillInstallState =
   'missing' | 'current' | 'outdated' | 'modified' | 'unmanaged' | 'unsafe';
 
+/** Options that decide how an edited copy is treated. */
+export interface InstallSkillOptions {
+  /**
+   * Replace a managed copy edited after install instead of refusing.
+   *
+   * A stale skill changes what the Agent does, so product updates may overwrite it;
+   * the replaced text is kept beside the new `SKILL.md` and is never deleted.
+   */
+  replaceModified?: boolean;
+}
+
 /** Inspect the skill at one explicit Agent skill directory. */
 export async function inspectSkillInstall(
   directory: string,
@@ -32,11 +43,12 @@ export async function inspectSkillInstall(
   return skill.toString('utf8') === desiredSkill ? 'current' : 'outdated';
 }
 
-/** Install or update a managed skill without overwriting user edits. */
+/** Install or update a managed skill; edited copies need {@link InstallSkillOptions.replaceModified}. */
 export async function installSkill(
   directory: string,
   desiredSkill: string,
-): Promise<'installed' | 'updated' | 'current'> {
+  options: InstallSkillOptions = {},
+): Promise<'installed' | 'updated' | 'replaced' | 'current'> {
   if (!path.isAbsolute(directory)) throw new Error('Skill installation path must be absolute.');
   if (!desiredSkill) throw new Error('Skill content is empty.');
   if (!(await ensureSafePath(directory, false)))
@@ -55,7 +67,7 @@ export async function installSkill(
   ]);
   const state = await inspectSkillInstall(directory, desiredSkill);
   if (state === 'unsafe') throw new Error('Skill installation path is unsafe.');
-  if (state === 'modified')
+  if (state === 'modified' && options.replaceModified !== true)
     throw new Error('The existing CoSpace skill was edited or has an invalid install marker.');
   if (state === 'current') return 'current';
 
@@ -67,6 +79,8 @@ export async function installSkill(
     await atomicWrite(markerPath, markerContent, markerMode);
     return 'current';
   }
+  const replaced = state === 'modified';
+  if (replaced && beforeSkill) await backupSkill(directory, beforeSkill, skillMode);
   await atomicWrite(skillPath, desiredSkill, skillMode);
   try {
     await atomicWrite(markerPath, markerContent, markerMode);
@@ -75,19 +89,31 @@ export async function installSkill(
     else await unlink(skillPath).catch(() => {});
     throw error;
   }
-  return beforeSkill ? 'updated' : 'installed';
+  if (!beforeSkill) return 'installed';
+  return replaced ? 'replaced' : 'updated';
 }
 
 /** Update an existing CoSpace-managed skill; never creates a new install. */
 export async function syncManagedSkill(
   directory: string,
   desiredSkill: string,
-): Promise<'updated' | 'current' | 'skipped'> {
+  options: InstallSkillOptions = {},
+): Promise<'updated' | 'replaced' | 'current' | 'skipped'> {
   const state = await inspectSkillInstall(directory, desiredSkill);
   if (state === 'current') return 'current';
-  if (state !== 'outdated') return 'skipped';
-  await installSkill(directory, desiredSkill);
-  return 'updated';
+  if (state === 'unmanaged') {
+    await installSkill(directory, desiredSkill, options);
+    return 'current';
+  }
+  if (state === 'outdated') {
+    await installSkill(directory, desiredSkill, options);
+    return 'updated';
+  }
+  if (state === 'modified' && options.replaceModified === true) {
+    await installSkill(directory, desiredSkill, options);
+    return 'replaced';
+  }
+  return 'skipped';
 }
 
 /** Remove only the unchanged skill and marker installed by CoSpace. */
@@ -139,6 +165,22 @@ async function ensureSafeFile(file: string): Promise<boolean> {
     if (isMissing(error)) return true;
     throw error;
   }
+}
+
+/**
+ * Copy the file about to be replaced beside the managed skill.
+ *
+ * The name is hidden and never matches a discovered skill, so the Agent ignores it;
+ * the replaced text stays recoverable instead of disappearing.
+ */
+async function backupSkill(directory: string, content: Buffer, mode: number): Promise<void> {
+  const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-');
+  const suffix = randomBytes(3).toString('hex');
+  await atomicWrite(
+    path.join(directory, `.SKILL.md.cospace-bak.${stamp}.${suffix}`),
+    content,
+    mode,
+  );
 }
 
 async function readOptional(file: string): Promise<Buffer | null> {

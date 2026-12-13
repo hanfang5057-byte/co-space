@@ -1,0 +1,207 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
+import { skillDirectoryForAgent } from '../apps/agent-co-space/skill-agents.ts';
+import { parseDevSkillOptions, syncInstalledSkills } from '../scripts/dev-skill.mts';
+import type { SkillSyncResult } from '../scripts/dev-skill.mts';
+
+const desired = cospaceReviewSkill();
+const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+interface InstalledCopy {
+  home: string;
+  directory: string;
+  skillFile: string;
+  markerFile: string;
+}
+
+/**
+ * Create one Agent skill directory with an installed copy and optional marker.
+ *
+ * `marker` defaults to the digest of the installed text, which is the shape a managed,
+ * unedited copy has; `null` leaves the copy unmanaged.
+ */
+async function withInstalledCopy(
+  installed: string,
+  options: { marker?: string | null } = {},
+  run: (copy: InstalledCopy) => Promise<void>,
+): Promise<void> {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+  try {
+    const directory = skillDirectoryForAgent('workbuddy', home);
+    await mkdir(directory, { recursive: true });
+    const skillFile = path.join(directory, 'SKILL.md');
+    await writeFile(skillFile, installed);
+    const markerFile = path.join(directory, '.cospace-install.json');
+    const marker = options.marker === undefined ? digest(installed) : options.marker;
+    if (marker !== null) {
+      await writeFile(markerFile, `${JSON.stringify({ schema: 1, sha256: marker }, null, 2)}\n`);
+    }
+    await run({ home, directory, skillFile, markerFile });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+/** Sync the generated skill for one temporary home directory. */
+async function sync(home: string, apply: boolean): Promise<readonly SkillSyncResult[]> {
+  return syncInstalledSkills(desired, { agents: ['workbuddy'], homeDirectory: home, apply });
+}
+
+/** Hidden copies of replaced skill text, in directory order. */
+async function backups(directory: string): Promise<string[]> {
+  return (await readdir(directory)).filter((name) => name.startsWith('.SKILL.md.cospace-bak.'));
+}
+
+test('updates an outdated copy CoSpace installed and nobody edited', async () => {
+  await withInstalledCopy('an older CoSpace skill\n', {}, async (copy) => {
+    const results = await sync(copy.home, true);
+    assert.deepEqual(
+      results.map((result) => result.outcome),
+      ['updated'],
+    );
+    assert.equal(await readFile(copy.skillFile, 'utf8'), desired);
+    const marker = JSON.parse(await readFile(copy.markerFile, 'utf8')) as { sha256: string };
+    assert.equal(marker.sha256, digest(desired));
+  });
+});
+
+test('reports drift without writing when apply is false', async () => {
+  await withInstalledCopy('an older CoSpace skill\n', {}, async (copy) => {
+    const results = await sync(copy.home, false);
+    assert.deepEqual(
+      results.map((result) => result.outcome),
+      ['would-update'],
+    );
+    assert.equal(await readFile(copy.skillFile, 'utf8'), 'an older CoSpace skill\n');
+  });
+});
+
+test('replaces a copy edited after install and keeps its previous text', async () => {
+  await withInstalledCopy(
+    'my own wording\n',
+    { marker: digest('the original text\n') },
+    async (copy) => {
+      const results = await sync(copy.home, true);
+      assert.deepEqual(
+        results.map((result) => [result.state, result.outcome]),
+        [['modified', 'replaced']],
+      );
+      assert.equal(await readFile(copy.skillFile, 'utf8'), desired);
+      const kept = await backups(copy.directory);
+      assert.equal(kept.length, 1);
+      assert.equal(await readFile(path.join(copy.directory, kept[0]!), 'utf8'), 'my own wording\n');
+    },
+  );
+});
+
+test('reports an edited copy as pending replacement when apply is false', async () => {
+  await withInstalledCopy('my own wording\n', { marker: null }, async (copy) => {
+    const results = await sync(copy.home, false);
+    assert.deepEqual(
+      results.map((result) => [result.state, result.outcome]),
+      [['modified', 'would-update']],
+    );
+    assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+  });
+});
+
+test('adopts a marker-less copy that already matches', async () => {
+  await withInstalledCopy(desired, { marker: null }, async (copy) => {
+    const results = await sync(copy.home, true);
+    assert.deepEqual(
+      results.map((result) => [result.state, result.outcome]),
+      [['unmanaged', 'current']],
+    );
+    const marker = JSON.parse(await readFile(copy.markerFile, 'utf8')) as { sha256: string };
+    assert.equal(marker.sha256, digest(desired));
+  });
+});
+
+test('leaves a symlinked Agent directory alone', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+  try {
+    await symlink(path.join(home, 'elsewhere'), path.join(home, '.workbuddy'));
+    const results = await sync(home, true);
+    assert.deepEqual(
+      results.map((result) => [result.state, result.outcome]),
+      [['unsafe', 'left-alone']],
+    );
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('never creates an install that is not there', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+  try {
+    const results = await sync(home, true);
+    assert.deepEqual(
+      results.map((result) => [result.state, result.outcome]),
+      [['missing', 'left-alone']],
+    );
+    await assert.rejects(stat(skillDirectoryForAgent('workbuddy', home)));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('dev:skill parses its Agent, check and listing options', () => {
+  assert.deepEqual(parseDevSkillOptions([]), {
+    kind: 'run',
+    agents: [
+      'workbuddy',
+      'claude-code',
+      'codex',
+      'cursor',
+      'gemini-cli',
+      'github-copilot',
+      'cline',
+      'windsurf',
+      'opencode',
+    ],
+    apply: true,
+    listMissing: false,
+  });
+  assert.deepEqual(parseDevSkillOptions(['--check']), {
+    kind: 'run',
+    agents: [
+      'workbuddy',
+      'claude-code',
+      'codex',
+      'cursor',
+      'gemini-cli',
+      'github-copilot',
+      'cline',
+      'windsurf',
+      'opencode',
+    ],
+    apply: false,
+    listMissing: false,
+  });
+  assert.deepEqual(parseDevSkillOptions(['--agent', 'workbuddy', '--all']), {
+    kind: 'run',
+    agents: ['workbuddy'],
+    apply: true,
+    listMissing: true,
+  });
+  assert.deepEqual(parseDevSkillOptions(['--agent=claude-code']), {
+    kind: 'run',
+    agents: ['claude-code'],
+    apply: true,
+    listMissing: false,
+  });
+  assert.equal(parseDevSkillOptions(['--help']).kind, 'help');
+});
+
+test('dev:skill rejects unusable arguments', () => {
+  assert.equal(parseDevSkillOptions(['--agent']).kind, 'error');
+  assert.equal(parseDevSkillOptions(['--agent=']).kind, 'error');
+  assert.equal(parseDevSkillOptions(['--agent', 'unknown-agent']).kind, 'error');
+  assert.equal(parseDevSkillOptions(['--agent', 'workbuddy', '--agent', 'cursor']).kind, 'error');
+  assert.equal(parseDevSkillOptions(['--watch']).kind, 'error');
+});

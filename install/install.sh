@@ -204,6 +204,22 @@ done
 echo
 "$BIN_LINK" "$@" || fail 'browser registration failed'
 
+# Record which bytes CoSpace installed, in the same marker format the Companion writes.
+write_skill_marker() {
+  # $1 destination directory, $2 lowercase SHA-256 of the installed SKILL.md.
+  SKILL_MARKER="$1/.cospace-install.json"
+  SKILL_MARKER_TEMP="$1/.cospace-install.json.$$"
+  printf '{\n  "schema": 1,\n  "sha256": "%s"\n}\n' "$2" > "$SKILL_MARKER_TEMP" || {
+    rm -f "$SKILL_MARKER_TEMP"
+    return 1
+  }
+  chmod 600 "$SKILL_MARKER_TEMP"
+  mv "$SKILL_MARKER_TEMP" "$SKILL_MARKER" || {
+    rm -f "$SKILL_MARKER_TEMP"
+    return 1
+  }
+}
+
 install_skill() {
   SKILL_URL="$DOWNLOAD_BASE/$VERSION/skills/cospace-review/SKILL.md"
   SKILL_TEMP="$TEMP_DIR/SKILL.md"
@@ -223,12 +239,28 @@ install_skill() {
     fi
     DESTINATION="$BASE/skills/cospace-review"
     mkdir -p "$DESTINATION"
-    if [ -f "$DESTINATION/SKILL.md" ] && ! cmp -s "$SKILL_TEMP" "$DESTINATION/SKILL.md"; then
-      echo "  Kept your edited skill at $DESTINATION/SKILL.md" >&2
+    INSTALLED="$DESTINATION/SKILL.md"
+    if [ -f "$INSTALLED" ] && cmp -s "$SKILL_TEMP" "$INSTALLED"; then
+      write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
+        echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
+      echo "  CoSpace skill is current for $AGENT_DIR"
       continue
     fi
-    cp "$SKILL_TEMP" "$DESTINATION/SKILL.md"
-    chmod 600 "$DESTINATION/SKILL.md"
+    if [ -f "$INSTALLED" ]; then
+      # CoSpace owns this file and a stale skill changes what the Agent does, so it is
+      # replaced; the previous text stays beside it and is never deleted.
+      KEPT="$DESTINATION/.SKILL.md.cospace-bak.$(date +%Y%m%dT%H%M%S).$$"
+      if cp "$INSTALLED" "$KEPT" && chmod 600 "$KEPT"; then
+        echo "  Kept the previous skill at $KEPT" >&2
+      else
+        rm -f "$KEPT"
+        echo "  Could not keep a copy of $INSTALLED" >&2
+      fi
+    fi
+    cp "$SKILL_TEMP" "$INSTALLED"
+    chmod 600 "$INSTALLED"
+    write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
+      echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
     echo "  Installed the CoSpace skill for $AGENT_DIR"
   done
 }

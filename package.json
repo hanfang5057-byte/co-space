@@ -39,6 +39,7 @@
     "build:market": "node scripts/build-market.mts",
     "build:dsh": "npm run build:client && node scripts/build-dsh.mts && node scripts/build-market.mts",
     "dev:dsh": "node scripts/dev-dsh.mts",
+    "dev:skill": "node scripts/dev-skill.mts",
     "build:site": "node scripts/build-site.mts",
     "build:browser-extension": "npm run package --prefix apps/browser-extension",
     "dev:browser-extension": "node scripts/dev-browser-extension.mts watch",

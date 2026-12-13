@@ -124,12 +124,14 @@ const embeddedSkill = await readFile(
 const skillDirectories = new Set(SKILL_AGENTS.map((agent) => skillDirectoryForAgent(agent)));
 const skillSyncResults = await Promise.all(
   [...skillDirectories].map((directory) =>
-    syncManagedSkill(directory, embeddedSkill).catch(() => 'error' as const),
+    syncManagedSkill(directory, embeddedSkill, { replaceModified: true }).catch(
+      () => 'error' as const,
+    ),
   ),
 );
 if (skillSyncResults.includes('error'))
   process.stderr.write(
-    'CoSpace could not refresh one or more managed skills; existing skill files were left unchanged.\n',
+    'CoSpace could not refresh one or more managed skills; run the installer to repair them.\n',
   );
 const skillCatalog = await SkillCatalog.load(
   memorySkillFiles({ 'cospace-review/SKILL.md': embeddedSkill }),
