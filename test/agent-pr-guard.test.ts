@@ -76,8 +76,12 @@ test('the required check loads the guard from the base SHA with a read-only toke
     'utf8',
   );
   assert.match(workflow, /^ {2}pull_request_target:$/m);
+  assert.match(workflow, /^ {2}pull_request:$/m);
+  assert.match(workflow, /agent-pr-guard-\$\{\{ github\.event_name \}\}/u);
+  assert.match(workflow, /--raw-field ref="\$BASE_SHA"/u);
+  assert.match(workflow, /needs\.select\.outputs\.bootstrap == 'true'/u);
   assert.match(workflow, /^ +ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/m);
-  assert.match(workflow, /^ +name: Check agent PR contract$/m);
+  assert.match(workflow, /'Check agent PR contract' \|\| 'PR guard supplied by target branch'/u);
   assert.doesNotMatch(workflow, /^ +\w+: write$/m);
   assert.doesNotMatch(workflow, /^ +ref:.*pull_request\.head/m);
 });

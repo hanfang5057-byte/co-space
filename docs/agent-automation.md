@@ -133,6 +133,7 @@ Verify these once after the setup above, and again whenever the identities, labe
 3. **Labels present** — `npm run check:agent-labels` reports no drift. A missing `agent:*` label makes claims, reviews and release closure invisible even when the work succeeds.
 4. **`dev` ruleset** — `dev` requires a pull request, the five required checks (including `Check agent PR contract`), resolved conversations and squash-only merges; force pushes and deletions are blocked, and the release app is the only bypass actor.
 5. **PR guard** — save a real payload with `gh pr view <n> --json files,labels,body,author,baseRefName,title,additions,deletions,headRefOid,reviews > pr.json`, then run `node scripts/agent/pr-guard.mts pr.json`. GitHub App authors are checked before flow labels are added. A protected path requires approval on the current head and the label. The CI workflow loads the guard from the target branch and checks both names of renamed files; `node --test test/agent-pr-guard.test.ts` covers the same cases.
+   During rollout, the PR event provides the required check while the base still uses the old trigger. The job runs the base commit's Guard. Once the base enables `pull_request_target`, only that event provides `Check agent PR contract`.
 6. **First PR and merge** — the first agent PR targets `dev`, contains `Closes #<n>`, carries `agent:pr-open` and `agent:review`, and moves its issue to `agent:pr-open`. After the reviewer squash-merges it, the issue gains `release:pending` and stays open until a successful promotion closes it.
 
 ## Security boundaries
