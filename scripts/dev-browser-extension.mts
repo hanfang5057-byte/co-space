@@ -4,6 +4,8 @@ import { mkdir, open, readFile, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
+import { refreshInstalledSkills } from './dev-skill.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const extension = path.join(root, 'apps/browser-extension');
@@ -94,14 +96,34 @@ async function runNode(script: string, args: string[] = []): Promise<void> {
   await runCommand(process.execPath, [script, ...args]);
 }
 
+/**
+ * Refresh the skill installed for local Agents.
+ *
+ * The extension bundles the same generated skill for its own MCP entry, so a rebuilt
+ * extension and an installed copy can drift apart. Only a copy that actually changed is
+ * reported, and a failure here never fails the build.
+ */
+async function refreshSkills(): Promise<void> {
+  try {
+    const agents = await refreshInstalledSkills(cospaceReviewSkill());
+    if (agents.length > 0) {
+      console.log(`[dev:browser-extension] refreshed the CoSpace skill for ${agents.join(', ')}`);
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'unexpected failure';
+    console.warn(`[dev:browser-extension] could not refresh installed skills: ${message}`);
+  }
+}
+
 async function build() {
   await runNode(path.join(extension, 'scripts/build.mts'));
   await runNode(path.join(extension, 'scripts/package.mts'));
   await runCommand('npm', ['run', 'build:companion']);
   await restartHosts();
   await runNode(path.join(root, 'scripts/configure-workbuddy-browser-mcp.mts'));
+  await refreshSkills();
   console.log(
-    '[dev:browser-extension] extension, Companion, Workbuddy MCP and registered browser Hosts are ready.',
+    '[dev:browser-extension] extension, Companion, Workbuddy MCP, installed skills and registered browser Hosts are ready.',
   );
   console.log(
     '[dev:browser-extension] Chrome does not watch this folder: open chrome://extensions and click reload on CoSpace (reopening the popup is not enough), then restart its Workbuddy MCP server.',

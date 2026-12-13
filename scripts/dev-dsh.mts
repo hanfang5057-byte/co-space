@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
-import { syncInstalledSkills } from './dev-skill.mts';
+import { refreshInstalledSkills } from './dev-skill.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const WATCH_PREFIXES = ['packages', 'adapters/dsh', 'assets'];
@@ -707,7 +707,7 @@ async function buildOnce(reason: string): Promise<void> {
   const stamp = await readBuildStamp();
   const time = new Date().toLocaleTimeString();
   console.log(`[dev:dsh] ${time} ${stamp} in ${duration}ms ${reason}`);
-  await refreshInstalledSkills();
+  await refreshSkills();
 }
 
 /**
@@ -717,15 +717,11 @@ async function buildOnce(reason: string): Promise<void> {
  * Agents through their installed skill file. Every installed copy is refreshed because a
  * stale skill changes what the Agent does; a failure here never fails the build.
  */
-async function refreshInstalledSkills(): Promise<void> {
+async function refreshSkills(): Promise<void> {
   try {
-    const results = await syncInstalledSkills(cospaceReviewSkill(), { apply: true });
-    const updated = results.filter(
-      (result) => result.outcome === 'updated' || result.outcome === 'replaced',
-    );
-    if (updated.length > 0) {
-      const names = updated.map((result) => result.agent).join(', ');
-      console.log(`[dev:dsh] refreshed the CoSpace skill for ${names}`);
+    const agents = await refreshInstalledSkills(cospaceReviewSkill());
+    if (agents.length > 0) {
+      console.log(`[dev:dsh] refreshed the CoSpace skill for ${agents.join(', ')}`);
     }
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'unexpected failure';

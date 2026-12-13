@@ -6,7 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
 import { skillDirectoryForAgent } from '../apps/agent-co-space/skill-agents.ts';
-import { parseDevSkillOptions, syncInstalledSkills } from '../scripts/dev-skill.mts';
+import {
+  parseDevSkillOptions,
+  refreshInstalledSkills,
+  syncInstalledSkills,
+} from '../scripts/dev-skill.mts';
 import type { SkillSyncResult } from '../scripts/dev-skill.mts';
 
 const desired = cospaceReviewSkill();
@@ -148,6 +152,16 @@ test('never creates an install that is not there', async () => {
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test('refreshInstalledSkills reports only the Agents it changed', async () => {
+  await withInstalledCopy('an older CoSpace skill\n', {}, async (copy) => {
+    assert.deepEqual(await refreshInstalledSkills(desired, { homeDirectory: copy.home }), [
+      'workbuddy',
+    ]);
+    assert.deepEqual(await refreshInstalledSkills(desired, { homeDirectory: copy.home }), []);
+    assert.equal(await readFile(copy.skillFile, 'utf8'), desired);
+  });
 });
 
 test('dev:skill parses its Agent, check and listing options', () => {

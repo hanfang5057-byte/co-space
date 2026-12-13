@@ -133,6 +133,25 @@ export async function syncInstalledSkills(
   return results;
 }
 
+/**
+ * Apply pending refreshes and return the Agents whose installed copy changed.
+ *
+ * Both dev watchers call this after a build; a copy that is already current, missing
+ * or unsafe is not reported.
+ */
+export async function refreshInstalledSkills(
+  desired: string,
+  options: { homeDirectory?: string } = {},
+): Promise<SkillAgent[]> {
+  const results = await syncInstalledSkills(desired, {
+    apply: true,
+    homeDirectory: options.homeDirectory,
+  });
+  return results
+    .filter((result) => result.outcome === 'updated' || result.outcome === 'replaced')
+    .map((result) => result.agent);
+}
+
 /** Parse the command line; every other convention stays npm's. */
 export function parseDevSkillOptions(argv: readonly string[]): DevSkillCommand {
   let agent: SkillAgent | undefined;
