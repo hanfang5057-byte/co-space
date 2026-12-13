@@ -82,7 +82,8 @@
     "generate:agents": "node scripts/generate-agents.mts",
     "check:agents": "node scripts/generate-agents.mts --check",
     "generate:popup-tokens": "node scripts/generate-popup-tokens.mts",
-    "check:popup-tokens": "node scripts/generate-popup-tokens.mts --check"
+    "check:popup-tokens": "node scripts/generate-popup-tokens.mts --check",
+    "e2e:companion": "node scripts/e2e-companion.mts"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",
