@@ -35,5 +35,6 @@ pub mod label;
 mod label_generated;
 pub mod mcp;
 pub mod paths;
+mod preview;
 pub mod update;
 pub mod version;

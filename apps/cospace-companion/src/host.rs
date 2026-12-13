@@ -51,6 +51,8 @@ struct Pending {
 /// Shared host state between the browser reader and client connections.
 struct State {
     native_ready: bool,
+    preview_ready: bool,
+    preview: Option<Arc<crate::preview::Preview>>,
     pending: HashMap<String, Pending>,
     update_service: crate::update::UpdateService,
 }
@@ -326,8 +328,11 @@ pub fn serve(extension_origin: &str) -> i32 {
     if !pending_handshake {
         let _ = update_service.start_periodic();
     }
+    let preview = crate::preview::Preview::start(crate::bridge::Bridge::for_profile(&profile)).ok();
     let state: Shared = Arc::new(Mutex::new(State {
         native_ready: false,
+        preview_ready: false,
+        preview: preview.clone(),
         pending: HashMap::new(),
         update_service,
     }));
@@ -370,6 +375,9 @@ pub fn serve(extension_origin: &str) -> i32 {
         })
         .is_err()
     {
+        if let Some(preview) = &preview {
+            preview.stop();
+        }
         cleanup(&profile);
         return EXIT_BAD_USAGE;
     }
@@ -396,6 +404,9 @@ pub fn serve(extension_origin: &str) -> i32 {
             break 0;
         }
     };
+    if let Some(preview) = &preview {
+        preview.stop();
+    }
     cleanup(&profile);
     result
 }
@@ -518,6 +529,15 @@ fn handle_browser_message(
         );
         return;
     };
+    if map.get("kind").and_then(Value::as_str) == Some("preview-change") {
+        if let Some(document) = map.get("docId").and_then(Value::as_str) {
+            let preview = state.lock().ok().and_then(|guard| guard.preview.clone());
+            if let Some(preview) = preview {
+                preview.changed(document);
+            }
+        }
+        return;
+    }
     let Some(id) = map.get("id").and_then(Value::as_str) else {
         write_native(
             output,
@@ -537,6 +557,20 @@ fn handle_browser_message(
             return;
         }
         let outcome = match method {
+            "previewReady" => {
+                if let Ok(mut guard) = state.lock() {
+                    guard.preview_ready = guard.native_ready;
+                    if let Some(preview) = &guard.preview {
+                        preview.set_chinese(
+                            map.get("payload")
+                                .and_then(|value| value.get("language"))
+                                .and_then(Value::as_str)
+                                .is_some_and(|value| value.starts_with("zh")),
+                        );
+                    }
+                }
+                Ok(Value::Null)
+            }
             "agents" => Ok(crate::agents::report()),
             "ping" => ping_response(state, origin, map.get("payload")),
             "status" => service_from(state)
@@ -740,6 +774,17 @@ fn serve_client(
         };
         if !is_bridge_request_id(id) {
             break;
+        }
+        if method == crate::preview::ISSUE_METHOD {
+            let url = state.lock().ok().and_then(|guard| {
+                if !guard.native_ready || !guard.preview_ready {
+                    return None;
+                }
+                let document = map.get("args")?.get("docId")?.as_str()?;
+                guard.preview.as_ref()?.issue(document)
+            });
+            write_line(&mut writer, &json!({ "id": id, "result": url }));
+            continue;
         }
         if method == RUNTIME_STATUS_METHOD {
             match runtime_status_from(map.get("args")) {

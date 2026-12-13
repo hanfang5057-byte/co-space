@@ -51,7 +51,7 @@ pub fn call_tool(
         Some(Value::Object(map)) => map.clone(),
         Some(_) => return Err(invalid_input()),
     };
-    match name {
+    let mut result = match name {
         "space_document_create" => document_create(bridge, &args),
         "space_document_read" => document_read(bridge, &args),
         "space_document_find" => document_find(bridge, &args),
@@ -64,7 +64,41 @@ pub fn call_tool(
             "METHOD_NOT_FOUND",
             format!("Tool {name} not found"),
         )),
+    }?;
+    if let Some(document) = preview_document(name, &args, &result) {
+        let url = bridge.call_with_timeout(
+            crate::preview::ISSUE_METHOD,
+            json!({ "docId": document }),
+            std::time::Duration::from_millis(500),
+        );
+        if let (Some(result), Ok(Value::String(url))) = (result.as_object_mut(), url) {
+            if crate::preview::valid_url(&url) {
+                result.insert("reviewUrl".into(), Value::String(url));
+            }
+        }
     }
+    Ok(result)
+}
+
+fn preview_document(name: &str, args: &Map<String, Value>, result: &Value) -> Option<String> {
+    let doc = match name {
+        "space_document_create" => result.get("id"),
+        "space_document_read" => args.get("id"),
+        "space_suggest" => args.get("docId"),
+        "space_suggest_batch" => {
+            result
+                .get("results")?
+                .as_array()?
+                .iter()
+                .any(|item| item.get("success").and_then(Value::as_bool) == Some(true))
+                .then_some(())?;
+            args.get("docId")
+        }
+        _ => None,
+    }?;
+    resolve_space_ref(doc.as_str()?)
+        .ok()
+        .filter(|id| !id.is_empty())
 }
 
 /// Whether one value can be persisted as an author label.
@@ -752,6 +786,40 @@ fn suggest_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_links_follow_successful_document_tools() {
+        let args = json!({ "id": "document", "docId": "document" });
+        let args = args.as_object().expect("tool arguments");
+        assert_eq!(
+            preview_document("space_document_read", args, &json!({})).as_deref(),
+            Some("document")
+        );
+        assert_eq!(
+            preview_document("space_document_create", args, &json!({ "id": "created" })).as_deref(),
+            Some("created")
+        );
+        assert_eq!(
+            preview_document("space_suggest", args, &json!({})).as_deref(),
+            Some("document")
+        );
+        assert!(preview_document("space_document_find", args, &json!({})).is_none());
+        assert!(preview_document(
+            "space_suggest_batch",
+            args,
+            &json!({ "results": [{ "success": false }] })
+        )
+        .is_none());
+        assert_eq!(
+            preview_document(
+                "space_suggest_batch",
+                args,
+                &json!({ "results": [{ "success": true }] })
+            )
+            .as_deref(),
+            Some("document")
+        );
+    }
 
     #[test]
     fn an_author_label_keeps_third_party_identities() {

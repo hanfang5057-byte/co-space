@@ -1071,6 +1071,7 @@ interface ReviewSurfaceProps {
   adapter?: SpaceAdapter;
   t?: Translator;
   dockEditorToolbar?: boolean;
+  readOnly?: boolean;
 }
 export function ReviewZoomControls({
   review,
@@ -1347,6 +1348,7 @@ function CommentBalloon({
   setRef,
   style,
   className = '',
+  readOnly = false,
   onPointerEnter,
   onPointerLeave,
 }: {
@@ -1364,6 +1366,7 @@ function CommentBalloon({
   setRef(id: string, element: HTMLElement | null): void;
   style?: React.CSSProperties;
   className?: string;
+  readOnly?: boolean;
   onPointerEnter?: React.PointerEventHandler<HTMLElement>;
   onPointerLeave?: React.PointerEventHandler<HTMLElement>;
 }) {
@@ -1411,20 +1414,22 @@ function CommentBalloon({
           })}
         </div>
       )}
-      <button
-        type="button"
-        className="space-annotation-action space-comment-delete-icon"
-        disabled={locked}
-        aria-label={t('comment.delete')}
-        title={t('comment.delete')}
-        onClick={(event) => {
-          event.stopPropagation();
-          onAskDelete(comment.id);
-        }}
-      >
-        <Trash2 size={18} strokeWidth={2} aria-hidden="true" />
-      </button>
-      {confirming && (
+      {!readOnly && (
+        <button
+          type="button"
+          className="space-annotation-action space-comment-delete-icon"
+          disabled={locked}
+          aria-label={t('comment.delete')}
+          title={t('comment.delete')}
+          onClick={(event) => {
+            event.stopPropagation();
+            onAskDelete(comment.id);
+          }}
+        >
+          <Trash2 size={18} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+      {!readOnly && confirming && (
         <div
           className="space-comment-footer is-confirming"
           onClick={(event) => event.stopPropagation()}
@@ -1463,6 +1468,7 @@ function SuggestionBalloon({
   setRef,
   style,
   className = '',
+  readOnly = false,
   onPointerEnter,
   onPointerLeave,
 }: {
@@ -1475,6 +1481,7 @@ function SuggestionBalloon({
   setRef(id: string, element: HTMLElement | null): void;
   style?: React.CSSProperties;
   className?: string;
+  readOnly?: boolean;
   onPointerEnter?: React.PointerEventHandler<HTMLElement>;
   onPointerLeave?: React.PointerEventHandler<HTMLElement>;
 }) {
@@ -1501,7 +1508,7 @@ function SuggestionBalloon({
           fallback={t('agent.agent')}
           fallbackTime={t('suggestion.unknownTime')}
         />
-        {!conflicted && (
+        {!readOnly && !conflicted && (
           <div className="space-suggestion-actions">
             <button
               type="button"
@@ -2217,6 +2224,7 @@ export function SpaceReviewSurface({
   adapter,
   t = defaultT,
   dockEditorToolbar = false,
+  readOnly = false,
 }: ReviewSurfaceProps) {
   const [composerOpen, setComposerOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -3020,6 +3028,7 @@ export function SpaceReviewSurface({
                   busy={busy}
                   t={t}
                   onActivate={() => activateSuggestion(annotation.item.id)}
+                  readOnly={readOnly}
                   onDecide={(decision) => decide(annotation.item.id, decision)}
                   onPointerEnter={keepHover}
                   onPointerLeave={closeHover}
@@ -3051,6 +3060,7 @@ export function SpaceReviewSurface({
                   busy={busy}
                   t={t}
                   statusText={statusText}
+                  readOnly={readOnly}
                   confirming={confirmDelete === comment.id}
                   onAskDelete={askDelete}
                   onConfirmDelete={doDelete}
@@ -3095,6 +3105,7 @@ export function SpaceReviewSurface({
                     busy={busy}
                     t={t}
                     statusText={statusText}
+                    readOnly={readOnly}
                     confirming={confirmDelete === comment.id}
                     onAskDelete={askDelete}
                     onConfirmDelete={doDelete}
@@ -3137,7 +3148,7 @@ export function SpaceReviewSurface({
         )}
       </div>
       <div className="space-comment-layer">
-        {selection && !composerOpen && !busy && (
+        {!readOnly && selection && !composerOpen && !busy && (
           <button
             ref={fabRef}
             type="button"
@@ -3251,7 +3262,8 @@ export function SpaceReviewSurface({
           <p role="alert">{review.editSaveError}</p>
           <p className="space-muted">{t('edit.saveErrorKeepEditing')}</p>
         </SpaceDialog>
-        {composerOpen &&
+        {!readOnly &&
+          composerOpen &&
           (selectionHints || selection?.rects || []).map((rect, index) => (
             <span
               key={index}

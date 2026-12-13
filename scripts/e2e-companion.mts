@@ -186,7 +186,7 @@ const id = extensionId(manifest.key);
 let chrome: ChildProcess | undefined;
 let mcp: McpClient | undefined;
 
-async function startBrowser(): Promise<void> {
+async function startBrowser(): Promise<number> {
   const port = await freePort();
   const logFd = openSync(chromeLog, 'a');
   chrome = spawn(
@@ -215,6 +215,7 @@ async function startBrowser(): Promise<void> {
   await waitFor('the bridge socket', 30_000, async () =>
     (await exists(socket)) ? true : undefined,
   );
+  return port;
 }
 
 async function stopBrowser(): Promise<void> {
@@ -225,6 +226,68 @@ async function stopBrowser(): Promise<void> {
   await waitFor('the host to exit', 15_000, async () =>
     (await exists(socket)) ? undefined : true,
   );
+}
+
+function reviewUrl(result: CallResult): URL {
+  if (
+    result.isError ||
+    typeof result.structured !== 'object' ||
+    result.structured === null ||
+    !('reviewUrl' in result.structured) ||
+    typeof result.structured.reviewUrl !== 'string'
+  )
+    throw new Error('Successful document tool did not return reviewUrl');
+  const url = new URL(result.structured.reviewUrl);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port)
+    throw new Error('reviewUrl did not point to the local Native Messaging Host');
+  return url;
+}
+
+async function tabText(debuggerUrl: string): Promise<string> {
+  const socket = new WebSocket(debuggerUrl);
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Preview tab inspection timed out')), 2000);
+      socket.addEventListener(
+        'error',
+        () => {
+          clearTimeout(timer);
+          reject(new Error('Preview tab could not be inspected'));
+        },
+        { once: true },
+      );
+      socket.addEventListener(
+        'open',
+        () =>
+          socket.send(
+            JSON.stringify({
+              id: 1,
+              method: 'Runtime.evaluate',
+              params: { expression: 'document.body?.textContent ?? ""', returnByValue: true },
+            }),
+          ),
+        { once: true },
+      );
+      socket.addEventListener(
+        'message',
+        (message) => {
+          clearTimeout(timer);
+          const payload: unknown = JSON.parse(String(message.data));
+          if (typeof payload === 'object' && payload !== null && 'result' in payload) {
+            const response = payload.result as { result?: { value?: unknown } } | undefined;
+            if (typeof response?.result?.value === 'string') {
+              resolve(response.result.value);
+              return;
+            }
+          }
+          reject(new Error('Preview tab did not return document text'));
+        },
+        { once: true },
+      );
+    });
+  } finally {
+    socket.close();
+  }
 }
 
 try {
@@ -249,7 +312,7 @@ try {
   await mkdir(path.dirname(target), { recursive: true });
   await cp(installed, target);
 
-  await startBrowser();
+  const debuggingPort = await startBrowser();
   log('browser is up and the host registered');
 
   mcp = new McpClient(home);
@@ -284,7 +347,91 @@ try {
     throw new Error(`read did not return the document: ${read.text}`);
   log('read the document back through the bridge');
 
+  reviewUrl(created);
+  const preview = reviewUrl(read);
+  const publicResponse = await fetch(new URL('../invalid/document', preview));
+  if (publicResponse.status !== 404) throw new Error('Invalid preview grant was accepted');
+  const otherDocument = await fetch(new URL('document/another-document', preview));
+  if (otherDocument.status !== 404) throw new Error('Preview accepted a cross-document route');
+  const mutation = await fetch(new URL('document', preview), { method: 'POST' });
+  if (mutation.ok) throw new Error('Preview endpoint accepted a write');
+
+  const tab = await fetch(
+    `http://127.0.0.1:${debuggingPort}/json/new?${encodeURIComponent(preview.href)}`,
+    { method: 'PUT' },
+  );
+  const tabInfo: unknown = await tab.json();
+  if (
+    typeof tabInfo !== 'object' ||
+    tabInfo === null ||
+    !('webSocketDebuggerUrl' in tabInfo) ||
+    typeof tabInfo.webSocketDebuggerUrl !== 'string'
+  )
+    throw new Error('Chrome could not open the preview page');
+  const debuggerUrl = tabInfo.webSocketDebuggerUrl;
+  await waitFor('review UI to render the document', 15_000, async () =>
+    (await tabText(debuggerUrl)).includes('hello from the end-to-end check') ? true : undefined,
+  );
+
+  const snapshot = (await (await fetch(new URL('document', preview))).json()) as {
+    version?: unknown;
+    content?: unknown;
+  };
+  if (typeof snapshot.version !== 'number' || typeof snapshot.content !== 'string')
+    throw new Error('Preview snapshot did not return versioned document content');
+  const from = snapshot.content.indexOf('hello');
+  if (from < 0) throw new Error('Preview snapshot did not contain the test text');
+  const suggested = callResult(
+    await mcp.request('tools/call', {
+      name: 'space_suggest',
+      arguments: {
+        docId: document.id,
+        baseVersion: snapshot.version,
+        from,
+        to: from + 5,
+        expected: 'hello',
+        replacement: 'greetings',
+        explanation: 'Live preview test suggestion',
+      },
+    }),
+  );
+  reviewUrl(suggested);
+  const updated = await (await fetch(new URL('document', preview))).text();
+  if (!updated.includes('Live preview test suggestion'))
+    throw new Error('Updated preview snapshot did not include the committed suggestion');
+  await waitFor('open preview to update after the suggestion', 15_000, async () => {
+    const text = await tabText(debuggerUrl);
+    return text.includes('Live preview test suggestion') && text.includes('greetings')
+      ? true
+      : undefined;
+  });
+  const batch = callResult(
+    await mcp.request('tools/call', {
+      name: 'space_suggest_batch',
+      arguments: {
+        docId: document.id,
+        baseVersion: snapshot.version,
+        suggestions: [{ from: from + 6, to: from + 10, expected: 'from', replacement: 'via' }],
+      },
+    }),
+  );
+  reviewUrl(batch);
+  const listed = callResult(
+    await mcp.request('tools/call', {
+      name: 'space_suggestion_list',
+      arguments: { docId: document.id },
+    }),
+  );
+  if (listed.isError || listed.text.includes('"reviewUrl"'))
+    throw new Error('Suggestion listing unexpectedly returned a preview link');
+  log('review preview rendered read-only and updated after an MCP suggestion');
+
   await stopBrowser();
+  const portClosed = await fetch(preview, { signal: AbortSignal.timeout(2000) }).then(
+    () => false,
+    () => true,
+  );
+  if (!portClosed) throw new Error('Preview port stayed open after browser shutdown');
   const offline = callResult(
     await mcp.request('tools/call', {
       name: 'space_document_read',
@@ -304,7 +451,9 @@ try {
   );
   if (reconnected.isError || !reconnected.text.includes('hello from the end-to-end check'))
     throw new Error(`reconnected call failed: ${reconnected.text}`);
-  log('reconnected and read the document again');
+  if (reviewUrl(reconnected).href === preview.href)
+    throw new Error('Browser restart reused a previous preview grant');
+  log('reconnected and issued a fresh preview link');
 
   mcp.close();
   mcp = undefined;

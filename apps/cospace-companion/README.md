@@ -139,15 +139,23 @@ The extension and host speak versioned JSON lines over a per-user endpoint:
 range returns `UPDATE_EXTENSION` or `UPDATE_COMPANION` so the popup can say which
 part is old.
 
-The extension sends one of three methods over the port: `ping` (handshake:
-protocol range, version, exclusive access, profile), `status` (update check and
-operation, with an optional `force`) and `start` (begin one update, bounded by
-the extension's protocol range). The host sends three kinds back: `mcp-request`
-(relayed kernel call), `mcp-status` (one Agent session announcing itself) and
-`lifecycle` (the bridge is in use, or the host is restarting for an update).
+The extension uses `ping` for the handshake and `status` and `start` for
+updates. It announces preview support with `previewReady` and forwards
+committed document changes to the Host. The Host sends `mcp-request` for bridge
+calls, `mcp-status` for Agent sessions, and `lifecycle` for bridge ownership
+and update restarts.
 
-There is one version negotiation — the bridge protocol — so the extension and
-the binary ship together; no legacy method names are accepted.
+## Review links
+
+Successful document creation, reads, and suggestion submissions can include a
+`reviewUrl`. The link opens the document, comments, and suggestions in the same
+read-only review surface used for the Agent preview. A compatible Agent can
+open the address in a sidebar. Opening it as an ordinary browser link also works.
+
+The Native Messaging Host serves the page over loopback and streams changes
+from the extension. A link grants access to one document for up to 30 minutes
+and expires when the Host exits. Read the document again to request a new link.
+The full browser workbench remains available from the extension popup.
 
 ## Build and test
 

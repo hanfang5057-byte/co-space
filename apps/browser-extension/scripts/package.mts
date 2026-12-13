@@ -58,6 +58,8 @@ const files = [
   'ui.css',
   'review.bundle.js',
   'review.bundle.css',
+  'preview.js',
+  'preview.css',
   'icons/icon16.png',
   'icons/icon24.png',
   'icons/icon32.png',

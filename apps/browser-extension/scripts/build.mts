@@ -52,6 +52,12 @@ try {
     format: 'iife',
   });
   await build({
+    ...assetOptions,
+    entryPoints: [{ in: path.join(root, 'preview-entry.tsx'), out: 'preview' }],
+    loader: { ...assetOptions.loader, '.png': 'dataurl' },
+    format: 'iife',
+  });
+  await build({
     entryPoints: [path.join(root, 'background.ts')],
     outfile: path.join(staging, 'background.bundle.js'),
     bundle: true,

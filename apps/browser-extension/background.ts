@@ -1,3 +1,4 @@
+import { translateExtension } from './i18n.ts';
 import { createId } from '@cospace/id';
 import { hasExclusiveAccess } from './bridge-access.ts';
 import { parseCompanionUpdateStart, parseCompanionUpdateStatus } from './companion-update.ts';
@@ -372,11 +373,14 @@ function connectHost() {
             throw Object.assign(new Error('Companion must be updated'), {
               code: 'UPDATE_COMPANION',
             });
-          const result = await dispatchKernelBridgeCall(
-            reviewKernel,
-            message.method,
-            unpackKernelArguments(message.args),
-          );
+          const result =
+            message.method === 'previewAsset'
+              ? await readPreviewAsset(message.args)
+              : await dispatchKernelBridgeCall(
+                  reviewKernel,
+                  message.method,
+                  unpackKernelArguments(message.args),
+                );
           const response = JSON.stringify({ id: message.id, result });
           if (new TextEncoder().encode(response).byteLength > 900 * 1024) {
             port?.postMessage({
@@ -506,9 +510,41 @@ async function broadcast(message: Record<string, unknown>): Promise<void> {
     await chrome.runtime.sendMessage(message);
   } catch {}
 }
+/** Serve a bounded chunk of one bundled review asset over the private native bridge. */
+async function readPreviewAsset(args: unknown): Promise<string> {
+  if (!isRecord(args)) throw new Error('Invalid preview request');
+  const { name, offset, length } = args;
+  if (
+    (name !== 'preview.js' && name !== 'preview.css') ||
+    typeof offset !== 'number' ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset > 8 * 1024 * 1024 ||
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length < 1 ||
+    length > 192 * 1024
+  )
+    throw new Error('Invalid preview request');
+  const response = await fetch(chrome.runtime.getURL(name));
+  if (!response.ok) throw new Error('Preview asset unavailable');
+  const asset = await response.blob();
+  const bytes = new Uint8Array(await asset.slice(offset, offset + length).arrayBuffer());
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 function publishCommittedChange(change: ChangeSet | null | undefined): void {
   if (!change) return;
   for (const item of change?.documentsChanged || []) {
+    if (bridgeVerified) {
+      try {
+        port?.postMessage({ kind: 'preview-change', docId: item.id });
+      } catch {
+        // The native port may already be closing.
+      }
+    }
     void broadcast({
       type: 'review-change',
       event: {
@@ -619,6 +655,9 @@ async function ensureBridgeConnected(): Promise<unknown> {
         throw Object.assign(new Error('Companion must be updated'), { code: 'UPDATE_COMPANION' });
       }
       bridgeVerified = true;
+      void hostRequest('previewReady', { language: translateExtension('htmlLang') }).catch(
+        () => {},
+      );
       bridgeInUse = false;
       void broadcast({ type: 'bridge-state', connected: true, inUse: false });
       void chrome.alarms.clear(bridgeReconnectAlarm);
