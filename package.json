@@ -28,7 +28,7 @@
     "precheck": "npm run generate:locales && npm run generate:agents && npm run check:agents && npm run generate:popup-tokens && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && node scripts/check-node-floor.mts && npm run build:client && npm run verify:architecture",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts && npm run check:copy",
     "check:kernel": "npm run test --workspace @cospace/review-core",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p packages/review-core/tsconfig.json",
     "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,mjs,cjs}\"",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts}\"",

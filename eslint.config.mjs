@@ -59,9 +59,16 @@ export default tseslint.config(
   {
     files: ['test/**/*.{ts,tsx,mts,cts}', '**/*.test.{ts,tsx,mts,cts}'],
     rules: {
-      // Node's test() registers async test callbacks; its returned promise is
-      // intentionally owned by the test runner.
-      '@typescript-eslint/no-floating-promises': 'off',
+      // Test registrations hand their promise to the runner; every other
+      // floating promise in a test file is still a mistake.
+      '@typescript-eslint/no-floating-promises': [
+        'error',
+        {
+          allowForKnownSafeCalls: [
+            { from: 'package', package: 'node:test', name: ['test', 'it', 'describe'] },
+          ],
+        },
+      ],
     },
   },
 );
