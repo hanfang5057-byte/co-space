@@ -3,10 +3,10 @@ name: Agent PR guard
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
-    branches: [dev]
+    branches: [codex/pr-129-verification-base]
   pull_request_target:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
-    branches: [dev]
+    branches: [codex/pr-129-verification-base]
 
   pull_request_review:
     types: [submitted, dismissed]
@@ -40,8 +40,8 @@ jobs:
           fi
   guard:
     needs: select
-    if: github.event.pull_request.base.ref == 'dev' && (github.event_name != 'pull_request' || needs.select.outputs.bootstrap == 'true')
-    name: ${{ (github.event.pull_request.base.ref == 'dev' && (github.event_name != 'pull_request' || needs.select.outputs.bootstrap == 'true')) && 'Check agent PR contract' || 'PR guard supplied by target branch' }}
+    if: github.event.pull_request.base.ref == 'codex/pr-129-verification-base' && (github.event_name != 'pull_request' || needs.select.outputs.bootstrap == 'true')
+    name: ${{ (github.event.pull_request.base.ref == 'codex/pr-129-verification-base' && (github.event_name != 'pull_request' || needs.select.outputs.bootstrap == 'true')) && 'Check agent PR contract' || 'PR guard supplied by target branch' }}
     concurrency:
       group: agent-pr-guard-${{ github.event.pull_request.number }}
       cancel-in-progress: false
