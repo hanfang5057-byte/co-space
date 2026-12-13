@@ -8,6 +8,7 @@ on:
       - v2
     paths:
       - '.github/workflows/ci.yml'
+      - '.github/actions/companion-round-trip/**'
       - 'adapters/**'
       - 'apps/agent-co-space/**'
       - 'apps/cospace-companion/**'
@@ -59,7 +60,22 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=low
+      - name: Select high-risk checks for this pull request
+        id: pr-checks
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA" >> "$GITHUB_OUTPUT"
+      - name: Verify profile upgrades and recovery
+        if: steps.pr-checks.outputs.migration == 'true'
+        run: npm run check:scope -- migration
+      - name: Verify comment sending and replay
+        if: steps.pr-checks.outputs.sending == 'true'
+        run: npm run check:scope -- sending
       - run: npm run check
+        env:
+          COSPACE_CHECK_COVERAGE: '1'
       - name: Generated files must match their sources
         shell: bash
         run: |
@@ -94,6 +110,12 @@ jobs:
           mkdir -p "$package_dir"
           unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
           node scripts/verify-extension-package.mts "$package_dir" --store
+      - name: Verify the packaged extension with Rust Companion
+        if: steps.pr-checks.outputs.extension == 'true'
+        uses: ./.github/actions/companion-round-trip
+        timeout-minutes: 20
+        env:
+          COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
       # The Rust Companion re-implements the MCP surface, so its inputs are
       # generated from the TypeScript sources and must be regenerated whenever
       # those change: the error-code tables, the embedded skill, and the recorded

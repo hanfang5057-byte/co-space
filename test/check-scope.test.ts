@@ -53,4 +53,12 @@ it('needs chromium', { skip: 'Chromium executable missing' }, () => {});`,
   const skipped = execute('case', file, 'needs chromium');
   assert.notEqual(skipped.status, 0, skipped.output);
   assert.match(skipped.output, /Chromium executable missing/);
+
+  writeFileSync(
+    path.join(workspace, 'test/space-review-send.test.mjs'),
+    `import { test } from 'node:test'; test('sender', { skip: 'Chromium executable missing' }, () => {});`,
+  );
+  const required = execute('scope', 'sending');
+  assert.equal(required.status, 1, required.output);
+  assert.match(required.output, /Required module has 1 skipped or TODO tests/);
 });

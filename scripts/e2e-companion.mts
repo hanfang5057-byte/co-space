@@ -19,7 +19,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -31,7 +31,7 @@ const companion = path.resolve(
   process.env.COSPACE_E2E_COMPANION ??
     path.join(root, 'apps/cospace-companion/target/debug/cospace-companion'),
 );
-const extension = path.resolve(
+const extension = await realpath(
   process.env.COSPACE_E2E_EXTENSION ?? path.join(root, 'apps/browser-extension/dist/unpacked'),
 );
 const profile = 'e2e';
@@ -66,9 +66,8 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/** Extension ID derived from the manifest `key`, the same way Chrome does it. */
-function extensionId(key: string): string {
-  const digest = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32);
+function extensionId(bytes: Uint8Array): string {
+  const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
   return [...digest].map((hex) => String.fromCharCode(97 + Number.parseInt(hex, 16))).join('');
 }
 
@@ -174,15 +173,12 @@ const chromeLog = path.join(home, 'chrome.log');
 const userData = path.join(home, 'chrome-profile');
 const socket = path.join(home, '.cospace-browser-bridge', profile, 'bridge.sock');
 const manifestSource = path.join(extension, 'manifest.json');
-const manifest: unknown = JSON.parse(await readFile(manifestSource, 'utf8'));
-if (
-  typeof manifest !== 'object' ||
-  manifest === null ||
-  !('key' in manifest) ||
-  typeof manifest.key !== 'string'
-)
-  throw new Error('The unpacked manifest has no key');
-const id = extensionId(manifest.key);
+const manifest = record(JSON.parse(await readFile(manifestSource, 'utf8')) as unknown);
+if (!manifest || (manifest.key !== undefined && typeof manifest.key !== 'string'))
+  throw new Error('The unpacked manifest is invalid');
+const id = extensionId(
+  typeof manifest.key === 'string' ? Buffer.from(manifest.key, 'base64') : Buffer.from(extension),
+);
 
 let chrome: ChildProcess | undefined;
 let mcp: McpClient | undefined;

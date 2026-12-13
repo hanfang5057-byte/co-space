@@ -29,6 +29,7 @@
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:install-commands && npm test && npm run check:copy",
     "check:scope": "node scripts/check-scope.mts scope",
     "check:case": "node scripts/check-scope.mts case",
+    "check:coverage": "node scripts/check-scope.mts coverage",
     "check:kernel": "node scripts/check-scope.mts scope review-core",
     "typecheck": "tsc --noEmit && tsc -p packages/review-core/tsconfig.json",
     "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,mjs,cjs}\"",

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { run } from 'node:test';
 import { spec, type TestEvent } from 'node:test/reporters';
+import { branchFloors, checkCoverage } from './lib/test-coverage.mts';
 
 const testExtension = '.test.{ts,tsx,mts,cts,js,mjs,cjs}';
 const rootTests = (prefix: string) => `test/${prefix}${testExtension}`;
@@ -18,6 +19,12 @@ const scopes: Record<string, string[]> = {
       '{review-storage-*,sqlite-*,indexeddb-*,profile-*,*migration*,*autoupgrade*,migrate-data}',
     ),
   ],
+  migration: [
+    rootTests(
+      '{kernel-state-autoupgrade,review-kernel-state-migration,sqlite-schema-migration,profile-backup}',
+    ),
+  ],
+  sending: [rootTests('{host-send-concurrency,space-review-send}')],
   'transport-http': [
     moduleTests('packages/transport-http'),
     rootTests('{transport-http-*,document-change-sync*,dsh-route-auth}'),
@@ -43,7 +50,7 @@ const scopes: Record<string, string[]> = {
   site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
   tooling: [
     rootTests(
-      '{check-scope,agent-*,architecture-dependencies,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle}',
+      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle}',
     ),
   ],
 };
@@ -65,7 +72,16 @@ function reportReproduction(kind: 'case' | 'scope', args: string[]): void {
   console.error(`Reproduce: ${command(kind, args)}`);
 }
 
-async function checkNode(files: string[], name?: string): Promise<number> {
+interface NodeChecks {
+  name?: string;
+  measureCoverage?: boolean;
+  requireAll?: boolean;
+}
+
+async function checkNode(
+  files: string[],
+  { name, measureCoverage = false, requireAll = false }: NodeChecks = {},
+): Promise<number> {
   const firstFile = files[0] ?? '';
   if (!firstFile) throw new Error('No test files matched the selected module.');
   if (files.some((file) => clientBundleTests.has(file.replace(/\.test\.[^.]+$/u, '')))) {
@@ -81,11 +97,28 @@ async function checkNode(files: string[], name?: string): Promise<number> {
     name === undefined
       ? undefined
       : new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u');
-  const suite = run({ files, testNamePatterns: pattern, concurrency: true });
+  const sources = measureCoverage
+    ? Object.keys(branchFloors)
+        .flatMap((module) =>
+          globSync(`packages/${module}/**/*.ts`, {
+            exclude: ['**/test/**', '**/dist/**', '**/node_modules/**', '**/*.d.ts'],
+          }).map(normalize),
+        )
+        .sort()
+    : [];
+  const suite = run({
+    files,
+    testNamePatterns: pattern,
+    concurrency: true,
+    coverage: measureCoverage,
+    coverageIncludeGlobs: sources,
+  });
+  const covered = new Map<string, { covered: number; total: number }>();
   const failures: string[][] = [];
   const nestingByFile = new Map<string, string[]>();
   let matched = false;
   let success = false;
+  let incomplete = 0;
 
   async function* report(): AsyncGenerator<TestEvent> {
     for await (const event of suite) {
@@ -119,20 +152,42 @@ async function checkNode(files: string[], name?: string): Promise<number> {
             }
           }
         }
+      } else if (event.type === 'test:coverage') {
+        for (const file of event.data.summary.files) {
+          covered.set(normalize(path.relative(process.cwd(), file.path)), {
+            covered: file.coveredBranchCount,
+            total: file.totalBranchCount,
+          });
+        }
+        continue;
       } else if (event.type === 'test:summary' && !event.data.file) {
         success = event.data.success;
+        incomplete = event.data.counts.skipped + event.data.counts.todo;
       }
       yield event;
     }
   }
   await pipeline(report(), spec(), process.stdout, { end: false });
   for (const args of failures) reportReproduction('case', args);
+  if (requireAll && incomplete > 0) {
+    console.error(`Required module has ${incomplete} skipped or TODO tests.`);
+    return 1;
+  }
   if (success && name !== undefined && !matched) {
     console.error(
       `No runnable test matched "${name}". Check the exact name and any reported skip reason.`,
     );
     reportReproduction('case', files);
     return 1;
+  }
+  if (measureCoverage) {
+    const { report, failures: coverageFailures } = checkCoverage(sources, covered, branchFloors);
+    for (const row of report) console.log(row);
+    for (const failure of coverageFailures) console.error(failure);
+    if (coverageFailures.length) {
+      console.error('Reproduce: npm run check:coverage');
+      return 1;
+    }
   }
   return success ? 0 : 1;
 }
@@ -165,7 +220,14 @@ function checkCompanion(name?: string, target?: string): number {
 
 const [mode, selected, name, ...extra] = process.argv.slice(2);
 try {
-  if (mode === 'scope' && selected === '--list' && name === undefined) {
+  if (mode === 'coverage' && selected === undefined) {
+    process.exitCode = await checkNode(
+      globSync(scopes.node ?? [])
+        .map(normalize)
+        .sort(),
+      { measureCoverage: true },
+    );
+  } else if (mode === 'scope' && selected === '--list' && name === undefined) {
     console.log([...Object.keys(scopes), 'companion'].join('\n'));
   } else if (mode === 'scope' && selected && name === undefined && selected === 'companion') {
     process.exitCode = checkCompanion();
@@ -176,7 +238,10 @@ try {
     Object.hasOwn(scopes, selected)
   ) {
     const files = [...new Set(globSync(scopes[selected] ?? []).map(normalize))].sort();
-    process.exitCode = await checkNode(files);
+    process.exitCode = await checkNode(files, {
+      measureCoverage: selected === 'node' && process.env.COSPACE_CHECK_COVERAGE === '1',
+      requireAll: selected === 'migration' || selected === 'sending',
+    });
     if (process.exitCode !== 0) reportReproduction('scope', [selected]);
   } else if (mode === 'case' && selected && extra.length === 0 && name !== '') {
     if (selected === 'companion') {
@@ -189,7 +254,7 @@ try {
       } else {
         const allowed = globSync(scopes.node ?? []).map(normalize);
         if (!allowed.includes(file)) throw new Error(`Unknown test file: ${file}`);
-        process.exitCode = await checkNode([file], name);
+        process.exitCode = await checkNode([file], { name });
       }
     }
   } else {

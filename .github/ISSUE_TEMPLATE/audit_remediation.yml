@@ -13,8 +13,8 @@ body:
     id: tracking-issue
     attributes:
       label: Tracking issue or audit reference
-      description: Link the parent issue or give the path and item number in the audit checklist.
-      placeholder: "Part of #123 · docs/audit-open-items.md, item 1"
+      description: Link the parent issue, failing check, or commit that introduced the finding.
+      placeholder: "Part of #123"
     validations:
       required: false
   - type: textarea
