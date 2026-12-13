@@ -16,7 +16,7 @@ declare global {
  * version, and `scripts/build-site.mts` replaces it with the latest published
  * version at build time. It exists so the source is valid without a network.
  */
-const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.3';
+const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.4';
 
 /** Version parsed from the fallback command, used when no build version is passed. */
 const DSH_PLUGIN_VERSION = /@([^\s]+)$/.exec(DSH_INSTALL_COMMAND)?.[1] ?? '0.3.3';
