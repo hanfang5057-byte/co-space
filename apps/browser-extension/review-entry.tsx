@@ -143,6 +143,7 @@ if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText ==
   supports.push('clipboard.write');
 supports.push('documents.changes.subscribe');
 const adapter = {
+  receiveChangesWhileHidden: true,
   reviewApi: createReviewApi({
     request,
     // The worker broadcasts one way, so the channel confirms itself with one

@@ -16,6 +16,7 @@ import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.t
 import {
   assertReviewApiMethod,
   createReviewApi,
+  validateReviewApiArgs,
   validateReviewApiResult,
 } from '../../packages/adapter-contract/src/index.ts';
 import type {
@@ -373,14 +374,7 @@ function connectHost() {
             throw Object.assign(new Error('Companion must be updated'), {
               code: 'UPDATE_COMPANION',
             });
-          const result =
-            message.method === 'previewAsset'
-              ? await readPreviewAsset(message.args)
-              : await dispatchKernelBridgeCall(
-                  reviewKernel,
-                  message.method,
-                  unpackKernelArguments(message.args),
-                );
+          const result = await dispatchNativeRequest(message.method, message.args);
           const response = JSON.stringify({ id: message.id, result });
           if (new TextEncoder().encode(response).byteLength > 900 * 1024) {
             port?.postMessage({
@@ -510,6 +504,40 @@ async function broadcast(message: Record<string, unknown>): Promise<void> {
     await chrome.runtime.sendMessage(message);
   } catch {}
 }
+/** Route private Host preview requests through the existing review dispatcher. */
+async function dispatchNativeRequest(method: string, args: unknown): Promise<unknown> {
+  if (method === 'previewAsset') return readPreviewAsset(args);
+  if (method !== 'previewReviewApi')
+    return dispatchKernelBridgeCall(reviewKernel, method, unpackKernelArguments(args));
+
+  if (!isRecord(args) || !isRecord(args.args) || typeof args.args.docId !== 'string')
+    throw Object.assign(new Error('Invalid review request'), { code: 'INVALID_INPUT' });
+  const input = args.args;
+  switch (args.method) {
+    case 'readCollaboration':
+      return {
+        global: null,
+        document: await reviewKernel.readInstructions('document', args.args.docId),
+      };
+    case 'saveInstructions':
+      if (input.scope !== 'document')
+        throw Object.assign(new Error('Invalid document scope'), { code: 'FORBIDDEN' });
+      return reviewApi.request(
+        'saveInstructions',
+        validateReviewApiArgs('saveInstructions', input),
+      );
+    case 'readDocument':
+    case 'updateDocument':
+    case 'decide':
+    case 'listComments':
+    case 'createComment':
+    case 'deleteComment':
+      return reviewApi.request(args.method, validateReviewApiArgs(args.method, input));
+    default:
+      throw Object.assign(new Error('Invalid preview method'), { code: 'FORBIDDEN' });
+  }
+}
+
 /** Serve a bounded chunk of one bundled review asset over the private native bridge. */
 async function readPreviewAsset(args: unknown): Promise<string> {
   if (!isRecord(args)) throw new Error('Invalid preview request');

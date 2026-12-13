@@ -16,6 +16,7 @@
  * extension's storage all live under one temporary directory.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
@@ -185,6 +186,7 @@ const id = extensionId(manifest.key);
 
 let chrome: ChildProcess | undefined;
 let mcp: McpClient | undefined;
+let sidebarServer: ReturnType<typeof createHttpServer> | undefined;
 
 async function startBrowser(): Promise<number> {
   const port = await freePort();
@@ -243,51 +245,136 @@ function reviewUrl(result: CallResult): URL {
   return url;
 }
 
-async function tabText(debuggerUrl: string): Promise<string> {
-  const socket = new WebSocket(debuggerUrl);
+interface ReviewTarget {
+  debuggerUrl: string;
+  frame?: URL;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value))
+    : null;
+}
+
+async function tabText(
+  target: ReviewTarget,
+  expression = 'document.body?.textContent ?? ""',
+): Promise<string> {
+  const socket = new WebSocket(target.debuggerUrl);
+  let nextId = 0;
   try {
-    return await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Preview tab inspection timed out')), 2000);
-      socket.addEventListener(
-        'error',
-        () => {
-          clearTimeout(timer);
-          reject(new Error('Preview tab could not be inspected'));
-        },
-        { once: true },
-      );
-      socket.addEventListener(
-        'open',
-        () =>
-          socket.send(
-            JSON.stringify({
-              id: 1,
-              method: 'Runtime.evaluate',
-              params: { expression: 'document.body?.textContent ?? ""', returnByValue: true },
-            }),
-          ),
-        { once: true },
-      );
-      socket.addEventListener(
-        'message',
-        (message) => {
-          clearTimeout(timer);
-          const payload: unknown = JSON.parse(String(message.data));
-          if (typeof payload === 'object' && payload !== null && 'result' in payload) {
-            const response = payload.result as { result?: { value?: unknown } } | undefined;
-            if (typeof response?.result?.value === 'string') {
-              resolve(response.result.value);
-              return;
-            }
-          }
-          reject(new Error('Preview tab did not return document text'));
-        },
-        { once: true },
-      );
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true });
+      socket.addEventListener('error', () => reject(new Error('Could not inspect browser tab')), {
+        once: true,
+      });
     });
+    const command = async (method: string, params = {}): Promise<Record<string, unknown>> => {
+      const id = ++nextId;
+      return await new Promise((resolve, reject) => {
+        const receive = (event: MessageEvent) => {
+          const message = record(JSON.parse(String(event.data)));
+          if (message?.id !== id) return;
+          clearTimeout(timer);
+          socket.removeEventListener('message', receive);
+          const result = record(message.result);
+          if (result) resolve(result);
+          else reject(new Error(`Browser inspection failed for ${method}`));
+        };
+        const timer = setTimeout(() => {
+          socket.removeEventListener('message', receive);
+          reject(new Error(`Browser inspection timed out for ${method}`));
+        }, 2000);
+        socket.addEventListener('message', receive);
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+    };
+    let contextId: number | undefined;
+    if (target.frame) {
+      const tree = record((await command('Page.getFrameTree')).frameTree);
+      const child = Array.isArray(tree?.childFrames)
+        ? tree.childFrames
+            .map((item: unknown) => record(record(item)?.frame))
+            .find((frame) => frame?.url === target.frame?.href)
+        : undefined;
+      if (typeof child?.id !== 'string') throw new Error('Review iframe has not loaded');
+      const world = await command('Page.createIsolatedWorld', {
+        frameId: child.id,
+        worldName: 'cospace-e2e',
+      });
+      if (typeof world.executionContextId !== 'number')
+        throw new Error('Review iframe has no context');
+      contextId = world.executionContextId;
+    }
+    const response = await command('Runtime.evaluate', {
+      expression,
+      contextId,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    const result = record(response.result);
+    if (typeof result?.value !== 'string')
+      throw new Error('Review page did not return document text');
+    return result.value;
   } finally {
     socket.close();
   }
+}
+
+async function openTab(port: number, address: string): Promise<string> {
+  const response = await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(address)}`, {
+    method: 'PUT',
+  });
+  const tab: unknown = await response.json();
+  if (
+    typeof tab !== 'object' ||
+    tab === null ||
+    !('webSocketDebuggerUrl' in tab) ||
+    typeof tab.webSocketDebuggerUrl !== 'string'
+  )
+    throw new Error('Chrome could not open the document page');
+  return tab.webSocketDebuggerUrl;
+}
+
+async function editorCall(
+  tab: ReviewTarget,
+  method: string,
+  args: Record<string, unknown>,
+): Promise<{ status: number; body: unknown }> {
+  const request = JSON.stringify({ method, args });
+  const result: unknown = JSON.parse(
+    await tabText(
+      tab,
+      `(async () => {
+    const response = await fetch('api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: ${JSON.stringify(request)}
+    });
+    return JSON.stringify({ status: response.status, body: response.ok ? await response.json() : null });
+  })()`,
+    ),
+  );
+  if (
+    typeof result !== 'object' ||
+    result === null ||
+    !('status' in result) ||
+    typeof result.status !== 'number' ||
+    !('body' in result)
+  )
+    throw new Error('Invalid editor response');
+  return { status: result.status, body: result.body };
+}
+
+function editorResult(response: { status: number; body: unknown }): unknown {
+  if (
+    response.status !== 200 ||
+    typeof response.body !== 'object' ||
+    response.body === null ||
+    !('result' in response.body)
+  )
+    throw new Error('Document editor API call failed');
+  return response.body.result;
 }
 
 try {
@@ -325,6 +412,22 @@ try {
     throw new Error('initialize returned no capabilities');
   await mcp.notify('notifications/initialized');
   log('MCP initialized');
+  const expectedTools = [
+    'space_comment_list',
+    'space_document_create',
+    'space_document_find',
+    'space_document_read',
+    'space_folder_list',
+    'space_suggest',
+    'space_suggest_batch',
+    'space_suggestion_list',
+  ];
+  const catalog = record((await mcp.request('tools/list')).result);
+  const tools = Array.isArray(catalog?.tools)
+    ? catalog.tools.map((tool: unknown) => record(tool)?.name).sort()
+    : [];
+  if (JSON.stringify(tools) !== JSON.stringify(expectedTools))
+    throw new Error('MCP tool catalog changed');
 
   const created = callResult(
     await mcp.request('tools/call', {
@@ -350,28 +453,200 @@ try {
   reviewUrl(created);
   const preview = reviewUrl(read);
   const publicResponse = await fetch(new URL('../invalid/document', preview));
-  if (publicResponse.status !== 404) throw new Error('Invalid preview grant was accepted');
+  if (publicResponse.status !== 404) throw new Error('Unknown document route was accepted');
   const otherDocument = await fetch(new URL('document/another-document', preview));
   if (otherDocument.status !== 404) throw new Error('Preview accepted a cross-document route');
   const mutation = await fetch(new URL('document', preview), { method: 'POST' });
   if (mutation.ok) throw new Error('Preview endpoint accepted a write');
 
-  const tab = await fetch(
-    `http://127.0.0.1:${debuggingPort}/json/new?${encodeURIComponent(preview.href)}`,
-    { method: 'PUT' },
-  );
-  const tabInfo: unknown = await tab.json();
-  if (
-    typeof tabInfo !== 'object' ||
-    tabInfo === null ||
-    !('webSocketDebuggerUrl' in tabInfo) ||
-    typeof tabInfo.webSocketDebuggerUrl !== 'string'
-  )
-    throw new Error('Chrome could not open the preview page');
-  const debuggerUrl = tabInfo.webSocketDebuggerUrl;
-  await waitFor('review UI to render the document', 15_000, async () =>
+  const debuggerUrl = { debuggerUrl: await openTab(debuggingPort, preview.href) };
+  await waitFor('standalone review to render', 15000, async () =>
     (await tabText(debuggerUrl)).includes('hello from the end-to-end check') ? true : undefined,
   );
+
+  const documentId = document.id;
+  const popup = {
+    debuggerUrl: await openTab(debuggingPort, `chrome-extension://${id}/popup.html`),
+  };
+  await waitFor('document in the extension popup', 10000, async () =>
+    (await tabText(popup, "document.querySelector('.document-row') ? 'ready' : ''")) === 'ready'
+      ? true
+      : undefined,
+  );
+  await tabText(popup, "document.querySelector('.document-row')?.click(); 'clicked'");
+  const extensionReview = await waitFor(
+    'popup to open the extension review page',
+    10000,
+    async () => {
+      const response = await fetch(`http://127.0.0.1:${debuggingPort}/json/list`);
+      const tabs: unknown = await response.json();
+      if (!Array.isArray(tabs)) return undefined;
+      const address = `chrome-extension://${id}/review.html?id=${encodeURIComponent(documentId)}`;
+      const tab = tabs.map((item: unknown) => record(item)).find((item) => item?.url === address);
+      return typeof tab?.webSocketDebuggerUrl === 'string'
+        ? { debuggerUrl: tab.webSocketDebuggerUrl }
+        : undefined;
+    },
+  );
+  await waitFor('extension review page to render', 12000, async () =>
+    (await tabText(extensionReview)).includes('hello from the end-to-end check') ? true : undefined,
+  );
+  log('popup recent document opened the extension review page');
+
+  sidebarServer = createHttpServer((_, response) => {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.end(
+      `<!doctype html><iframe width="1100" height="800" src="${preview.href}"></iframe>`,
+    );
+  });
+  const sidebarPort = await new Promise<number>((resolve, reject) => {
+    sidebarServer?.once('error', reject);
+    sidebarServer?.listen(0, '127.0.0.1', () => {
+      const address = sidebarServer?.address();
+      if (address && typeof address === 'object') resolve(address.port);
+      else reject(new Error('Could not open the URL-only sidebar test server'));
+    });
+  });
+  const editor = {
+    debuggerUrl: await openTab(debuggingPort, `http://127.0.0.1:${sidebarPort}/`),
+    frame: preview,
+  };
+  await waitFor('URL-only sidebar to render the full editor', 15000, async () =>
+    (await tabText(
+      editor,
+      "document.querySelector('.space-tools-menu-trigger') ? 'ready' : ''",
+    )) === 'ready'
+      ? true
+      : undefined,
+  );
+  const editorSnapshot = editorResult(
+    await editorCall(editor, 'readDocument', { docId: document.id }),
+  );
+  if (
+    typeof editorSnapshot !== 'object' ||
+    editorSnapshot === null ||
+    !('version' in editorSnapshot) ||
+    typeof editorSnapshot.version !== 'number'
+  )
+    throw new Error('Editor did not load a versioned document');
+  for (const [method, args] of [
+    ['readDocument', { docId: 'another-document' }],
+    ['getDocumentSummaries', { docId: document.id }],
+    ['saveInstructions', { docId: document.id, scope: 'global' }],
+  ] as const) {
+    if ((await editorCall(editor, method, args)).status !== 403)
+      throw new Error('Editor permitted access outside its document scope');
+  }
+  editorResult(
+    await editorCall(editor, 'updateDocument', {
+      docId: document.id,
+      baseVersion: editorSnapshot.version,
+      content: '# E2E\n\nhello from the end-to-end check and the editor',
+      operationId: crypto.randomUUID(),
+    }),
+  );
+  await waitFor('sidebar edit to sync to the standalone review page', 10000, async () =>
+    (await tabText(debuggerUrl)).includes('and the editor') ? true : undefined,
+  );
+  if ((await tabText(extensionReview, 'document.visibilityState')) !== 'hidden')
+    throw new Error('Extension review tab must be hidden to exercise background sync');
+  await waitFor('sidebar edit to sync to the hidden extension review page', 10000, async () =>
+    (await tabText(extensionReview)).includes('and the editor') ? true : undefined,
+  );
+  const extensionWrite = await tabText(
+    extensionReview,
+    `(async () => {
+    const docId = ${JSON.stringify(document.id)};
+    const { result: snapshot } = await chrome.runtime.sendMessage({
+      type: 'review-api', method: 'readDocument', args: { docId },
+    });
+    const result = await chrome.runtime.sendMessage({
+      type: 'review-api', method: 'updateDocument',
+      args: { docId, baseVersion: snapshot.version,
+        content: snapshot.content + ' and the extension', operationId: crypto.randomUUID() },
+    });
+    return result.ok === true ? 'saved' : 'failed';
+  })()`,
+  );
+  if (extensionWrite !== 'saved') throw new Error('Could not edit from the extension review page');
+  await waitFor('extension edit to sync to the Agent side panel', 10000, async () =>
+    (await tabText(editor)).includes('and the extension') ? true : undefined,
+  );
+  log('extension and Agent side panel synchronized edits in both directions');
+
+  editorResult(
+    await editorCall(editor, 'saveInstructions', {
+      docId: document.id,
+      scope: 'document',
+      content: 'Document preview test',
+      baseVersion: 0,
+      operationId: crypto.randomUUID(),
+    }),
+  );
+  if (
+    !JSON.stringify(
+      editorResult(await editorCall(editor, 'readCollaboration', { docId: document.id })),
+    ).includes('Document preview test')
+  )
+    throw new Error('Document preferences did not persist');
+  const foreignWrite = await fetch(new URL('api', preview), {
+    method: 'POST',
+    headers: { Origin: `http://127.0.0.1:${sidebarPort}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'updateDocument', args: { docId: document.id } }),
+  });
+  if (foreignWrite.ok) throw new Error('Host accepted a cross-origin browser write');
+  await tabText(editor, "setTimeout(() => location.reload(), 0); 'reloading'");
+  await waitFor('session-free editor after refresh', 10000, async () =>
+    (await editorCall(editor, 'readDocument', { docId: document.id })).status === 200
+      ? true
+      : undefined,
+  );
+  await waitFor('editor toolbar after refresh', 10000, async () =>
+    (await tabText(
+      editor,
+      "document.querySelector('.space-tools-menu-trigger') ? 'ready' : ''",
+    )) === 'ready'
+      ? true
+      : undefined,
+  );
+  for (const extension of ['.md', '.docx']) {
+    const download = await tabText(
+      debuggerUrl,
+      `new Promise((resolve) => {
+      const click = HTMLAnchorElement.prototype.click;
+      const create = URL.createObjectURL;
+      let generated = null;
+      const restore = () => {
+        HTMLAnchorElement.prototype.click = click;
+        URL.createObjectURL = create;
+      };
+      const timer = setTimeout(() => {
+        restore();
+        resolve('');
+      }, 1500);
+      URL.createObjectURL = function (blob) {
+        const address = create.call(URL, blob);
+        generated = { address, size: blob.size };
+        return address;
+      };
+      HTMLAnchorElement.prototype.click = function () {
+        clearTimeout(timer);
+        restore();
+        resolve(generated?.address === this.href && generated.size > 0 &&
+          this.download.endsWith(${JSON.stringify(extension)}) ? 'download' : '');
+      };
+      document.querySelector('.space-tools-menu-trigger')?.click();
+      setTimeout(() => {
+        const button = [...document.querySelectorAll('.space-tools-menu-panel button')]
+          .find((item) => item.textContent.endsWith(${JSON.stringify(extension)}));
+        button?.click();
+      }, 0);
+    })`,
+    );
+    if (download !== 'download')
+      throw new Error(`Editor export did not produce a ${extension} document`);
+  }
+  log('URL-only side panel edited the document without a session and recovered on reload');
 
   const snapshot = (await (await fetch(new URL('document', preview))).json()) as {
     version?: unknown;
@@ -379,6 +654,49 @@ try {
   };
   if (typeof snapshot.version !== 'number' || typeof snapshot.content !== 'string')
     throw new Error('Preview snapshot did not return versioned document content');
+  const latestVersion = snapshot.version;
+  const staleWrite = await editorCall(editor, 'updateDocument', {
+    docId: document.id,
+    baseVersion: latestVersion - 1,
+    content: 'Stale edit',
+    operationId: crypto.randomUUID(),
+  });
+  if (!JSON.stringify(staleWrite.body).includes('VERSION_CONFLICT'))
+    throw new Error('Editor did not preserve the kernel version conflict');
+
+  const commentText = 'Created through the document editor';
+  const commentFrom = snapshot.content.indexOf('hello');
+  editorResult(
+    await editorCall(editor, 'createComment', {
+      docId: document.id,
+      quote: 'hello',
+      body: commentText,
+      anchor: { from: commentFrom, to: commentFrom + 5, version: latestVersion },
+      operationId: crypto.randomUUID(),
+    }),
+  );
+  await waitFor('editor comment to sync to the preview', 10000, async () =>
+    (await tabText(debuggerUrl)).includes(commentText) ? true : undefined,
+  );
+  const comments = editorResult(await editorCall(editor, 'listComments', { docId: document.id }));
+  const comment = Array.isArray(comments)
+    ? comments.find(
+        (item: unknown) =>
+          typeof item === 'object' && item !== null && 'body' in item && item.body === commentText,
+      )
+    : null;
+  if (typeof comment?.id !== 'string')
+    throw new Error('Comment was not returned by the editor API');
+  editorResult(
+    await editorCall(editor, 'deleteComment', {
+      docId: document.id,
+      commentId: comment.id,
+      operationId: crypto.randomUUID(),
+    }),
+  );
+  await waitFor('deleted comment to leave the preview', 10000, async () =>
+    (await tabText(debuggerUrl)).includes(commentText) ? undefined : true,
+  );
   const from = snapshot.content.indexOf('hello');
   if (from < 0) throw new Error('Preview snapshot did not contain the test text');
   const suggested = callResult(
@@ -411,7 +729,15 @@ try {
       arguments: {
         docId: document.id,
         baseVersion: snapshot.version,
-        suggestions: [{ from: from + 6, to: from + 10, expected: 'from', replacement: 'via' }],
+        suggestions: [
+          {
+            from: from + 6,
+            to: from + 10,
+            expected: 'from',
+            replacement: 'via',
+            explanation: 'Batch rejection test suggestion',
+          },
+        ],
       },
     }),
   );
@@ -424,7 +750,49 @@ try {
   );
   if (listed.isError || listed.text.includes('"reviewUrl"'))
     throw new Error('Suggestion listing unexpectedly returned a preview link');
-  log('review preview rendered read-only and updated after an MCP suggestion');
+  await waitFor('editor to receive the agent suggestion', 10000, async () =>
+    (await tabText(editor)).includes('Live preview test suggestion') ? true : undefined,
+  );
+  const accepted = await tabText(
+    editor,
+    `(() => {
+    const card = [...document.querySelectorAll('[data-suggestion-card]')]
+      .find((item) => item.textContent.includes('Live preview test suggestion'));
+    const button = card?.querySelector('button.is-accept');
+    button?.click();
+    return button ? 'clicked' : '';
+  })()`,
+  );
+  if (accepted !== 'clicked')
+    throw new Error('The embedded review did not expose the accept action');
+  await waitFor('accepted suggestion to sync', 10000, async () => {
+    const result = await (await fetch(new URL('document', preview))).text();
+    return result.includes('greetings from') && !result.includes('Live preview test suggestion')
+      ? true
+      : undefined;
+  });
+  await waitFor('embedded review to show the batch suggestion', 10000, async () =>
+    (await tabText(editor)).includes('Batch rejection test suggestion') ? true : undefined,
+  );
+  const rejected = await tabText(
+    editor,
+    `(() => {
+    const card = [...document.querySelectorAll('[data-suggestion-card]')]
+      .find((item) => item.textContent.includes('Batch rejection test suggestion'));
+    const button = card?.querySelector('button.is-reject');
+    button?.click();
+    return button ? 'clicked' : '';
+  })()`,
+  );
+  if (rejected !== 'clicked')
+    throw new Error('The embedded review did not expose the reject action');
+  await waitFor('rejected suggestion to sync', 10000, async () => {
+    const result = await (await fetch(new URL('document', preview))).text();
+    return result.includes('greetings from') && !result.includes('Batch rejection test suggestion')
+      ? true
+      : undefined;
+  });
+  log('standalone and embedded review pages synchronized with MCP suggestions and decisions');
 
   await stopBrowser();
   const portClosed = await fetch(preview, { signal: AbortSignal.timeout(2000) }).then(
@@ -449,10 +817,9 @@ try {
       arguments: { id: document.id },
     }),
   );
-  if (reconnected.isError || !reconnected.text.includes('hello from the end-to-end check'))
+  if (reconnected.isError || !reconnected.text.includes('greetings from the end-to-end check'))
     throw new Error(`reconnected call failed: ${reconnected.text}`);
-  if (reviewUrl(reconnected).href === preview.href)
-    throw new Error('Browser restart reused a previous preview grant');
+  reviewUrl(reconnected);
   log('reconnected and issued a fresh preview link');
 
   mcp.close();
@@ -465,6 +832,8 @@ try {
   if (logTail) console.error(`chrome log tail:\n${logTail.slice(-4000)}`);
   throw error;
 } finally {
+  sidebarServer?.closeAllConnections();
+  sidebarServer?.close();
   mcp?.close();
   chrome?.kill('SIGKILL');
   await rm(home, { recursive: true, force: true }).catch(() => {});

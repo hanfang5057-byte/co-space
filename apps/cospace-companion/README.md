@@ -148,14 +148,16 @@ and update restarts.
 ## Review links
 
 Successful document creation, reads, and suggestion submissions can include a
-`reviewUrl`. The link opens the document, comments, and suggestions in the same
-read-only review surface used for the Agent preview. A compatible Agent can
-open the address in a sidebar. Opening it as an ordinary browser link also works.
+`reviewUrl`. Open it in a browser tab or in an Agent sidebar that can display
+loopback pages. It opens the shared single-document editor with document
+editing, suggestion decisions, comments, preferences, and export. Recent
+documents in the extension popup open the extension review page.
 
-The Native Messaging Host serves the page over loopback and streams changes
-from the extension. A link grants access to one document for up to 30 minutes
-and expires when the Host exits. Read the document again to request a new link.
-The full browser workbench remains available from the extension popup.
+The Native Messaging Host listens on `127.0.0.1` and streams document changes
+from the extension. Any local client can use the HTTP review service. Links
+stay usable for the lifetime of that Host. When the Host restarts, read the
+document again to obtain its current address. The MCP tool catalog stays the
+same across standalone and embedded review.
 
 ## Build and test
 

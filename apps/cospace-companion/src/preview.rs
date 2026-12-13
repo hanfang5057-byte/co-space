@@ -1,4 +1,4 @@
-//! Browser-owned, document-scoped loopback preview service.
+//! Browser-owned loopback service for the shared single-document review UI.
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
@@ -8,31 +8,35 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use serde_json::{json, Value};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
 
 use crate::bridge::Bridge;
 use crate::framing::read_line_bounded;
 
 pub(crate) const ISSUE_METHOD: &str = "issueReviewPreview";
-const LIFETIME: Duration = Duration::from_secs(30 * 60);
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_LIMIT: usize = 8192;
-const MAX_LINKS: usize = 256;
+const BODY_LIMIT: usize = 800 * 1024;
+const MAX_TRACKED_DOCUMENTS: usize = 256;
+const MAX_DOCUMENT_ID_BYTES: usize = 800;
+const MAX_ENCODED_DOCUMENT_ID: usize = (MAX_DOCUMENT_ID_BYTES * 4).div_ceil(3);
 const MAX_CLIENTS: usize = 32;
 const ASSET_CHUNK: usize = 192 * 1024;
 const MAX_ASSET_SIZE: usize = 8 * 1024 * 1024;
 
-struct Grant {
-    document: String,
-    expires: Instant,
+#[derive(Default)]
+struct Changes {
+    clock: u64,
+    documents: HashMap<String, u64>,
 }
 
 pub(crate) struct Preview {
     port: u16,
-    grants: Mutex<HashMap<String, Grant>>,
-    changes: Mutex<HashMap<String, u64>>,
+    changes: Mutex<Changes>,
     stopped: AtomicBool,
     chinese: AtomicBool,
+    relay_credential: String,
 }
 
 impl Preview {
@@ -41,16 +45,21 @@ impl Preview {
         listener.set_nonblocking(true)?;
         let service = Arc::new(Self {
             port: listener.local_addr()?.port(),
-            grants: Mutex::new(HashMap::new()),
-            changes: Mutex::new(HashMap::new()),
+            changes: Mutex::default(),
             stopped: AtomicBool::new(false),
             chinese: AtomicBool::new(false),
+            relay_credential: secret()
+                .ok_or_else(|| io::Error::other("preview entropy unavailable"))?,
         });
         let owned = Arc::clone(&service);
         std::thread::Builder::new()
             .name("cospace-preview".into())
             .spawn(move || owned.listen(listener, bridge))?;
         Ok(service)
+    }
+
+    pub(crate) fn admits_relay(&self, credential: Option<&str>) -> bool {
+        credential == Some(self.relay_credential.as_str())
     }
 
     pub(crate) fn set_chinese(&self, chinese: bool) {
@@ -62,46 +71,26 @@ impl Preview {
     }
 
     pub(crate) fn issue(&self, document: &str) -> Option<String> {
-        if document.is_empty() || document.len() > 800 {
+        if !valid_document_id(document) {
             return None;
         }
-        let mut secret = [0; 32];
-        getrandom::getrandom(&mut secret).ok()?;
-        let token = URL_SAFE_NO_PAD.encode(secret);
-        let now = Instant::now();
-        let mut grants = self.grants.lock().ok()?;
-        grants.retain(|_, grant| grant.expires > now);
-        if grants.len() >= MAX_LINKS {
-            return None;
-        }
-        grants.insert(
-            token.clone(),
-            Grant {
-                document: document.to_owned(),
-                expires: now + LIFETIME,
-            },
-        );
-        Some(format!("http://127.0.0.1:{}/review/{token}/", self.port))
+        let encoded = URL_SAFE_NO_PAD.encode(document.as_bytes());
+        Some(format!("http://127.0.0.1:{}/review/{encoded}/", self.port))
     }
 
     pub(crate) fn changed(&self, document: &str) {
-        let Ok(grants) = self.grants.lock() else {
+        if !valid_document_id(document) {
             return;
-        };
-        let now = Instant::now();
+        }
         if let Ok(mut changes) = self.changes.lock() {
-            changes.retain(|id, _| {
-                grants
-                    .values()
-                    .any(|grant| grant.expires > now && &grant.document == id)
-            });
-            if grants
-                .values()
-                .any(|grant| grant.expires > now && grant.document == document)
+            if changes.documents.len() >= MAX_TRACKED_DOCUMENTS
+                && !changes.documents.contains_key(document)
             {
-                let revision = changes.entry(document.to_owned()).or_default();
-                *revision = revision.wrapping_add(1);
+                changes.documents.clear();
             }
+            changes.clock = changes.clock.wrapping_add(1);
+            let revision = changes.clock;
+            changes.documents.insert(document.to_owned(), revision);
         }
     }
 
@@ -136,36 +125,52 @@ impl Preview {
     fn serve(&self, mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
-        let Some(path) = request_path(&mut stream, self.port)? else {
+        let Some(request) = request(&mut stream, self.port)? else {
             return respond(&mut stream, "400 Bad Request", "text/plain", b"Bad Request");
         };
-        let grant = path
+        let route = request
+            .path
             .strip_prefix("/review/")
-            .and_then(|path| path.split_once('/'))
-            .and_then(|(token, route)| {
-                let grants = self.grants.lock().ok()?;
-                let grant = grants.get(token)?;
-                (grant.expires > Instant::now())
-                    .then(|| (grant.document.clone(), grant.expires, route))
-            });
-        let Some((document, expires, route)) = grant else {
+            .and_then(|path| path.split_once('/'));
+        let Some((document, route)) = route.and_then(|(encoded, route)| {
+            decode_document_id(encoded).map(|document| (document, route))
+        }) else {
             return respond(&mut stream, "404 Not Found", "text/plain", b"Not Found");
         };
+        if let Some(body) = request.body {
+            return match route {
+                "api" => review_request(
+                    &mut stream,
+                    bridge,
+                    &self.relay_credential,
+                    &document,
+                    &body,
+                ),
+                _ => respond(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "text/plain",
+                    b"Method Not Allowed",
+                ),
+            };
+        }
         match route {
-            "" => respond(
-                &mut stream,
-                "200 OK",
-                "text/html; charset=utf-8",
-                PAGE.replace(
+            "" => {
+                let page = PAGE.replace(
                     "<html>",
                     if self.chinese.load(Ordering::Acquire) {
                         "<html lang=zh>"
                     } else {
                         "<html lang=en>"
                     },
+                );
+                respond(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    page.as_bytes(),
                 )
-                .as_bytes(),
-            ),
+            }
             "document" => {
                 let value = bridge.call(
                     "readReviewDocument",
@@ -173,9 +178,6 @@ impl Preview {
                         "kernelBridgeVersion": 1, "kernelArguments": [document]
                     }),
                 );
-                if expires <= Instant::now() {
-                    return respond(&mut stream, "404 Not Found", "text/plain", b"Not Found");
-                }
                 match value {
                     Ok(Value::Null) => {
                         respond(&mut stream, "404 Not Found", "text/plain", b"Not Found")
@@ -194,23 +196,23 @@ impl Preview {
                     ),
                 }
             }
-            "events" => self.events(&mut stream, &document, expires),
+            "events" => self.events(&mut stream, &document),
             "preview.js" | "preview.css" => asset(&mut stream, bridge, route),
             _ => respond(&mut stream, "404 Not Found", "text/plain", b"Not Found"),
         }
     }
 
-    fn events(&self, stream: &mut TcpStream, document: &str, expires: Instant) -> io::Result<()> {
+    fn events(&self, stream: &mut TcpStream, document: &str) -> io::Result<()> {
         headers(stream, "200 OK", "text/event-stream")?;
         stream.write_all(b"\r\n")?;
         let mut previous = None;
         let mut heartbeat = Instant::now();
-        while !self.stopped.load(Ordering::Acquire) && Instant::now() < expires {
+        while !self.stopped.load(Ordering::Acquire) {
             let revision = self
                 .changes
                 .lock()
                 .ok()
-                .and_then(|changes| changes.get(document).copied())
+                .and_then(|changes| changes.documents.get(document).copied())
                 .unwrap_or(0);
             if previous != Some(revision) {
                 stream.write_all(b"data: changed\n\n")?;
@@ -244,43 +246,163 @@ impl Read for TimedRequest<'_> {
     }
 }
 
-fn request_path(stream: &mut TcpStream, port: u16) -> io::Result<Option<String>> {
+struct Request {
+    path: String,
+    body: Option<Vec<u8>>,
+}
+
+fn request(stream: &mut TcpStream, port: u16) -> io::Result<Option<Request>> {
     let bounded = TimedRequest {
         stream,
         deadline: Instant::now() + IO_TIMEOUT,
     };
-    let mut reader = BufReader::new(bounded.take(REQUEST_LIMIT as u64));
-    let Ok(Some(line)) = read_line_bounded(&mut reader, REQUEST_LIMIT) else {
+    let mut reader = BufReader::new(bounded);
+    let mut remaining = REQUEST_LIMIT;
+    let Ok(Some(line)) = read_line_bounded(&mut reader, remaining) else {
         return Ok(None);
     };
-    let Some(path) = line
-        .strip_prefix("GET ")
-        .and_then(|line| line.trim_end().strip_suffix(" HTTP/1.1"))
+    remaining -= line.len();
+    let Some((method, path)) = line
+        .trim_end()
+        .strip_suffix(" HTTP/1.1")
+        .and_then(|line| line.split_once(' '))
     else {
         return Ok(None);
     };
-    let mut valid_host = false;
+    if !matches!(method, "GET" | "POST") {
+        return Ok(None);
+    }
+
     let authority = format!("127.0.0.1:{port}");
+    let origin = format!("http://{authority}");
+    let mut valid_host = false;
+    let mut same_origin = false;
+    let mut json_body = false;
+    let mut length = None;
     loop {
-        let Ok(Some(header)) = read_line_bounded(&mut reader, REQUEST_LIMIT) else {
+        let Ok(Some(header)) = read_line_bounded(&mut reader, remaining) else {
             return Ok(None);
         };
+        remaining -= header.len();
         if header == "\r\n" {
-            return Ok(valid_host.then(|| path.to_owned()));
+            break;
         }
         let Some((name, value)) = header.split_once(':') else {
             return Ok(None);
         };
-        if name.eq_ignore_ascii_case("host") {
-            if valid_host || value.trim() != authority {
-                return Ok(None);
+        let value = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "host" => {
+                if valid_host || value != authority {
+                    return Ok(None);
+                }
+                valid_host = true;
             }
-            valid_host = true;
-        }
-        if name.eq_ignore_ascii_case("origin") && value.trim() != format!("http://{authority}") {
-            return Ok(None);
+            "origin" => {
+                if same_origin || value != origin {
+                    return Ok(None);
+                }
+                same_origin = true;
+            }
+            "content-type" => json_body = value == "application/json",
+            "content-length" => {
+                if length.is_some() {
+                    return Ok(None);
+                }
+                let Ok(bytes) = value.parse::<usize>() else {
+                    return Ok(None);
+                };
+                if bytes > BODY_LIMIT {
+                    return Ok(None);
+                }
+                length = Some(bytes);
+            }
+            "transfer-encoding" => return Ok(None),
+            _ => {}
         }
     }
+    if !valid_host {
+        return Ok(None);
+    }
+    let body = if method == "POST" {
+        let Some(length) = length.filter(|_| same_origin && json_body) else {
+            return Ok(None);
+        };
+        let mut data = vec![0; length];
+        reader.read_exact(&mut data)?;
+        Some(data)
+    } else {
+        None
+    };
+    Ok(Some(Request {
+        path: path.to_owned(),
+        body,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewRequest {
+    method: String,
+    args: Map<String, Value>,
+}
+
+fn review_request(
+    stream: &mut TcpStream,
+    bridge: &Bridge,
+    relay_credential: &str,
+    document: &str,
+    body: &[u8],
+) -> io::Result<()> {
+    let Ok(input) = serde_json::from_slice::<ReviewRequest>(body) else {
+        return respond(stream, "400 Bad Request", "text/plain", b"Bad Request");
+    };
+    if input.args.get("docId").and_then(Value::as_str) != Some(document)
+        || !matches!(
+            input.method.as_str(),
+            "readDocument"
+                | "updateDocument"
+                | "decide"
+                | "listComments"
+                | "createComment"
+                | "deleteComment"
+                | "readCollaboration"
+                | "saveInstructions"
+        )
+        || (input.method == "saveInstructions"
+            && input.args.get("scope").and_then(Value::as_str) != Some("document"))
+    {
+        return forbidden(stream);
+    }
+    let result = bridge.call(
+        "previewReviewApi",
+        json!({
+            "method": input.method, "args": input.args, "relayCredential": relay_credential,
+        }),
+    );
+    match result {
+        Ok(value) => json_response(stream, &json!({ "result": value })),
+        Err(error) => json_response(stream, &json!({ "error": error.public_envelope() })),
+    }
+}
+
+fn forbidden(stream: &mut TcpStream) -> io::Result<()> {
+    respond(stream, "403 Forbidden", "text/plain", b"Forbidden")
+}
+
+fn json_response(stream: &mut TcpStream, body: &Value) -> io::Result<()> {
+    respond(
+        stream,
+        "200 OK",
+        "application/json",
+        body.to_string().as_bytes(),
+    )
+}
+
+fn secret() -> Option<String> {
+    let mut bytes = [0; 32];
+    getrandom::getrandom(&mut bytes).ok()?;
+    Some(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 fn headers(stream: &mut TcpStream, status: &str, media: &str) -> io::Result<()> {
@@ -340,11 +462,25 @@ fn asset(stream: &mut TcpStream, bridge: &Bridge, name: &str) -> io::Result<()> 
     }
 }
 
+fn valid_document_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_DOCUMENT_ID_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+fn decode_document_id(encoded: &str) -> Option<String> {
+    if encoded.len() > MAX_ENCODED_DOCUMENT_ID {
+        return None;
+    }
+    let document = String::from_utf8(URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()?;
+    valid_document_id(&document).then_some(document)
+}
+
 pub(crate) fn valid_url(value: &str) -> bool {
     let Ok(url) = url::Url::parse(value) else {
         return false;
     };
-    let token = url
+    let document = url
         .path()
         .strip_prefix("/review/")
         .and_then(|path| path.strip_suffix('/'));
@@ -355,11 +491,7 @@ pub(crate) fn valid_url(value: &str) -> bool {
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
-        && token.is_some_and(|token| {
-            URL_SAFE_NO_PAD
-                .decode(token)
-                .is_ok_and(|bytes| bytes.len() == 32)
-        })
+        && document.and_then(decode_document_id).is_some()
 }
 
 #[cfg(test)]
@@ -367,37 +499,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_links_are_scoped_and_released_after_expiry() {
+    fn local_review_links_encode_document_ids_and_reject_other_origins() {
         let preview = Preview {
             port: 12345,
-            grants: Mutex::default(),
             changes: Mutex::default(),
             stopped: AtomicBool::new(false),
             chinese: AtomicBool::new(false),
+            relay_credential: "test relay credential".into(),
         };
-        let url = preview.issue("doc-one").expect("issue preview grant");
+        let url = preview.issue("draft / 文档").expect("document URL");
         assert!(valid_url(&url));
+        assert_eq!(preview.issue("draft / 文档").as_deref(), Some(url.as_str()));
         assert!(!valid_url(&url.replace("127.0.0.1", "example.com")));
-        assert!(!valid_url(&format!("{url}?docId=doc-two")));
-        preview.changed("doc-two");
-        preview.changed("doc-one");
-        {
-            let changes = preview.changes.lock().expect("read change revisions");
-            assert_eq!(changes.get("doc-one"), Some(&1));
-            assert!(!changes.contains_key("doc-two"));
-        }
-        for grant in preview.grants.lock().expect("read grants").values_mut() {
-            grant.expires = Instant::now();
-        }
-        preview.changed("doc-one");
-        assert!(preview
-            .changes
-            .lock()
-            .expect("read change revisions")
-            .is_empty());
-        preview
-            .issue("doc-two")
-            .expect("issue second preview grant");
-        assert_eq!(preview.grants.lock().expect("read grants").len(), 1);
+        assert!(!valid_url(&format!("{url}?docId=another")));
+        assert!(preview.issue("").is_none());
+        assert!(preview.issue("invalid\ndocument").is_none());
+        assert!(!preview.admits_relay(None));
     }
 }

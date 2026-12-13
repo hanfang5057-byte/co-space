@@ -810,11 +810,31 @@ fn serve_client(
             }
             continue;
         }
+        let mut args = map.get("args").cloned().unwrap_or(Value::Null);
+        if method == "previewReviewApi" {
+            let credential = args
+                .as_object_mut()
+                .and_then(|args| args.remove("relayCredential"));
+            let admitted = state.lock().ok().is_some_and(|guard| {
+                guard.preview.as_ref().is_some_and(|preview| {
+                    preview.admits_relay(credential.as_ref().and_then(Value::as_str))
+                })
+            });
+            if !admitted {
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": id, "error": { "code": "FORBIDDEN", "message": "Access denied." },
+                    }),
+                );
+                continue;
+            }
+        }
         let message = json!({
             "id": id,
             "kind": "mcp-request",
             "method": method,
-            "args": map.get("args").cloned().unwrap_or(Value::Null),
+            "args": args,
         });
         if compact(&message).len() > MAX_BRIDGE_MESSAGE {
             write_line(

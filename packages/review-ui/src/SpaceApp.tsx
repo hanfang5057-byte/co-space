@@ -421,6 +421,8 @@ export type SpaceAdapter = AdapterBridge & {
   theme?: { tokens?: Record<string, string> };
   prompts?: { mcpReady?: boolean };
   diagnostics?: { host?: string; version?: string };
+  /** Keep pushed document changes up to date while the workbench tab is hidden. */
+  receiveChangesWhileHidden?: boolean;
   /** Profile-level data export and restore supplied only by hosts that support backups. */
   profileBackup?: {
     /** Create a validated full-profile JSON backup. */
@@ -3602,6 +3604,7 @@ function SpaceAppContent({
     revisionRef: review.revisionRef,
     reload: review.reload,
     onListRefresh: reloadDocs,
+    receiveWhileHidden: adapter.receiveChangesWhileHidden,
     onDeleted: () => {
       void selectDocument(null);
     },
