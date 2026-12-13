@@ -59,7 +59,6 @@
     "check:companion-contract": "node scripts/companion-contract.mts --check",
     "sync:companion-skill": "node scripts/check-companion-skill.mts --write",
     "check:companion-skill": "node scripts/check-companion-skill.mts",
-    "smoke:browser-companion": "npm run build:browser-companion && node apps/browser-extension/scripts/smoke-mcp.mts",
     "build:companion-assets": "node scripts/build-companion-assets.mts",
     "verify:companion-assets": "node scripts/verify-companion-assets.mts",
     "fetch:companion-assets": "node scripts/fetch-companion-assets.mts",

@@ -180,6 +180,19 @@ test('the unattended release promotes a verified dev snapshot and routes changed
   );
   assert.match(extensionPublisher, /workflow_dispatch/);
   assert.doesNotMatch(extensionPublisher, /^\s{2}push:/m);
+  assert.match(extensionPublisher, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/);
+  assert.match(extensionPublisher, /needs: acceptance/);
+  assert.doesNotMatch(extensionPublisher, /smoke:browser-companion|agent-co-space/);
+  const companionAcceptance = readFileSync(
+    path.join(root, '.github/workflows/e2e-companion.yml'),
+    'utf8',
+  );
+  assert.match(companionAcceptance, /workflow_call:/);
+  assert.match(
+    companionAcceptance,
+    /cargo build --locked --manifest-path apps\/cospace-companion\/Cargo\.toml/,
+  );
+  assert.match(companionAcceptance, /node scripts\/e2e-companion\.mts/);
   // The Node MCP Companion is no longer an npm product: the Rust binary ships as
   // GitHub Release assets, so the marker must not route a publication and the
   // Trusted Publishing workflow must stay gone.

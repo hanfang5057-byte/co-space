@@ -44,6 +44,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { unzipSync, zipSync } from 'fflate';
+import { readCompanionBridgeProtocol } from './lib/companion-bridge-protocol.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -118,8 +119,6 @@ export const COMPANION_PLATFORMS: readonly CompanionPlatform[] = [
 export const COMPANION_SKILL_NAME = 'cospace-review';
 /** Skill path relative to the version directory. */
 export const COMPANION_SKILL_PATH = `skills/${COMPANION_SKILL_NAME}/SKILL.md`;
-/** Manifest of the bridge protocol the Companion speaks; see the design doc. */
-export const COMPANION_BRIDGE_PROTOCOL = { min: 1, max: 1 } as const;
 
 const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -493,6 +492,7 @@ export async function buildCompanionAssets(
   options: BuildCompanionAssetsOptions,
 ): Promise<BuildCompanionAssetsResult> {
   const version = assertCompanionVersion(options.version);
+  const { min, max } = await readCompanionBridgeProtocol();
   const skillSource = path.join(options.skills, COMPANION_SKILL_NAME, 'SKILL.md');
   const skillBytes = await readIfExists(skillSource);
   if (!skillBytes)
@@ -559,7 +559,7 @@ export async function buildCompanionAssets(
   const manifest: CompanionManifest = {
     schemaVersion: 1,
     companionVersion: version,
-    bridgeProtocol: { min: COMPANION_BRIDGE_PROTOCOL.min, max: COMPANION_BRIDGE_PROTOCOL.max },
+    bridgeProtocol: { min, max },
     skills: [{ name: COMPANION_SKILL_NAME, path: COMPANION_SKILL_PATH, sha256: skillDigest }],
     assets,
   };

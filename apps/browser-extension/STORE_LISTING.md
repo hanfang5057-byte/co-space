@@ -79,6 +79,7 @@ Documents, comments, and suggestions are stored in IndexedDB in your current Chr
 ## Data-use declaration checklist
 
 - Disclose that document text, comments, suggestions, review decisions and the last assistant session are handled locally. CoSpace does not upload this data to its servers. When a user asks a connected assistant to work on a document, that assistant and its provider may process the content under their own privacy terms.
+- The publishing workflow requires the Rust Companion and extension end-to-end check in Chrome for Testing, then verifies the store ZIP before submission.
 - Confirm the public privacy notice URL (https://cospace.hakov.cn/privacy/browser-extension/) loads after the site deployment.
 - Review the final listing, data-use declarations, icon, screenshots, support route, and availability region before submission.
 

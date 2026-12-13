@@ -2,9 +2,10 @@ name: End-to-end Companion
 
 # Loading an unpacked extension and talking to its Native Messaging host needs a
 # browser that still honours `--load-extension`; branded Chrome ignores it, so the
-# job installs Chrome for Testing. It runs nightly and on demand because it is
-# slower and noisier than the workspace checks, not because it is optional.
+# job installs Chrome for Testing. The same check runs nightly, on demand,
+# and before submitting an extension release.
 on:
+  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * *'

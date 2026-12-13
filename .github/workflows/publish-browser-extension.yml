@@ -30,10 +30,14 @@ jobs:
       - id: marker
         shell: bash
         run: echo "present=$([ -f release/browser-extension-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-  publish:
-    name: Build and publish browser extension release
+  acceptance:
+    name: Verify extension with Rust Companion
     needs: preflight
     if: needs.preflight.outputs.present == 'true'
+    uses: ./.github/workflows/e2e-companion.yml
+  publish:
+    name: Build and publish browser extension release
+    needs: acceptance
     runs-on: ubuntu-latest
     environment: chrome-web-store
     permissions:
@@ -65,7 +69,6 @@ jobs:
       - run: npm run check
       - run: npm run check:browser-extension-version
       - run: npm run build:browser-extension
-      - run: npm run smoke:browser-companion
       - name: Prepare and verify extension asset
         id: release
         shell: bash
