@@ -26,6 +26,7 @@ pub mod bridge;
 pub mod diagnostics;
 pub mod doctor;
 pub mod error;
+pub mod framing;
 pub mod host;
 pub mod ids;
 pub mod install;

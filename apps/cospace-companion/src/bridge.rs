@@ -6,7 +6,7 @@
 //! half; it never speaks to a browser directly.
 #![deny(missing_docs)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -15,12 +15,11 @@ use serde_json::{json, Value};
 use interprocess::local_socket::traits::Stream as _;
 
 use crate::error::{extension_offline, ReviewError};
+use crate::framing::{read_line_bounded, LineError, MAX_RESPONSE_LINE_BYTES};
 use crate::ids::{create_id, is_bridge_request_id};
 use crate::json::as_object;
 use crate::paths;
 
-/// Largest bridge response accepted, mirroring the reference client.
-const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// How long one tool call may wait for the browser.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long opening the local socket may take.
@@ -115,19 +114,32 @@ fn exchange(profile: &str, method: &str, args: Value, timeout: Duration) -> Exch
     stream.flush().map_err(|_| extension_offline())?;
 
     let mut reader = BufReader::new(stream);
-    let mut buffer = String::new();
-    let read = reader
-        .read_line(&mut buffer)
-        .map_err(|_| ReviewError::new("INVALID_RESPONSE", "Invalid bridge response"))?;
-    if read == 0 {
-        return Err(extension_offline());
-    }
-    if buffer.len() > MAX_RESPONSE_BYTES {
-        return Err(ReviewError::new(
-            "RESULT_TOO_LARGE",
-            "Browser bridge response is too large.",
-        ));
-    }
+    // Bound the read itself: the old code read the whole line before deciding it
+    // was too large. A stalled peer is reported as offline, not as a bad reply,
+    // which is what `extension_offline` promises callers.
+    let buffer = match read_line_bounded(&mut reader, MAX_RESPONSE_LINE_BYTES) {
+        Ok(Some(buffer)) => buffer,
+        Ok(None) => return Err(extension_offline()),
+        Err(LineError::TooLong) => {
+            return Err(ReviewError::new(
+                "RESULT_TOO_LARGE",
+                "Browser bridge response is too large.",
+            ))
+        }
+        Err(LineError::Malformed) => {
+            return Err(ReviewError::new(
+                "INVALID_RESPONSE",
+                "Invalid bridge response",
+            ))
+        }
+        Err(error) if error.is_timeout() => return Err(extension_offline()),
+        Err(_) => {
+            return Err(ReviewError::new(
+                "INVALID_RESPONSE",
+                "Invalid bridge response",
+            ))
+        }
+    };
     let parsed: Value = serde_json::from_str(buffer.trim_end())
         .map_err(|_| ReviewError::new("INVALID_RESPONSE", "Invalid bridge response"))?;
     let envelope = as_object(&parsed)
