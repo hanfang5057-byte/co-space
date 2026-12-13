@@ -235,23 +235,23 @@
 
 每条门禁都必须**能失败**：括号里是“故意破坏应失败”的验证方式。所有命令在干净副本上执行。
 
-已定：**G1–G8 阻断合并/发布，G9–G13 先只记录**；等基准与检查稳定后再逐条改为阻断。G1–G3 与 G8 已由 Wave 1 的测试与脚本覆盖并通过，其余待对应批次。
+已定：**G1–G8 阻断合并/发布，G9–G13 先只记录**；等基准与检查稳定后再逐条改为阻断。G1–G8 现均由测试或脚本覆盖（G6 的 RSS 上界一项仍为人工观察），G9–G13 的落地情况见下表与 Wave 记录。
 
 | 门禁 | 内容 | 命令 | 通过判据（含负向验证） |
 |---|---|---|---|
 | G1 | A1 事务 fail-closed | `node --test test/review-storage-contract.test.ts` | 坏行存在时五种目录写全部抛稳定码；四仓库与 `treeRevision` 前后一致；无 commit 事件（删掉校验 → 必失败） |
 | G2 | A5 删除级联 | 同上 | 两端删除后文档级说明为 null、其他说明不变、meta 无残留（移除 IDB 的 `meta.delete` → 必失败） |
 | G3 | A2 止血：估价与可恢复导入 | `node --test test/profile-backup.test.ts` | 含坏行备份可导入并回报 `preserved`；超限导出返回 `estimatedBytes`（把估价放回序列化之后 → 断言字节数暴涨，用例必失败） |
-| G4 | A3 并发发送 | `node --test test/host-send-concurrency.test.ts` | 并发同 ID prompt 恰好 1 次、revision +2（恢复旧 `replay` 判定 → prompt 变 2） |
+| G4 | A3 并发发送 | `node --test test/host-send-concurrency.test.ts` | 并发同 ID prompt 恰好 1 次、revision +2，顺序重试不再写（恢复旧 `replay` 判定 → prompt 变 2） |
 | G5 | A3 失败与重启 | 同上 | 落盘失败 → `unknown`；重启后重试 0 prompt；`OPERATION_ID_CONFLICT` 保持 |
-| G6 | A4 通道限额 | `cargo test --manifest-path apps/cospace-companion/Cargo.toml` | 三通道 `limit+1` 被拒且连接关闭；重复 ID 只转发一条；断连 100 轮后线程/RSS 有界（去掉 `take` → 必挂） |
-| G7 | A2 备份与留存 | `node --test test/profile-backup.test.ts test/review-storage-contract.test.ts` | 40 MiB 分块导出/恢复逐字节一致；v1 可读；分片缺失 `BACKUP_INCOMPLETE`；墓碑返回 `OPERATION_EXPIRED` |
-| G8 | E1 打包引用 | `npm run build:browser-extension` + 校验脚本 | 文件集合与允许集合一致（当前 16 个）、引用全解析、无 `key`/`*.map`；`../` 引用必失败（删 `popup-tokens.css` → 必失败） |
+| G6 | A4 通道限额 | `cargo test --manifest-path apps/cospace-companion/Cargo.toml` | MCP（`tests/mcp_limits.rs`）、客户端（`tests/host_limits.rs`）、桥接回包（`tests/bridge_limits.rs`）`limit+1` 被拒；重复 ID 只转发一条；超时映射 `EXTENSION_OFFLINE`（去掉 `take` → 必挂）。断连 100 轮的 RSS 上界仍靠人工观察，未自动化 |
+| G7 | A2 备份与留存 | `node --test test/profile-backup.test.ts test/review-storage-contract.test.ts` | 分块导出超过单文件上限、拼接摘要与 manifest 一致、恢复回同一资料；缺片/乱序 `INVALID_INPUT`；墓碑返回 `OPERATION_EXPIRED`；单文件 v1 备份仍可导入 |
+| G8 | E1 打包引用 | `npm run build:browser-extension` + `verify-extension-package --store` | 文件集合与允许集合一致（当前 23 个，含共享图片）、引用全解析、无 `key`/`*.map`；`../` 引用必失败（删 `popup-tokens.css` → 必失败） |
 | G9 | E2 派生文件 | `npm run check` 后 `git diff --exit-code -- <5 个文件>` | 干净树 0 差异；改 token/agent/key 不更新派生 → 必失败 |
-| G10 | A7/E6 发布组合 | `gh workflow run e2e-companion.yml` | 安装→协商→创建→接受→回读→离线→重连全绿；破坏权限或协议版本 → 必失败 |
-| G11 | A6 性能 | `node scripts/bench-storage.mts` | 500 篇读 P95 ≤ 8 ms、写 ≤ 15 ms、发送 ≤ 40 ms（本机基准，跑得更快的机器按 2× 折算）；解析次数 ≤ 1 次/操作（回退缓存 → 必超门槛） |
+| G10 | A7/E6 发布组合 | `gh workflow run e2e-companion.yml` | 安装→协商→创建→回读→离线→重连全绿；破坏权限或协议版本 → 必失败。建议的接受动作由内核与 UI 测试覆盖，e2e 暂不驱动 UI 决策 |
+| G11 | A6 性能 | `node scripts/bench-storage.mts --documents 100,500 --size 16384 --rounds 15` | 记录为主：本机 500 篇（16 KiB）读 7.0 ms、写 31.6 ms；解析次数 3→1/写（回退 → 必超）。阈值尚未纳入 CI |
 | G12 | E3 内核纯度 | `npm run verify:architecture` + `tsc -p packages/review-core` | 四个反例全失败（`node:fs`/`document`/`chrome`/未声明 bare） |
-| G13 | E4/E5 构建 | `npm ci --install-strategy=nested` + 并发构建 | 各包可构建；两个 `build-client` 并发均 exit 0；产物 hash 一致 |
+| G13 | E4/E5 构建 | `npm ci --install-strategy=nested` + 并发构建 | 已在本机验证：嵌套安装后 `build:client`/`build:browser-extension` 成功，两个并发 `build-client` 均 exit 0，扩展包两次构建 sha256 一致 |
 
 ## 六、契约与数据格式
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
+import { assertKernelPurity } from './lib/kernel-purity.mts';
 import {
   HOST_CAPABILITIES,
   resolveAdapterCapabilities,
@@ -105,25 +106,10 @@ assert.match(
   /REVIEW_API_METHODS/,
 );
 // The kernel runs in Node, a Chrome service worker and two storage backends at
-// once. TypeScript cannot see host globals here because the shared configuration
-// enables DOM, Node and Chrome types for the whole workspace, so the kernel keeps
-// its own guard.
-for (const [file, source] of await sourceFiles('packages/review-core/src')) {
-  const specifiers = [
-    ...source.matchAll(/\b(?:import|export)\s+(?:type\s+)?(?:[^'"]*?\sfrom\s+)?["']([^"']+)["']/g),
-    ...source.matchAll(/\bimport\s*\(\s*["']([^"']+)["']/g),
-  ].map((match) => match[1] ?? '');
-  for (const specifier of specifiers)
-    assert.ok(
-      specifier.startsWith('.') || specifier.startsWith('@cospace/'),
-      `${file} must stay host- and dependency-neutral: ${specifier}`,
-    );
-  assert.doesNotMatch(
-    source,
-    /\b(?:window|localStorage|sessionStorage|chrome)\s*\./,
-    `${file} must not read host globals`,
-  );
-}
+// once. The rule lives in `lib/kernel-purity.mts` so its counterexamples can be
+// exercised by the test suite too.
+for (const [file, source] of await sourceFiles('packages/review-core/src'))
+  assertKernelPurity(file, source);
 assert.match(
   await readFile(path.join(root, 'packages/review-ui/src/use-document-change-sync.ts'), 'utf8'),
   // The hook must take the change feed from the shared Review API, never from a

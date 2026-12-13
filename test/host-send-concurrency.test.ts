@@ -52,6 +52,7 @@ test('two concurrent sends of one operation prompt the host once', async () => {
         return { accepted: true };
       },
     });
+    const before = (await kernel.readDocument(docId))?.revision ?? 0;
     const send = () =>
       api.dispatch('sendComments', {
         docId,
@@ -63,7 +64,11 @@ test('two concurrent sends of one operation prompt the host once', async () => {
     assert.equal(prompts, 1);
     assert.equal(first.status, 'sent');
     assert.equal(second.status, 'sent');
-    assert.equal((await kernel.readDocument(docId))?.comments[0]?.status, 'sent');
+    const document = await kernel.readDocument(docId);
+    assert.equal(document?.comments[0]?.status, 'sent');
+    // Prepare and finish are the only writes: the second call replays instead of
+    // running them again.
+    assert.equal((document?.revision ?? 0) - before, 2);
   } finally {
     storage.close();
     rmSync(directory, { recursive: true, force: true });
@@ -92,8 +97,10 @@ test('a sequential retry reuses the recorded send without prompting', async () =
         operationId: 'send-retry',
       });
     assert.equal((await send()).status, 'sent');
+    const settled = (await kernel.readDocument(docId))?.revision ?? 0;
     assert.equal((await send()).status, 'sent');
     assert.equal(prompts, 1);
+    assert.equal((await kernel.readDocument(docId))?.revision, settled);
   } finally {
     storage.close();
     rmSync(directory, { recursive: true, force: true });
