@@ -4,5 +4,8 @@
   "private": true,
   "type": "module",
   "exports": "./index.ts",
-  "description": "IndexedDB persistence adapter for CoSpace review"
+  "description": "IndexedDB persistence adapter for CoSpace review",
+  "dependencies": {
+    "@cospace/review-core": "0.0.0"
+  }
 }

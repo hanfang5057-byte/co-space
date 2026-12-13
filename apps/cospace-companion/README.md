@@ -80,9 +80,8 @@ still under development and should not yet be advertised as available.
 | `cospace-companion mcp` | Run the MCP stdio server. |
 | `cospace-companion host <origin>` | Run the browser Native Messaging Host (normally started by the browser). |
 | `cospace-companion install-host [--browser list] [--extension-id id]...` | Register the host with installed browsers and print the MCP snippet. |
-| `cospace-companion repair-host [same options]` | Rebuild registrations after a browser profile reset. |
 | `cospace-companion uninstall-host [--browser list]` | Remove only CoSpace-owned registrations. |
-| `cospace-companion doctor [--json]` | Report installed browsers, manifests, launcher path, bridge endpoint. Exit 1 when nothing is registered. |
+| `cospace-companion doctor [--json]` | Report installed browsers, manifests, launcher path, bridge endpoint and, when a host answers, its version and update state. Exit 1 when nothing is registered. |
 | `cospace-companion show-skill` | Print the bundled CoSpace review skill. |
 | `cospace-companion version` | Print the version. |
 
@@ -107,11 +106,20 @@ listing is approved without changing any other code.
   "mcpServers": {
     "cospace": {
       "command": "<install root>/bin/cospace-companion",
-      "args": ["mcp"]
+      "args": ["mcp", "--agent", "claude-code"]
     }
   }
 }
 ```
+
+`install-host` accepts the same `--agent` label and writes it into the printed
+`mcpServers` snippet, so the setup prompt can hand an Agent a ready-to-merge
+entry instead of a bare `["mcp"]`.
+
+`--agent` is optional. It labels the session in the popup's settings list and in
+`doctor`; the value is self-declared, validated (`[a-z][a-z0-9-]{1,31}`) and
+grants nothing. When it is omitted, the name the client sends in MCP
+`initialize` is used instead.
 
 The server exposes the same eight tools, the same JSON Schemas, and the same
 CoSpace skill as the previous companion. `apps/cospace-companion/contract/` pins
@@ -131,9 +139,25 @@ The extension and host speak versioned JSON lines over a per-user endpoint:
 range returns `UPDATE_EXTENSION` or `UPDATE_COMPANION` so the popup can say which
 part is old.
 
-Framing, size limits (1 MiB), request-id shape, and error codes match the
-previous host exactly, which is why the extension needs no changes for the
-transport.
+The extension uses `ping` for the handshake and `status` and `start` for
+updates. It announces preview support with `previewReady` and forwards
+committed document changes to the Host. The Host sends `mcp-request` for bridge
+calls, `mcp-status` for Agent sessions, and `lifecycle` for bridge ownership
+and update restarts.
+
+## Review links
+
+Successful document creation, reads, and suggestion submissions can include a
+`reviewUrl`. Open it in a browser tab or in an Agent sidebar that can display
+loopback pages. It opens the shared single-document editor with document
+editing, suggestion decisions, comments, preferences, and export. Recent
+documents in the extension popup open the extension review page.
+
+The Native Messaging Host listens on `127.0.0.1` and streams document changes
+from the extension. Any local client can use the HTTP review service. Links
+stay usable for the lifetime of that Host. When the Host restarts, read the
+document again to obtain its current address. The MCP tool catalog stays the
+same across standalone and embedded review.
 
 ## Build and test
 
@@ -152,7 +176,7 @@ Tests cover:
   binary with a stub browser and compares every public payload, including paging
   cursors, version conflicts, validation errors and the skill resources.
 - `tests/host_bridge.rs` — plays the browser: Native Messaging framing,
-  handshake, one relayed kernel call, and clean shutdown.
+  handshake, a relayed kernel call, session announcements, and clean shutdown.
 - `tests/cli.rs` — isolated-HOME install/doctor/uninstall round trip.
 - Unit tests for UTF-16 slicing, id generation, error mapping, browser list
   parsing and the skill digest.
@@ -163,7 +187,7 @@ by `.github/workflows/build-companion.yml`.
 
 ## Troubleshooting
 
-- `doctor` exits 1 and lists browsers as `not registered`: run `repair-host` with
+- `doctor` exits 1 and lists browsers as `not registered`: run `install-host` with
   the id from the popup. Browser profile resets drop the registration.
 - The popup says the connector is offline: make sure the assistant was restarted
   after setup, and that the assistant's MCP config still points at an existing

@@ -4,6 +4,8 @@ import { mkdir, open, readFile, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
+import { refreshInstalledSkills } from './dev-skill.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const extension = path.join(root, 'apps/browser-extension');
@@ -17,7 +19,7 @@ const watched = [
   'packages/storage-indexeddb',
   'packages/transport-mcp',
   'packages/agent-contract',
-  'apps/agent-co-space',
+  'apps/cospace-companion',
   'apps/browser-extension',
 ];
 
@@ -30,8 +32,8 @@ function shouldRebuild(filename: string): boolean {
   );
 }
 
-async function runNode(script: string, args: string[] = []): Promise<void> {
-  const child = spawn(process.execPath, [script, ...args], {
+async function runCommand(executable: string, args: string[] = []): Promise<void> {
+  const child = spawn(executable, args, {
     cwd: root,
     stdio: 'inherit',
     env: process.env,
@@ -41,18 +43,90 @@ async function runNode(script: string, args: string[] = []): Promise<void> {
     child.once('close', (code) =>
       code === 0
         ? resolve()
-        : reject(new Error(`${path.relative(root, script)} exited with ${code}`)),
+        : reject(new Error(`${executable} ${args.join(' ')} exited with ${code}`)),
     );
   });
+}
+
+async function runCapture(executable: string, args: string[]): Promise<string> {
+  const child = spawn(executable, args, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] });
+  const chunks: Buffer[] = [];
+  for await (const chunk of child.stdout) chunks.push(Buffer.from(chunk));
+  await new Promise<void>((resolve) => child.once('close', () => resolve()));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Stop every running Companion host so Chrome starts the freshly built one.
+ *
+ * A Native Messaging host keeps running after the extension rebuilds: the file
+ * on disk changes, the process does not. Chrome only spawns a new host when the
+ * old port closes, which happens on an extension reload — or here, by ending the
+ * stale processes so the next connection is guaranteed to be new code.
+ */
+async function restartHosts(): Promise<void> {
+  try {
+    if (process.platform === 'win32') {
+      await runCapture('taskkill', ['/F', '/IM', 'cospace-companion.exe']).catch(() => '');
+      return;
+    }
+    const listing = await runCapture('ps', ['-axo', 'pid=,command=']);
+    const stale = listing
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.includes('cospace-companion') && line.includes('chrome-extension://'))
+      .map((line) => Number.parseInt(line.split(/\s+/)[0] ?? '', 10))
+      .filter((pid) => Number.isInteger(pid) && pid > 0);
+    for (const pid of stale) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // Already gone, or owned by another user: the next connection still
+        // starts a new host, so a failed signal is not fatal.
+      }
+    }
+    if (stale.length > 0)
+      console.log(`[dev:browser-extension] stopped ${stale.length} stale host process(es)`);
+  } catch {
+    // Discovery is best-effort: a rebuild must not fail because ps is missing.
+  }
+}
+
+async function runNode(script: string, args: string[] = []): Promise<void> {
+  await runCommand(process.execPath, [script, ...args]);
+}
+
+/**
+ * Refresh the skill installed for local Agents.
+ *
+ * The extension bundles the same generated skill for its own MCP entry, so a rebuilt
+ * extension and an installed copy can drift apart. Only a copy that actually changed is
+ * reported, and a failure here never fails the build.
+ */
+async function refreshSkills(): Promise<void> {
+  try {
+    const agents = await refreshInstalledSkills(cospaceReviewSkill());
+    if (agents.length > 0) {
+      console.log(`[dev:browser-extension] refreshed the CoSpace skill for ${agents.join(', ')}`);
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'unexpected failure';
+    console.warn(`[dev:browser-extension] could not refresh installed skills: ${message}`);
+  }
 }
 
 async function build() {
   await runNode(path.join(extension, 'scripts/build.mts'));
   await runNode(path.join(extension, 'scripts/package.mts'));
-  await runNode(path.join(root, 'apps/agent-co-space/scripts/build.mts'));
+  await runCommand('npm', ['run', 'build:companion']);
+  await restartHosts();
   await runNode(path.join(root, 'scripts/configure-workbuddy-browser-mcp.mts'));
+  await refreshSkills();
   console.log(
-    '[dev:browser-extension] extension, Companion, Workbuddy MCP and registered Chrome Host are ready; reload CoSpace and restart its Workbuddy MCP server to load changes.',
+    '[dev:browser-extension] extension, Companion, Workbuddy MCP, installed skills and registered browser Hosts are ready.',
+  );
+  console.log(
+    '[dev:browser-extension] Chrome does not watch this folder: open chrome://extensions and click reload on CoSpace (reopening the popup is not enough), then restart its Workbuddy MCP server.',
   );
 }
 

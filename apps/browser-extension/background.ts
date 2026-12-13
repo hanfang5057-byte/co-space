@@ -1,20 +1,23 @@
+import { translateExtension } from './i18n.ts';
 import { createId } from '@cospace/id';
-import { hasExclusiveAccess } from './bridge-access.ts';
+import { compatibleCompanionVersion, hasExclusiveAccess } from './bridge-access.ts';
+import { setToolbarStatus } from './toolbar-status.ts';
 import { parseCompanionUpdateStart, parseCompanionUpdateStatus } from './companion-update.ts';
 import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
   BRIDGE_PROTOCOL_VERSION,
-  MCP_STATUS_METHOD,
   NATIVE_HOST_REQUEST_ID_PATTERN,
   NATIVE_HOST_NAME,
 } from '../agent-co-space/native-host-config.ts';
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
+import { agentLabelPattern } from '../../packages/agents/label.generated.ts';
 import { ReviewKernel, dispatchReviewApi } from '../../packages/review-core/index.ts';
 import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.ts';
 import {
   assertReviewApiMethod,
   createReviewApi,
+  validateReviewApiArgs,
   validateReviewApiResult,
 } from '../../packages/adapter-contract/src/index.ts';
 import type {
@@ -30,6 +33,21 @@ import { safeErrorCode, safeFaultDomain } from '../../packages/diagnostics/src/i
 import type { ChangeSet } from '../../packages/transport-http/change-feed.ts';
 const reviewStorage = new IndexedDbReviewStorage({ onCommit: publishCommittedChange });
 const reviewKernel = new ReviewKernel(reviewStorage);
+
+// One chunked transfer at a time. A token keeps every message to one part, so a
+// large profile never has to cross the message boundary in a single value; the
+// worker holds the parts only while the user is downloading or importing.
+interface ExportSession {
+  token: string;
+  parts: string[];
+  manifest: unknown;
+}
+interface ImportSession {
+  token: string;
+  parts: string[];
+}
+let exportSession: ExportSession | null = null;
+let importSession: ImportSession | null = null;
 const reviewApi = createReviewApi({
   request: async <K extends ReviewApiMethod>(
     method: K,
@@ -50,6 +68,14 @@ interface HostReplyError {
 }
 type HostReply =
   | { kind: 'mcp-request'; id: string; method: string; args?: unknown }
+  | {
+      kind: 'mcp-status';
+      instanceId: string;
+      companionVersion: string;
+      agent?: string;
+      running: boolean;
+    }
+  | { kind: 'lifecycle'; event: 'bridge-in-use' | 'restarting' }
   | { kind?: never; id: string; error?: HostReplyError; result?: unknown };
 interface PendingReply {
   resolve(value: unknown): void;
@@ -59,6 +85,13 @@ type ExtensionRequest =
   | { type: 'review-api'; method: string; args?: Record<string, unknown> }
   | { type: 'backup-export' }
   | { type: 'backup-import'; backupText: string }
+  | { type: 'backup-integrity' }
+  | { type: 'backup-repair' }
+  | { type: 'backup-export-plan' }
+  | { type: 'backup-export-part'; token: string; index: number }
+  | { type: 'backup-import-begin' }
+  | { type: 'backup-import-part'; token: string; index: number; text: string }
+  | { type: 'backup-import-finish'; token: string }
   | { type: 'read-document'; id: string }
   | {
       type: 'decide';
@@ -79,19 +112,24 @@ type ExtensionRequest =
     }
   | { type: 'bridge-ping' }
   | { type: 'change-feed-ping' }
-  | { type: 'mcp-status-query' }
+  | { type: 'sessions' }
+  | { type: 'agents' }
   | { type: 'bridge-state-query' }
-  | { type: 'companion-update-query' | 'companion-update-check' | 'companion-update-start' }
+  | { type: 'companion-status'; force: boolean }
+  | { type: 'companion-start' }
   | { type: 'review-change' | 'bridge-state' };
 
 interface McpRuntimeStatus {
   instanceId: string;
   companionVersion: string;
-  latestVersion?: string;
+  /** Self-declared Agent label; `null` when the session reported none. */
+  agent: string | null;
   lastSeenAt: number;
 }
 
 const stableVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+/** Self-declared Agent label: lowercase letters, digits and dashes. */
+
 const mcpStatusLifetimeMs = 3 * 60 * 1000;
 
 function parseCommentAnchor(value: unknown): { from: number; to: number; version?: number } | null {
@@ -119,6 +157,29 @@ function parseCommentAnchor(value: unknown): { from: number; to: number; version
 function parseExtensionRequest(value: unknown): ExtensionRequest | null {
   if (!isRecord(value) || typeof value.type !== 'string') return null;
   if (value.type === 'backup-export') return { type: value.type };
+  if (value.type === 'backup-integrity' || value.type === 'backup-repair')
+    return { type: value.type };
+  if (value.type === 'backup-export-plan') return { type: value.type };
+  if (value.type === 'backup-import-begin') return { type: value.type };
+  if (
+    value.type === 'backup-export-part' &&
+    typeof value.token === 'string' &&
+    typeof value.index === 'number' &&
+    Number.isSafeInteger(value.index) &&
+    value.index >= 0
+  )
+    return { type: value.type, token: value.token, index: value.index };
+  if (
+    value.type === 'backup-import-part' &&
+    typeof value.token === 'string' &&
+    typeof value.index === 'number' &&
+    Number.isSafeInteger(value.index) &&
+    value.index >= 0 &&
+    typeof value.text === 'string'
+  )
+    return { type: value.type, token: value.token, index: value.index, text: value.text };
+  if (value.type === 'backup-import-finish' && typeof value.token === 'string')
+    return { type: value.type, token: value.token };
   if (value.type === 'backup-import' && typeof value.backupText === 'string')
     return { type: value.type, backupText: value.backupText };
   if (value.type === 'review-api') {
@@ -175,25 +236,29 @@ function parseExtensionRequest(value: unknown): ExtensionRequest | null {
   if (
     value.type === 'bridge-ping' ||
     value.type === 'change-feed-ping' ||
-    value.type === 'mcp-status-query' ||
+    value.type === 'sessions' ||
+    value.type === 'agents' ||
     value.type === 'bridge-state-query' ||
     value.type === 'review-change' ||
     value.type === 'bridge-state'
   )
     return { type: value.type };
-  if (
-    (value.type === 'companion-update-query' ||
-      value.type === 'companion-update-check' ||
-      value.type === 'companion-update-start') &&
-    Object.keys(value).length === 1
-  )
-    return { type: value.type };
+  if (value.type === 'companion-status' && Object.keys(value).length <= 2) {
+    if (value.force !== undefined && typeof value.force !== 'boolean') return null;
+    return { type: 'companion-status', force: value.force === true };
+  }
+  if (value.type === 'companion-start' && Object.keys(value).length === 1)
+    return { type: 'companion-start' };
   return null;
 }
 let port: chrome.runtime.Port | null = null;
 let nextId = 0;
 const pending = new Map<string, PendingReply>();
 const mcpRuntimeStatuses = new Map<string, McpRuntimeStatus>();
+/** Storage key for the last Agent that reached this machine. */
+const LAST_SESSION_KEY = 'cospace.lastSession';
+/** Throttle for that record: the popup only needs minute precision. */
+let lastSessionWriteAt = 0;
 const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
 let bridgeCheck: Promise<unknown> | null = null;
 let bridgeInUse = false;
@@ -221,7 +286,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseHostReply(value: unknown): HostReply | null {
-  if (!isRecord(value) || typeof value.id !== 'string' || value.id.length === 0) return null;
+  if (!isRecord(value)) return null;
+  if (value.kind === 'mcp-status') {
+    const agent =
+      typeof value.agent === 'string' && agentLabelPattern.test(value.agent)
+        ? value.agent
+        : undefined;
+    if (
+      typeof value.instanceId !== 'string' ||
+      !NATIVE_HOST_REQUEST_ID_PATTERN.test(value.instanceId) ||
+      typeof value.companionVersion !== 'string' ||
+      !stableVersionPattern.test(value.companionVersion)
+    )
+      return null;
+    return {
+      kind: 'mcp-status',
+      instanceId: value.instanceId,
+      companionVersion: value.companionVersion,
+      ...(agent ? { agent } : {}),
+      running: value.running === true,
+    };
+  }
+  if (value.kind === 'lifecycle') {
+    if (value.event !== 'bridge-in-use' && value.event !== 'restarting') return null;
+    return { kind: 'lifecycle', event: value.event };
+  }
+  if (typeof value.id !== 'string' || value.id.length === 0) return null;
   if (value.kind === 'mcp-request') {
     if (typeof value.method !== 'string' || value.method.length === 0) return null;
     return {
@@ -252,42 +342,42 @@ function connectHost() {
   if (port) return port;
   port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
   port.onMessage.addListener((raw: unknown) => {
-    if (isRecord(raw) && raw.kind === 'update-switching') {
-      updateReconnectAfter = Date.now() + 20_000;
-      void chrome.storage?.session
-        ?.set({ [reconnectAfterKey]: updateReconnectAfter })
-        .catch(() => {});
-      void broadcast({ type: 'companion-update-switching' });
-      return;
-    }
-    if (isRecord(raw) && raw.kind === 'bridge-in-use') {
-      bridgeInUse = true;
-      void chrome.alarms.clear(bridgeReconnectAlarm);
-      for (const waiter of pending.values()) {
-        waiter.reject(Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' }));
-      }
-      pending.clear();
-      void broadcast({ type: 'bridge-state', connected: false, inUse: true });
-      return;
-    }
     const message = parseHostReply(raw);
     if (!message) return;
-    if (message.kind === 'mcp-request') {
-      if (message.method === MCP_STATUS_METHOD) {
-        recordMcpRuntimeStatus(message);
-        return;
+    if (message.kind === 'lifecycle') {
+      if (message.event === 'restarting') {
+        setToolbarStatus('attention');
+        updateReconnectAfter = Date.now() + 20_000;
+        void chrome.storage?.session
+          ?.set({ [reconnectAfterKey]: updateReconnectAfter })
+          .catch(() => {});
+        void broadcast({ type: 'companion-restarting' });
+      } else {
+        bridgeInUse = true;
+        setToolbarStatus('attention');
+        void chrome.alarms.clear(bridgeReconnectAlarm);
+        for (const waiter of pending.values()) {
+          waiter.reject(
+            Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' }),
+          );
+        }
+        pending.clear();
+        void broadcast({ type: 'bridge-state', connected: false, inUse: true });
       }
+      return;
+    }
+    if (message.kind === 'mcp-status') {
+      recordSessionStatus(message);
+      return;
+    }
+    if (message.kind === 'mcp-request') {
       void (async () => {
         try {
           if (!bridgeVerified)
             throw Object.assign(new Error('Companion must be updated'), {
               code: 'UPDATE_COMPANION',
             });
-          const result = await dispatchKernelBridgeCall(
-            reviewKernel,
-            message.method,
-            unpackKernelArguments(message.args),
-          );
+          const result = await dispatchNativeRequest(message.method, message.args);
           const response = JSON.stringify({ id: message.id, result });
           if (new TextEncoder().encode(response).byteLength > 900 * 1024) {
             port?.postMessage({
@@ -329,41 +419,80 @@ function connectHost() {
     bridgeVerified = false;
     for (const waiter of pending.values()) waiter.reject(new Error('Native bridge disconnected'));
     pending.clear();
+    setToolbarStatus(bridgeInUse || Date.now() < updateReconnectAfter ? 'attention' : 'offline');
     void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });
     if (!bridgeInUse) scheduleBridgeReconnect();
   });
   return port;
 }
 
-function recordMcpRuntimeStatus(message: Extract<HostReply, { kind: 'mcp-request' }>): void {
-  const value = message.args;
-  if (
-    !isRecord(value) ||
-    typeof value.instanceId !== 'string' ||
-    !NATIVE_HOST_REQUEST_ID_PATTERN.test(value.instanceId) ||
-    typeof value.companionVersion !== 'string' ||
-    !stableVersionPattern.test(value.companionVersion) ||
-    (value.latestVersion !== undefined &&
-      (typeof value.latestVersion !== 'string' ||
-        !stableVersionPattern.test(value.latestVersion))) ||
-    value.running !== true
-  ) {
-    port?.postMessage({
-      id: message.id,
-      error: { code: 'INVALID_INPUT', message: safeBridgeErrorMessage },
-    });
-    return;
-  }
+function recordSessionStatus(message: Extract<HostReply, { kind: 'mcp-status' }>): void {
   const status: McpRuntimeStatus = {
-    instanceId: value.instanceId,
-    companionVersion: value.companionVersion,
-    ...(typeof value.latestVersion === 'string' ? { latestVersion: value.latestVersion } : {}),
+    instanceId: message.instanceId,
+    companionVersion: message.companionVersion,
+    agent: message.agent ?? null,
     lastSeenAt: Date.now(),
   };
   mcpRuntimeStatuses.set(status.instanceId, status);
-  const activeStatuses = getActiveMcpRuntimeStatuses();
-  port?.postMessage({ id: message.id, result: { accepted: true } });
-  void broadcast({ type: 'mcp-status-changed', mcpRuntimes: activeStatuses });
+  void rememberSession(status);
+  void broadcast({ type: 'sessions-changed', sessions: getActiveMcpRuntimeStatuses() });
+}
+
+/**
+ * Remember that an Agent reached this machine.
+ *
+ * The popup needs it to tell "configured but idle" apart from "never
+ * configured"; the record holds a timestamp and a label, never document data.
+ */
+async function rememberSession(status: McpRuntimeStatus): Promise<void> {
+  const now = Date.now();
+  if (now - lastSessionWriteAt < 60_000) return;
+  lastSessionWriteAt = now;
+  try {
+    await chrome.storage.local.set({
+      [LAST_SESSION_KEY]: { at: now, agent: status.agent },
+    });
+  } catch {}
+}
+
+async function readLastSession(): Promise<{ at: number; agent: string | null } | null> {
+  try {
+    const stored = await chrome.storage.local.get(LAST_SESSION_KEY);
+    const value = stored[LAST_SESSION_KEY];
+    if (typeof value !== 'object' || value === null) return null;
+    const record = value as { at?: unknown; agent?: unknown };
+    if (typeof record.at !== 'number' || !Number.isFinite(record.at)) return null;
+    return { at: record.at, agent: typeof record.agent === 'string' ? record.agent : null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ask the host for the read-only Agent inventory.
+ *
+ * The answer is `{ agents: [{ id, installed, configured, labelled }] }`; it
+ * never carries configuration values, so it can be handed to the popup as is.
+ */
+async function queryAgents(): Promise<{
+  agents: unknown[];
+  executable: string | null;
+  failed: boolean;
+}> {
+  try {
+    const reply = (await hostRequest('agents', {}, 1800)) as {
+      agents?: unknown;
+      executable?: unknown;
+    } | null;
+    const agents = reply?.agents;
+    if (!Array.isArray(agents)) return { agents: [], executable: null, failed: true };
+    const executable = typeof reply?.executable === 'string' ? reply.executable : null;
+    return { agents, executable, failed: false };
+  } catch {
+    // An older Companion answers this method with an error; say so instead of
+    // pretending the computer has no Agents.
+    return { agents: [], executable: null, failed: true };
+  }
 }
 
 function getActiveMcpRuntimeStatuses(): McpRuntimeStatus[] {
@@ -379,9 +508,75 @@ async function broadcast(message: Record<string, unknown>): Promise<void> {
     await chrome.runtime.sendMessage(message);
   } catch {}
 }
+/** Route private Host preview requests through the existing review dispatcher. */
+async function dispatchNativeRequest(method: string, args: unknown): Promise<unknown> {
+  if (method === 'previewAsset') return readPreviewAsset(args);
+  if (method !== 'previewReviewApi')
+    return dispatchKernelBridgeCall(reviewKernel, method, unpackKernelArguments(args));
+
+  if (!isRecord(args) || !isRecord(args.args) || typeof args.args.docId !== 'string')
+    throw Object.assign(new Error('Invalid review request'), { code: 'INVALID_INPUT' });
+  const input = args.args;
+  switch (args.method) {
+    case 'readCollaboration':
+      return {
+        global: null,
+        document: await reviewKernel.readInstructions('document', args.args.docId),
+      };
+    case 'saveInstructions':
+      if (input.scope !== 'document')
+        throw Object.assign(new Error('Invalid document scope'), { code: 'FORBIDDEN' });
+      return reviewApi.request(
+        'saveInstructions',
+        validateReviewApiArgs('saveInstructions', input),
+      );
+    case 'readDocument':
+    case 'updateDocument':
+    case 'decide':
+    case 'listComments':
+    case 'createComment':
+    case 'deleteComment':
+      return reviewApi.request(args.method, validateReviewApiArgs(args.method, input));
+    default:
+      throw Object.assign(new Error('Invalid preview method'), { code: 'FORBIDDEN' });
+  }
+}
+
+/** Serve a bounded chunk of one bundled review asset over the private native bridge. */
+async function readPreviewAsset(args: unknown): Promise<string> {
+  if (!isRecord(args)) throw new Error('Invalid preview request');
+  const { name, offset, length } = args;
+  if (
+    (name !== 'preview.js' && name !== 'preview.css') ||
+    typeof offset !== 'number' ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset > 8 * 1024 * 1024 ||
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length < 1 ||
+    length > 192 * 1024
+  )
+    throw new Error('Invalid preview request');
+  const response = await fetch(chrome.runtime.getURL(name));
+  if (!response.ok) throw new Error('Preview asset unavailable');
+  const asset = await response.blob();
+  const bytes = new Uint8Array(await asset.slice(offset, offset + length).arrayBuffer());
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 function publishCommittedChange(change: ChangeSet | null | undefined): void {
   if (!change) return;
   for (const item of change?.documentsChanged || []) {
+    if (bridgeVerified) {
+      try {
+        port?.postMessage({ kind: 'preview-change', docId: item.id });
+      } catch {
+        // The native port may already be closing.
+      }
+    }
     void broadcast({
       type: 'review-change',
       event: {
@@ -431,10 +626,12 @@ async function hostRequest(
   });
 }
 
-async function queryCompanionUpdate(): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
+async function queryCompanionUpdate(
+  force = false,
+): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
   if (bridgeInUse)
     throw Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' });
-  const raw = await hostRequest('update.status', { managementProtocolVersion: 1 }, 1800);
+  const raw = await hostRequest('status', { force }, 1800);
   const status = parseCompanionUpdateStatus(raw);
   if (!status)
     throw Object.assign(new Error('Invalid update status'), { code: 'INVALID_RESPONSE' });
@@ -454,10 +651,11 @@ async function startCompanionUpdate(sender: chrome.runtime.MessageSender): Promi
     (status.check.state !== 'available' && status.operation?.phase !== 'retryable')
   )
     throw Object.assign(new Error('No update is available'), { code: 'UNAVAILABLE' });
-  const result = await hostRequest('update.start', {
-    managementProtocolVersion: 1,
-    extensionMinProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
-    extensionMaxProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
+  const result = await hostRequest('start', {
+    extensionProtocol: {
+      min: BRIDGE_PROTOCOL_MIN_SUPPORTED,
+      max: BRIDGE_PROTOCOL_MAX_SUPPORTED,
+    },
   });
   const accepted = parseCompanionUpdateStart(result);
   if (!accepted)
@@ -465,44 +663,13 @@ async function startCompanionUpdate(sender: chrome.runtime.MessageSender): Promi
   return accepted;
 }
 
-async function checkCompanionUpdate(): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
-  const current = await queryCompanionUpdate();
-  if (!current?.capabilities.includes('check'))
-    throw Object.assign(new Error('Update check is unavailable'), { code: 'UNAVAILABLE' });
-  const raw = await hostRequest('update.check', { managementProtocolVersion: 1, force: true });
-  const status = parseCompanionUpdateStatus(raw);
-  if (!status)
-    throw Object.assign(new Error('Invalid update status'), { code: 'INVALID_RESPONSE' });
-  return status;
-}
-
 async function pingHost(): Promise<unknown> {
-  const payload = {
+  return hostRequest('ping', {
     protocolVersion: BRIDGE_PROTOCOL_VERSION,
     minSupportedProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
     maxSupportedProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
     extensionVersion: BROWSER_EXTENSION_VERSION,
-  };
-  try {
-    return await hostRequest('ping', payload);
-  } catch (error: unknown) {
-    // Legacy Hosts only inspect protocolVersion. Probe older versions so a new
-    // extension can still connect when their single version is in our range.
-    if (!isRecord(error) || error.code !== 'BRIDGE_PROTOCOL_MISMATCH') throw error;
-    for (
-      let protocolVersion = BRIDGE_PROTOCOL_MAX_SUPPORTED - 1;
-      protocolVersion >= BRIDGE_PROTOCOL_MIN_SUPPORTED;
-      protocolVersion--
-    ) {
-      try {
-        return await hostRequest('ping', { protocolVersion });
-      } catch (retryError: unknown) {
-        if (!isRecord(retryError) || retryError.code !== 'BRIDGE_PROTOCOL_MISMATCH')
-          throw retryError;
-      }
-    }
-    throw error;
-  }
+  });
 }
 
 function scheduleBridgeReconnect(): void {
@@ -514,18 +681,33 @@ async function ensureBridgeConnected(): Promise<unknown> {
   // A previous conflict may have ended while this browser was disconnected.
   // Only a new explicit host signal confirms that it is still present.
   bridgeInUse = false;
+  if (!bridgeVerified) setToolbarStatus('attention');
   bridgeCheck = pingHost()
     .then((result) => {
       if (!hasExclusiveAccess(result)) {
         throw Object.assign(new Error('Companion must be updated'), { code: 'UPDATE_COMPANION' });
       }
       bridgeVerified = true;
+      setToolbarStatus(compatibleCompanionVersion(result) === null ? 'attention' : 'online');
+      void hostRequest('previewReady', { language: translateExtension('htmlLang') }).catch(
+        () => {},
+      );
       bridgeInUse = false;
       void broadcast({ type: 'bridge-state', connected: true, inUse: false });
       void chrome.alarms.clear(bridgeReconnectAlarm);
       return result;
     })
     .catch((error: unknown) => {
+      const code = responseErrorCode(error);
+      const needsAttention =
+        bridgeInUse ||
+        Date.now() < updateReconnectAfter ||
+        code === 'BRIDGE_IN_USE' ||
+        code === 'UPDATE_EXTENSION' ||
+        code === 'UPDATE_COMPANION' ||
+        code === 'BRIDGE_PROTOCOL_MISMATCH' ||
+        code === 'SERVICE_DRAINING';
+      setToolbarStatus(needsAttention ? 'attention' : 'offline');
       void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });
       if (!bridgeInUse) scheduleBridgeReconnect();
       throw error;
@@ -561,6 +743,13 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           'review-api',
           'backup-export',
           'backup-import',
+          'backup-integrity',
+          'backup-repair',
+          'backup-export-plan',
+          'backup-export-part',
+          'backup-import-begin',
+          'backup-import-part',
+          'backup-import-finish',
           'read-document',
           'decide',
           'comment',
@@ -577,7 +766,47 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
         const method = assertReviewApiMethod(message.method);
         result = await reviewApi.request(method, message.args || {});
       } else if (message.type === 'backup-export') result = await reviewStorage.exportBackupText();
-      else if (message.type === 'backup-import') {
+      else if (message.type === 'backup-integrity') result = await reviewStorage.inspectIntegrity();
+      else if (message.type === 'backup-export-plan') {
+        const { parts, manifest } = await reviewStorage.exportBackupChunks();
+        exportSession = { token: crypto.randomUUID(), parts, manifest };
+        result = { token: exportSession.token, parts: parts.length, manifest };
+      } else if (message.type === 'backup-export-part') {
+        if (!exportSession || exportSession.token !== message.token)
+          throw Object.assign(new Error('Backup export session is not available'), {
+            code: 'INVALID_INPUT',
+          });
+        const part = exportSession.parts[message.index];
+        if (typeof part !== 'string')
+          throw Object.assign(new Error('Backup part is out of range'), { code: 'INVALID_INPUT' });
+        result = part;
+      } else if (message.type === 'backup-import-begin') {
+        importSession = { token: crypto.randomUUID(), parts: [] };
+        result = { token: importSession.token };
+      } else if (message.type === 'backup-import-part') {
+        if (!importSession || importSession.token !== message.token)
+          throw Object.assign(new Error('Backup import session is not available'), {
+            code: 'INVALID_INPUT',
+          });
+        importSession.parts[message.index] = message.text;
+        result = { received: importSession.parts.length };
+      } else if (message.type === 'backup-import-finish') {
+        if (!importSession || importSession.token !== message.token)
+          throw Object.assign(new Error('Backup import session is not available'), {
+            code: 'INVALID_INPUT',
+          });
+        const parts = importSession.parts;
+        if (parts.some((part) => typeof part !== 'string'))
+          throw Object.assign(new Error('The backup is missing a part'), {
+            code: 'INVALID_INPUT',
+          });
+        result = await reviewStorage.restoreBackupParts(parts);
+        importSession = null;
+        await broadcast({ type: 'review-change', event: { type: 'reset' } });
+      } else if (message.type === 'backup-repair') {
+        result = await reviewStorage.discardUnreadableDocuments();
+        await broadcast({ type: 'review-change', event: { type: 'reset' } });
+      } else if (message.type === 'backup-import') {
         result = await reviewStorage.restoreBackupText(message.backupText);
         await broadcast({ type: 'review-change', event: { type: 'reset' } });
       } else if (message.type === 'read-document')
@@ -601,15 +830,15 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
           anchor: message.anchor,
         });
       else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
-      else if (message.type === 'mcp-status-query')
-        result = { mcpRuntimes: getActiveMcpRuntimeStatuses() };
+      else if (message.type === 'sessions')
+        result = { sessions: getActiveMcpRuntimeStatuses(), lastSession: await readLastSession() };
+      else if (message.type === 'agents') result = await queryAgents();
       else if (message.type === 'bridge-state-query') {
         if (bridgeCheck) await bridgeCheck.catch(() => {});
         result = { connected: bridgeVerified, inUse: bridgeInUse };
-      } else if (message.type === 'companion-update-query') result = await queryCompanionUpdate();
-      else if (message.type === 'companion-update-check') result = await checkCompanionUpdate();
-      else if (message.type === 'companion-update-start')
-        result = await startCompanionUpdate(sender);
+      } else if (message.type === 'companion-status')
+        result = await queryCompanionUpdate(message.force);
+      else if (message.type === 'companion-start') result = await startCompanionUpdate(sender);
       // The document change feed is the runtime message channel itself, so an
       // answer proves the page will receive broadcasts until the worker dies.
       else if (message.type === 'change-feed-ping') result = { connected: true };

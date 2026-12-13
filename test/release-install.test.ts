@@ -200,7 +200,9 @@ test('one-command installers install the Rust Companion without a Node runtime',
     assert.match(installer, /--extension-id/);
     // The retired Node installer must not come back through this path.
     assert.doesNotMatch(installer, /cospace-agent-space/);
-    assert.doesNotMatch(installer, /--agent/);
+    // Identity travels with the install: both installers forward the label into
+    // the MCP configuration they print.
+    assert.match(installer, /--agent/);
   }
 });
 

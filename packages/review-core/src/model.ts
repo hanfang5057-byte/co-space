@@ -195,6 +195,19 @@ export interface SendInput {
   requestId?: string;
 }
 
+/**
+ * Persistence port shared by the SQLite and IndexedDB backends.
+ *
+ * Contract v2 (`storage-contract.ts`) also fixes behaviour that used to differ
+ * between backends:
+ * - `transactTree` must refuse to run when a stored row cannot be parsed, so a
+ *   directory write can never drop a row it failed to understand;
+ * - deleting a document removes its document-scoped instructions in the same
+ *   commit;
+ * - `transactInstructions` rejects a document scope whose document is gone;
+ * - an omitted revision means "no precondition";
+ * - transaction results are JSON-serializable; `undefined` is stored as `null`.
+ */
 export interface ReviewStorage {
   readDocument(
     id: string,
@@ -211,16 +224,27 @@ export interface ReviewStorage {
     operationId: string | undefined,
     request: unknown,
     mutate: (document: ReviewDocument) => T,
+    outcome?: { replayed: boolean },
   ): T | Promise<T>;
+  /** Replace the whole tree; `baseTreeRevision` is an optional precondition. */
   transactTree<T>(
     baseTreeRevision: number | undefined,
     operationId: string,
     request: unknown,
     mutate: (tree: ReviewTree) => T,
   ): T | Promise<T>;
+  /** Save collaboration instructions; document scope requires a live document. */
   transactInstructions<T>(
     input: SaveInstructionsInput,
     request: unknown,
     mutate: (currentVersion: number) => T,
   ): T | Promise<T>;
+  /**
+   * Drop the retained payload of a deleted document's operations.
+   *
+   * Optional: a backend may keep history in a form it cannot prune cheaply.
+   * Replays of a pruned operation must report `OPERATION_EXPIRED` instead of
+   * running again. Backends that omit this method simply keep their history.
+   */
+  purgeDocumentHistory?(docId: string): { purged: number } | Promise<{ purged: number }>;
 }

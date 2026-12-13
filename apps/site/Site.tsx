@@ -177,7 +177,7 @@ export function SiteApp() {
               </div>
               <p className="note">
                 支持 DSH <code>0.2.3-alpha.2</code> 及以上（已实测 <code>0.2.3-alpha.2</code>–
-                <code>0.2.3-alpha.4</code>，后续版本同样加载）· · Node.js 24.x（≥24.22.3）或
+                <code>0.3.0-alpha.1</code>，后续版本同样加载）· · Node.js 24.x（≥24.22.3）或
                 ≥26.13.1（与宿主引擎范围一致）
               </p>
               <p className="note">

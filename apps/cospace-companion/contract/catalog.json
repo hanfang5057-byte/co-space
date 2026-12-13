@@ -252,16 +252,10 @@
             "maxLength": 200
           },
           "author": {
-            "description": "Calling Agent identity; use agent when unknown.",
             "type": "string",
-            "enum": [
-              "workbuddy",
-              "claude",
-              "codex",
-              "deepseek",
-              "glm",
-              "agent"
-            ]
+            "maxLength": 32,
+            "pattern": "^[a-z][a-z0-9-]{1,31}$",
+            "description": "Calling Agent identity; omit to use the session identity."
           },
           "commentId": {
             "description": "Optional comment from space_document_read that this suggestion answers; links it and marks the comment processed.",
@@ -398,14 +392,9 @@
                 },
                 "author": {
                   "type": "string",
-                  "enum": [
-                    "workbuddy",
-                    "claude",
-                    "codex",
-                    "deepseek",
-                    "glm",
-                    "agent"
-                  ]
+                  "maxLength": 32,
+                  "pattern": "^[a-z][a-z0-9-]{1,31}$",
+                  "description": "Calling Agent identity; omit to use the session identity."
                 }
               },
               "required": [

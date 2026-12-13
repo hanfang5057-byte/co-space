@@ -340,7 +340,6 @@ export function prepareCommentSend(
           stale: resolveCommentAnchor(document.content, comment, document.version) === null,
         })),
       status: prior.status || requiredAt(selected, 0).status,
-      replay: true,
     };
   }
   if (
@@ -349,7 +348,9 @@ export function prepareCommentSend(
     )
   )
     fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
-  if (selected.some((comment) => !['pending', 'failed'].includes(comment.status)))
+  // `unknown` is retryable only through an explicit user action with a new
+  // operation ID: the previous attempt may or may not have reached the host.
+  if (selected.some((comment) => !['pending', 'failed', 'unknown'].includes(comment.status)))
     fail(
       'COMMENT_NOT_SENDABLE',
       'Comment is currently sending, awaiting Agent processing, or already processed',
@@ -373,7 +374,7 @@ export function prepareCommentSend(
       comments,
     };
   }
-  return { requestId: operationId, sessionId, comments, status: 'sending', replay: false };
+  return { requestId: operationId, sessionId, comments, status: 'sending' };
 }
 
 export function finishCommentSend(

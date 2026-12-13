@@ -231,7 +231,7 @@ else if (command === 'uninstall') {
   for (const target of targets) {
     const label = target.agents.length ? target.agents.join(', ') : 'custom path';
     try {
-      const result = await installSkill(target.directory, content);
+      const result = await installSkill(target.directory, content, { replaceModified: true });
       console.log(`CoSpace skill ${result} for ${label} in ${target.directory}.`);
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'Unknown installation error.';

@@ -25,7 +25,7 @@ import '@milkdown/crepe/theme/common/table.css';
 import '@milkdown/crepe/theme/classic.css';
 import { readSourceSpans, sourceRangeToDom } from './markdown-dom.ts';
 import type { SourceSpan } from './markdown-dom.ts';
-import type { Suggestion } from '../../review-core/src/model.ts';
+import type { Suggestion } from '@cospace/review-core';
 import type { Node as ProseNode, Schema } from '@milkdown/kit/prose/model';
 import type { EditorView, Decoration as ProseDecoration } from '@milkdown/kit/prose/view';
 import type { MutableRefObject } from 'react';

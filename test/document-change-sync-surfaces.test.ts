@@ -53,6 +53,36 @@ test('a sidebar-style surface reloads when the feed reports a newer revision', a
   assert.equal(feed, null, 'stop must release the feed');
 });
 
+test('a stopped surface ignores changes that arrive after it unsubscribed', async () => {
+  const reloads: string[] = [];
+  let feed: ((event: ReviewChangeEvent) => void) | null = null;
+  let requests = 0;
+  const sync = createDocumentChangeSync({
+    request: async () => {
+      requests += 1;
+      return [];
+    },
+    subscribe: (listener) => {
+      feed = listener;
+      return () => {
+        feed = null;
+      };
+    },
+    getTarget: () => ({ docId: 'doc-1', revision: 1, reload: (id) => reloads.push(id) }),
+    debounceMs: 0,
+    isHidden: () => false,
+  });
+  sync.start();
+  sync.stop();
+  assert.equal(feed, null, 'stop must release the feed');
+
+  // A change already in flight, or delivered after the surface went away, must
+  // not reload the document and therefore cannot disturb an editor draft.
+  await sync.deliver({ type: 'changed', documentId: 'doc-1', revision: 2 });
+  assert.deepEqual(reloads, []);
+  assert.equal(requests, 0, 'a stopped surface must not poll either');
+});
+
 test('a deleted document reaches the surface that owns it', async () => {
   const deleted: string[] = [];
   const reloads: string[] = [];
