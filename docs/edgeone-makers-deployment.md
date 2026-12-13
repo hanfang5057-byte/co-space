@@ -1,128 +1,56 @@
 # EdgeOne Makers 部署手册
 
-本文只写「谁在什么时候做什么」。设计背景见 [rust-companion-domestic-distribution.md](./rust-companion-domestic-distribution.md) 第 10 节。
+站点发布 Rust Companion 的版本化归档、扩展 ZIP 和安装指引。版本准备和产品发布流程见[发布手册](releasing.md)，终端用户安装见 [Rust Companion 说明](../apps/cospace-companion/README.md)。
 
-## 依赖顺序
+## 1. 准备发布产物
 
-必须先有 GitHub Release，Makers 才能取到二进制；域名确定后，扩展弹窗里的安装地址才能定稿。
+先发布与 [Companion 版本标记](../release/agent-co-space-version.json)一致的 `browser-companion-v<version>` GitHub Release。按[发布手册](releasing.md#product-publishers)运行 [Build browser Companion assets](../.github/workflows/build-companion.yml)，并在 Actions 中确认成功。Release 包含五个平台的归档、SHA-256 校验文件、安装清单、skill 和签名更新元数据。
 
-1. **发布 Companion Release**（`browser-companion-v<version>`）——需要先把这个分支推到 GitHub 并手动触发工作流。
-2. **创建 Makers 项目并绑定域名**。
-3. **把域名写回仓库**（4 处），重建扩展，重新部署站点。
-4. 商店扩展过审后填入 `STORE_EXTENSION_IDS`，重建扩展。
+Makers 使用 [fetch-companion-assets.mts](../scripts/fetch-companion-assets.mts) 下载与当前版本标记一致的资产。默认访问 GitHub API 和 Release 下载地址。网络出口受限时，可在有网络的环境构建后上传静态产物，或用 `--base https://<镜像>/<tag>` 指向包含同一套 Release 文件的镜像。
 
-## 第 1 步：发布 Release
+## 2. 配置域名
 
-`workflow_dispatch` 要求工作流文件已在默认分支（`main`）上，所以首次发布走发布分支：
+先在 Makers 项目绑定站点域名。域名变更时，在仓库根目录运行以下命令，然后按下一节重建并部署。
 
-```bash
-git branch -f release/companion-0.3.4 <reviewed-commit>
-git push origin release/companion-0.3.4
-gh run watch --workflow build-companion.yml
-```
-
-工作流文件进入 `main` 之后，也可以用 `gh workflow run build-companion.yml --ref main`。
-
-成功后应能看到 tag `browser-companion-v0.3.4`，资产含五个平台归档、`manifest.json`、`latest.json`、`latest.txt`、`SKILL.md` 及各自的 `.sha256`。
-
-本地可先自检（不发布，只验证产物）：
-
-```bash
-cargo build --release --manifest-path apps/cospace-companion/Cargo.toml
-mkdir -p artifacts/companion/darwin-arm64 && cp apps/cospace-companion/target/release/cospace-companion artifacts/companion/darwin-arm64/
-node scripts/build-companion-assets.mts && node scripts/verify-companion-assets.mts
-rm -rf artifacts/companion apps/site/downloads
-```
-
-## 第 2 步：创建 Makers 项目
-
-在 EdgeOne 控制台创建项目，按平台能力二选一：
-
-**方式 A：连接 Git 仓库构建**（Makers 提供构建环境时）
-
-| 配置项    | 值                                                                                                                                                                                          |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 仓库      | `hanfang5057-byte/co-space`                                                                                                                                                                 |
-| 分支      | 发布分支（通常 `main`）                                                                                                                                                                     |
-| 构建命令  | `npm ci && node scripts/fetch-companion-assets.mts && npm run build:browser-extension && node scripts/build-site.mts --base-url https://<最终域名>/ && node scripts/verify-site-install-command.mts --built --wait-for-registry` |
-| 输出目录  | `apps/site/dist`                                                                                                                                                                            |
-| Node 版本 | 24                                                                                                                                                                                          |
-
-要求：构建环境能访问 `api.github.com` 与 `github.com` 的 Release 下载地址。若被墙或限流，改用方式 B，或给 `fetch-companion-assets.mts` 传 `--base https://<镜像>/<tag>`。
-
-**构建环境变量（必需）**：从 Companion 0.3.6 起，Release 里带 `update.json` 与 `update.sig`，`fetch-companion-assets.mts` 会强制验签，因此构建环境必须提供下面两个变量，缺一个就让构建失败：
-
-| 变量                            | 取值                                         |
-| ------------------------------- | -------------------------------------------- |
-| `COSPACE_UPDATE_KEY_ID`         | 与 GitHub Actions Variables 中的同名变量一致 |
-| `COSPACE_UPDATE_PUBLIC_KEY_HEX` | 同上                                         |
-
-两者都是公开信息（公钥被编译进每个发行版二进制，key id 写在签名信封里），不是 secret；私钥只存在于 GitHub Secrets，**不要**放进构建环境。缺变量时的报错是 `configure COSPACE_UPDATE_PUBLIC_KEY_HEX and COSPACE_UPDATE_KEY_ID to verify signed Companion updates`——看到它先去补环境变量，不要去改构建命令。
-
-**方式 B：上传构建产物**（Makers 只托管静态文件时）
-
-同样需要上面那两个环境变量；验签失败时 `fetch-companion-assets.mts` 不会写出 `apps/site/downloads`。
-
-```bash
-npm ci
-node scripts/fetch-companion-assets.mts
-npm run build:browser-extension
-node scripts/build-site.mts --base-url https://<最终域名>/
-node scripts/verify-site-install-command.mts --built --wait-for-registry
-# 上传 apps/site/dist 整个目录
-```
-
-`build-site` 默认向 npm 查询 `dsh-plugin-space` 的最新稳定版，并用它渲染安装命令；只有显式传
-`--offline` 才回退到 `release/npm-version.json`。因此普通部署命令不会再把旧版本号带上线。
-`build:browser-extension` 不是可选项：站点会把 `apps/browser-extension/dist/cospace-browser-extension.zip`
-发布为商店审核期间的下载包，缺少它时安装板块只显示「从源码构建」。
-
-两种方式都必须保证 `apps/site/dist/downloads/` 下的非 HTML 文件（`.tar.gz`、`.zip`、`.json`、`.txt`、`.sha256`、`SKILL.md`）原样发布，且不强制改写 `Content-Type`——安装脚本按二进制下载。
-
-## 第 3 步：把域名写回仓库
-
-站点地址在四处出现，用一条命令同一次改完：
-
-```bash
+```sh
 npm run set:site-base -- https://<最终域名>
 npm run generate:locales
 npm run check:site-base
-npm run build:browser-extension      # 弹窗文案与地址进包
-npm run build:site
 ```
 
-`set:site-base` 会改 `scripts/build-site.mts` 的 `DEFAULT_SITE_BASE_URL`、两个安装脚本的回退值、以及 `packages/locales/extension/{en,zh}.json` 里弹窗提示中的安装命令；`check:site-base` 校验四处一致。
+[站点地址同步脚本](../scripts/set-site-base.mts)更新站点构建默认值、安装脚本回退地址、扩展两种语言的安装指引和站点两种语言的元数据。域名进入扩展的安装指引后，已有用户通过下一次扩展更新获得新地址。扩展提交按[商店发布流程](releasing.md#product-publishers)执行。
 
-**扩展必须重新构建并重新提交商店**：已安装的旧扩展仍指向旧地址，站点换域名无法改变它。
+## 3. 构建并发布站点
 
-## 第 4 步：验收
+Makers 连接 Git 仓库时，选择已经准备好对应 Release 的分支，设置 Node.js 24，执行下方构建命令，输出目录填写 `apps/site/dist`。静态托管模式在本地执行相同命令，再上传整个输出目录。
 
-```bash
+部署当前签名发行版时，将 `COSPACE_UPDATE_KEY_ID` 和
+`COSPACE_UPDATE_PUBLIC_KEY_HEX` 设置为与 Companion 发布工作流一致的公开值。签名私钥只配置在 GitHub Actions Secrets。完整设置见 [Companion 签名说明](../apps/cospace-companion/README.md#release-signing-configuration)。
+
+```sh
+npm ci
+node scripts/fetch-companion-assets.mts
+npm run build:browser-extension
+npm run build:site:release -- --base-url https://<最终域名>/
+node scripts/verify-companion-assets.mts --dir apps/site/dist/downloads/browser-companion
+node scripts/verify-site-install-command.mts --built --wait-for-registry
+```
+
+发布构建在替换 `apps/site/dist` 前验证五个平台归档、校验文件、版本指针和 skill。开发预览用 `npm run build:site`，没有下载目录时可以生成待发布页面。站点默认从 npm 获取 `dsh-plugin-space` 的稳定版本，用于中英文安装命令。仅本地离线检查时可传 `--offline`，用仓库版本标记生成。扩展构建提供站点使用的 ZIP，缺少 ZIP 时站点显示从源码构建的入口。
+
+部署时原样保留 `apps/site/dist/downloads/` 下的归档、校验文件、JSON、签名及 skill。保持同一版本路径的资产内容不可变。Makers 的文件大小、文件数、响应头和缓存行为以实际部署验收为准。
+
+## 4. 验收部署
+
+将 `BASE` 设为实际发布地址，再验证安装入口及 Companion 资产。
+
+```sh
 BASE=https://<最终域名>
 curl -fsS "$BASE/downloads/browser-companion/latest.txt"
-curl -fsS "$BASE/downloads/browser-companion/latest.json" | head -20
+curl -fsS "$BASE/downloads/browser-companion/latest.json"
 curl -fsSI "$BASE/install/install.sh"
+curl -fsSI "$BASE/install/install.ps1"
 node scripts/verify-companion-assets.mts --base "$BASE/downloads/browser-companion"
 ```
 
-再在一台干净环境跑一次真实安装：
-
-```bash
-curl -fsSL "$BASE/install/install.sh" | sh -s -- --extension-id <32 位扩展 ID>
-~/.cospace-companion/bin/cospace-companion doctor
-```
-
-`doctor` 的 `ready` 应为 `true`，且只列出实际安装过的浏览器。
-
-## 已知未验证项
-
-Makers 侧以下限制尚未实测，首次部署时逐项确认：
-
-- 单文件大小上限（归档约 750 KB–1.6 MB）；
-- 单次发布文件数量上限；
-- 二进制响应的 `Content-Type` / `Content-Disposition`；
-- 静态资源的缓存与回源行为；
-- 构建时长与网络出口（能否访问 GitHub Release）；
-- 是否原样发布 `dist/downloads` 下的非 HTML 文件。
-
-GitHub Pages 已下线，不再是备用源；任一项不满足时，先在 Makers 侧调整配置，而不是恢复第二个部署目标。
+打开站点的中文和英文入口，检查 DSH 安装命令、扩展下载和 Agent 安装说明。再在干净浏览器配置中走一次 [Rust Companion 安装流程](../apps/cospace-companion/README.md#install)，用 `cospace-companion doctor --json` 核对注册状态，并在扩展弹窗验证桥接可用。商店扩展 ID 可用后，按 [Companion 命令与浏览器注册说明](../apps/cospace-companion/README.md#commands)维护。
