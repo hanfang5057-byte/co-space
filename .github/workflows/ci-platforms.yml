@@ -59,6 +59,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 22.22.2
       # The install tests detect whether a Chromium-family browser exists; without
       # one they assert the documented "no installed browser" failure instead.
-      - run: cargo test --locked --manifest-path apps/cospace-companion/Cargo.toml
+      - run: npm run check:scope -- companion

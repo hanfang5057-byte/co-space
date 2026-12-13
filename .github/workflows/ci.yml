@@ -112,6 +112,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
       # GitHub's Ubuntu image ships rustup with the stable toolchain, so this job
       # needs no third-party action. The crate's MSRV is documented in Cargo.toml;
       # building on stable keeps the lint surface current.
@@ -124,7 +127,7 @@ jobs:
       - run: cargo clippy --manifest-path apps/cospace-companion/Cargo.toml --all-targets -- -D warnings
       # Replays the recorded MCP contract against the Rust binary, including the
       # error envelopes and the embedded catalog; no Node build is required.
-      - run: cargo test --manifest-path apps/cospace-companion/Cargo.toml
+      - run: npm run check:scope -- companion
       # Windows is supported but never executed here; require that it at least
       # compiles, which is what the README claims.
       - run: cargo check --manifest-path apps/cospace-companion/Cargo.toml --target x86_64-pc-windows-gnu

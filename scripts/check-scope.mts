@@ -1,0 +1,203 @@
+import { spawnSync } from 'node:child_process';
+import { globSync } from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { run } from 'node:test';
+import { spec, type TestEvent } from 'node:test/reporters';
+
+const testExtension = '.test.{ts,tsx,mts,cts,js,mjs,cjs}';
+const rootTests = (prefix: string) => `test/${prefix}${testExtension}`;
+const moduleTests = (directory: string) => `${directory}/test/**/*${testExtension}`;
+const coreTests = moduleTests('packages/review-core');
+const scopes: Record<string, string[]> = {
+  node: [rootTests('**/*'), moduleTests('{packages,adapters,apps}/*')],
+  'review-core': [coreTests, rootTests('kernel-purity')],
+  storage: [
+    moduleTests('packages/{storage-sqlite,storage-indexeddb,profile}'),
+    rootTests(
+      '{review-storage-*,sqlite-*,indexeddb-*,profile-*,*migration*,*autoupgrade*,migrate-data}',
+    ),
+  ],
+  'transport-http': [
+    moduleTests('packages/transport-http'),
+    rootTests('{transport-http-*,document-change-sync*,dsh-route-auth}'),
+  ],
+  'transport-mcp': [
+    moduleTests('packages/transport-mcp'),
+    rootTests('{mcp,mcp-*,companion-version,review-api-contract}'),
+  ],
+  dsh: [
+    moduleTests('adapters/dsh'),
+    rootTests('{dsh-*,host,host-*,client-bundle,send-target,user,workspace-name}'),
+  ],
+  'browser-extension': [
+    moduleTests('apps/browser-extension'),
+    rootTests('{browser-*,extension-*,popup-model,browser-bridge-protocol,companion-update-*}'),
+  ],
+  'review-ui': [
+    moduleTests('packages/review-ui'),
+    rootTests(
+      '{space-*,markdown-*,annotation-*,document-*,hover-preview,home-documents,comment-range,theme-contract}',
+    ),
+  ],
+  site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
+  tooling: [
+    rootTests(
+      '{check-scope,agent-*,architecture-dependencies,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle}',
+    ),
+  ],
+};
+
+const clientBundleTests = new Set(['test/client-bundle', 'test/host', 'test/dsh-seams']);
+const manifest = 'apps/cospace-companion/Cargo.toml';
+const normalize = (file: string) => file.split(path.sep).join('/');
+const command = (kind: 'case' | 'scope', args: string[]) => {
+  const quoted = args.map((arg) => {
+    if (/^[\w./-]+$/u.test(arg)) return arg;
+    return process.platform === 'win32'
+      ? `'${arg.replaceAll("'", "''")}'`
+      : `'${arg.replaceAll("'", "'\"'\"'")}'`;
+  });
+  return `npm run check:${kind} -- ${quoted.join(' ')}`;
+};
+
+function reportReproduction(kind: 'case' | 'scope', args: string[]): void {
+  console.error(`Reproduce: ${command(kind, args)}`);
+}
+
+async function checkNode(files: string[], name?: string): Promise<number> {
+  const firstFile = files[0] ?? '';
+  if (!firstFile) throw new Error('No test files matched the selected module.');
+  if (files.some((file) => clientBundleTests.has(file.replace(/\.test\.[^.]+$/u, '')))) {
+    const build = spawnSync(process.execPath, ['scripts/build-client.mts'], { stdio: 'inherit' });
+    if (build.error || build.status !== 0) {
+      if (build.error) console.error(build.error.message);
+      console.error('Reproduce: npm run build:client');
+      return 1;
+    }
+  }
+
+  const pattern =
+    name === undefined
+      ? undefined
+      : new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u');
+  const suite = run({ files, testNamePatterns: pattern, concurrency: true });
+  const failures: string[][] = [];
+  const nestingByFile = new Map<string, string[]>();
+  let matched = false;
+  let success = false;
+
+  async function* report(): AsyncGenerator<TestEvent> {
+    for await (const event of suite) {
+      if (event.type === 'test:start' || event.type === 'test:pass' || event.type === 'test:fail') {
+        const data = event.data;
+        const file = data.file ? normalize(path.relative(process.cwd(), data.file)) : firstFile;
+        const fileEvent = data.name === data.file || data.name === file;
+        const parents = nestingByFile.get(file) ?? [];
+        if (event.type === 'test:start') {
+          if (!fileEvent) {
+            parents.splice(data.nesting, Infinity, data.name);
+            nestingByFile.set(file, parents);
+          }
+        } else if (event.type === 'test:pass') {
+          if (!event.data.skip && !event.data.todo && !fileEvent) {
+            const fullName = [...parents.slice(0, data.nesting), data.name].join(' ');
+            matched ||= fullName === name;
+          }
+        } else {
+          const { error } = event.data.details;
+          const failureType = 'failureType' in error ? error.failureType : undefined;
+          if (failureType !== 'subtestsFailed' && !event.data.skip && !event.data.todo) {
+            const selectedFile = files.includes(file)
+              ? file
+              : files.length === 1
+                ? files[0]
+                : undefined;
+            if (selectedFile) {
+              const fullName = [...parents.slice(0, data.nesting), data.name].join(' ');
+              failures.push(fileEvent ? [selectedFile] : [selectedFile, fullName]);
+            }
+          }
+        }
+      } else if (event.type === 'test:summary' && !event.data.file) {
+        success = event.data.success;
+      }
+      yield event;
+    }
+  }
+  await pipeline(report(), spec(), process.stdout, { end: false });
+  for (const args of failures) reportReproduction('case', args);
+  if (success && name !== undefined && !matched) {
+    console.error(
+      `No runnable test matched "${name}". Check the exact name and any reported skip reason.`,
+    );
+    reportReproduction('case', files);
+    return 1;
+  }
+  return success ? 0 : 1;
+}
+
+function checkCompanion(name?: string, target?: string): number {
+  const args = ['test', '--locked', '--manifest-path', manifest];
+  if (target) args.push('--test', target);
+  if (name) args.push(name, '--', '--exact');
+  const result = spawnSync('cargo', args, { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.error) console.error(result.error.message);
+  const failures = [...(result.stdout ?? '').matchAll(/^test (.+) \.\.\. FAILED$/gmu)];
+  for (const failure of failures) {
+    const file = target ? `apps/cospace-companion/tests/${target}.rs` : 'companion';
+    reportReproduction('case', [file, failure[1] ?? '']);
+  }
+  if (result.status !== 0 && !failures.length) {
+    if (target) reportReproduction('case', [`apps/cospace-companion/tests/${target}.rs`]);
+    else reportReproduction('scope', ['companion']);
+  }
+  if (result.status === 0 && name && !/^test result: ok\. [1-9]\d* passed;/mu.test(result.stdout)) {
+    console.error(
+      `No runnable test matched "${name}". Check the exact name and any reported skip reason.`,
+    );
+    return 1;
+  }
+  return result.status ?? 1;
+}
+
+const [mode, selected, name, ...extra] = process.argv.slice(2);
+try {
+  if (mode === 'scope' && selected === '--list' && name === undefined) {
+    console.log([...Object.keys(scopes), 'companion'].join('\n'));
+  } else if (mode === 'scope' && selected && name === undefined && selected === 'companion') {
+    process.exitCode = checkCompanion();
+  } else if (
+    mode === 'scope' &&
+    selected &&
+    name === undefined &&
+    Object.hasOwn(scopes, selected)
+  ) {
+    const files = [...new Set(globSync(scopes[selected] ?? []).map(normalize))].sort();
+    process.exitCode = await checkNode(files);
+    if (process.exitCode !== 0) reportReproduction('scope', [selected]);
+  } else if (mode === 'case' && selected && extra.length === 0 && name !== '') {
+    if (selected === 'companion') {
+      process.exitCode = checkCompanion(name);
+    } else {
+      const file = normalize(path.relative(process.cwd(), path.resolve(selected)));
+      const rust = /^apps\/cospace-companion\/tests\/([\w-]+)\.rs$/u.exec(file);
+      if (rust?.[1] && globSync(file).includes(path.normalize(file))) {
+        process.exitCode = checkCompanion(name, rust[1]);
+      } else {
+        const allowed = globSync(scopes.node ?? []).map(normalize);
+        if (!allowed.includes(file)) throw new Error(`Unknown test file: ${file}`);
+        process.exitCode = await checkNode([file], name);
+      }
+    }
+  } else {
+    throw new Error(
+      'Usage: npm run check:scope -- <module|--list> or npm run check:case -- <test-file|companion> [exact case name]',
+    );
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 2;
+}

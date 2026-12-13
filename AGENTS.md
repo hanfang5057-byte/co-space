@@ -17,6 +17,10 @@ Read [the Rust Companion guidelines](apps/cospace-companion/AGENTS.md) before ch
 
 Use Node.js 22.22.2 or later. Install dependencies only when needed; use `npm ci` for a clean install and `npm install` when intentionally changing dependencies. Choose validation and builds based on the files changed; do not build unrelated products by default. `npm run check` runs the full workspace checks. For targeted product validation:
 
+- List test modules with `npm run check:scope -- --list`, then run `npm run check:scope -- <module>`. The runner builds the DSH client only for tests that read its bundle.
+- Use `npm run check:case -- <test-file> [exact case name]` for Node tests and Rust integration tests. For Rust library unit tests, use `npm run check:case -- companion <full Rust test name>`. Copy the `Reproduce` line from failures. A selected case that is skipped or absent is a failed verification.
+- Run the reproducer before implementing a behavior fix, then rerun it and the affected module after the change. `npm run check` verifies tracked generation outputs; run the relevant generator explicitly to update them.
+
 - DSH development build: `npm run build:dsh`. Package verification: `npm run verify:dsh-package`, which builds DSH as part of verification; do not run both for the same verification pass.
 - Browser extension: `npm run build:browser-extension`.
 - Rust Companion: `npm run build:companion` and `npm run test:companion` (Rust 1.85 or newer); run `npm run check:companion-skill` and `npm run check:companion-contract` when the skill, version marker, or tool contract changes.

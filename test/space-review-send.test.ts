@@ -10,7 +10,7 @@ import { chromeBinary, until, withBrowserPage } from './support/browser.ts';
  */
 test(
   'a double click on send prompts the conversation once',
-  { skip: !chromeBinary, timeout: 30000 },
+  { skip: !chromeBinary && 'Chromium executable missing; set CHROME_BIN', timeout: 30000 },
   async () => {
     const entry = `
       import React from 'react';
