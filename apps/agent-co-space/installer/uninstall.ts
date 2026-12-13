@@ -2,8 +2,12 @@ import { spawn } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { SKILL_AGENTS, skillDirectoryForAgent, type SkillAgent } from '../skill-agents.ts';
-import { uninstallManagedSkill } from '../skill-lifecycle.ts';
+import {
+  SKILL_AGENTS,
+  skillDirectoryForAgent,
+  type SkillAgent,
+} from '../../../packages/skill-install/src/index.ts';
+import { uninstallManagedSkill } from '../../../packages/skill-install/src/index.ts';
 import { removeAgentMcp } from './agent-config.ts';
 import { uninstallNativeHost } from './native-host.ts';
 

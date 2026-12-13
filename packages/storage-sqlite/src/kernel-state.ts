@@ -132,8 +132,18 @@ export function syncKernelTree(
   nodes: readonly OrderedRow[],
 ) {
   syncOrderedRows(db, 'review_kernel_documents', tree.documents, documents);
-  syncOrderedRows(db, 'review_kernel_nodes', tree.nodes, nodes);
-  db.prepare('UPDATE review_kernel_layout SET tree_revision=? WHERE id=1').run(tree.treeRevision);
+  syncKernelNodes(db, tree.treeRevision, tree.nodes, nodes);
+}
+
+/** Record directory changes without rewriting untouched document payloads. */
+export function syncKernelNodes(
+  db: DatabaseSync,
+  treeRevision: number,
+  nodes: readonly ReviewTreeNode[],
+  previous: readonly OrderedRow[],
+) {
+  syncOrderedRows(db, 'review_kernel_nodes', nodes, previous);
+  db.prepare('UPDATE review_kernel_layout SET tree_revision=? WHERE id=1').run(treeRevision);
 }
 
 /** Record changes to instruction scopes inside the caller's write transaction. */

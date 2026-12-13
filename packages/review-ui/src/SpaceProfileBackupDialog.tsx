@@ -4,6 +4,7 @@ import { errorText } from './locale.ts';
 import { SpaceDialog } from './SpaceDialog.tsx';
 import type { SpaceAdapter } from './space-adapter.ts';
 import type { Translator } from './locale.ts';
+import { planBackupRestore } from './profile-backup.ts';
 
 function backupErrorCode(error: unknown): string | null {
   if (error === null || typeof error !== 'object' || !('code' in error)) return null;
@@ -136,34 +137,15 @@ export function SpaceProfileBackupDialog({
     setBusy(true);
     setStatus(t('backup.restoring'));
     try {
-      // Part names carry a zero-padded index, so a directory selection can be
-      // sorted by name and joined in order.
-      const ordered = selectedFiles.toSorted((left, right) => left.name.localeCompare(right.name));
-      // The export writes one manifest beside the parts. Selecting it with the
-      // parts lets the host verify them before writing; a selection without it
-      // still restores through the join-and-validate path.
-      const manifests = ordered.filter((file) =>
-        file.name.toLowerCase().endsWith('.manifest.json'),
-      );
-      if (manifests.length > 1)
-        throw Object.assign(new Error(t('backup.invalid')), { code: 'INVALID_INPUT' });
-      const [manifestFile] = manifests;
-      const partFiles = ordered.filter((file) => !manifests.includes(file));
+      const plan = await planBackupRestore(selectedFiles);
       let result: { documents: number; folders: number; preserved?: number };
-      if (manifestFile) {
-        if (partFiles.length === 0 || !adapter.profileBackup.restoreParts)
-          throw Object.assign(new Error(t('backup.invalid')), { code: 'INVALID_INPUT' });
-        const [texts, manifestText] = await Promise.all([
-          Promise.all(partFiles.map((file) => file.text())),
-          manifestFile.text(),
-        ]);
-        result = await adapter.profileBackup.restoreParts(texts, manifestText);
-      } else if (ordered.length === 1) {
-        const [file] = ordered;
-        result = await adapter.profileBackup.restore(await file!.text());
+      if (plan.kind === 'single') {
+        result = await adapter.profileBackup.restore(plan.text);
       } else if (adapter.profileBackup.restoreParts) {
-        const texts = await Promise.all(ordered.map((file) => file.text()));
-        result = await adapter.profileBackup.restoreParts(texts);
+        result =
+          plan.manifestText === undefined
+            ? await adapter.profileBackup.restoreParts(plan.parts)
+            : await adapter.profileBackup.restoreParts(plan.parts, plan.manifestText);
       } else {
         throw Object.assign(new Error(t('backup.partsUnsupported')), { code: 'INVALID_INPUT' });
       }

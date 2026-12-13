@@ -1,3 +1,7 @@
+/**
+ * Offline import fixture: SpaceService only writes the historical normalized
+ * rows the importer must read. The importer itself runs the current migration.
+ */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';

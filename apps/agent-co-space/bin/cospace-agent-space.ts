@@ -5,8 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NATIVE_HOST_NAME } from '../native-host-config.ts';
-import { inspectSkillInstall, installSkill, uninstallManagedSkill } from '../skill-lifecycle.ts';
-import { SKILL_AGENTS, skillDirectoryForAgent, type SkillAgent } from '../skill-agents.ts';
+import {
+  inspectSkillInstall,
+  installSkill,
+  uninstallManagedSkill,
+} from '../../../packages/skill-install/src/index.ts';
+import {
+  SKILL_AGENTS,
+  skillDirectoryForAgent,
+  type SkillAgent,
+} from '../../../packages/skill-install/src/index.ts';
 import { setupAgent } from '../installer/setup.ts';
 import { installNativeHost, uninstallNativeHost } from '../installer/native-host.ts';
 import { uninstallCoSpace } from '../installer/uninstall.ts';

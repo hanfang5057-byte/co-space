@@ -20,12 +20,12 @@ import {
   SKILL_AGENTS,
   skillDirectoryForAgent,
   type SkillAgent,
-} from '../apps/agent-co-space/skill-agents.ts';
+} from '../packages/skill-install/src/index.ts';
 import {
   inspectSkillInstall,
   installSkill,
   type SkillInstallState,
-} from '../apps/agent-co-space/skill-lifecycle.ts';
+} from '../packages/skill-install/src/index.ts';
 
 /** One Agent skill directory the generated skill can be compared against. */
 export interface SkillTarget {

@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:f
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
 import { readDataLayout, DATA_LAYOUT_VERSION } from '../packages/storage-sqlite/src/data-layout.ts';
 import { readDataState } from '../packages/storage-sqlite/src/data-state.ts';
+import { migrateDatabase } from '../packages/storage-sqlite/src/migrations/index.ts';
 import { resolveAgentDataHome, acquireProfileOwnership } from '../packages/profile/index.ts';
 
 const args = process.argv.slice(2);
@@ -55,6 +55,19 @@ const backup = (file: string, label: string): string => {
     check.close();
   }
   return out;
+};
+/**
+ * Bring one database to the current normalized layout without the retired
+ * service. The runtime converts normalized rows to kernel rows on open; this
+ * script only needs the tables the import copies between.
+ */
+const initializeDatabase = (file: string, home: string): void => {
+  const db = new DatabaseSync(file);
+  try {
+    migrateDatabase(db, home, { journalMode: true, databasePath: file });
+  } finally {
+    db.close();
+  }
 };
 const tables = [
   'review_documents',
@@ -108,8 +121,7 @@ try {
   } finally {
     snapshot.close();
   }
-  const upgraded = new SpaceService(stagedHome);
-  upgraded.close();
+  initializeDatabase(stagedDb, stagedHome);
   if (existsSync(targetDb)) {
     const targetLayout = readDataLayout(targetHome);
     if (targetLayout > DATA_LAYOUT_VERSION)
@@ -117,11 +129,9 @@ try {
         `Target database layout ${targetLayout} is newer than supported layout ${DATA_LAYOUT_VERSION}.`,
       );
     targetBackup = backup(targetDb, 'pre-dsh-import');
-    const target = new SpaceService(targetHome);
-    target.close();
+    initializeDatabase(targetDb, targetHome);
   } else {
-    const target = new SpaceService(targetHome);
-    target.close();
+    initializeDatabase(targetDb, targetHome);
   }
   const destination = new DatabaseSync(targetDb);
   try {

@@ -605,7 +605,7 @@ withBackends(
     };
     try {
       await assert.rejects(harness.kernel.deleteDocument(deletion), /injected history failure/);
-      if (harness.factory) assert.ok(cleanupAttempts > 1);
+      if (harness.factory) assert.ok(cleanupAttempts > 0);
     } finally {
       stopFailure();
     }

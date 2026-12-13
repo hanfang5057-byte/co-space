@@ -9,12 +9,14 @@ import type {
   ReviewStorage,
   ReviewTree,
   SaveInstructionsInput,
+  TreeTransactionScope,
 } from '@cospace/review-core';
 import {
   hasKernelRows,
   installKernelRows,
   readKernelTreeRevision,
   syncKernelInstructions,
+  syncKernelNodes,
   syncKernelTree,
 } from './kernel-state.ts';
 import { isPersistedDocument, isRecord, isTreeNode, readPayload } from './kernel-records.ts';
@@ -393,6 +395,7 @@ export class SqliteReviewStorage implements ReviewStorage {
     operationId: string,
     request: unknown,
     mutate: (state: ReviewTree) => T,
+    scope?: TreeTransactionScope,
   ): T {
     let committed: ChangeSet | null = null;
     const result = this.#transaction({
@@ -402,8 +405,23 @@ export class SqliteReviewStorage implements ReviewStorage {
         const treeRevision = readKernelTreeRevision(this.db);
         if (expectedRevision !== undefined && expectedRevision !== treeRevision)
           fail('TREE_CONFLICT', 'Tree changed; refresh and retry');
-        const documents = this.#orderedRows('review_kernel_documents');
-        const nodes = this.#orderedRows('review_kernel_nodes');
+        const documentCount = Number(
+          this.db.prepare('SELECT COUNT(*) AS count FROM review_kernel_documents').get()?.count ??
+            0,
+        );
+        const nodeRows = this.#orderedRows('review_kernel_nodes');
+        const nodeDocumentCount = nodeRows.filter((row) => {
+          const node = readPayload(row.payload, isTreeNode);
+          return node.kind === 'document';
+        }).length;
+        // A document without a node means a row was added outside this build;
+        // read everything once so the check stays fail-closed. Otherwise a
+        // command only reads the documents its scope can touch.
+        const scoped = scope !== undefined && documentCount === nodeDocumentCount;
+        const documents = scoped
+          ? this.#scopedDocumentRows(scope, nodeRows)
+          : this.#orderedRows('review_kernel_documents');
+        const nodes = nodeRows;
         const previousInstructions = new Map<string, string>();
         for (const { scope, payload } of this.db
           .prepare('SELECT scope,payload FROM review_kernel_instructions')
@@ -432,19 +450,22 @@ export class SqliteReviewStorage implements ReviewStorage {
         for (const id of removed.keys()) delete instructions[`doc:${id}`];
         if (removed.size) this.#expireDocumentOperations(removed);
         state.treeRevision += 1;
-        const placements = new Map(
-          state.nodes.flatMap((node) =>
-            node.kind === 'document' ? [[node.documentId, node] as const] : [],
-          ),
-        );
-        for (const document of state.documents) {
-          const node = placements.get(document.id);
-          if (node) {
-            document.parentId = node.parentId;
-            document.sortOrder = node.sortOrder;
+        if (scoped) this.#syncScopedTree(state, nodes);
+        else {
+          const placements = new Map(
+            state.nodes.flatMap((node) =>
+              node.kind === 'document' ? [[node.documentId, node] as const] : [],
+            ),
+          );
+          for (const document of state.documents) {
+            const node = placements.get(document.id);
+            if (node) {
+              document.parentId = node.parentId;
+              document.sortOrder = node.sortOrder;
+            }
           }
+          syncKernelTree(this.db, state, documents, nodes);
         }
-        syncKernelTree(this.db, state, documents, nodes);
         syncKernelInstructions(this.db, instructions, previousInstructions);
         const documentsChanged: NonNullable<ChangeSet['documentsChanged']> = [];
         for (const document of state.documents) {
@@ -464,7 +485,93 @@ export class SqliteReviewStorage implements ReviewStorage {
     return result;
   }
 
+  /** Read only the document rows a directory command can reach. */
+  #scopedDocumentRows(
+    scope: TreeTransactionScope,
+    nodes: readonly { id: string; position: number; payload: string }[],
+  ) {
+    const wanted = new Set(scope.documentIds ?? []);
+    if (scope.parents) {
+      const parents = new Set(scope.parents.map((parent) => parent ?? null));
+      for (const row of nodes) {
+        const node = readPayload(row.payload, isTreeNode);
+        if (node.kind === 'document' && parents.has(node.parentId ?? null))
+          wanted.add(node.documentId);
+      }
+    }
+    const read = this.db.prepare(
+      'SELECT id,position,payload FROM review_kernel_documents WHERE id=?',
+    );
+    const rows: { id: string; position: number; payload: string }[] = [];
+    for (const id of wanted) {
+      const row = read.get(id) as { id: string; position: number; payload: string } | undefined;
+      if (row) rows.push(row);
+    }
+    return rows.sort((left, right) => left.position - right.position);
+  }
+
+  /**
+   * Persist a scoped directory change.
+   *
+   * Every node is written because the tree order is shared; document payloads
+   * are written only for rows the command added, removed, or re-parented.
+   */
+  #syncScopedTree(
+    state: ReviewTree,
+    nodes: readonly { id: string; position: number; payload: string }[],
+  ) {
+    const oldNodes = new Map(
+      nodes.flatMap((row) => {
+        const node = readPayload(row.payload, isTreeNode);
+        return node.kind === 'document' ? [[node.documentId, node] as const] : [];
+      }),
+    );
+    const newNodes = new Map(
+      state.nodes.flatMap((node) =>
+        node.kind === 'document' ? [[node.documentId, node] as const] : [],
+      ),
+    );
+    const nextDocuments = new Map(state.documents.map((document) => [document.id, document]));
+    const insert = this.db.prepare(
+      'INSERT INTO review_kernel_documents(id,position,payload) VALUES(?,?,?)',
+    );
+    const update = this.db.prepare('UPDATE review_kernel_documents SET payload=? WHERE id=?');
+    const remove = this.db.prepare('DELETE FROM review_kernel_documents WHERE id=?');
+    let nextPosition =
+      Number(
+        this.db
+          .prepare('SELECT coalesce(max(position)+1,0) AS position FROM review_kernel_documents')
+          .get()?.position ?? 0,
+      ) || 0;
+    for (const id of oldNodes.keys()) if (!newNodes.has(id)) remove.run(id);
+    for (const [id, node] of newNodes) {
+      const prior = oldNodes.get(id);
+      const document = nextDocuments.get(id);
+      if (!prior) {
+        if (!document) return fail('UNSUPPORTED_SCHEMA', 'A new document could not be read.');
+        insert.run(id, nextPosition, JSON.stringify(document));
+        nextPosition += 1;
+        continue;
+      }
+      if (prior.parentId === node.parentId && prior.sortOrder === node.sortOrder) continue;
+      const current = document ?? this.#rowDocument(id);
+      if (!current) return fail('UNSUPPORTED_SCHEMA', 'A moved document could not be read.');
+      current.parentId = node.parentId;
+      current.sortOrder = node.sortOrder;
+      update.run(JSON.stringify(current), id);
+    }
+    syncKernelNodes(this.db, state.treeRevision, state.nodes, nodes);
+  }
+
+  #rowDocument(id: string): ReviewDocument | null {
+    const row = this.db
+      .prepare('SELECT id,payload FROM review_kernel_documents WHERE id=?')
+      .get(id) as { id: string; payload: string } | undefined;
+    return row ? this.#document(row) : null;
+  }
+
   #expireDocumentOperations(removed: ReadonlyMap<string, ReviewDocument>) {
+    if (removed.size === 0) return;
     // Older results carry document IDs, suggestion IDs, or a send's comment
     // list. Match those known shapes before the document metadata disappears.
     const suggestionIds = new Set(
@@ -476,27 +583,43 @@ export class SqliteReviewStorage implements ReviewStorage {
       (typeof value.id === 'string' || typeof value.id === 'number') &&
       suggestionIds.has(String(value.id)) &&
       ['accepted', 'rejected', 'conflicted', 'already_decided'].includes(String(value.status));
-    const rows = this.db.prepare(
-      'SELECT id, result FROM review_kernel_operations WHERE result <> ? AND json_valid(result)',
+    const update = this.db.prepare('UPDATE review_kernel_operations SET result=? WHERE id=?');
+    // Results written since the kernel format record their document in the
+    // envelope, so SQLite can select them by value instead of handing every
+    // row to JavaScript.
+    const ids = [...removed.keys()];
+    const placeholders = ids.map(() => '?').join(',');
+    const direct = this.db
+      .prepare(
+        `SELECT id FROM review_kernel_operations
+         WHERE result <> ? AND json_valid(result)
+           AND json_extract(result,'$.cospaceDocumentId') IN (${placeholders})`,
+      )
+      .all(expiredOperation, ...ids);
+    for (const { id } of direct) if (typeof id === 'string') update.run(expiredOperation, id);
+
+    // A legacy result has no envelope. Fallback scan: it runs only while such a
+    // row exists and its cost is one JSON parse per legacy row, not per operation.
+    const legacy = this.db.prepare(
+      `SELECT id, result FROM review_kernel_operations
+       WHERE result <> ? AND json_valid(result)
+         AND json_extract(result,'$.cospaceDocumentId') IS NULL`,
     );
     const expiredIds: string[] = [];
-    for (const { id, result } of rows.iterate(expiredOperation)) {
+    for (const { id, result } of legacy.iterate(expiredOperation)) {
       if (typeof id !== 'string' || typeof result !== 'string') continue;
       const value: unknown = JSON.parse(result);
       const belongs = isRecord(value)
-        ? typeof value.cospaceDocumentId === 'string'
-          ? removedId(value.cospaceDocumentId)
-          : removedId(value.docId) ||
-            (value.deleted !== true && removedId(value.id)) ||
-            decision(value) ||
-            (Array.isArray(value.comments) &&
-              value.comments.some(
-                (comment: unknown) => isRecord(comment) && removedId(comment.docId),
-              ))
+        ? removedId(value.docId) ||
+          (value.deleted !== true && removedId(value.id)) ||
+          decision(value) ||
+          (Array.isArray(value.comments) &&
+            value.comments.some(
+              (comment: unknown) => isRecord(comment) && removedId(comment.docId),
+            ))
         : Array.isArray(value) && value.some(decision);
       if (belongs) expiredIds.push(id);
     }
-    const update = this.db.prepare('UPDATE review_kernel_operations SET result=? WHERE id=?');
     for (const id of expiredIds) update.run(expiredOperation, id);
   }
 

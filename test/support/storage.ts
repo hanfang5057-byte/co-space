@@ -30,7 +30,7 @@ export interface StorageHarness {
 }
 
 const DB_NAME = 'cospace-review-prototype';
-const STORES = ['documents', 'folders', 'meta', 'operations'] as const;
+const STORES = ['documents', 'folders', 'meta', 'operations', 'placements'] as const;
 
 function requestValue<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
