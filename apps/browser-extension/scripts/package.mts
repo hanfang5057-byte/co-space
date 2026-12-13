@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { zipSync, type Zippable } from 'fflate';
@@ -22,9 +22,29 @@ await rm(archive, { force: true });
 async function referencedAssets(page: string): Promise<string[]> {
   const html = await readFile(path.join(unpacked, page), 'utf8');
   const refs = [...html.matchAll(/(?:href|src)="([^"]+)"/g)]
-    .map((match) => match[1] ?? '')
-    .filter((ref) => ref.length > 0 && !ref.includes('://') && !ref.startsWith('data:'));
+    .map((match) => (match[1] ?? '').split(/[?#]/)[0] ?? '')
+    .filter(
+      (ref) =>
+        ref.length > 0 &&
+        !ref.startsWith('#') &&
+        !ref.startsWith('//') &&
+        !/^[a-z][a-z0-9+.-]*:/i.test(ref),
+    );
+  for (const ref of refs)
+    if (ref.split('/').includes('..'))
+      throw new Error(`${page} references a path outside the package: ${ref}`);
   return refs;
+}
+
+/** Hashed images emitted by the two entry bundles. */
+async function emittedAssets(): Promise<string[]> {
+  const entries = await readdir(path.join(unpacked, 'assets'), { withFileTypes: true }).catch(
+    () => [],
+  );
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => `assets/${entry.name}`)
+    .sort();
 }
 
 const files = [
@@ -49,8 +69,11 @@ for (const page of ['popup.html', 'review.html']) {
     if (!files.includes(asset)) files.push(asset);
   }
 }
+for (const asset of await emittedAssets()) if (!files.includes(asset)) files.push(asset);
 const entries: Zippable = {};
 for (const file of files) {
+  if (/\.(?:map|ts|tsx|mts)$/.test(file))
+    throw new Error(`Refusing to package a non-shipping file: ${file}`);
   const content = await readFile(path.join(unpacked, file));
   if (file === 'manifest.json') {
     const parsed: unknown = JSON.parse(content.toString('utf8'));

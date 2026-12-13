@@ -20,6 +20,13 @@ on:
       - 'test/**'
       - 'release/browser-extension-version.json'
       - 'release/agent-co-space-version.json'
+      - 'release/npm-version.json'
+      - 'market/**'
+      - 'types/**'
+      - 'tsconfig.json'
+      - 'eslint.config.mjs'
+      - '.prettierrc.json'
+      - '.nvmrc'
       - 'package.json'
       - 'package-lock.json'
   pull_request:
@@ -53,6 +60,15 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=low
       - run: npm run check
+      - name: Generated files must match their sources
+        shell: bash
+        run: |
+          git diff --exit-code -- \
+            apps/browser-extension/popup-tokens.css \
+            packages/locales/chrome-message-map.json \
+            packages/review-ui/src/agents.generated.ts \
+            packages/agents/label.generated.ts \
+            apps/cospace-companion/src/label_generated.rs
       - run: npm run verify:dsh-package
       - run: npm run check:dsh-version
       # A product without a release intent in main is not released yet, so its
@@ -70,6 +86,14 @@ jobs:
       - run: npm run check:browser-companion-version
         if: steps.intents.outputs.companion == 'true'
       - run: npm run build:browser-extension
+      - name: Verify the packaged extension archive
+        shell: bash
+        run: |
+          package_dir="$RUNNER_TEMP/extension-package"
+          rm -rf "$package_dir"
+          mkdir -p "$package_dir"
+          unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
+          node scripts/verify-extension-package.mts "$package_dir" --store
       - run: npm run pack:check --prefix apps/agent-co-space
       - run: npm run smoke:browser-companion
       # The Rust Companion re-implements the MCP surface, so its inputs are
@@ -104,3 +128,13 @@ jobs:
       # Windows is supported but never executed here; require that it at least
       # compiles, which is what the README claims.
       - run: cargo check --manifest-path apps/cospace-companion/Cargo.toml --target x86_64-pc-windows-gnu
+
+  msrv:
+    name: Minimum Rust version (1.85)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - run: rustup toolchain install 1.85.0 --profile minimal
+      # The crate declares 1.85 as its real minimum; building only on stable lets
+      # that claim rot until a user on the documented version cannot compile.
+      - run: cargo +1.85.0 check --locked --all-targets --manifest-path apps/cospace-companion/Cargo.toml

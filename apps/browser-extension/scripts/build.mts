@@ -1,4 +1,4 @@
-import { build } from 'esbuild';
+import { build, type BuildOptions } from 'esbuild';
 import { cp, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,17 +19,24 @@ await Promise.all([
   ),
   writeIcons(path.join(output, 'icons')),
 ]);
-await build({
-  entryPoints: [path.join(root, 'review-entry.tsx')],
-  outfile: path.join(output, 'review.bundle.js'),
+// Images ship as hashed files instead of being inlined: the popup and the work
+// surface share the same avatars, and base64 copies in both bundles doubled the
+// download. `assetNames` keeps one copy per content hash.
+const assetOptions: BuildOptions = {
+  outdir: output,
   bundle: true,
-  format: 'iife',
   platform: 'browser',
   target: 'chrome120',
   jsx: 'automatic',
   minify: true,
   sourcemap: false,
-  loader: { '.css': 'css', '.svg': 'dataurl', '.png': 'dataurl' },
+  assetNames: 'assets/[name]-[hash]',
+  loader: { '.css': 'css', '.svg': 'dataurl', '.png': 'file' },
+};
+await build({
+  ...assetOptions,
+  entryPoints: [{ in: path.join(root, 'review-entry.tsx'), out: 'review.bundle' }],
+  format: 'iife',
 });
 await build({
   entryPoints: [path.join(root, 'background.ts')],
@@ -42,16 +49,8 @@ await build({
   sourcemap: false,
 });
 await build({
-  entryPoints: [path.join(root, 'popup-entry.tsx')],
-  outfile: path.join(output, 'popup.js'),
-  bundle: true,
+  ...assetOptions,
+  entryPoints: [{ in: path.join(root, 'popup-entry.tsx'), out: 'popup' }],
   format: 'esm',
-  platform: 'browser',
-  target: 'chrome120',
-  jsx: 'automatic',
-  minify: true,
-  // Agent avatars are shared with the review UI, so the popup needs the same
-  // image loader as the review bundle.
-  loader: { '.svg': 'dataurl', '.png': 'dataurl' },
 });
 console.log('Built the shared review-ui and extension service worker bundles.');
