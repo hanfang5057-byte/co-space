@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import type { Env, MarkdownItOptions, Token } from 'markdown-it';
-import type { Suggestion } from '../../review-core/src/model.ts';
+import type { Suggestion } from '@cospace/review-core';
 export {
   capturePreviewSelection,
   rangeRects,

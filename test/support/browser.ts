@@ -1,0 +1,156 @@
+/**
+ * Shared browser page harness for behaviour tests.
+ *
+ * Builds one esbuild entry, serves it from a loopback HTTP server, launches a
+ * headless Chromium and hands the caller a `Runtime.evaluate` function. The page
+ * is served over HTTP rather than `file://` so exceptions keep their stack
+ * instead of arriving as "Script error.".
+ */
+import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { build } from 'esbuild';
+
+export const chromeBinary = [
+  process.env.CHROME_BIN,
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find((file): file is string => typeof file === 'string' && existsSync(file));
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Retry `probe` until it returns something truthy or the attempts run out. */
+export async function until<T>(
+  probe: () => Promise<T> | T,
+  message: string,
+  attempts = 200,
+): Promise<T> {
+  for (let index = 0; index < attempts; index += 1) {
+    try {
+      const result = await probe();
+      if (result) return result;
+    } catch {
+      /* the page is still starting */
+    }
+    await pause(50);
+  }
+  throw new Error(message);
+}
+
+export interface BrowserPage {
+  evaluate(expression: string): Promise<unknown>;
+}
+
+export async function withBrowserPage(
+  entry: string,
+  run: (page: BrowserPage) => Promise<void>,
+): Promise<void> {
+  if (!chromeBinary) throw new Error('Chrome binary is unavailable');
+  const dir = await mkdtemp(path.join(tmpdir(), 'cospace-page-'));
+  let chromeProcess: ChildProcess | undefined;
+  let socket: WebSocket | undefined;
+  let httpServer: ReturnType<typeof createServer> | undefined;
+  try {
+    await build({
+      stdin: { contents: entry, resolveDir: globalThis.process.cwd(), loader: 'jsx' },
+      bundle: true,
+      format: 'iife',
+      jsx: 'automatic',
+      outfile: path.join(dir, 'app.js'),
+      loader: { '.svg': 'dataurl', '.png': 'dataurl', '.css': 'css' },
+      logLevel: 'silent',
+    });
+    await writeFile(
+      path.join(dir, 'index.html'),
+      '<div id="root"></div><script>window.__errors=[];window.addEventListener("error",(event)=>window.__errors.push(String(event.error && event.error.stack || event.message)));window.addEventListener("unhandledrejection",(event)=>window.__errors.push(String(event.reason && event.reason.stack || event.reason)));</script><script src="app.js"></script>',
+    );
+    const server = createServer(async (request, response) => {
+      try {
+        const name = decodeURIComponent(request.url === '/' ? '/index.html' : (request.url ?? '/'));
+        const body = await readFile(path.join(dir, name));
+        response.setHeader('content-type', name.endsWith('.js') ? 'text/javascript' : 'text/html');
+        response.end(body);
+      } catch {
+        response.statusCode = 404;
+        response.end('not found');
+      }
+    });
+    httpServer = server;
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const profile = path.join(dir, 'profile');
+    chromeProcess = spawn(
+      chromeBinary,
+      [
+        '--headless',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`,
+        `${origin}/index.html`,
+      ],
+      { stdio: 'ignore' },
+    );
+    const port = await until(
+      async () => (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0],
+      'Chrome did not start',
+      400,
+    );
+    const tab = await until(
+      async () =>
+        (
+          (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as Array<{
+            url: string;
+            webSocketDebuggerUrl: string;
+          }>
+        ).find((item) => item.url.startsWith(origin)),
+      'The page did not open',
+    );
+    if (!tab) throw new Error('The page did not open');
+    const connected = new WebSocket(tab.webSocketDebuggerUrl);
+    socket = connected;
+    await new Promise<void>((resolve, reject) => {
+      connected.addEventListener('open', () => resolve(), { once: true });
+      connected.addEventListener('error', reject, { once: true });
+    });
+    let id = 0;
+    const evaluate = (expression: string): Promise<unknown> =>
+      new Promise((resolve, reject) => {
+        const requestId = ++id;
+        const handle = (event: MessageEvent) => {
+          const message = JSON.parse(event.data);
+          if (message.id !== requestId) return;
+          connected.removeEventListener('message', handle);
+          if (message.error || message.result.exceptionDetails)
+            reject(
+              new Error(
+                `Browser evaluation failed: ${JSON.stringify(message.result ?? message.error)}`,
+              ),
+            );
+          else resolve(message.result.result.value);
+        };
+        connected.addEventListener('message', handle);
+        connected.send(
+          JSON.stringify({
+            id: requestId,
+            method: 'Runtime.evaluate',
+            params: { expression, returnByValue: true },
+          }),
+        );
+      });
+    await run({ evaluate });
+  } finally {
+    socket?.close();
+    httpServer?.close();
+    chromeProcess?.kill('SIGKILL');
+    await pause(100);
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
+  }
+}

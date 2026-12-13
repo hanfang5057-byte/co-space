@@ -1,5 +1,8 @@
 import { createId } from '@cospace/id';
 import { ServiceGate } from './ServiceGate.tsx';
+import { useCommentSending } from './use-comment-sending.ts';
+import { useDocumentEditing } from './use-document-editing.ts';
+import { useDocumentSession } from './use-document-session.ts';
 import { browserDiagnosticsSnapshot } from '../../diagnostics/src/browser.ts';
 import {
   useCallback,
@@ -69,7 +72,7 @@ import type {
   ReviewDocument,
   ReviewTreeNode,
   Suggestion,
-} from '../../review-core/src/model.ts';
+} from '@cospace/review-core';
 import { SpaceAlertDialog, SpaceDialog } from './SpaceDialog.tsx';
 import userDefaultAvatar from './assets/avatars/user-default.png';
 import { agentAvatars } from './agents.generated.ts';
@@ -422,8 +425,31 @@ export type SpaceAdapter = AdapterBridge & {
   profileBackup?: {
     /** Create a validated full-profile JSON backup. */
     export(): Promise<string>;
-    /** Restore a backup into an empty profile and report imported counts. */
-    restore(backupText: string): Promise<{ documents: number; folders: number }>;
+    /**
+     * Restore a backup into an empty profile and report imported counts.
+     * `preserved` counts rows the current rules cannot parse; they are kept
+     * verbatim so a rescued profile never loses data.
+     */
+    restore(
+      backupText: string,
+    ): Promise<{ documents: number; folders: number; preserved?: number }>;
+    /** Count stored rows this build cannot read, without exposing them. */
+    integrity?(): Promise<{ documents: number; folders: number }>;
+    /** Delete unreadable rows after an explicit user confirmation. */
+    repair?(): Promise<{ discarded: number }>;
+    /**
+     * Export the profile as ordered parts, so a profile above the single-file
+     * ceiling can still leave the browser. The manifest describes the files.
+     */
+    exportParts?(): Promise<{
+      manifest: Record<string, unknown>;
+      partCount: number;
+      part(index: number): Promise<string>;
+    }>;
+    /** Restore parts produced by `exportParts`, in order. */
+    restoreParts?(
+      parts: string[],
+    ): Promise<{ documents: number; folders: number; preserved?: number }>;
   };
   navigation?: AdapterBridge['navigation'] & {
     getDocumentId?(): string | null;
@@ -432,12 +458,22 @@ export type SpaceAdapter = AdapterBridge & {
     openDocumentInPage?(id: string): void;
   };
 };
-type ReviewSendAdapter = Pick<SpaceAdapter, 'conversation' | 'clipboard' | 'capabilities'>;
+import type { ReviewSendAdapter } from './use-comment-sending.ts';
 
 function backupErrorCode(error: unknown): string | null {
   if (error === null || typeof error !== 'object' || !('code' in error)) return null;
   return typeof error.code === 'string' ? error.code : null;
 }
+
+function backupErrorDetails(error: unknown): Record<string, unknown> | null {
+  if (error === null || typeof error !== 'object' || !('details' in error)) return null;
+  const details = error.details;
+  return details !== null && typeof details === 'object' && !Array.isArray(details)
+    ? (details as Record<string, unknown>)
+    : null;
+}
+
+const megabytes = (bytes: number): string => (bytes / (1024 * 1024)).toFixed(1);
 
 function SpaceProfileBackupDialog({
   adapter,
@@ -450,49 +486,138 @@ function SpaceProfileBackupDialog({
   open: boolean;
   onClose(): void;
 }) {
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [integrity, setIntegrity] = useState<{ documents: number; folders: number } | null>(null);
+  const [exported, setExported] = useState(false);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const titleId = useId();
   const maxBytes = 32 * 1024 * 1024;
+  const selectedTooLarge = selectedFiles.some((file) => file.size > maxBytes);
+
+  useEffect(() => {
+    if (!open) return;
+    setExported(false);
+    let active = true;
+    const load = async () => {
+      try {
+        const value = await adapter.profileBackup?.integrity?.();
+        if (active) setIntegrity(value ?? null);
+      } catch {
+        if (active) setIntegrity(null);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [open, adapter]);
+
+  const download = (name: string, text: string) => {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const exportBackup = async () => {
     if (!adapter.profileBackup) return;
     setBusy(true);
     setStatus(t('backup.generating'));
     try {
+      const exportParts = adapter.profileBackup.exportParts;
+      if (exportParts) {
+        const plan = await exportParts.call(adapter.profileBackup);
+        const manifest = plan.manifest;
+        const files: unknown[] = Array.isArray(manifest.files) ? manifest.files : [];
+        for (let index = 0; index < plan.partCount; index += 1) {
+          const text = await plan.part(index);
+          const named = files[index];
+          const name =
+            named !== null &&
+            typeof named === 'object' &&
+            'name' in named &&
+            typeof named.name === 'string'
+              ? named.name
+              : `cospace-browser-backup-part${index + 1}.json`;
+          download(name, text);
+          setStatus(t('backup.exportedPart', { current: index + 1, total: plan.partCount }));
+        }
+        const date =
+          typeof manifest.exportedAt === 'string'
+            ? manifest.exportedAt.slice(0, 10)
+            : new Date().toISOString().slice(0, 10);
+        download(
+          `cospace-browser-backup-${date}.manifest.json`,
+          `${JSON.stringify(manifest, null, 2)}\n`,
+        );
+        setStatus(t('backup.exportedParts', { count: plan.partCount }));
+        setExported(true);
+        return;
+      }
       const backup = await adapter.profileBackup.export();
-      const url = URL.createObjectURL(
-        new Blob([backup], { type: 'application/json;charset=utf-8' }),
-      );
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `cospace-browser-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      download(`cospace-browser-backup-${new Date().toISOString().slice(0, 10)}.json`, backup);
       setStatus(t('backup.exported'));
+      setExported(true);
     } catch (error: unknown) {
-      setStatus(
-        backupErrorCode(error) === 'RESULT_TOO_LARGE'
-          ? t('backup.tooLarge')
-          : t('backup.exportFailed'),
-      );
+      const details = backupErrorDetails(error);
+      const estimated =
+        details && typeof details.estimatedBytes === 'number' ? details.estimatedBytes : null;
+      if (backupErrorCode(error) === 'RESULT_TOO_LARGE' && estimated !== null) {
+        const history = typeof details?.historyBytes === 'number' ? details.historyBytes : 0;
+        setStatus(
+          t('backup.tooLargeEstimate', {
+            size: megabytes(estimated),
+            history: megabytes(history),
+          }),
+        );
+      } else
+        setStatus(
+          backupErrorCode(error) === 'RESULT_TOO_LARGE'
+            ? t('backup.tooLarge')
+            : t('backup.exportFailed'),
+        );
     } finally {
       setBusy(false);
     }
   };
 
   const restoreBackup = async () => {
-    if (!adapter.profileBackup || !selectedFile || selectedFile.size > maxBytes) return;
+    if (!adapter.profileBackup || selectedFiles.length === 0 || selectedTooLarge) return;
     if (!window.confirm(t('backup.restoreConfirm'))) return;
     setBusy(true);
     setStatus(t('backup.restoring'));
     try {
-      const result = await adapter.profileBackup.restore(await selectedFile.text());
-      setStatus(t('backup.restored', { documents: result.documents, folders: result.folders }));
-      setSelectedFile(null);
+      // Part names carry a zero-padded index, so a directory selection can be
+      // sorted by name and joined in order.
+      const ordered = selectedFiles.toSorted((left, right) => left.name.localeCompare(right.name));
+      let result: { documents: number; folders: number; preserved?: number };
+      if (ordered.length === 1) {
+        const [file] = ordered;
+        result = await adapter.profileBackup.restore(await file!.text());
+      } else if (adapter.profileBackup.restoreParts) {
+        const texts = await Promise.all(ordered.map((file) => file.text()));
+        result = await adapter.profileBackup.restoreParts(texts);
+      } else {
+        throw Object.assign(new Error(t('backup.partsUnsupported')), { code: 'INVALID_INPUT' });
+      }
+      setStatus(
+        result.preserved
+          ? t('backup.restoredWithPreserved', {
+              documents: result.documents,
+              folders: result.folders,
+              preserved: result.preserved,
+            })
+          : t('backup.restored', { documents: result.documents, folders: result.folders }),
+      );
+      setSelectedFiles([]);
       if (fileInput.current) fileInput.current.value = '';
+      const inspect = adapter.profileBackup.integrity;
+      const next = inspect ? await inspect.call(adapter.profileBackup).catch(() => null) : null;
+      setIntegrity(next ?? null);
     } catch (error: unknown) {
       const messages: Record<string, string> = {
         ALREADY_EXISTS: t('backup.restoreExisting'),
@@ -500,6 +625,25 @@ function SpaceProfileBackupDialog({
         LIMIT_EXCEEDED: t('backup.restoreTooLarge'),
       };
       setStatus(messages[backupErrorCode(error) ?? ''] ?? t('backup.restoreFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const repairUnreadable = async () => {
+    if (!adapter.profileBackup?.repair || !integrity) return;
+    const count = integrity.documents;
+    if (!window.confirm(t('backup.repairConfirm', { count }))) return;
+    setBusy(true);
+    setStatus('');
+    try {
+      const result = await adapter.profileBackup.repair();
+      setStatus(t('backup.repaired', { count: result.discarded }));
+      const inspect = adapter.profileBackup.integrity;
+      const next = inspect ? await inspect.call(adapter.profileBackup).catch(() => null) : null;
+      setIntegrity(next ?? null);
+    } catch (error: unknown) {
+      setStatus(errorText(error, t));
     } finally {
       setBusy(false);
     }
@@ -520,7 +664,7 @@ function SpaceProfileBackupDialog({
           <button type="button" disabled={busy} onClick={onClose}>
             {t('backup.close')}
           </button>
-          {selectedFile && selectedFile.size <= maxBytes && (
+          {selectedFiles.length > 0 && !selectedTooLarge && (
             <button
               type="button"
               className="is-primary"
@@ -534,33 +678,60 @@ function SpaceProfileBackupDialog({
       }
     >
       <p className="space-profile-backup-intro">{t('backup.intro')}</p>
+      {integrity !== null && integrity.documents + integrity.folders > 0 && (
+        <div className="space-profile-backup-error" role="alert">
+          {integrity.documents > 0 && (
+            <p>{t('backup.integrityWarning', { documents: integrity.documents })}</p>
+          )}
+          {integrity.folders > 0 && <p>{t('backup.repairBlocked')}</p>}
+          {integrity.folders === 0 && adapter.profileBackup?.repair && (
+            <>
+              <button
+                type="button"
+                disabled={busy || !exported}
+                onClick={() => void repairUnreadable()}
+              >
+                {t('backup.repair')}
+              </button>
+              <p>{t('backup.repairHint')}</p>
+            </>
+          )}
+        </div>
+      )}
       <div className="space-profile-backup-actions">
         <button type="button" disabled={busy} onClick={() => void exportBackup()}>
           <DatabaseBackup size={16} aria-hidden="true" />
           {t('backup.download')}
         </button>
         <label className="space-profile-backup-file">
-          <span>{selectedFile ? t('backup.replaceFile') : t('backup.selectFile')}</span>
+          <span>{selectedFiles.length ? t('backup.replaceFile') : t('backup.selectFile')}</span>
           <input
             ref={fileInput}
             type="file"
             accept=".json,application/json"
+            multiple
             disabled={busy}
             onChange={(event) => {
-              const file = event.currentTarget.files?.item(0) ?? null;
-              setSelectedFile(file);
+              const files = Array.from(event.currentTarget.files ?? []);
+              setSelectedFiles(files);
+              const tooLarge = files.some((file) => file.size > maxBytes);
               setStatus(
-                file && file.size > maxBytes
+                tooLarge
                   ? t('backup.fileTooLarge')
-                  : file
-                    ? t('backup.selectedFile', { name: file.name })
-                    : '',
+                  : files.length === 1
+                    ? t('backup.selectedFile', { name: files[0]?.name ?? '' })
+                    : files.length > 1
+                      ? t('backup.selectedFiles', { count: files.length })
+                      : '',
               );
             }}
           />
         </label>
       </div>
-      {selectedFile && selectedFile.size > maxBytes && (
+      {selectedFiles.length > 1 && (
+        <p className="space-profile-backup-status">{t('backup.partsHint')}</p>
+      )}
+      {selectedTooLarge && (
         <p className="space-profile-backup-error" role="alert">
           {t('backup.tooLargeHelp')}
         </p>
@@ -580,9 +751,6 @@ export function useSpaceReview(
   adapter: ReviewSendAdapter | null = null,
   autoEditDocId: string | null = null,
 ) {
-  const sendTarget = adapter?.conversation || null;
-  const [doc, setDoc] = useState<ReviewDocument | null>(null);
-  const [comments, setComments] = useState<ReviewComment[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [activeComment, setActiveComment] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -595,44 +763,18 @@ export function useSpaceReview(
   // Failures are reported through the shared alert dialog; `message` keeps
   // only non-blocking notices such as "prompt copied".
   const [error, setError] = useState('');
-  const [editing, setEditing] = useState(false);
-  const [editSaveError, setEditSaveError] = useState('');
-  const [editDirty, setEditDirty] = useState(false);
-  const [remoteVersion, setRemoteVersion] = useState<number | null>(null);
-  const [editRevision, setEditRevision] = useState(0);
-  const [editInitialContent, setEditInitialContent] = useState<string | null>(null);
-  const [editSaveState, setEditSaveState] = useState<
-    'idle' | 'saving' | 'saved' | 'unsaved' | 'error'
-  >('idle');
   const surface = useRef<HTMLDivElement | null>(null),
     cardRefs = useRef(new Map<string, HTMLElement>()),
     commentRefs = useRef(new Map<string, HTMLElement>()),
-    loadSequence = useRef(0),
     modeScrollPositions = useRef<Array<{ element: HTMLElement; top: number; left: number }> | null>(
       null,
     );
-  const editorRef = useRef<{ getMarkdown(): string; focus?(): void } | null>(null);
-  const editSessionRef = useRef<{
-    docId: string;
-    baseVersion: number;
-    baseContent: string;
-    revision: number;
-    dirty: boolean;
-    saving: Promise<unknown> | null;
-    savingContent?: string | null;
-    remoteVersion?: number | null;
-    dismissedRemoteVersion?: number | null;
-  } | null>(null);
-  const autoEditInitialized = useRef(new Set());
-  const snapshot = useRef<{
-      signature: string;
-      content?: string;
-      version?: number | string;
-    } | null>(null),
-    busyRef = useRef(false),
-    revisionRef = useRef<number | null>(null);
+  const busyRef = useRef(false);
   const currentDocIdRef = useRef(docId);
   currentDocIdRef.current = docId;
+  // `reload` reconciles the edit session through a ref so the session and the
+  // editing hook can depend on each other without a circular hook call.
+  const editingRef = useRef<ReturnType<typeof useDocumentEditing> | null>(null);
   // Async callbacks may outlive a render; read the active locale at completion time.
   const translateNow = useRef(t);
   translateNow.current = t;
@@ -640,86 +782,19 @@ export function useSpaceReview(
   useEffect(() => {
     setZoom(1);
   }, [docId]);
-  const reload = useCallback(
-    async (id: string) => {
-      const sequence = ++loadSequence.current;
-      const next = await call('readDocument', { docId: id });
-      if (sequence !== loadSequence.current) return;
-      if (
-        next &&
-        revisionRef.current !== null &&
-        Number.isInteger(next.revision) &&
-        next.revision! < revisionRef.current
-      )
-        return null;
-      revisionRef.current =
-        next && Number.isInteger(next.revision) ? (next.revision ?? null) : null;
-      if (id === autoEditDocId && !autoEditInitialized.current.has(id) && next) {
-        autoEditInitialized.current.add(id);
-        editSessionRef.current = {
-          docId: id,
-          baseVersion: next.version,
-          baseContent: next?.content ?? '',
-          revision: 0,
-          dirty: false,
-          saving: null,
-        };
-        setEditing(true);
-        setEditInitialContent(next?.content ?? '');
-        setEditDirty(false);
-        setEditRevision(0);
-        setEditSaveState('idle');
-      }
-      const session = editSessionRef.current;
-      if (session && session.docId === id && next?.version !== session.baseVersion) {
-        if (!session.dirty && !session.saving) {
-          session.baseVersion = next?.version ?? session.baseVersion;
-          session.baseContent = next?.content ?? '';
-          session.remoteVersion = null;
-          setRemoteVersion(null);
-          setEditInitialContent(next?.content ?? '');
-          setEditSaveState('idle');
-        } else if (
-          session.dirty &&
-          (!session.saving || next?.content !== session.savingContent) &&
-          session.dismissedRemoteVersion !== next?.version
-        ) {
-          session.remoteVersion = next?.version ?? null;
-          setRemoteVersion(next?.version ?? null);
-        }
-      }
-      const nextComments = next?.comments || [];
-      const signature = JSON.stringify(next);
-      const contentChanged =
-        !snapshot.current ||
-        snapshot.current.content !== next?.content ||
-        snapshot.current.version !== next?.version;
-      if (snapshot.current?.signature !== signature) {
-        setDoc(next);
-        setComments(nextComments);
-      }
-      snapshot.current = { signature, content: next?.content, version: next?.version };
-      if (contentChanged) setSelection(null);
-      if (next?.title) rememberDocumentTitle(id, next.title, api);
-      return next;
-    },
-    [call, autoEditDocId],
-  );
+  const session = useDocumentSession({
+    docId,
+    readDocument: (input) => call('readDocument', input),
+    onLoaded: (id, next) => editingRef.current?.onDocumentLoaded(id, next),
+    onContentChanged: () => setSelection(null),
+    rememberTitle: (id, title) => rememberDocumentTitle(id, title, api),
+  });
+  const { doc, setDoc, comments, reload, revisionRef, reset, publish } = session;
   useEffect(() => {
-    setEditing(false);
-    editSessionRef.current = null;
-    setEditInitialContent(null);
-    setEditDirty(false);
-    setEditRevision(0);
-    setEditSaveState('idle');
-    setRemoteVersion(null);
-    editorRef.current = null;
+    editingRef.current?.resetForDocument();
     revisionRef.current = null;
     if (!docId) {
-      loadSequence.current++;
-      snapshot.current = null;
-      setDoc(null);
-      setComments([]);
+      reset(true);
       setActive(null);
       setActiveComment(null);
       setSelection(null);
@@ -728,18 +803,11 @@ export function useSpaceReview(
       setError('');
       return;
     }
-    snapshot.current = null;
-    setDoc(null);
+    reset();
     setMessage('');
     setError('');
     reload(docId).catch((e) => setError(errorText(e, translateNow.current)));
-  }, [docId, reload]);
-  useEffect(
-    () => () => {
-      loadSequence.current++;
-    },
-    [],
-  );
+  }, [docId, reload, reset, revisionRef]);
   useEffect(() => {
     busyRef.current = busy;
   }, [busy]);
@@ -748,12 +816,6 @@ export function useSpaceReview(
     () => [...(doc?.suggestions || [])].sort((left, right) => (left.from ?? 0) - (right.from ?? 0)),
     [doc],
   );
-  // The annotation rows are the source of truth for the UI affordance. `editable`
-  // is a cached convenience flag from the host and may be stale during reloads.
-  const canEdit =
-    Boolean(doc) &&
-    !suggestions.some((item) => ['pending', 'conflicted'].includes(item.status)) &&
-    !comments.some((item) => ['pending', 'sending', 'failed', 'unknown'].includes(item.status));
   const statusText = (item: ReviewComment) =>
     statusKeys[item.status] ? t(statusKeys[item.status]) : item.status;
   const chooseCard = (id: string) => {
@@ -781,145 +843,6 @@ export function useSpaceReview(
       setBusy(false);
     }
   };
-  const decide = (suggestionId: string, decision: 'accept' | 'reject') =>
-    perform(async () => {
-      if (!docId) return null;
-      const result = await call('decide', {
-        docId,
-        suggestionId,
-        decision,
-        operationId: requestId(),
-      });
-      if (currentDocIdRef.current !== docId) return result;
-      const next = result?.document;
-      if (next?.id === docId && Number.isInteger(next.revision)) {
-        // Publish the revision before React renders so the matching SSE event is
-        // deduplicated. reload() also rejects responses older than this revision.
-        if (
-          next.revision !== undefined &&
-          (revisionRef.current === null || next.revision >= revisionRef.current)
-        ) {
-          revisionRef.current = next.revision;
-          const nextComments = next.comments || comments;
-          const signature = JSON.stringify(next);
-          const contentChanged =
-            !snapshot.current ||
-            snapshot.current.content !== next.content ||
-            snapshot.current.version !== next.version;
-          setDoc(next);
-          setComments(nextComments);
-          snapshot.current = { signature, content: next.content, version: next.version };
-          if (contentChanged) setSelection(null);
-          if (docId && next.title) rememberDocumentTitle(docId, next.title, api);
-        }
-      } else {
-        // Older hosts may not yet return a snapshot.
-        if (docId) await reload(docId);
-      }
-      return result;
-    });
-  const markEditDirty = () => {
-    const session = editSessionRef.current;
-    if (!session || session.docId !== docId) return;
-    session.revision += 1;
-    session.dirty = true;
-    setEditDirty(true);
-    setEditRevision(session.revision);
-    setEditSaveState(session.saving ? 'saving' : 'unsaved');
-  };
-  const persistEdit = useCallback(
-    async ({ showError = false } = {}) => {
-      while (true) {
-        const session = editSessionRef.current;
-        if (!session || session.docId !== docId || session.baseVersion === null) {
-          const error = Object.assign(new Error(t('edit.unavailable')), {
-            code: 'EDIT_REQUIRES_UNANNOTATED_DOCUMENT',
-          });
-          if (showError) setEditSaveError(errorText(error, translateNow.current));
-          throw error;
-        }
-        if (session.saving) {
-          try {
-            await session.saving;
-          } catch (error) {
-            if (showError) setEditSaveError(errorText(error, translateNow.current));
-            throw error;
-          }
-          if (!session.dirty) return true;
-          continue;
-        }
-        const content = editorRef.current?.getMarkdown();
-        if (typeof content !== 'string') {
-          const error = Object.assign(new Error(t('edit.editorNotReady')), {
-            code: 'EDITOR_NOT_READY',
-          });
-          if (showError) setEditSaveError(errorText(error, translateNow.current));
-          throw error;
-        }
-        if (content === session.baseContent) {
-          session.dirty = false;
-          setEditDirty(false);
-          setRemoteVersion(null);
-          setEditSaveState('saved');
-          return true;
-        }
-        const revision = session.revision;
-        setEditSaveState('saving');
-        session.savingContent = content;
-        const saving = (async () => {
-          try {
-            const result = await call('updateDocument', {
-              docId: session.docId,
-              baseVersion: session.baseVersion,
-              content,
-              operationId: requestId(),
-            });
-            if (editSessionRef.current !== session) return true;
-            session.baseVersion = result?.version ?? session.baseVersion + 1;
-            session.baseContent = content;
-            session.remoteVersion = null;
-            setRemoteVersion(null);
-            session.dirty =
-              session.revision !== revision || editorRef.current?.getMarkdown() !== content;
-            setEditDirty(session.dirty);
-            setEditSaveState(session.dirty ? 'unsaved' : 'saved');
-            void reload(session.docId).catch(() => {});
-            return true;
-          } catch (error) {
-            if (editSessionRef.current === session) {
-              session.dirty = true;
-              setEditDirty(true);
-              setEditSaveState('error');
-              if (showError) setEditSaveError(errorText(error, translateNow.current));
-            }
-            throw error;
-          } finally {
-            session.saving = null;
-            session.savingContent = null;
-          }
-        })();
-        session.saving = saving;
-        await saving;
-        if (!session.dirty) return true;
-      }
-    },
-    [call, docId, reload, t],
-  );
-  useEffect(() => {
-    if (!editing || !editDirty) return;
-    const timer = setTimeout(() => {
-      persistEdit().catch(() => {});
-    }, 700);
-    return () => clearTimeout(timer);
-  }, [editing, editDirty, editRevision, persistEdit]);
-  useEffect(() => {
-    if (editSaveState !== 'saved') return;
-    const timer = setTimeout(
-      () => setEditSaveState((state) => (state === 'saved' ? 'idle' : state)),
-      2200,
-    );
-    return () => clearTimeout(timer);
-  }, [editSaveState]);
   const captureModeScroll = () => {
     const positions = [];
     for (
@@ -937,84 +860,60 @@ export function useSpaceReview(
     }
     modeScrollPositions.current = positions.length ? positions : null;
   };
-  const startEditing = () => {
-    if (!canEdit || !doc || !docId) {
-      setMessage(t('edit.unavailable'));
-      return;
-    }
-    captureModeScroll();
-    setMessage('');
-    setEditSaveError('');
-    setSelection(null);
-    editSessionRef.current = {
-      docId,
-      baseVersion: doc.version,
-      baseContent: doc.content,
-      revision: 0,
-      dirty: false,
-      saving: null,
-    };
-    setEditInitialContent(doc.content);
-    setEditDirty(false);
-    setRemoteVersion(null);
-    setEditRevision(0);
-    setEditSaveState('idle');
-    setEditing(true);
-  };
-  // `persistEdit({showError:true})` owns its own dialog, so this action stays silent to avoid stacking two modals.
-  const switchToReview = () =>
-    perform(
-      async () => {
-        if (!docId) return false;
-        captureModeScroll();
-        await persistEdit({ showError: true });
-        setEditing(false);
-        editSessionRef.current = null;
-        setEditInitialContent(null);
-        setEditDirty(false);
-        setRemoteVersion(null);
-        setEditSaveState('idle');
-        editorRef.current = null;
-        setEditSaveError('');
-        await reload(docId);
-        return true;
-      },
-      { silent: true },
-    );
-  const discardEditDraftAndReload = async () => {
-    if (!docId) return false;
-    try {
-      const latest = await reload(docId);
-      if (!latest) return false;
-      editSessionRef.current = {
+  const editingApi = useDocumentEditing({
+    docId,
+    doc,
+    comments,
+    suggestions,
+    autoEditDocId,
+    t,
+    updateDocument: (input) => call('updateDocument', input),
+    reload,
+    requestId,
+    perform,
+    captureModeScroll,
+    setSelection,
+    setMessage,
+    setError,
+    formatError: (error: unknown) => errorText(error, translateNow.current),
+  });
+  editingRef.current = editingApi;
+  const {
+    canEdit,
+    editing,
+    editSaveError,
+    editDirty,
+    remoteVersion,
+    keepEditDraft,
+    editSaveState,
+    editInitialContent,
+    dismissEditSaveError,
+    discardEditDraftAndReload,
+    editorRef,
+    startEditing,
+    switchToReview,
+    markEditDirty,
+    persistEdit,
+  } = editingApi;
+  const decide = (suggestionId: string, decision: 'accept' | 'reject') =>
+    perform(async () => {
+      if (!docId) return null;
+      const result = await call('decide', {
         docId,
-        baseVersion: latest.version,
-        baseContent: latest.content,
-        revision: 0,
-        dirty: false,
-        saving: null,
-      };
-      setEditInitialContent(latest.content);
-      setEditDirty(false);
-      setRemoteVersion(null);
-      setEditRevision(0);
-      setEditSaveState('idle');
-      setEditSaveError('');
-      return true;
-    } catch (error) {
-      setError(errorText(error, translateNow.current));
-      return false;
-    }
-  };
-  const keepEditDraft = () => {
-    const session = editSessionRef.current;
-    if (session) session.dismissedRemoteVersion = remoteVersion;
-    setRemoteVersion(null);
-  };
-  const dismissEditSaveError = () => {
-    setEditSaveError('');
-    setMessage('');
-  };
+        suggestionId,
+        decision,
+        operationId: requestId(),
+      });
+      if (currentDocIdRef.current !== docId) return result;
+      const next = result?.document;
+      if (next?.id === docId && Number.isInteger(next.revision)) {
+        publish(next);
+      } else {
+        // Older hosts may not yet return a snapshot.
+        if (docId) await reload(docId);
+      }
+      return result;
+    });
   const addComment = () =>
     perform(
       async () => {
@@ -1034,97 +933,20 @@ export function useSpaceReview(
       },
       { inline: true },
     );
-  const canCopy =
-    supportsCapability(adapter?.capabilities, 'clipboard.write') &&
-    typeof adapter?.clipboard?.writeText === 'function';
-  const canSend = supportsCapability(adapter?.capabilities, 'conversation.send');
-  const canCreate =
-    supportsCapability(adapter?.capabilities, 'conversation.create') &&
-    sendTarget?.canCreate === true;
-  const send = (
-    mode: 'current' | 'new' | 'copy' | 'unavailable' = sessionId && canSend
-      ? 'current'
-      : canCreate
-        ? 'new'
-        : canCopy
-          ? 'copy'
-          : 'unavailable',
-  ) =>
-    perform(async () => {
-      if (!docId) throw Object.assign(new Error(t('send.none')), { code: 'DOCUMENT_NOT_FOUND' });
-      const ids = comments
-        .filter((item) => ['pending', 'failed'].includes(item.status))
-        .map((item) => item.id);
-      if (!ids.length) throw Error(t('send.none'));
-      if (mode === 'copy') {
-        if (!canCopy)
-          throw Object.assign(new Error(t('send.clipboardUnavailable')), {
-            code: 'CLIPBOARD_UNAVAILABLE',
-          });
-        if (typeof adapter?.clipboard?.writeText !== 'function')
-          throw Object.assign(new Error(t('send.clipboardUnavailable')), {
-            code: 'CLIPBOARD_UNAVAILABLE',
-          });
-        const text = t('send.commentProcessingPrompt', {
-          documentReference: `space:${encodeURIComponent(docId)}`,
-          commentIds: JSON.stringify(ids),
-        });
-        await adapter.clipboard.writeText(text);
-        setMessage(t('send.copied'));
-        setActiveComment(null);
-        return { copied: true };
-      }
-      if (mode !== 'current' && mode !== 'new')
-        throw Object.assign(new Error(t('send.createUnavailable')), {
-          code: 'SESSION_UNAVAILABLE',
-        });
-      if (!canSend)
-        throw Object.assign(new Error(t('send.createUnavailable')), {
-          code: 'SESSION_UNAVAILABLE',
-        });
-      // The current conversation wins. Without one, the Host resolves the most
-      // recent workspace (creating a default one when necessary), creates or
-      // reuses a Session, and returns the exact identity it used. The client only
-      // opens that identity, so creation and retry cannot disagree.
-      if (mode === 'current' && !sessionId)
-        throw Object.assign(new Error(t('send.noSession')), { code: 'SESSION_UNAVAILABLE' });
-      if (mode === 'new' && !canCreate)
-        throw Object.assign(new Error(t('send.createUnavailable')), {
-          code: 'SESSION_UNAVAILABLE',
-        });
-      const targetSessionId = mode === 'current' ? sessionId : undefined;
-      try {
-        if (typeof sendTarget?.send !== 'function')
-          throw Object.assign(new Error(t('send.createUnavailable')), {
-            code: 'SESSION_UNAVAILABLE',
-          });
-        const result = await sendTarget.send({
-          intent: 'process-comments',
-          documentId: docId,
-          commentIds: ids,
-          ...(targetSessionId
-            ? { conversationId: targetSessionId }
-            : {
-                createConversation: true,
-                ...(sessionId ? { excludeConversationId: sessionId } : {}),
-              }),
-          requestId: requestId(),
-        });
-        if (
-          !targetSessionId &&
-          result?.createdConversation &&
-          result.conversationId &&
-          typeof sendTarget?.open === 'function'
-        )
-          void Promise.resolve(sendTarget.open(result.conversationId)).catch((error: unknown) => {
-            setError(errorText(error, translateNow.current));
-          });
-        return result;
-      } finally {
-        await reload(docId);
-        setActiveComment(null);
-      }
-    });
+  const { send, canCopy, canSend, canCreate } = useCommentSending({
+    docId,
+    sessionId,
+    comments,
+    adapter,
+    perform,
+    reload,
+    requestId,
+    t,
+    setActiveComment,
+    setMessage,
+    setError,
+    formatError: (error: unknown) => errorText(error, translateNow.current),
+  });
   const deleteComment = (id: string) =>
     perform(async () => {
       if (!docId)
@@ -1746,7 +1568,10 @@ export function ReviewSendButton({
     groupId = useId();
   const [confirming, setConfirming] = useState(false);
   const [mode, setMode] = useState<'copy' | 'current' | 'new' | 'unavailable'>('copy');
-  const sendable = review.comments.filter((item) => ['pending', 'failed'].includes(item.status));
+  const sendable = review.comments.filter((item) =>
+    ['pending', 'failed', 'unknown'].includes(item.status),
+  );
+  const unknownCount = sendable.filter((item) => item.status === 'unknown').length;
   const sendTarget = adapter?.conversation || null;
   const canCurrent = review.canSend && Boolean(sessionId);
   const canCreate = review.canCreate;
@@ -1823,6 +1648,11 @@ export function ReviewSendButton({
         }
       >
         <p>{t('send.chooseDescription', { count: sendable.length })}</p>
+        {unknownCount > 0 && (
+          <p className="space-send-warning" role="note">
+            {t('send.unknownWarning', { count: unknownCount })}
+          </p>
+        )}
         <fieldset className="space-send-options">
           <legend>{t('send.destination')}</legend>
           <label className="space-send-option">

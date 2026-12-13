@@ -1,13 +1,24 @@
-import { build } from 'esbuild';
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { build, type BuildOptions } from 'esbuild';
+import { cp, mkdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeIcons } from './icons.mts';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'dist/unpacked');
-await rm(output, { recursive: true, force: true });
-await mkdir(output, { recursive: true });
+// Build into a private staging directory and swap it in at the end: two builds
+// sharing one output used to clear and repopulate the same tree, and a failed
+// build left a half-written package behind.
+const staging = path.join(root, `dist/.unpacked-${process.pid}`);
+await rm(staging, { recursive: true, force: true });
+await mkdir(staging, { recursive: true });
+
+process.env.COSPACE_LOCALES_DIR = staging;
+// The message map is a tracked source artefact; the product build only needs the
+// catalogs next to the pages.
+process.env.COSPACE_SKIP_MESSAGE_MAP = '1';
 await import('../../../scripts/generate-locales.mjs');
+
 // Icons are rasterised from the brand master at build time; shipping a
 // hand-exported copy is what let the toolbar mark drift and blur.
 // popup-tokens.css is generated from the theme contract; the popup is a
@@ -15,43 +26,51 @@ await import('../../../scripts/generate-locales.mjs');
 const staticFiles = ['manifest.json', 'popup.html', 'review.html', 'ui.css', 'popup-tokens.css'];
 await Promise.all([
   ...staticFiles.map((file) =>
-    cp(path.join(root, file), path.join(output, file), { recursive: true }),
+    cp(path.join(root, file), path.join(staging, file), { recursive: true }),
   ),
-  writeIcons(path.join(output, 'icons')),
+  writeIcons(path.join(staging, 'icons')),
 ]);
-await build({
-  entryPoints: [path.join(root, 'review-entry.tsx')],
-  outfile: path.join(output, 'review.bundle.js'),
+
+// Images ship as hashed files instead of being inlined: the popup and the work
+// surface share the same avatars, and base64 copies in both bundles doubled the
+// download. `assetNames` keeps one copy per content hash.
+const assetOptions: BuildOptions = {
+  outdir: staging,
   bundle: true,
-  format: 'iife',
   platform: 'browser',
   target: 'chrome120',
   jsx: 'automatic',
   minify: true,
   sourcemap: false,
-  loader: { '.css': 'css', '.svg': 'dataurl', '.png': 'dataurl' },
-});
-await build({
-  entryPoints: [path.join(root, 'background.ts')],
-  outfile: path.join(output, 'background.bundle.js'),
-  bundle: true,
-  format: 'iife',
-  platform: 'browser',
-  target: 'chrome120',
-  minify: true,
-  sourcemap: false,
-});
-await build({
-  entryPoints: [path.join(root, 'popup-entry.tsx')],
-  outfile: path.join(output, 'popup.js'),
-  bundle: true,
-  format: 'esm',
-  platform: 'browser',
-  target: 'chrome120',
-  jsx: 'automatic',
-  minify: true,
-  // Agent avatars are shared with the review UI, so the popup needs the same
-  // image loader as the review bundle.
-  loader: { '.svg': 'dataurl', '.png': 'dataurl' },
-});
+  assetNames: 'assets/[name]-[hash]',
+  loader: { '.css': 'css', '.svg': 'dataurl', '.png': 'file' },
+};
+try {
+  await build({
+    ...assetOptions,
+    entryPoints: [{ in: path.join(root, 'review-entry.tsx'), out: 'review.bundle' }],
+    format: 'iife',
+  });
+  await build({
+    entryPoints: [path.join(root, 'background.ts')],
+    outfile: path.join(staging, 'background.bundle.js'),
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: 'chrome120',
+    minify: true,
+    sourcemap: false,
+  });
+  await build({
+    ...assetOptions,
+    entryPoints: [{ in: path.join(root, 'popup-entry.tsx'), out: 'popup' }],
+    format: 'esm',
+  });
+} catch (error) {
+  await rm(staging, { recursive: true, force: true });
+  throw error;
+}
+
+await rm(output, { recursive: true, force: true });
+await rename(staging, output);
 console.log('Built the shared review-ui and extension service worker bundles.');

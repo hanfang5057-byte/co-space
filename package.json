@@ -23,12 +23,13 @@
     "node": ">=22.22.2"
   },
   "scripts": {
+    "pretest": "npm run build:client",
     "test": "node --test test/*.test.ts",
-    "precheck": "npm run generate:locales && npm run generate:agents && npm run check:agents && npm run generate:popup-tokens && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && npm run build:client && npm run verify:architecture",
+    "precheck": "npm run generate:locales && npm run generate:agents && npm run check:agents && npm run generate:popup-tokens && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && node scripts/check-node-floor.mts && npm run build:client && npm run verify:architecture",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts && npm run check:copy",
     "check:kernel": "npm run test --workspace @cospace/review-core",
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint \"**/*.{ts,tsx,mts,cts}\"",
+    "typecheck": "tsc --noEmit && tsc -p packages/review-core/tsconfig.json",
+    "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,mjs,cjs}\"",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts}\"",
     "build:client": "node scripts/build-client.mts",
@@ -65,6 +66,7 @@
     "migrate:review-kernel-state": "node scripts/migrate-review-kernel-state.mts",
     "sync:install-commands": "node scripts/sync-install-commands.mts",
     "pack:dsh": "node scripts/pack-dsh.mts",
+    "verify:extension-package": "node scripts/verify-extension-package.mts",
     "version:dsh": "node scripts/dsh-release-intent.mts set",
     "bump:dsh": "node scripts/dsh-release-intent.mts bump",
     "sync:dsh-version": "node scripts/dsh-release-intent.mts sync",
@@ -80,7 +82,8 @@
     "generate:agents": "node scripts/generate-agents.mts",
     "check:agents": "node scripts/generate-agents.mts --check",
     "generate:popup-tokens": "node scripts/generate-popup-tokens.mts",
-    "check:popup-tokens": "node scripts/generate-popup-tokens.mts --check"
+    "check:popup-tokens": "node scripts/generate-popup-tokens.mts --check",
+    "e2e:companion": "node scripts/e2e-companion.mts"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",

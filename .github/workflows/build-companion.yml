@@ -64,6 +64,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes gcc-aarch64-linux-gnu
+      - name: Test the crate
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cargo test --locked --manifest-path apps/cospace-companion/Cargo.toml
       - name: Build the crate
         shell: bash
         env:
@@ -76,7 +79,10 @@ jobs:
             echo '::error::Configure the Companion update key ID and trusted public key before building release assets.'
             exit 1
           fi
-          cargo build --release \
+          rustc -Vv > "build-info-${{ matrix.platform }}.txt"
+          cargo -V >> "build-info-${{ matrix.platform }}.txt"
+          echo "target: ${{ matrix.target }}" >> "build-info-${{ matrix.platform }}.txt"
+          cargo build --release --locked \
             --manifest-path apps/cospace-companion/Cargo.toml \
             --target-dir target \
             --target ${{ matrix.target }}
@@ -88,6 +94,8 @@ jobs:
           mkdir -p "artifacts/companion/${{ matrix.platform }}"
           cp "target/${{ matrix.target }}/release/$binary" \
             "artifacts/companion/${{ matrix.platform }}/$binary"
+          cp "build-info-${{ matrix.platform }}.txt" \
+            "artifacts/companion/${{ matrix.platform }}/build-info.txt"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: companion-${{ matrix.platform }}

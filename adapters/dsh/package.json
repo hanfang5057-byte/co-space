@@ -67,5 +67,12 @@
         "@deepseek-ai/dsh-client-ui-layout"
       ]
     }
+  },
+  "peerDependencies": {
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cospace/id": "0.0.0",
+    "lucide-react": "^1.78.0"
   }
 }

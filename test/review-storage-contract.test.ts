@@ -11,6 +11,8 @@ import {
   initializeReviewKernelState,
 } from '../packages/storage-sqlite/src/review-storage.ts';
 import type { ReviewStorage, ReviewTree } from '../packages/review-core/index.ts';
+import { seedUnreadableDocument, withBackends } from './support/storage.ts';
+import type { StorageHarness } from './support/storage.ts';
 
 interface StorageChange {
   documentsChanged?: { id: string; revision: number | null; deleted?: boolean }[];
@@ -297,4 +299,190 @@ test('SQLite storage keeps operations durable across reopen and safely replays a
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+/** Create one document and return it, always at the current tree revision. */
+async function createDocument(
+  harness: StorageHarness,
+  operationId: string,
+  content = 'hello world',
+): Promise<{ id: string; revision?: number }> {
+  const tree = await harness.kernel.readTree();
+  return harness.kernel.createDocument({
+    content,
+    baseTreeRevision: tree.treeRevision,
+    operationId,
+  });
+}
+
+withBackends('directory writes refuse to drop an unreadable stored row', async (harness) => {
+  const created = await createDocument(harness, 'op-create-broken');
+  const tree = await harness.kernel.readTree();
+  await seedUnreadableDocument(harness);
+  const before = await harness.snapshot();
+  const changesBefore = harness.changes.length;
+  await assert.rejects(
+    async () =>
+      harness.kernel.createDocument({
+        content: 'second',
+        baseTreeRevision: tree.treeRevision,
+        operationId: 'op-second',
+      }),
+    (error: { code?: string; details?: { documents?: number } }) => {
+      assert.equal(error.code, 'UNSUPPORTED_SCHEMA');
+      if (harness.name === 'IndexedDB') assert.equal(error.details?.documents, 1);
+      return true;
+    },
+  );
+  await assert.rejects(
+    async () =>
+      harness.kernel.deleteDocument({
+        docId: created.id,
+        baseTreeRevision: tree.treeRevision,
+        operationId: 'op-delete-broken',
+      }),
+    { code: 'UNSUPPORTED_SCHEMA' },
+  );
+  assert.equal(await harness.snapshot(), before);
+  assert.equal(harness.changes.length, changesBefore);
+});
+
+withBackends('deleting a document removes its document-scoped instructions', async (harness) => {
+  const document = await createDocument(harness, 'op-doc-with-instructions');
+  const other = await createDocument(harness, 'op-other-document');
+  await harness.kernel.saveInstructions({
+    scope: 'document',
+    docId: document.id,
+    content: 'document rule',
+    baseVersion: 0,
+    operationId: 'op-instructions-document',
+  });
+  await harness.kernel.saveInstructions({
+    scope: 'document',
+    docId: other.id,
+    content: 'other rule',
+    baseVersion: 0,
+    operationId: 'op-instructions-other',
+  });
+  await harness.kernel.saveInstructions({
+    scope: 'global',
+    content: 'global rule',
+    baseVersion: 0,
+    operationId: 'op-instructions-global',
+  });
+  const tree = await harness.kernel.readTree();
+  await harness.kernel.deleteDocument({
+    docId: document.id,
+    baseTreeRevision: tree.treeRevision,
+    operationId: 'op-delete-with-instructions',
+  });
+  assert.equal(await harness.kernel.readInstructions('document', document.id), null);
+  assert.equal(
+    ((await harness.kernel.readInstructions('document', other.id)) as { content: string }).content,
+    'other rule',
+  );
+  assert.equal(
+    ((await harness.kernel.readInstructions('global')) as { content: string }).content,
+    'global rule',
+  );
+});
+
+withBackends('saving document instructions for a missing document is rejected', async (harness) => {
+  await assert.rejects(
+    async () =>
+      harness.kernel.saveInstructions({
+        scope: 'document',
+        docId: 'missing-document',
+        content: 'rule',
+        baseVersion: 0,
+        operationId: 'op-missing-instructions',
+      }),
+    { code: 'DOCUMENT_NOT_FOUND' },
+  );
+});
+
+withBackends('a pruned operation reports expiry instead of running again', async (harness) => {
+  const document = await createDocument(harness, 'op-replay-instructions');
+  await harness.kernel.saveInstructions({
+    scope: 'document',
+    docId: document.id,
+    content: 'rule',
+    baseVersion: 0,
+    operationId: 'op-instructions-replay',
+  });
+  const tree = await harness.kernel.readTree();
+  await harness.kernel.deleteDocument({
+    docId: document.id,
+    baseTreeRevision: tree.treeRevision,
+    operationId: 'op-delete-replay',
+  });
+  // Deleting the document prunes its retained payload; the ID stays recorded so
+  // the retry cannot be mistaken for a fresh write.
+  await assert.rejects(
+    async () =>
+      harness.kernel.saveInstructions({
+        scope: 'document',
+        docId: document.id,
+        content: 'rule',
+        baseVersion: 0,
+        operationId: 'op-instructions-replay',
+      }),
+    { code: 'OPERATION_EXPIRED' },
+  );
+  await assert.rejects(
+    async () =>
+      harness.kernel.createDocument({
+        content: 'hello world',
+        baseTreeRevision: (await harness.kernel.readTree()).treeRevision,
+        operationId: 'op-replay-instructions',
+      }),
+    { code: 'OPERATION_EXPIRED' },
+  );
+});
+
+withBackends('an omitted tree revision is not a precondition', async (harness) => {
+  await createDocument(harness, 'op-revision-base');
+  const result = await harness.storage.transactTree(
+    undefined,
+    'op-revision-omitted',
+    { operation: 'create-folder' },
+    (tree) => {
+      tree.nodes.push({
+        id: 'folder-omitted',
+        kind: 'folder',
+        name: 'Folder',
+        parentId: null,
+        sortOrder: 1,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      return { id: 'folder-omitted' };
+    },
+  );
+  assert.deepEqual(result as unknown, { id: 'folder-omitted', treeRevision: 2 });
+  await assert.rejects(
+    async () =>
+      harness.storage.transactTree(0, 'op-revision-stale', { operation: 'stale' }, () => null),
+    { code: 'TREE_CONFLICT' },
+  );
+});
+
+withBackends('an undefined transaction result replays as null', async (harness) => {
+  const document = await createDocument(harness, 'op-void-result');
+  const first = await harness.storage.transactDocument(
+    document.id,
+    undefined,
+    'op-void',
+    { operation: 'void' },
+    () => undefined,
+  );
+  assert.equal(first, undefined);
+  const replay = await harness.storage.transactDocument(
+    document.id,
+    undefined,
+    'op-void',
+    { operation: 'void' },
+    () => assert.fail('a replay must not run its mutator'),
+  );
+  assert.equal(replay, null);
 });

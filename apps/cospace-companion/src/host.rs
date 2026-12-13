@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -19,6 +20,10 @@ use interprocess::TryClone;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::framing::{
+    read_line_bounded, LineError, BROWSER_REPLY_TIMEOUT, CLIENT_READ_TIMEOUT, CLIENT_WRITE_TIMEOUT,
+    MAX_BRIDGE_CLIENTS, MAX_CLIENT_LINE_BYTES, MAX_PENDING_REPLIES,
+};
 use crate::ids::is_bridge_request_id;
 use crate::json::{as_object, compact};
 use crate::paths;
@@ -48,6 +53,33 @@ struct State {
     native_ready: bool,
     pending: HashMap<String, Pending>,
     update_service: crate::update::UpdateService,
+}
+
+/// Whether this client may send its request to the browser.
+enum Reservation {
+    Ready,
+    Offline,
+    Duplicate,
+    Full,
+}
+
+impl State {
+    /// Check readiness, duplicates, capacity and insertion in one critical
+    /// section. Splitting the check from the insert let two connections claim
+    /// the same ID and let `insert` silently replace the first entry.
+    fn reserve_reply(&mut self, id: &str, owner: u64, reply: mpsc::Sender<Value>) -> Reservation {
+        if !self.native_ready {
+            return Reservation::Offline;
+        }
+        if self.pending.contains_key(id) {
+            return Reservation::Duplicate;
+        }
+        if self.pending.len() >= MAX_PENDING_REPLIES {
+            return Reservation::Full;
+        }
+        self.pending.insert(id.to_owned(), Pending { owner, reply });
+        Reservation::Ready
+    }
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -306,12 +338,22 @@ pub fn serve(extension_origin: &str) -> i32 {
     {
         let state = Arc::clone(&state);
         let output = Arc::clone(&output);
+        let active = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
             for (client, connection) in (1u64..).zip(listener.incoming()) {
                 let Ok(connection) = connection else { break };
+                if active.fetch_add(1, Ordering::SeqCst) >= MAX_BRIDGE_CLIENTS {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    reject_client(connection);
+                    continue;
+                }
                 let state = Arc::clone(&state);
                 let output = Arc::clone(&output);
-                std::thread::spawn(move || serve_client(connection, client, state, output));
+                let active = Arc::clone(&active);
+                std::thread::spawn(move || {
+                    serve_client(connection, client, state, output);
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
             }
         });
     }
@@ -657,17 +699,33 @@ fn serve_client(
     state: Shared,
     output: Arc<Mutex<std::io::Stdout>>,
 ) {
-    use std::io::{BufRead, BufReader};
-    let reader = BufReader::new(connection);
+    use std::io::BufReader;
+    // A peer that connects and stays silent must not pin this thread; a peer
+    // that stops reading must not pin it on write either.
+    let _ = connection.set_recv_timeout(Some(CLIENT_READ_TIMEOUT));
+    let _ = connection.set_send_timeout(Some(CLIENT_WRITE_TIMEOUT));
+    let mut reader = BufReader::new(connection);
     let mut writer = reader.get_ref().try_clone().ok();
-    let mut line = String::new();
-    let mut reader = reader;
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
+        let line = match read_line_bounded(&mut reader, MAX_CLIENT_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(LineError::TooLong) => {
+                // The stream cannot be resynchronised after a refused line.
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": Value::Null,
+                        "error": {
+                            "code": "REQUEST_TOO_LARGE",
+                            "message": "This request exceeds the bridge client line limit.",
+                        },
+                    }),
+                );
+                break;
+            }
+            Err(_) => break,
+        };
         let Ok(request) = serde_json::from_str::<Value>(line.trim_end()) else {
             break;
         };
@@ -707,31 +765,6 @@ fn serve_client(
             }
             continue;
         }
-        let mut reply_now: Option<Value> = None;
-        {
-            let Ok(guard) = state.lock() else { break };
-            if !guard.native_ready {
-                reply_now = Some(json!({
-                    "id": id,
-                    "error": {
-                        "code": "EXTENSION_OFFLINE",
-                        "message": "Open the CoSpace extension popup and connect the browser bridge.",
-                    },
-                }));
-            } else if guard.pending.contains_key(id) {
-                reply_now = Some(json!({
-                    "id": id,
-                    "error": {
-                        "code": "INVALID_INPUT",
-                        "message": "Duplicate bridge request ID.",
-                    },
-                }));
-            }
-        }
-        if let Some(reply) = reply_now {
-            write_line(&mut writer, &reply);
-            continue;
-        }
         let message = json!({
             "id": id,
             "kind": "mcp-request",
@@ -752,23 +785,68 @@ fn serve_client(
             continue;
         }
         let (sender, receiver) = mpsc::channel();
-        if let Ok(mut guard) = state.lock() {
-            guard.pending.insert(
-                id.to_string(),
-                Pending {
-                    owner: client,
-                    reply: sender,
-                },
-            );
+        let reservation = match state.lock() {
+            Ok(mut guard) => guard.reserve_reply(id, client, sender),
+            Err(_) => break,
+        };
+        match reservation {
+            Reservation::Ready => {}
+            Reservation::Offline => {
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": id,
+                        "error": {
+                            "code": "EXTENSION_OFFLINE",
+                            "message": "Open the CoSpace extension popup and connect the browser bridge.",
+                        },
+                    }),
+                );
+                continue;
+            }
+            Reservation::Duplicate => {
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": id,
+                        "error": {
+                            "code": "INVALID_INPUT",
+                            "message": "Duplicate bridge request ID.",
+                        },
+                    }),
+                );
+                continue;
+            }
+            Reservation::Full => {
+                write_line(
+                    &mut writer,
+                    &json!({
+                        "id": id,
+                        "error": {
+                            "code": "LIMIT_EXCEEDED",
+                            "message": "Too many pending browser requests.",
+                        },
+                    }),
+                );
+                continue;
+            }
         }
         write_native(&output, &message);
         // Wait for the browser, but never forever: a disconnected extension would
         // otherwise pin this thread and its pending entry for the host lifetime.
-        match receiver.recv_timeout(std::time::Duration::from_secs(60)) {
+        match receiver.recv_timeout(BROWSER_REPLY_TIMEOUT) {
             Ok(reply) => write_line(&mut writer, &reply),
             Err(_) => {
                 if let Ok(mut guard) = state.lock() {
-                    guard.pending.remove(id);
+                    // Only the owner may clear this entry; another connection may
+                    // already hold a newer request under the same ID.
+                    if guard
+                        .pending
+                        .get(id)
+                        .is_some_and(|pending| pending.owner == client)
+                    {
+                        guard.pending.remove(id);
+                    }
                 }
                 write_line(
                     &mut writer,
@@ -787,6 +865,21 @@ fn serve_client(
     if let Ok(mut guard) = state.lock() {
         guard.pending.retain(|_, pending| pending.owner != client);
     }
+}
+
+/// Refuse a client without spawning a thread for it.
+fn reject_client(connection: interprocess::local_socket::Stream) {
+    let mut connection = connection;
+    let mut line = compact(&json!({
+        "id": Value::Null,
+        "error": {
+            "code": "LIMIT_EXCEEDED",
+            "message": "Too many local bridge clients.",
+        },
+    }));
+    line.push('\n');
+    let _ = connection.write_all(line.as_bytes());
+    let _ = connection.flush();
 }
 
 fn write_line(writer: &mut Option<interprocess::local_socket::Stream>, message: &Value) {

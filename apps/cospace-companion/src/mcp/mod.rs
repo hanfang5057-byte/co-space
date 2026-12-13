@@ -10,7 +10,7 @@ pub mod catalog;
 pub mod skills;
 pub mod tools;
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 
 use crate::bridge::Bridge;
 use crate::error::ReviewError;
+use crate::framing::{read_line_bounded, LineError, MAX_MCP_LINE_BYTES};
 use crate::ids::create_id;
 use crate::json::{as_object, compact};
 use crate::version::{negotiate_mcp_protocol, COMPANION_VERSION};
@@ -102,8 +103,24 @@ pub fn serve(agent: Option<String>) -> i32 {
     start_runtime_heartbeat(bridge.clone(), identity.clone(), wake);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    let mut reader = std::io::BufReader::new(stdin.lock());
+    loop {
+        let line = match read_line_bounded(&mut reader, MAX_MCP_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(LineError::TooLong) => {
+                // A line this process refused cannot be resynchronised, so the
+                // session ends after telling the client why.
+                let error = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": "Request line exceeds the MCP limit" },
+                });
+                let _ = write_message(&mut stdout, &error);
+                return 2;
+            }
+            Err(_) => break,
+        };
         if line.trim().is_empty() {
             continue;
         }

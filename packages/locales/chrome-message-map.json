@@ -820,6 +820,12 @@
       "count"
     ]
   },
+  "review.send.unknownWarning": {
+    "name": "review_send_unknownWarning",
+    "placeholders": [
+      "count"
+    ]
+  },
   "review.send.destination": {
     "name": "review_send_destination",
     "placeholders": []
@@ -972,6 +978,10 @@
   },
   "review.error.unavailable": {
     "name": "review_error_unavailable",
+    "placeholders": []
+  },
+  "review.error.storageCorrupt": {
+    "name": "review_error_storageCorrupt",
     "placeholders": []
   },
   "review.panel.label": {
@@ -1393,6 +1403,78 @@
   "review.backup.status": {
     "name": "review_backup_status",
     "placeholders": []
+  },
+  "review.backup.exportedPart": {
+    "name": "review_backup_exportedPart",
+    "placeholders": [
+      "current",
+      "total"
+    ]
+  },
+  "review.backup.exportedParts": {
+    "name": "review_backup_exportedParts",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.backup.selectedFiles": {
+    "name": "review_backup_selectedFiles",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.backup.partsHint": {
+    "name": "review_backup_partsHint",
+    "placeholders": []
+  },
+  "review.backup.partsUnsupported": {
+    "name": "review_backup_partsUnsupported",
+    "placeholders": []
+  },
+  "review.backup.integrityWarning": {
+    "name": "review_backup_integrityWarning",
+    "placeholders": [
+      "documents"
+    ]
+  },
+  "review.backup.tooLargeEstimate": {
+    "name": "review_backup_tooLargeEstimate",
+    "placeholders": [
+      "size",
+      "history"
+    ]
+  },
+  "review.backup.restoredWithPreserved": {
+    "name": "review_backup_restoredWithPreserved",
+    "placeholders": [
+      "documents",
+      "folders",
+      "preserved"
+    ]
+  },
+  "review.backup.repair": {
+    "name": "review_backup_repair",
+    "placeholders": []
+  },
+  "review.backup.repairHint": {
+    "name": "review_backup_repairHint",
+    "placeholders": []
+  },
+  "review.backup.repairConfirm": {
+    "name": "review_backup_repairConfirm",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.backup.repairBlocked": {
+    "name": "review_backup_repairBlocked",
+    "placeholders": []
+  },
+  "review.backup.repaired": {
+    "name": "review_backup_repaired",
+    "placeholders": [
+      "count"
+    ]
   },
   "review.agentPrompt.create": {
     "name": "review_agentPrompt_create",
