@@ -91,9 +91,9 @@ class McpClient {
   private readonly pending = new Map<number, (value: Record<string, unknown>) => void>();
   private exited: string | undefined;
 
-  constructor(home: string) {
+  constructor() {
     this.child = spawn(companion, ['mcp'], {
-      env: { ...process.env, HOME: home, COSPACE_BROWSER_PROFILE: profile },
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stdout?.setEncoding('utf8');
@@ -169,6 +169,17 @@ function callResult(response: Record<string, unknown>): CallResult {
 }
 
 const home = await mkdtemp(path.join(tmpdir(), 'cospace-e2e-'));
+const configHome = path.join(home, '.config');
+const chromeConfig = path.join(configHome, 'google-chrome');
+const childEnv = {
+  ...process.env,
+  HOME: home,
+  CHROME_CONFIG_HOME: configHome,
+  XDG_CONFIG_HOME: configHome,
+  XDG_CACHE_HOME: path.join(home, '.cache'),
+  XDG_DATA_HOME: path.join(home, '.local', 'share'),
+  COSPACE_BROWSER_PROFILE: profile,
+};
 const chromeLog = path.join(home, 'chrome.log');
 const userData = path.join(home, 'chrome-profile');
 const socket = path.join(home, '.cospace-browser-bridge', profile, 'bridge.sock');
@@ -202,7 +213,7 @@ async function startBrowser(): Promise<number> {
       'about:blank',
     ],
     {
-      env: { ...process.env, HOME: home, COSPACE_BROWSER_PROFILE: profile },
+      env: childEnv,
       stdio: ['ignore', logFd, logFd],
     },
   );
@@ -376,21 +387,18 @@ function editorResult(response: { status: number; body: unknown }): unknown {
 try {
   log(`extension ${id}`);
   await mkdir(userData, { recursive: true });
+  await mkdir(chromeConfig, { recursive: true });
 
   // Register the host the way the installer does, then place the manifest where a
   // custom user-data-dir is searched first.
   const install = spawnSync(
     companion,
     ['install-host', '--browser', 'chrome', '--extension-id', id],
-    { env: { ...process.env, HOME: home, COSPACE_BROWSER_PROFILE: profile }, encoding: 'utf8' },
+    { env: childEnv, encoding: 'utf8' },
   );
   if (install.status !== 0)
     throw new Error(`install-host failed: ${install.stderr || install.stdout}`);
-  const installed = path.join(
-    home,
-    '.config/google-chrome/NativeMessagingHosts',
-    `${hostName}.json`,
-  );
+  const installed = path.join(chromeConfig, 'NativeMessagingHosts', `${hostName}.json`);
   const target = path.join(userData, 'NativeMessagingHosts', `${hostName}.json`);
   await mkdir(path.dirname(target), { recursive: true });
   await cp(installed, target);
@@ -398,7 +406,7 @@ try {
   const debuggingPort = await startBrowser();
   log('browser is up and the host registered');
 
-  mcp = new McpClient(home);
+  mcp = new McpClient();
   const init = await mcp.request('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
