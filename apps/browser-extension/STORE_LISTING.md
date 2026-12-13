@@ -67,7 +67,19 @@ Documents, comments, and suggestions are stored in IndexedDB in your current Chr
 
 - `nativeMessaging`: Connects to the separately installed, user-local CoSpace MCP Companion so the AI assistant configured by the user can access selected CoSpace documents and comments. The extension does not declare broad host access or read the active webpage.
 - `alarms`: Schedules local reconnection attempts so the browser and assistant can resume their connection after the browser goes idle or the connector restarts.
-- `storage`: Remembers the last local assistant session so the connection can resume when the extension wakes up.
+- `storage`: Keeps two small local status records so the popup and toolbar show the right connection state. `storage.local` holds one record — a timestamp plus the name of the assistant that last connected through the user's own local MCP Companion, written at most once a minute — so the popup can tell "configured but currently idle" apart from "never configured" after the user closes their assistant. `storage.session` holds one timestamp at most 30 seconds ahead while the Companion restarts to update itself, so the toolbar shows "reconnecting" rather than "disconnected" if the MV3 service worker is suspended in that window; it is erased when the browser closes. `storage.sync` is not used. Documents, comments and suggestions stay in IndexedDB, which needs no permission.
+
+`storage` is new in 0.1.6: the published 0.1.5 requested only `nativeMessaging` and `alarms`. Both records serve features added in this release (assistant status in the popup, in-place connector self-update), so the justification must not describe `storage` as document storage — review checks the claim against the code, and the documents are in IndexedDB.
+
+Dashboard justification for `storage` (plain text, paste as one block; the field limit is 1,000 characters and this is 934):
+
+> Only two small status records are stored; documents and comments live in IndexedDB, which needs no permission.
+>
+> chrome.storage.local keeps one record: a timestamp and the name of the assistant that last connected through the user's own local MCP Companion, written at most once a minute. The popup uses it to tell "configured, now idle" from "never configured": a closed or remote assistant cannot be detected, so the full setup guide would otherwise reappear every time the user closes their assistant.
+>
+> chrome.storage.session keeps one timestamp at most 30 seconds ahead while the Companion restarts to update itself. The MV3 service worker can be suspended in that window; without it the toolbar would show "disconnected" instead of "reconnecting". It is erased when the browser closes.
+>
+> storage.sync is unused, so nothing is uploaded to Google or any server. The extension has no host permissions and never reads the active page.
 
 ## Store assets to capture from a real Chrome build
 
@@ -79,6 +91,7 @@ Documents, comments, and suggestions are stored in IndexedDB in your current Chr
 ## Data-use declaration checklist
 
 - Disclose that document text, comments, suggestions, review decisions and the last assistant session are handled locally. CoSpace does not upload this data to its servers. When a user asks a connected assistant to work on a document, that assistant and its provider may process the content under their own privacy terms.
+- Confirm the `storage` justification still matches the code before each submission: `storage.local` holds the `cospace.lastSession` record and `storage.session` the update reconnect timestamp, `storage.sync` is unused, and no document or page content enters `chrome.storage`.
 - The publishing workflow requires the Rust Companion and extension end-to-end check in Chrome for Testing, then verifies the store ZIP before submission.
 - Confirm the public privacy notice URL (https://cospace.hakov.cn/privacy/browser-extension/) loads after the site deployment.
 - Review the final listing, data-use declarations, icon, screenshots, support route, and availability region before submission.
@@ -87,6 +100,6 @@ Documents, comments, and suggestions are stored in IndexedDB in your current Chr
 
 | Version | Date | Changes | Status |
 | --- | --- | --- | --- |
-| 0.1.6 | 2026-12-13 | Live review in a compatible assistant sidebar, synchronized workbench edits, and clearer connection status. | Draft |
+| 0.1.6 | 2026-12-13 | Live review in a compatible assistant sidebar, synchronized workbench edits, and clearer connection status; adds the `storage` permission for local connection status. | Draft |
 
 The last automated submission attempt failed at Chrome Web Store OAuth token exchange. Confirm the current item status and highest uploaded version in the Dashboard before submitting 0.1.6. Revalidate the OAuth configuration before relying on automated submissions.
