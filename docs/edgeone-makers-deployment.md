@@ -44,7 +44,7 @@ rm -rf artifacts/companion apps/site/downloads
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 仓库      | `hanfang5057-byte/co-space`                                                                                                                                                                 |
 | 分支      | 发布分支（通常 `main`）                                                                                                                                                                     |
-| 构建命令  | `npm ci && node scripts/fetch-companion-assets.mts && node scripts/build-site.mts --base-url https://<最终域名>/ --registry-latest && node scripts/verify-site-install-command.mts --built` |
+| 构建命令  | `npm ci && node scripts/fetch-companion-assets.mts && npm run build:browser-extension && node scripts/build-site.mts --base-url https://<最终域名>/ && node scripts/verify-site-install-command.mts --built --wait-for-registry` |
 | 输出目录  | `apps/site/dist`                                                                                                                                                                            |
 | Node 版本 | 24                                                                                                                                                                                          |
 
@@ -66,10 +66,16 @@ rm -rf artifacts/companion apps/site/downloads
 ```bash
 npm ci
 node scripts/fetch-companion-assets.mts
-node scripts/build-site.mts --base-url https://<最终域名>/ --registry-latest
-node scripts/verify-site-install-command.mts --built
+npm run build:browser-extension
+node scripts/build-site.mts --base-url https://<最终域名>/
+node scripts/verify-site-install-command.mts --built --wait-for-registry
 # 上传 apps/site/dist 整个目录
 ```
+
+`build-site` 默认向 npm 查询 `dsh-plugin-space` 的最新稳定版，并用它渲染安装命令；只有显式传
+`--offline` 才回退到 `release/npm-version.json`。因此普通部署命令不会再把旧版本号带上线。
+`build:browser-extension` 不是可选项：站点会把 `apps/browser-extension/dist/cospace-browser-extension.zip`
+发布为商店审核期间的下载包，缺少它时安装板块只显示「从源码构建」。
 
 两种方式都必须保证 `apps/site/dist/downloads/` 下的非 HTML 文件（`.tar.gz`、`.zip`、`.json`、`.txt`、`.sha256`、`SKILL.md`）原样发布，且不强制改写 `Content-Type`——安装脚本按二进制下载。
 

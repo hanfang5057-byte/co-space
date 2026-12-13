@@ -1,11 +1,12 @@
 /**
  * Point every published URL at one site.
  *
- * The site base appears in four places that must move together when CoSpace
+ * The site base appears in several places that must move together when CoSpace
  * switches to its EdgeOne Makers domain: the site build default, both installer
- * fallbacks, and the Agent instruction copied from the popup. `check:site-base`
+ * fallbacks, the Agent instruction copied from the popup, and the canonical,
+ * hreflang, and social-preview URLs in both page templates. `check:site-base`
  * fails when they disagree, so switching by hand is error-prone; this command
- * updates all four and then asks the locale generator to refresh the catalogs.
+ * updates every surface and then asks the locale generator to refresh the catalogs.
  *
  * Usage:
  *   node scripts/set-site-base.mts https://example.com/co-space
@@ -16,6 +17,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** The base currently declared by the site build. */
+const buildSitePath = path.join(root, 'scripts/build-site.mts');
+const buildSiteText = await readFile(buildSitePath, 'utf8');
+const currentBase = /const DEFAULT_SITE_BASE_URL = '([^']+)'/.exec(buildSiteText)?.[1];
+if (!currentBase)
+  throw new Error('scripts/build-site.mts no longer declares DEFAULT_SITE_BASE_URL');
+/** Match the current base literally, including any path prefix. */
+const currentBasePattern = new RegExp(currentBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
 
 /** Files that embed the site base, with the shape used to find it. */
 const SURFACES = [
@@ -33,6 +43,9 @@ const SURFACES = [
     file: 'packages/locales/extension/zh.json',
     pattern: /https:\/\/[^"\s]+?(?=\/install\/install\.(?:sh|ps1))/g,
   },
+  // Canonical, hreflang, and social-preview URLs in both language templates.
+  { file: 'apps/site/index.html', pattern: currentBasePattern },
+  { file: 'apps/site/en.html', pattern: currentBasePattern },
 ];
 
 /** Validate and normalise the requested base URL. */
