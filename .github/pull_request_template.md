@@ -27,8 +27,8 @@ State which DSH version and host (Desktop / Web) you verified. List anything tha
 
 ## Protected paths
 
-- [ ] This PR does not touch `.github/`, `release/`, `install/`, `docs/releasing.md`, the Companion contract or release scripts.
-- [ ] If it does, a human has approved it and added the `human-approved` label.
+- [ ] I checked the changed files against [CODEOWNERS](./CODEOWNERS) and the [PR Guard](../scripts/agent/pr-guard.mts).
+- [ ] For protected Agent changes, the maintainer approved the current commit before adding `human-approved`.
 
 ## Screenshots
 

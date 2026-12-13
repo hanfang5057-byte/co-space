@@ -12,7 +12,7 @@ export const MCP_KERNEL_METHODS = Object.freeze([
   'readDocument',
 ]);
 import { dispatchAgentKernelCall } from '../../packages/review-core/index.ts';
-import type { ReviewKernel } from '../../packages/review-core/src/kernel.ts';
+import type { ReviewKernel } from '../../packages/review-core/index.ts';
 
 export function packKernelArguments(args: unknown[]) {
   if (!Array.isArray(args) || args.length > 4)

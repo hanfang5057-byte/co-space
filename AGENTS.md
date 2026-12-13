@@ -17,6 +17,11 @@ Read [the Rust Companion guidelines](apps/cospace-companion/AGENTS.md) before ch
 
 Use Node.js 22.22.2 or later. Install dependencies only when needed; use `npm ci` for a clean install and `npm install` when intentionally changing dependencies. Choose validation and builds based on the files changed; do not build unrelated products by default. `npm run check` runs the full workspace checks. For targeted product validation:
 
+- List test modules with `npm run check:scope -- --list`, then run `npm run check:scope -- <module>`. The runner builds the DSH client only for tests that read its bundle.
+- Use `npm run check:case -- <test-file> [exact case name]` for Node tests and Rust integration tests. For Rust library unit tests, use `npm run check:case -- companion <full Rust test name>`. Copy the `Reproduce` line from failures. A selected case that is skipped or absent is a failed verification.
+- Run the reproducer before implementing a behavior fix, then rerun it and the affected module after the change. `npm run check` verifies tracked generation outputs; run the relevant generator explicitly to update them.
+- PR checks select `migration`, `sending`, and the packaged extension plus Companion round trip using the changed paths in `scripts/check-pr-scope.mts`. Use `npm run check:coverage` with Node 24 to reproduce the CI branch floors for the kernel, SQLite, IndexedDB, HTTP, and MCP. UI and native boundaries are exercised through the browser and Companion behavior tests.
+
 - DSH development build: `npm run build:dsh`. Package verification: `npm run verify:dsh-package`, which builds DSH as part of verification; do not run both for the same verification pass.
 - Browser extension: `npm run build:browser-extension`.
 - Rust Companion: `npm run build:companion` and `npm run test:companion` (Rust 1.85 or newer); run `npm run check:companion-skill` and `npm run check:companion-contract` when the skill, version marker, or tool contract changes.
@@ -24,7 +29,7 @@ Use Node.js 22.22.2 or later. Install dependencies only when needed; use `npm ci
 - Site: `npm run build:site` when site sources change.
 - Shared UI styles: `npm run check:theme`.
 
-Build outputs are scoped to their owning product: the DSH package is `adapters/dsh/dist`, the site is `apps/site/dist`, the unpacked browser extension is `apps/browser-extension/dist/unpacked`, and release tarballs are under `artifacts/npm-packages`. Link a DSH development profile to `adapters/dsh/dist`; do not use the retired root `dist/dsh-plugin` path. Do not edit generated bundles or build output directories by hand, or publish from the private workspace root. Keep product version surfaces aligned; do not describe an unreleased version as published. Preserve user data and previously published packages. Use the repository-root `docs/` directory for project plans and design documents when useful, then remove or update temporary documents promptly after the work or decision is complete. Keep product usage information in the relevant `README.md`. The DSH package's `adapters/dsh/package-docs/` is product content and remains in use.
+Build outputs are scoped to their owning product: the DSH package is `adapters/dsh/dist`, the site is `apps/site/dist`, the unpacked browser extension is `apps/browser-extension/dist/unpacked`, and release tarballs are under `artifacts/npm-packages`. Link a DSH development profile to `adapters/dsh/dist`; do not use the retired root `dist/dsh-plugin` path. Do not edit generated bundles or build output directories by hand, or publish from the private workspace root. Keep product version surfaces aligned; do not describe an unreleased version as published. Preserve user data and previously published packages. Put enforceable constraints in code, tests, or CI. Keep temporary plans in `docs/` only while the work needs them, and remove them after the decision is implemented. Keep product usage in the relevant `README.md`. The DSH package's `adapters/dsh/package-docs/` is product content and remains in use.
 
 ### Merging and publishing
 
@@ -58,6 +63,6 @@ Issue-fixing and PR-reviewer agents follow [docs/agent-automation.md](docs/agent
 
 - Only issues labelled `agent:ready` may be claimed; one issue maps to one branch, worktree and PR.
 - Agent PRs target `dev`, link their issue with `Closes #...`, and never target `main`.
-- `.github/`, `release/`, `install/`, release scripts and the Companion contract need the `human-approved` label; the PR guard fails otherwise.
+- [The PR Guard](scripts/agent/pr-guard.mts) identifies Agent PRs by GitHub App author. Protected paths need a maintainer review on the current commit and the `human-approved` label. [CODEOWNERS](.github/CODEOWNERS) covers the same paths; the workflow runs the target branch’s guard.
 - The reviewer agent may merge ordinary `dev` PRs after CI and its own review, but never merges a `needs-human`, `risk:high` or protected-path PR without human approval.
 - Issues enter `release:pending` after the dev merge and close only after a successful promotion; `tracker` issues are always closed manually.

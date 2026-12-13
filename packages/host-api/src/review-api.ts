@@ -1,6 +1,6 @@
-import { documentSummary } from './documents.ts';
-import type { ReviewApiMethod, ReviewApiRequestMap } from '../../adapter-contract/src/index.ts';
-import { ReviewKernel } from './kernel.ts';
+import { documentSummary } from '@cospace/review-core';
+import type { ReviewApiMethod, ReviewApiRequestMap } from '@cospace/adapter-contract';
+import type { ReviewKernel } from '@cospace/review-core';
 
 /** Dispatch the shared review page contract into the host and storage neutral kernel. */
 export async function dispatchReviewApi(
@@ -108,45 +108,4 @@ export async function dispatchReviewApi(
         faultDomain: 'edge',
       });
   }
-}
-
-/** Invoke an Agent kernel operation without reshaping its positional arguments. */
-export function dispatchAgentKernelCall(
-  kernel: ReviewKernel,
-  method: string,
-  args: unknown[],
-): unknown {
-  if (
-    ![
-      'createDocument',
-      'readReviewDocument',
-      'readInstructions',
-      'getTreeSnapshot',
-      'listSuggestions',
-      'propose',
-      'proposeWithComment',
-      'proposeBatchWithComment',
-      'readDocument',
-    ].includes(method)
-  ) {
-    throw Object.assign(new Error('Unsupported Agent kernel operation'), {
-      code: 'METHOD_NOT_FOUND',
-      faultDomain: 'edge',
-    });
-  }
-  const target =
-    method === 'readDocument'
-      ? 'readReviewDocument'
-      : method === 'getTreeSnapshot'
-        ? 'readTree'
-        : method;
-  const methods = kernel as unknown as Record<string, unknown>;
-  const handler = methods[target];
-  if (typeof handler !== 'function' || !Array.isArray(args) || args.length > 4) {
-    throw Object.assign(new Error('Invalid Agent kernel call'), {
-      code: 'INVALID_INPUT',
-      faultDomain: 'edge',
-    });
-  }
-  return handler.apply(kernel, args);
 }

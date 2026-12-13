@@ -1,15 +1,3 @@
-/**
- * Shared document-change synchronisation.
- *
- * Every surface that shows Space documents must consume the same feed: the
- * workbench page keeps a document list, while each right-Sidebar tab keeps one
- * document. Keeping two copies of this logic is how the Sidebar ended up with
- * no subscription at all, so the controller lives here and each surface only
- * supplies what it owns.
- *
- * The controller is pure: no React, no DOM beyond an injectable visibility
- * probe, and no assumptions about which transport delivered the event.
- */
 const DEFAULT_DEBOUNCE_MS = 120;
 const DEFAULT_DELAY_MS = 15000;
 const DEFAULT_MAX_DELAY_MS = 120000;
@@ -116,22 +104,7 @@ const defaultTimers = {
   clearTimeout: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
 };
 
-/**
- * Build one change-sync controller.
- * @param {object} options - callbacks and timing policy.
- * @param {(method: string, args?: object) => Promise<unknown>} options.request - host API call.
- * @param {((listener: Function, onStatus?: Function) => Function)|undefined} options.subscribe - change feed; omitted means poll only.
- * @param {() => ({docId: string|null, revision: number|null, reload?: Function}|null)} options.getTarget - active document snapshot.
- * @param {(() => Promise<Array<object>|void>)|undefined} options.onListRefresh - surface list refresh; its result is authoritative when it returns an array.
- * @param {((docId: string) => void)|undefined} options.onDeleted - active document disappeared.
- * @param {((failure: {operation: string, error: unknown}) => void)|undefined} options.onFailure - receives recovery attempts that failed.
- * @param {number} [options.debounceMs] - coalescing window for feed events.
- * @param {number} [options.delayMs] - first fallback poll interval.
- * @param {number} [options.maxDelayMs] - fallback backoff ceiling.
- * @param {() => boolean} [options.isHidden] - suppresses feed handling while hidden.
- * @param {{setTimeout: Function, clearTimeout: Function}} [options.timers] - injectable timers.
- * @returns {{start: Function, stop: Function, deliver: Function, flush: Function}} controller.
- */
+/** Synchronize a review surface with a change feed and snapshot recovery. */
 export function createDocumentChangeSync({
   request,
   subscribe,

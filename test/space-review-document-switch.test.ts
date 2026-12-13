@@ -10,7 +10,7 @@ import { chromeBinary, until, withBrowserPage } from './support/browser.ts';
  */
 test(
   'a save that outlives its document does not touch the next one',
-  { skip: !chromeBinary, timeout: 30000 },
+  { skip: !chromeBinary && 'Chromium executable missing; set CHROME_BIN', timeout: 30000 },
   async () => {
     const entry = `
       import React, {useState} from 'react';

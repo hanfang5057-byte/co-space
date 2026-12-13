@@ -19,7 +19,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -31,7 +31,7 @@ const companion = path.resolve(
   process.env.COSPACE_E2E_COMPANION ??
     path.join(root, 'apps/cospace-companion/target/debug/cospace-companion'),
 );
-const extension = path.resolve(
+const extension = await realpath(
   process.env.COSPACE_E2E_EXTENSION ?? path.join(root, 'apps/browser-extension/dist/unpacked'),
 );
 const profile = 'e2e';
@@ -66,9 +66,8 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/** Extension ID derived from the manifest `key`, the same way Chrome does it. */
-function extensionId(key: string): string {
-  const digest = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32);
+function extensionId(bytes: Uint8Array): string {
+  const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
   return [...digest].map((hex) => String.fromCharCode(97 + Number.parseInt(hex, 16))).join('');
 }
 
@@ -92,9 +91,9 @@ class McpClient {
   private readonly pending = new Map<number, (value: Record<string, unknown>) => void>();
   private exited: string | undefined;
 
-  constructor(home: string) {
+  constructor() {
     this.child = spawn(companion, ['mcp'], {
-      env: { ...process.env, HOME: home, COSPACE_BROWSER_PROFILE: profile },
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stdout?.setEncoding('utf8');
@@ -170,19 +169,27 @@ function callResult(response: Record<string, unknown>): CallResult {
 }
 
 const home = await mkdtemp(path.join(tmpdir(), 'cospace-e2e-'));
+const configHome = path.join(home, '.config');
+const chromeConfig = path.join(configHome, 'google-chrome');
+const childEnv = {
+  ...process.env,
+  HOME: home,
+  CHROME_CONFIG_HOME: configHome,
+  XDG_CONFIG_HOME: configHome,
+  XDG_CACHE_HOME: path.join(home, '.cache'),
+  XDG_DATA_HOME: path.join(home, '.local', 'share'),
+  COSPACE_BROWSER_PROFILE: profile,
+};
 const chromeLog = path.join(home, 'chrome.log');
 const userData = path.join(home, 'chrome-profile');
 const socket = path.join(home, '.cospace-browser-bridge', profile, 'bridge.sock');
 const manifestSource = path.join(extension, 'manifest.json');
-const manifest: unknown = JSON.parse(await readFile(manifestSource, 'utf8'));
-if (
-  typeof manifest !== 'object' ||
-  manifest === null ||
-  !('key' in manifest) ||
-  typeof manifest.key !== 'string'
-)
-  throw new Error('The unpacked manifest has no key');
-const id = extensionId(manifest.key);
+const manifest = record(JSON.parse(await readFile(manifestSource, 'utf8')) as unknown);
+if (!manifest || (manifest.key !== undefined && typeof manifest.key !== 'string'))
+  throw new Error('The unpacked manifest is invalid');
+const id = extensionId(
+  typeof manifest.key === 'string' ? Buffer.from(manifest.key, 'base64') : Buffer.from(extension),
+);
 
 let chrome: ChildProcess | undefined;
 let mcp: McpClient | undefined;
@@ -206,7 +213,7 @@ async function startBrowser(): Promise<number> {
       'about:blank',
     ],
     {
-      env: { ...process.env, HOME: home, COSPACE_BROWSER_PROFILE: profile },
+      env: childEnv,
       stdio: ['ignore', logFd, logFd],
     },
   );
@@ -380,21 +387,18 @@ function editorResult(response: { status: number; body: unknown }): unknown {
 try {
   log(`extension ${id}`);
   await mkdir(userData, { recursive: true });
+  await mkdir(chromeConfig, { recursive: true });
 
   // Register the host the way the installer does, then place the manifest where a
   // custom user-data-dir is searched first.
   const install = spawnSync(
     companion,
     ['install-host', '--browser', 'chrome', '--extension-id', id],
-    { env: { ...process.env, HOME: home, COSPACE_BROWSER_PROFILE: profile }, encoding: 'utf8' },
+    { env: childEnv, encoding: 'utf8' },
   );
   if (install.status !== 0)
     throw new Error(`install-host failed: ${install.stderr || install.stdout}`);
-  const installed = path.join(
-    home,
-    '.config/google-chrome/NativeMessagingHosts',
-    `${hostName}.json`,
-  );
+  const installed = path.join(chromeConfig, 'NativeMessagingHosts', `${hostName}.json`);
   const target = path.join(userData, 'NativeMessagingHosts', `${hostName}.json`);
   await mkdir(path.dirname(target), { recursive: true });
   await cp(installed, target);
@@ -402,7 +406,7 @@ try {
   const debuggingPort = await startBrowser();
   log('browser is up and the host registered');
 
-  mcp = new McpClient(home);
+  mcp = new McpClient();
   const init = await mcp.request('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},

@@ -43,7 +43,7 @@ For the chosen issue:
 2. issue-git fetch origin --prune
 3. Claim it: issue-gh issue edit N --remove-label agent:ready --add-label agent:in-progress, then comment `Claimed by issue agent run <UTC timestamp>`.
 4. Create a slug from the title (lowercase letters, digits and hyphens, max 40). mkdir -p .worktrees; issue-git worktree add .worktrees/issue-N -b agent/issue-N-<slug> origin/dev
-5. Work only in that worktree. Implement exactly the issue, follow AGENTS.md, add or update tests, and run the issue's verification commands plus `npm run check`. Do not touch .github/, release/, install/, docs/releasing.md, the Companion contract, scripts/publish-*, or scripts/agent/; if the issue requires a protected path, stop and mark needs-human instead of editing it.
+5. Work only in that worktree. Implement exactly the issue, follow AGENTS.md, add or update tests, and run the issue's verification commands plus `npm run check`. Check the protected paths in scripts/agent/pr-guard.mts and .github/CODEOWNERS. If the issue requires a protected path, stop and mark needs-human before editing it.
 6. Commit with a focused message that references the issue. Push with `issue-git push -u origin HEAD`.
 7. Open a PR to dev with `issue-gh pr create --base dev --head agent/issue-N-<slug> --title "<type>: <summary> (#N)" --body-file <file>`. The body must contain `Closes #N`, a summary, scope, risk, the exact verification commands and results, and the protected-path statement.
 8. Label the PR `agent:pr-open` and `agent:review`; label the issue `agent:pr-open` and remove `agent:in-progress`; comment the PR URL on the issue.
@@ -76,7 +76,7 @@ reviewer-git fetch origin --prune
 reviewer-gh pr list --base dev --state open --limit 30 --json number,title,body,author,headRefName,headRefOid,labels,files,mergeable,isDraft
 Pick at most one PR with label agent:review or agent:pr-open. Skip drafts, PRs authored by cospace-reviewer-agent[bot] (or cospace-reviewer-agent), PRs with needs-human or do-not-merge, and PRs with risk:high unless human-approved is present.
 3. Enforce the contract:
-reviewer-gh pr view N --json files,labels,body,author,baseRefName,title,additions,deletions > /tmp/agent-pr.json
+reviewer-gh pr view N --json files,labels,body,author,baseRefName,title,additions,deletions,headRefOid,reviews > /tmp/agent-pr.json
 node scripts/agent/pr-guard.mts /tmp/agent-pr.json
 If the guard exits non-zero, do not merge. Comment the exact error, add needs-human when a human decision is required, remove the lock, and stop.
 4. Read the body and diff (`reviewer-gh pr diff N`). Require `Closes #N`, focused scope, tests for the behavior and failure path, no credentials/private document text/generated bundles, and no unrelated rewrites. If changes are needed:

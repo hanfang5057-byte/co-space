@@ -13,12 +13,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 await mkdir(dist, { recursive: true });
 const archive = path.join(dist, 'cospace-browser-extension.zip');
 await rm(archive, { force: true });
-/**
- * Every local asset the extension pages reference must ship.
- *
- * The allowlist below is the store contract; this scan keeps a page from
- * pointing at a file the archive forgot, which only shows up after install.
- */
 async function referencedAssets(page: string): Promise<string[]> {
   const html = await readFile(path.join(unpacked, page), 'utf8');
   const refs = [...html.matchAll(/(?:href|src)="([^"]+)"/g)]
@@ -36,7 +30,6 @@ async function referencedAssets(page: string): Promise<string[]> {
   return refs;
 }
 
-/** Hashed images emitted by the two entry bundles. */
 async function emittedAssets(): Promise<string[]> {
   const entries = await readdir(path.join(unpacked, 'assets'), { withFileTypes: true }).catch(
     () => [],

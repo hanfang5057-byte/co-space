@@ -15,7 +15,7 @@ import type { HostApiDispatch } from '../../../packages/host-api/src/index.ts';
 import type {
   TreeMutationInput,
   SuggestionBatchInput,
-} from '../../../packages/review-core/src/model.ts';
+} from '../../../packages/review-core/index.ts';
 
 type Diagnostics = (event: string, fields?: Record<string, unknown>) => void;
 const invalidInput = (): never => {

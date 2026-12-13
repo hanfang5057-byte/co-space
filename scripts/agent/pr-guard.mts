@@ -1,31 +1,45 @@
-/**
- * CI guard for agent-authored pull requests.
- *
- * The reviewer agent is not allowed to merge changes to release, workflow,
- * installer or contract surfaces without a human approval label. The same
- * check also requires an issue reference and the `dev` base so an automated
- * branch cannot silently target `main`.
- *
- * Usage:
- *   gh pr view <number> --json files,labels,body,author,baseRefName,title > pr.json
- *   node scripts/agent/pr-guard.mts pr.json
- */
 import { readFileSync } from 'node:fs';
 
-/** Files and directories a human must approve before an agent PR can merge. */
-export const PROTECTED_PATHS = [
+export const PROTECTED_PREFIXES = [
   '.github/',
   'release/',
   'install/',
-  'docs/releasing.md',
   'apps/cospace-companion/contract/',
   'apps/cospace-companion/skill/',
   'scripts/publish-',
+  'scripts/check-',
+  'scripts/verify-',
   'scripts/agent/',
+  'scripts/lib/',
 ] as const;
 
-/** Labels that mark a PR as produced by the issue-fixing agent. */
-export const AGENT_PR_LABELS = ['agent:pr-open', 'agent:review'] as const;
+export const PROTECTED_FILES = [
+  '.nvmrc',
+  '.prettierrc.json',
+  'AGENTS.md',
+  'apps/cospace-companion/AGENTS.md',
+  'docs/releasing.md',
+  'eslint.config.mjs',
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'packages/review-core/tsconfig.json',
+  'scripts/e2e-companion.mts',
+  'test/check-coverage.test.ts',
+  'test/check-pr-scope.test.ts',
+  'test/agent-pr-guard.test.ts',
+  'test/architecture-dependencies.test.ts',
+  'test/kernel-purity.test.ts',
+] as const;
+
+const automationAuthors = new Set(['cospace-issue-agent[bot]', 'cospace-reviewer-agent[bot]']);
+const maintainer = 'hanfang5057-byte';
+
+interface PullRequestReview {
+  author: string;
+  commit: string;
+  state: string;
+}
 
 export interface PullRequestGuardInput {
   base: string;
@@ -36,6 +50,8 @@ export interface PullRequestGuardInput {
   title: string;
   additions: number;
   deletions: number;
+  head: string;
+  reviews: readonly PullRequestReview[];
 }
 
 export interface PullRequestGuardResult {
@@ -50,25 +66,28 @@ const closingReference = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#\d+/iu;
 
 export function isProtectedPath(file: string): boolean {
   const normalized = file.replaceAll('\\', '/').replace(/^\.\//, '');
-  return PROTECTED_PATHS.some((pattern) =>
-    pattern.endsWith('/')
-      ? normalized.startsWith(pattern)
-      : normalized === pattern || normalized.startsWith(pattern),
+  return (
+    PROTECTED_FILES.some((protectedFile) => protectedFile === normalized) ||
+    PROTECTED_PREFIXES.some((prefix) => normalized.startsWith(prefix)) ||
+    /^scripts\/[^/]*release[^/]*$/u.test(normalized)
   );
 }
 
-/**
- * Decide whether an agent PR may proceed.
- *
- * A PR only counts as agent-authored when it carries one of the agent labels.
- * Human PRs are left to the normal review path; the guard only warns about
- * protected or high-risk changes there.
- */
 export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGuardResult {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const agentPullRequest = AGENT_PR_LABELS.some((label) => hasLabel(input.labels, label));
-  const humanApproved = hasLabel(input.labels, 'human-approved');
+  const agentPullRequest = automationAuthors.has(input.author.toLowerCase());
+  const approvalLabel = hasLabel(input.labels, 'human-approved');
+  const latestDecision = input.reviews.findLast(
+    (review) =>
+      review.author.toLowerCase() === maintainer &&
+      ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state),
+  );
+  const currentApproval =
+    latestDecision?.state === 'APPROVED' &&
+    /^[a-f0-9]{40}$/u.test(input.head) &&
+    latestDecision.commit === input.head;
+  const humanApproved = approvalLabel && (!agentPullRequest || currentApproval);
   const protectedFiles = input.files.filter(isProtectedPath);
 
   if (input.base !== 'dev') {
@@ -85,15 +104,17 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
     const message = `Protected paths changed: ${protectedFiles.join(', ')}.`;
     if (humanApproved) warnings.push(`${message} Human approval label is present.`);
     else if (agentPullRequest)
-      errors.push(`${message} Add the human-approved label after human review.`);
+      errors.push(
+        `${message} A maintainer approval on the current head and the human-approved label are required.`,
+      );
     else warnings.push(message);
   }
 
   if (hasLabel(input.labels, 'risk:high') && !humanApproved)
-    errors.push('A risk:high PR needs the human-approved label before merge.');
+    errors.push('A risk:high PR needs human approval and the human-approved label before merge.');
 
   if (hasLabel(input.labels, 'needs-human') && !humanApproved)
-    errors.push('The needs-human label blocks automated merge until human-approved is added.');
+    errors.push('The needs-human label blocks automated merge until human approval is recorded.');
 
   if (hasLabel(input.labels, 'do-not-merge')) errors.push('The do-not-merge label blocks merge.');
 
@@ -115,44 +136,47 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
   return { ok: errors.length === 0, errors, warnings };
 }
 
-interface GhPullRequestView {
-  baseRefName?: unknown;
-  body?: unknown;
-  files?: unknown;
-  labels?: unknown;
-  author?: unknown;
-  title?: unknown;
-  additions?: unknown;
-  deletions?: unknown;
+function record(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === 'object' && !Array.isArray(value))
+    return value as Record<string, unknown>;
 }
 
-/** Convert `gh pr view --json` output into the guard input. */
+function readReviews(value: unknown): PullRequestReview[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown) => {
+    const review = record(item);
+    const author = record(review?.author)?.login;
+    const commit = record(review?.commit)?.oid;
+    const state = review?.state;
+    return typeof author === 'string' && typeof commit === 'string' && typeof state === 'string'
+      ? [{ author, commit, state }]
+      : [];
+  });
+}
+
 export function readGuardInput(value: unknown): PullRequestGuardInput | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-  const raw = value as GhPullRequestView;
-  const files = Array.isArray(raw.files)
-    ? raw.files.flatMap((file) => {
-        if (file === null || typeof file !== 'object' || Array.isArray(file)) return [];
-        const path = (file as { path?: unknown }).path;
-        return typeof path === 'string' ? [path] : [];
-      })
-    : [];
-  const labels = Array.isArray(raw.labels)
-    ? raw.labels.flatMap((label) => {
-        if (label === null || typeof label !== 'object' || Array.isArray(label)) return [];
-        const name = (label as { name?: unknown }).name;
-        return typeof name === 'string' ? [name] : [];
-      })
-    : [];
-  const author =
-    raw.author !== null && typeof raw.author === 'object' && !Array.isArray(raw.author)
-      ? (raw.author as { login?: unknown }).login
-      : undefined;
+  const raw = record(value);
+  if (!raw || !Array.isArray(raw.files) || !Array.isArray(raw.labels)) return null;
+  const files: string[] = [];
+  for (const item of raw.files as unknown[]) {
+    const file = record(item);
+    if (typeof file?.path !== 'string' || !file.path) return null;
+    files.push(file.path);
+    if (typeof file.previousPath === 'string' && file.previousPath) files.push(file.previousPath);
+  }
+  const labels: string[] = [];
+  for (const item of raw.labels as unknown[]) {
+    const label = record(item);
+    if (typeof label?.name !== 'string') return null;
+    labels.push(label.name);
+  }
+  const author = record(raw.author)?.login;
   if (
     typeof raw.baseRefName !== 'string' ||
     typeof raw.body !== 'string' ||
     typeof raw.title !== 'string' ||
-    typeof author !== 'string'
+    typeof author !== 'string' ||
+    author.length === 0
   )
     return null;
   return {
@@ -164,6 +188,8 @@ export function readGuardInput(value: unknown): PullRequestGuardInput | null {
     title: raw.title,
     additions: typeof raw.additions === 'number' ? raw.additions : 0,
     deletions: typeof raw.deletions === 'number' ? raw.deletions : 0,
+    head: typeof raw.headRefOid === 'string' ? raw.headRefOid : '',
+    reviews: readReviews(raw.reviews),
   };
 }
 
