@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:f
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
 import { readDataLayout, DATA_LAYOUT_VERSION } from '../packages/storage-sqlite/src/data-layout.ts';
 import { readDataState } from '../packages/storage-sqlite/src/data-state.ts';
+import { migrateDatabase } from '../packages/storage-sqlite/src/migrations/index.ts';
 import { resolveAgentDataHome, acquireProfileOwnership } from '../packages/profile/index.ts';
 
 const args = process.argv.slice(2);
@@ -56,6 +56,19 @@ const backup = (file: string, label: string): string => {
   }
   return out;
 };
+/**
+ * Bring one database to the current normalized layout without the retired
+ * service. The runtime converts normalized rows to kernel rows on open; this
+ * script only needs the tables the import copies between.
+ */
+const initializeDatabase = (file: string, home: string): void => {
+  const db = new DatabaseSync(file);
+  try {
+    migrateDatabase(db, home, { journalMode: true, databasePath: file });
+  } finally {
+    db.close();
+  }
+};
 const tables = [
   'review_documents',
   'review_operations',
@@ -78,11 +91,12 @@ try {
   // state used to "succeed" while the runtime never read a single imported row.
   // Refuse the combinations this tool cannot make meaningful instead.
   const sourceState = readDataState(sourceDb);
-  if (sourceState.representation === 'kernel')
+  if (sourceState.representation === 'kernel' || sourceState.representation === 'aggregate')
     fail(
       'The source profile already uses the current data layout; move the profile directory or open it where it is.',
     );
-  if (existsSync(targetDb) && readDataState(targetDb).representation === 'kernel')
+  const targetRepresentation = readDataState(targetDb).representation;
+  if (targetRepresentation === 'kernel' || targetRepresentation === 'aggregate')
     fail(
       'The target profile already uses the current data layout; importing normalized rows would not be read.',
     );
@@ -107,8 +121,7 @@ try {
   } finally {
     snapshot.close();
   }
-  const upgraded = new SpaceService(stagedHome);
-  upgraded.close();
+  initializeDatabase(stagedDb, stagedHome);
   if (existsSync(targetDb)) {
     const targetLayout = readDataLayout(targetHome);
     if (targetLayout > DATA_LAYOUT_VERSION)
@@ -116,11 +129,9 @@ try {
         `Target database layout ${targetLayout} is newer than supported layout ${DATA_LAYOUT_VERSION}.`,
       );
     targetBackup = backup(targetDb, 'pre-dsh-import');
-    const target = new SpaceService(targetHome);
-    target.close();
+    initializeDatabase(targetDb, targetHome);
   } else {
-    const target = new SpaceService(targetHome);
-    target.close();
+    initializeDatabase(targetDb, targetHome);
   }
   const destination = new DatabaseSync(targetDb);
   try {

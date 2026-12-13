@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 
 import os from 'node:os';
 import path from 'node:path';
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
-import { skillDirectoryForAgent } from '../apps/agent-co-space/skill-agents.ts';
+import { skillDirectoryForAgent } from '../packages/skill-install/src/index.ts';
 import {
   parseDevSkillOptions,
   refreshInstalledSkills,

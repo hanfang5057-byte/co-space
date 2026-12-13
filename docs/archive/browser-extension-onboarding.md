@@ -1,5 +1,7 @@
 # 浏览器扩展：极简连接流程设计（国内网络优先）
 
+> **历史归档。** 归档于 2026-12-13。曾用于 Node/npm 安装流程的设计记录。当前安装步骤见 [Rust Companion 说明](../../apps/cospace-companion/README.md)。
+
 > **方案更新：**本文记录的是以 Node/npm Companion 安装器为基础的早期方案，其中相关实现细节不再是当前目标。Rust Companion、Agent 安装指引、skill 与 EdgeOne Makers 静态资产分发的目标架构见[新方案](./rust-companion-domestic-distribution.md)。本文中关于用户卡点、扩展引导、浏览器注册覆盖、错误处理和隐私原则的调研仍可参考；执行前需按新方案重新核对。
 
 > 目标：用户从商店装完扩展后，**≤ 2 个动作**（复制一次命令 → 终端粘贴）即可变成「已连接」。

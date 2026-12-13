@@ -2,8 +2,12 @@ import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { configureAgentMcp } from './agent-config.ts';
 import { installNativeHost } from './native-host.ts';
-import { SKILL_AGENTS, skillDirectoryForAgent, type SkillAgent } from '../skill-agents.ts';
-import { inspectSkillInstall, installSkill } from '../skill-lifecycle.ts';
+import {
+  SKILL_AGENTS,
+  skillDirectoryForAgent,
+  type SkillAgent,
+} from '../../../packages/skill-install/src/index.ts';
+import { inspectSkillInstall, installSkill } from '../../../packages/skill-install/src/index.ts';
 import { validateAgentMcp } from './agent-config.ts';
 import { AGENT_CO_SPACE_VERSION } from '../version.ts';
 

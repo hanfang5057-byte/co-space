@@ -34,11 +34,31 @@ export interface CompanionDownloads {
   readonly assets: readonly CompanionDownloadAsset[];
 }
 
+/** The browser-extension package published beside the page, when one exists. */
+export interface ExtensionDownload {
+  /** Extension version recorded in the packaged manifest. */
+  readonly version: string;
+  /** Absolute download link from the site root. */
+  readonly href: string;
+  /** File name inside the site output. */
+  readonly file: string;
+  /** Archive size in bytes. */
+  readonly size: number;
+  /** Archive SHA-256, lowercase hex. */
+  readonly sha256: string;
+}
+
 declare global {
   /** Replaced by the site build; null when no downloads are published. */
   var __COSPACE_COMPANION_DOWNLOADS__: CompanionDownloads | null;
+  /** Replaced by the site build; null when no extension package was built. */
+  var __COSPACE_EXTENSION_DOWNLOAD__: ExtensionDownload | null;
 }
 
 /** Published Companion downloads, or null when this build has none. */
 export const companionDownloads: CompanionDownloads | null =
   typeof __COSPACE_COMPANION_DOWNLOADS__ === 'undefined' ? null : __COSPACE_COMPANION_DOWNLOADS__;
+
+/** The browser-extension package, or null when this build has none. */
+export const extensionDownload: ExtensionDownload | null =
+  typeof __COSPACE_EXTENSION_DOWNLOAD__ === 'undefined' ? null : __COSPACE_EXTENSION_DOWNLOAD__;

@@ -9,9 +9,13 @@ import zh from '../packages/locales/review/zh.json' with { type: 'json' };
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = (relative: string) => readFile(path.join(root, relative), 'utf8');
 const chineseReviewCatalog: Record<string, string> = zh;
-const [app, sidebar] = await Promise.all([
+const [app, sidebar, documentView, controls, preferences, reviewSurface] = await Promise.all([
   source('packages/review-ui/src/SpaceApp.tsx'),
   source('packages/review-ui/src/SpaceSidebar.tsx'),
+  source('packages/review-ui/src/SpaceDocumentView.tsx'),
+  source('packages/review-ui/src/ReviewControls.tsx'),
+  source('packages/review-ui/src/DocumentPreferences.tsx'),
+  source('packages/review-ui/src/SpaceReviewSurface.tsx'),
 ]);
 
 test('both review surfaces render the one shared header', () => {
@@ -19,11 +23,11 @@ test('both review surfaces render the one shared header', () => {
   // on either side is what let the two toolbars drift apart before.
   assert.match(app, /<SpaceDocumentView\s+review=/);
   assert.match(sidebar, /<SpaceDocumentView\s+surface="sidebar"/);
-  assert.match(app, /<SpaceSurfaceHeader\s+surface=\{surface\}/);
+  assert.match(documentView, /<SpaceSurfaceHeader\s+surface=\{surface\}/);
 
   // The shells live in the shared component only.
   assert.match(
-    app,
+    controls,
     /className=\{sidebar \? 'space-sidebar-toolbar' : 'space-top space-preview-top'\}/,
   );
   assert.doesNotMatch(app, /<header className="space-top space-preview-top">/);
@@ -35,13 +39,10 @@ test('the shared header keeps the controls a document review needs', () => {
   // switch; only the back control stays page-only. The header carries no
   // document-scoped pending count: the panel and the home list already name it,
   // so the seat would only crowd the controls.
-  const header = app.slice(
-    app.indexOf('export function SpaceSurfaceHeader'),
-    app.indexOf('export function useDocumentExport'),
-  );
+  const header = controls.slice(controls.indexOf('export function SpaceSurfaceHeader'));
   assert.doesNotMatch(header, /space-pending-chip/);
   // The save state has no seat of its own: it rides on the switch thumb.
-  assert.doesNotMatch(app, /space-doc-status/);
+  assert.doesNotMatch([app, documentView, controls, reviewSurface].join('\n'), /space-doc-status/);
   assert.match(header, /ReviewZoomControls/);
   assert.match(header, /ReviewSendButton/);
   assert.match(header, /compact=\{sidebar\}/);
@@ -50,25 +51,22 @@ test('the shared header keeps the controls a document review needs', () => {
 
   // The Sidebar still passes a tools menu, so export and the Agent handoff are
   // reachable without leaving the conversation.
-  assert.match(app, /<ReviewToolsMenu/);
-  assert.match(app, /onOpenPage=/);
-  assert.match(app, /<SpaceAgentPromptDialog/);
+  assert.match(documentView, /<ReviewToolsMenu/);
+  assert.match(documentView, /onOpenPage=/);
+  assert.match(documentView, /<SpaceAgentPromptDialog/);
 
   // Document preferences are document actions too, so they are reachable from
   // the compact menu; the review/edit switch is shared by both surfaces
   // through the one ModeSwitch component.
-  assert.match(app, /onPreferences=/);
-  assert.match(app, /<SpaceDocumentPreferencesDialog/);
-  assert.match(app, /<ModeSwitch/);
+  assert.match(documentView, /onPreferences=/);
+  assert.match(documentView, /<SpaceDocumentPreferencesDialog/);
+  assert.match(documentView, /<ModeSwitch/);
 });
 
 test('the shared header seats the mode switch first and the overflow menu last', () => {
   // The mode switch leads because its thumb also answers "is what I see saved?";
   // the kebab is the conventional trailing "more actions" trigger.
-  const header = app.slice(
-    app.indexOf('export function SpaceSurfaceHeader'),
-    app.indexOf('export function useDocumentExport'),
-  );
+  const header = controls.slice(controls.indexOf('export function SpaceSurfaceHeader'));
   const seats = [
     header.indexOf('{viewTools'),
     header.indexOf('<ReviewSendButton'),
@@ -84,9 +82,9 @@ test('the shared header seats the mode switch first and the overflow menu last',
 test('the review/edit control is one switch that names the current mode', () => {
   // One switch gives the mode a single target and a fixed width; the track shows
   // the current mode as small text, so the old two-button pair must stay gone.
-  const block = app.slice(
-    app.indexOf('export function ModeSwitch'),
-    app.indexOf('* One comment balloon'),
+  const block = controls.slice(
+    controls.indexOf('export function ModeSwitch'),
+    controls.indexOf('export function ReviewSendButton'),
   );
   assert.match(block, /role="switch"/);
   assert.match(block, /aria-checked=\{editing\}/);
@@ -101,14 +99,17 @@ test('the review/edit control is one switch that names the current mode', () => 
 test('document preferences run through one shared controller', () => {
   // Both surfaces open, edit and save the same preference text; a second save
   // path is what would let a Sidebar edit and a page edit disagree on version.
-  assert.match(app, /const preferences = useDocumentPreferences\(\{ docId, adapter, t \}\)/);
-  assert.match(app, /preferences\.openPreferences\('document'\)/);
+  assert.match(
+    documentView,
+    /const preferences = useDocumentPreferences\(\{ docId, adapter, t \}\)/,
+  );
+  assert.match(documentView, /preferences\.openPreferences\('document'\)/);
   assert.doesNotMatch(sidebar, /useDocumentPreferences/);
 
-  // The single write path lives with the controller in SpaceApp.tsx.
-  assert.equal((app.match(/saveInstructions/g) || []).length, 1);
+  // The single write path lives with the shared preferences controller.
+  assert.equal((preferences.match(/saveInstructions/g) || []).length, 1);
   assert.equal((sidebar.match(/saveInstructions/g) || []).length, 0);
-  assert.doesNotMatch(app, /saveCollaboration/);
+  assert.doesNotMatch([app, documentView, preferences].join('\n'), /saveCollaboration/);
 });
 
 test('the shared header copy is localized in both dictionaries', () => {
@@ -119,9 +120,9 @@ test('the shared header copy is localized in both dictionaries', () => {
 test('the switch thumb reports the save state, in sight and to a screen reader', () => {
   // The thumb is 22px of header real estate, so the state rides there as one icon
   // and the header keeps a single seat for mode and save state together.
-  const block = app.slice(
-    app.indexOf('const saveStateIcons'),
-    app.indexOf('* One comment balloon'),
+  const block = controls.slice(
+    controls.indexOf('const saveStateIcons'),
+    controls.indexOf('export function ReviewSendButton'),
   );
   assert.match(
     block,

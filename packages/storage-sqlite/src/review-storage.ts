@@ -2,20 +2,24 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import {
-  COMMENT_STATUSES,
-  REVIEW_STORAGE_CONTRACT,
-  SUGGESTION_STATUSES,
-  assertReviewStorage,
-} from '@cospace/review-core';
+import { REVIEW_STORAGE_CONTRACT, assertReviewStorage } from '@cospace/review-core';
 import { safeErrorCode, safeFaultDomain } from '@cospace/diagnostics';
 import type {
   ReviewDocument,
-  ReviewTreeNode,
   ReviewStorage,
+  ReviewTree,
   SaveInstructionsInput,
+  TreeTransactionScope,
 } from '@cospace/review-core';
-import { stateSchema } from './kernel-state.ts';
+import {
+  hasKernelRows,
+  installKernelRows,
+  readKernelTreeRevision,
+  syncKernelInstructions,
+  syncKernelNodes,
+  syncKernelTree,
+} from './kernel-state.ts';
+import { isPersistedDocument, isRecord, isTreeNode, readPayload } from './kernel-records.ts';
 import type { KernelState } from './kernel-state.ts';
 import { readDataState } from './data-state.ts';
 import { upgradeLegacyDatabase } from './kernel-migration.ts';
@@ -31,77 +35,10 @@ type Diagnostic = (event: string, fields?: Record<string, unknown>) => void;
 const clone = <T>(value: T): T => (value === undefined ? value : structuredClone(value));
 const fingerprint = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const expiredOperation = JSON.stringify({ cospaceExpired: true });
 const fail = (code: string, message: string): never => {
   throw Object.assign(new Error(message), { code, faultDomain: 'core' });
 };
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-const isNonNegativeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const suggestionStatuses: ReadonlySet<string> = new Set(SUGGESTION_STATUSES);
-const commentStatuses: ReadonlySet<string> = new Set(COMMENT_STATUSES);
-const isPersistedDocument = (value: unknown): value is ReviewDocument => {
-  if (
-    !isRecord(value) ||
-    typeof value.id !== 'string' ||
-    typeof value.title !== 'string' ||
-    typeof value.content !== 'string' ||
-    !isNonNegativeInteger(value.version) ||
-    (value.revision !== undefined && !isNonNegativeInteger(value.revision)) ||
-    !Array.isArray(value.suggestions) ||
-    !Array.isArray(value.comments)
-  )
-    return false;
-  return (
-    value.suggestions.every(
-      (item) =>
-        isRecord(item) &&
-        typeof item.id === 'string' &&
-        typeof item.status === 'string' &&
-        suggestionStatuses.has(item.status) &&
-        isNonNegativeInteger(item.baseVersion) &&
-        isNonNegativeInteger(item.from) &&
-        isNonNegativeInteger(item.to) &&
-        item.to >= item.from &&
-        typeof item.expected === 'string' &&
-        typeof item.replacement === 'string' &&
-        isNonNegativeInteger(item.order),
-    ) &&
-    value.comments.every(
-      (item) =>
-        isRecord(item) &&
-        typeof item.id === 'string' &&
-        typeof item.status === 'string' &&
-        commentStatuses.has(item.status),
-    )
-  );
-};
-const isTreeNode = (value: unknown): value is ReviewTreeNode =>
-  (isRecord(value) &&
-    typeof value.id === 'string' &&
-    value.kind === 'folder' &&
-    (typeof value.parentId === 'string' || value.parentId === null) &&
-    typeof value.name === 'string' &&
-    typeof value.sortOrder === 'number' &&
-    typeof value.createdAt === 'string' &&
-    typeof value.updatedAt === 'string') ||
-  (isRecord(value) &&
-    typeof value.id === 'string' &&
-    value.kind === 'document' &&
-    typeof value.documentId === 'string' &&
-    (typeof value.parentId === 'string' || value.parentId === null) &&
-    typeof value.sortOrder === 'number' &&
-    typeof value.createdAt === 'string' &&
-    typeof value.updatedAt === 'string');
-const isKernelState = (value: unknown): value is KernelState =>
-  isRecord(value) &&
-  value.storageVersion === 1 &&
-  Array.isArray(value.documents) &&
-  value.documents.every(isPersistedDocument) &&
-  Array.isArray(value.nodes) &&
-  value.nodes.every(isTreeNode) &&
-  isNonNegativeInteger(value.treeRevision) &&
-  isRecord(value.instructions);
 const legacyInputs = (
   request: { operation?: string; input?: Record<string, unknown> } | null | undefined,
   priorResult: string,
@@ -225,12 +162,8 @@ export class SqliteReviewStorage implements ReviewStorage {
         onCommit(change);
       } catch {}
     };
-    // A profile written before the aggregate state existed is converted here,
-    // before the reader opens it. Doing it at open (rather than refusing and
-    // asking the user to run an offline script) is what keeps an upgrade from
-    // turning existing documents into a dead end. The conversion keeps a
-    // verified backup and is a no-op once state is present.
-    if (resolvedPath !== ':memory:' && !initialState && existsSync(resolvedPath)) {
+    // Upgrade where the data lives before serving any reads or writes.
+    if (resolvedPath !== ':memory:' && existsSync(resolvedPath)) {
       const current = readDataState(resolvedPath);
       if (current.needsConversion) {
         const started = performance.now();
@@ -256,25 +189,29 @@ export class SqliteReviewStorage implements ReviewStorage {
       }
     }
     this.db = new DatabaseSync(resolvedPath, { timeout: 5000 });
-    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
-    this.db.exec('PRAGMA journal_mode=WAL;');
-    this.db.exec(stateSchema);
-    this.db.exec('BEGIN IMMEDIATE');
     try {
-      if (!this.db.prepare('SELECT 1 FROM review_kernel_state WHERE id=1').get()) {
-        const state = {
-          ...(initialState?.() || { documents: [], nodes: [], treeRevision: 0, instructions: {} }),
-          storageVersion: 1,
-        };
-        this.db
-          .prepare('INSERT INTO review_kernel_state(id,payload) VALUES(1,?)')
-          .run(JSON.stringify(state));
+      this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
+      this.db.exec('PRAGMA journal_mode=WAL;');
+      if (!hasKernelRows(this.db)) {
+        this.#transaction({
+          request: null,
+          apply: () => {
+            if (hasKernelRows(this.db)) return;
+            installKernelRows(
+              this.db,
+              initialState?.() ?? {
+                documents: [],
+                nodes: [],
+                treeRevision: 0,
+                instructions: {},
+                storageVersion: 1,
+              },
+            );
+          },
+        });
       }
-      this.db.exec('COMMIT');
+      readKernelTreeRevision(this.db);
     } catch (error) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {}
       this.db.close();
       throw error;
     }
@@ -285,24 +222,21 @@ export class SqliteReviewStorage implements ReviewStorage {
     this.db.close();
   }
 
-  #state(): KernelState {
-    const row = this.db.prepare('SELECT payload FROM review_kernel_state WHERE id=1').get() as
-      { payload: string } | undefined;
-    if (!row) return fail('UNSUPPORTED_SCHEMA', 'Review state is unavailable');
-    try {
-      const state: unknown = JSON.parse(row.payload);
-      if (!isKernelState(state))
-        return fail('UNSUPPORTED_SCHEMA', 'Review state version is unsupported');
-      return state;
-    } catch {
-      return fail('UNSUPPORTED_SCHEMA', 'Review state is invalid');
-    }
+  #orderedRows(table: 'review_kernel_documents' | 'review_kernel_nodes') {
+    return this.db
+      .prepare(`SELECT id,position,payload FROM ${table} ORDER BY position`)
+      .all()
+      .map(({ id, position, payload }) => {
+        if (typeof id !== 'string' || typeof position !== 'number' || typeof payload !== 'string')
+          return fail('UNSUPPORTED_SCHEMA', 'Stored review record is invalid');
+        return { id, position, payload };
+      });
   }
 
-  #write(state: KernelState) {
-    this.db
-      .prepare('UPDATE review_kernel_state SET payload=? WHERE id=1')
-      .run(JSON.stringify(state));
+  #document(row: { id: string; payload: unknown }): ReviewDocument {
+    const document = readPayload(row.payload, isPersistedDocument);
+    if (document.id !== row.id) fail('UNSUPPORTED_SCHEMA', 'Stored document ID is invalid');
+    return document;
   }
 
   #transaction<T>({
@@ -310,20 +244,27 @@ export class SqliteReviewStorage implements ReviewStorage {
     request,
     apply,
     onReplay,
+    documentId,
   }: {
     operationId?: string;
     request: unknown;
-    apply: (state: KernelState) => T;
+    apply: () => T;
     onReplay?: () => void;
+    documentId?: string;
   }): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const requestFingerprint = fingerprint(request);
-      if (operationId) {
+      const requestFingerprint = operationId ? fingerprint(request) : undefined;
+      if (operationId && requestFingerprint !== undefined) {
         const previous = this.db
           .prepare('SELECT fingerprint,result,legacy FROM review_kernel_operations WHERE id=?')
           .get(operationId) as { fingerprint: string; result: string; legacy: number } | undefined;
         if (previous) {
+          if (previous.result === expiredOperation)
+            fail(
+              'OPERATION_EXPIRED',
+              'This operation cannot be replayed because its document was deleted',
+            );
           if (
             previous.fingerprint !== requestFingerprint &&
             !(
@@ -336,29 +277,34 @@ export class SqliteReviewStorage implements ReviewStorage {
           )
             fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
           onReplay?.();
-          const result = JSON.parse(previous.result) as T;
-          if (isRecord(result) && (result as { cospaceExpired?: unknown }).cospaceExpired === true)
-            fail(
-              'OPERATION_EXPIRED',
-              'This operation cannot be replayed because its document was deleted',
-            );
+          const stored: unknown = JSON.parse(previous.result);
+          const result = (
+            isRecord(stored) && typeof stored.cospaceDocumentId === 'string' ? stored.value : stored
+          ) as T;
           this.db.exec('COMMIT');
           return result;
         }
       }
-      const state = this.#state();
-      const result = apply(state);
-      this.#write(state);
-      if (operationId)
+      const result = apply();
+      if (operationId && requestFingerprint !== undefined)
         this.db
           .prepare(
             'INSERT INTO review_kernel_operations(id,fingerprint,result,legacy) VALUES(?,?,?,0)',
           )
           // A mutation may legitimately produce no value; storing `null` keeps
           // the replay contract (one JSON document per operation) intact.
-          .run(operationId, requestFingerprint, JSON.stringify(result ?? null));
+          .run(
+            operationId,
+            requestFingerprint,
+            JSON.stringify(
+              documentId === undefined
+                ? (result ?? null)
+                : { cospaceDocumentId: documentId, value: result ?? null },
+            ),
+          );
+      const returned = clone(result);
       this.db.exec('COMMIT');
-      return clone(result);
+      return returned;
     } catch (error) {
       try {
         this.db.exec('ROLLBACK');
@@ -374,20 +320,35 @@ export class SqliteReviewStorage implements ReviewStorage {
     }
   }
 
-  readDocument(id: string) {
-    return clone(this.#state().documents.find((document) => document.id === id) || null);
+  readDocument(id: string): ReviewDocument | null {
+    const row = this.db.prepare('SELECT payload FROM review_kernel_documents WHERE id=?').get(id);
+    return row ? this.#document({ id, payload: row.payload }) : null;
   }
-  listDocuments() {
-    return clone(this.#state().documents);
+
+  listDocuments(): ReviewDocument[] {
+    return this.#orderedRows('review_kernel_documents').map((row) => this.#document(row));
   }
-  readTree() {
-    const { documents, nodes, treeRevision } = this.#state();
-    return clone({ documents, nodes, treeRevision });
+
+  readTree(): ReviewTree {
+    this.db.exec('SAVEPOINT read_review_tree');
+    try {
+      return {
+        documents: this.listDocuments(),
+        nodes: this.#orderedRows('review_kernel_nodes').map(({ payload }) =>
+          readPayload(payload, isTreeNode),
+        ),
+        treeRevision: readKernelTreeRevision(this.db),
+      };
+    } finally {
+      this.db.exec('RELEASE read_review_tree');
+    }
   }
-  readInstructions(scope: 'global' | 'document' = 'global', docId?: string) {
-    return clone(
-      this.#state().instructions[scope === 'global' ? 'global' : `doc:${docId}`] || null,
-    );
+
+  readInstructions(scope: 'global' | 'document' = 'global', docId?: string): unknown {
+    const row = this.db
+      .prepare('SELECT payload FROM review_kernel_instructions WHERE scope=?')
+      .get(scope === 'global' ? 'global' : `doc:${docId}`);
+    return typeof row?.payload === 'string' ? JSON.parse(row.payload) : null;
   }
 
   transactDocument<T>(
@@ -398,18 +359,15 @@ export class SqliteReviewStorage implements ReviewStorage {
     mutate: (document: ReviewDocument) => T,
     outcome?: { replayed: boolean },
   ): T {
-    // One parse per write: the change set is recorded inside the transaction
-    // instead of re-reading the whole state before and after it.
     let committed: ChangeSet | null = null;
     const result = this.#transaction({
       operationId,
       request,
+      documentId: id,
       ...(outcome ? { onReplay: () => (outcome.replayed = true) } : {}),
-      apply: (state) => {
-        const index = state.documents.findIndex((document) => document.id === id);
-        if (index < 0) fail('DOCUMENT_NOT_FOUND', 'Document not found');
-        const document = state.documents[index];
-        if (document === undefined) throw new Error('Document index invariant violated');
+      apply: () => {
+        const document = this.readDocument(id);
+        if (!document) return fail('DOCUMENT_NOT_FOUND', 'Document not found');
         if (
           expectedRevision !== undefined &&
           expectedRevision !== null &&
@@ -417,7 +375,11 @@ export class SqliteReviewStorage implements ReviewStorage {
         )
           fail('VERSION_CONFLICT', 'Document changed');
         const result = mutate(document);
+        if (document.id !== id) fail('INVALID_INPUT', 'Document ID cannot be changed');
         document.revision = (document.revision ?? document.version ?? 0) + 1;
+        this.db
+          .prepare('UPDATE review_kernel_documents SET payload=? WHERE id=?')
+          .run(JSON.stringify(document), id);
         committed = { documentsChanged: [{ id, revision: document.revision }] };
         if (result && typeof result === 'object' && !Array.isArray(result))
           return { ...result, revision: document.revision };
@@ -432,41 +394,87 @@ export class SqliteReviewStorage implements ReviewStorage {
     expectedRevision: number | undefined,
     operationId: string,
     request: unknown,
-    mutate: (state: KernelState) => T,
+    mutate: (state: ReviewTree) => T,
+    scope?: TreeTransactionScope,
   ): T {
     let committed: ChangeSet | null = null;
     const result = this.#transaction({
       operationId,
       request,
-      apply: (state) => {
-        if (expectedRevision !== undefined && expectedRevision !== state.treeRevision)
+      apply: () => {
+        const treeRevision = readKernelTreeRevision(this.db);
+        if (expectedRevision !== undefined && expectedRevision !== treeRevision)
           fail('TREE_CONFLICT', 'Tree changed; refresh and retry');
+        const documentCount = Number(
+          this.db.prepare('SELECT COUNT(*) AS count FROM review_kernel_documents').get()?.count ??
+            0,
+        );
+        const nodeRows = this.#orderedRows('review_kernel_nodes');
+        const nodeDocumentCount = nodeRows.filter((row) => {
+          const node = readPayload(row.payload, isTreeNode);
+          return node.kind === 'document';
+        }).length;
+        // A document without a node means a row was added outside this build;
+        // read everything once so the check stays fail-closed. Otherwise a
+        // command only reads the documents its scope can touch.
+        const scoped = scope !== undefined && documentCount === nodeDocumentCount;
+        const documents = scoped
+          ? this.#scopedDocumentRows(scope, nodeRows)
+          : this.#orderedRows('review_kernel_documents');
+        const nodes = nodeRows;
+        const previousInstructions = new Map<string, string>();
+        for (const { scope, payload } of this.db
+          .prepare('SELECT scope,payload FROM review_kernel_instructions')
+          .iterate()) {
+          if (typeof scope !== 'string' || typeof payload !== 'string')
+            return fail('UNSUPPORTED_SCHEMA', 'Stored collaboration instructions are invalid');
+          previousInstructions.set(scope, payload);
+        }
+        const state: ReviewTree = {
+          documents: documents.map((row) => this.#document(row)),
+          nodes: nodes.map(({ payload }) => readPayload(payload, isTreeNode)),
+          instructions: Object.fromEntries(
+            [...previousInstructions].map(([key, value]) => [key, JSON.parse(value)]),
+          ),
+          treeRevision,
+        };
         const previousRevisions = new Map(
           state.documents.map((document) => [document.id, document.revision ?? null]),
         );
-        const removed = new Set(state.documents.map((document) => document.id));
+        const removed = new Map(state.documents.map((document) => [document.id, document]));
         const result = mutate(state);
         for (const document of state.documents) removed.delete(document.id);
         // Deleting a document must also drop its document-scoped instructions in
         // the same commit; the storage owns this invariant, not the caller.
-        for (const id of removed) delete state.instructions[`doc:${id}`];
+        const instructions = state.instructions ?? {};
+        for (const id of removed.keys()) delete instructions[`doc:${id}`];
+        if (removed.size) this.#expireDocumentOperations(removed);
         state.treeRevision += 1;
-        for (const document of state.documents) {
-          const node = state.nodes.find(
-            (item) => item.kind === 'document' && item.documentId === document.id,
+        if (scoped) this.#syncScopedTree(state, nodes);
+        else {
+          const placements = new Map(
+            state.nodes.flatMap((node) =>
+              node.kind === 'document' ? [[node.documentId, node] as const] : [],
+            ),
           );
-          if (node) {
-            document.parentId = node.parentId;
-            document.sortOrder = node.sortOrder;
+          for (const document of state.documents) {
+            const node = placements.get(document.id);
+            if (node) {
+              document.parentId = node.parentId;
+              document.sortOrder = node.sortOrder;
+            }
           }
+          syncKernelTree(this.db, state, documents, nodes);
         }
+        syncKernelInstructions(this.db, instructions, previousInstructions);
         const documentsChanged: NonNullable<ChangeSet['documentsChanged']> = [];
         for (const document of state.documents) {
           const previous = previousRevisions.get(document.id);
           if (previous === undefined || previous !== (document.revision ?? null))
             documentsChanged.push({ id: document.id, revision: document.revision ?? null });
         }
-        for (const id of removed) documentsChanged.push({ id, revision: null, deleted: true });
+        for (const id of removed.keys())
+          documentsChanged.push({ id, revision: null, deleted: true });
         committed = { treeRevision: state.treeRevision, documentsChanged };
         if (result && typeof result === 'object' && !Array.isArray(result))
           return { ...result, treeRevision: state.treeRevision };
@@ -477,33 +485,142 @@ export class SqliteReviewStorage implements ReviewStorage {
     return result;
   }
 
-  /**
-   * Drop the retained payload of a deleted document's operations.
-   *
-   * Rows keep their ID and fingerprint but carry a tombstone marker, so a replay
-   * reports `OPERATION_EXPIRED` instead of running again. The scan matches the
-   * document ID in the recorded results (`id` for document writes, `docId` for
-   * instruction saves); rows written before that shape existed are left alone.
-   */
-  purgeDocumentHistory(docId: string): { purged: number } {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const rows = this.db
-        .prepare(
-          `SELECT id FROM review_kernel_operations
-           WHERE json_extract(result, '$.id') = ? OR json_extract(result, '$.docId') = ?`,
-        )
-        .all(docId, docId) as { id: string }[];
-      const update = this.db.prepare('UPDATE review_kernel_operations SET result=? WHERE id=?');
-      for (const row of rows) update.run(JSON.stringify({ cospaceExpired: true }), row.id);
-      this.db.exec('COMMIT');
-      return { purged: rows.length };
-    } catch (error) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {}
-      throw error;
+  /** Read only the document rows a directory command can reach. */
+  #scopedDocumentRows(
+    scope: TreeTransactionScope,
+    nodes: readonly { id: string; position: number; payload: string }[],
+  ) {
+    const wanted = new Set(scope.documentIds ?? []);
+    if (scope.parents) {
+      const parents = new Set(scope.parents.map((parent) => parent ?? null));
+      for (const row of nodes) {
+        const node = readPayload(row.payload, isTreeNode);
+        if (node.kind === 'document' && parents.has(node.parentId ?? null))
+          wanted.add(node.documentId);
+      }
     }
+    const read = this.db.prepare(
+      'SELECT id,position,payload FROM review_kernel_documents WHERE id=?',
+    );
+    const rows: { id: string; position: number; payload: string }[] = [];
+    for (const id of wanted) {
+      const row = read.get(id) as { id: string; position: number; payload: string } | undefined;
+      if (row) rows.push(row);
+    }
+    return rows.sort((left, right) => left.position - right.position);
+  }
+
+  /**
+   * Persist a scoped directory change.
+   *
+   * Every node is written because the tree order is shared; document payloads
+   * are written only for rows the command added, removed, or re-parented.
+   */
+  #syncScopedTree(
+    state: ReviewTree,
+    nodes: readonly { id: string; position: number; payload: string }[],
+  ) {
+    const oldNodes = new Map(
+      nodes.flatMap((row) => {
+        const node = readPayload(row.payload, isTreeNode);
+        return node.kind === 'document' ? [[node.documentId, node] as const] : [];
+      }),
+    );
+    const newNodes = new Map(
+      state.nodes.flatMap((node) =>
+        node.kind === 'document' ? [[node.documentId, node] as const] : [],
+      ),
+    );
+    const nextDocuments = new Map(state.documents.map((document) => [document.id, document]));
+    const insert = this.db.prepare(
+      'INSERT INTO review_kernel_documents(id,position,payload) VALUES(?,?,?)',
+    );
+    const update = this.db.prepare('UPDATE review_kernel_documents SET payload=? WHERE id=?');
+    const remove = this.db.prepare('DELETE FROM review_kernel_documents WHERE id=?');
+    let nextPosition =
+      Number(
+        this.db
+          .prepare('SELECT coalesce(max(position)+1,0) AS position FROM review_kernel_documents')
+          .get()?.position ?? 0,
+      ) || 0;
+    for (const id of oldNodes.keys()) if (!newNodes.has(id)) remove.run(id);
+    for (const [id, node] of newNodes) {
+      const prior = oldNodes.get(id);
+      const document = nextDocuments.get(id);
+      if (!prior) {
+        if (!document) return fail('UNSUPPORTED_SCHEMA', 'A new document could not be read.');
+        insert.run(id, nextPosition, JSON.stringify(document));
+        nextPosition += 1;
+        continue;
+      }
+      if (prior.parentId === node.parentId && prior.sortOrder === node.sortOrder) continue;
+      const current = document ?? this.#rowDocument(id);
+      if (!current) return fail('UNSUPPORTED_SCHEMA', 'A moved document could not be read.');
+      current.parentId = node.parentId;
+      current.sortOrder = node.sortOrder;
+      update.run(JSON.stringify(current), id);
+    }
+    syncKernelNodes(this.db, state.treeRevision, state.nodes, nodes);
+  }
+
+  #rowDocument(id: string): ReviewDocument | null {
+    const row = this.db
+      .prepare('SELECT id,payload FROM review_kernel_documents WHERE id=?')
+      .get(id) as { id: string; payload: string } | undefined;
+    return row ? this.#document(row) : null;
+  }
+
+  #expireDocumentOperations(removed: ReadonlyMap<string, ReviewDocument>) {
+    if (removed.size === 0) return;
+    // Older results carry document IDs, suggestion IDs, or a send's comment
+    // list. Match those known shapes before the document metadata disappears.
+    const suggestionIds = new Set(
+      [...removed.values()].flatMap((document) => document.suggestions.map(({ id }) => id)),
+    );
+    const removedId = (id: unknown) => typeof id === 'string' && removed.has(id);
+    const decision = (value: unknown) =>
+      isRecord(value) &&
+      (typeof value.id === 'string' || typeof value.id === 'number') &&
+      suggestionIds.has(String(value.id)) &&
+      ['accepted', 'rejected', 'conflicted', 'already_decided'].includes(String(value.status));
+    const update = this.db.prepare('UPDATE review_kernel_operations SET result=? WHERE id=?');
+    // Results written since the kernel format record their document in the
+    // envelope, so SQLite can select them by value instead of handing every
+    // row to JavaScript.
+    const ids = [...removed.keys()];
+    const placeholders = ids.map(() => '?').join(',');
+    const direct = this.db
+      .prepare(
+        `SELECT id FROM review_kernel_operations
+         WHERE result <> ? AND json_valid(result)
+           AND json_extract(result,'$.cospaceDocumentId') IN (${placeholders})`,
+      )
+      .all(expiredOperation, ...ids);
+    for (const { id } of direct) if (typeof id === 'string') update.run(expiredOperation, id);
+
+    // A legacy result has no envelope. Fallback scan: it runs only while such a
+    // row exists and its cost is one JSON parse per legacy row, not per operation.
+    const legacy = this.db.prepare(
+      `SELECT id, result FROM review_kernel_operations
+       WHERE result <> ? AND json_valid(result)
+         AND json_extract(result,'$.cospaceDocumentId') IS NULL`,
+    );
+    const expiredIds: string[] = [];
+    for (const { id, result } of legacy.iterate(expiredOperation)) {
+      if (typeof id !== 'string' || typeof result !== 'string') continue;
+      const value: unknown = JSON.parse(result);
+      const belongs = isRecord(value)
+        ? removedId(value.docId) ||
+          (value.deleted !== true && removedId(value.id)) ||
+          decision(value) ||
+          (Array.isArray(value.comments) &&
+            value.comments.some(
+              (comment: unknown) => isRecord(comment) && removedId(comment.docId),
+            ))
+        : Array.isArray(value) && value.some(decision);
+      if (belongs) expiredIds.push(id);
+    }
+    for (const id of expiredIds) update.run(expiredOperation, id);
   }
 
   transactInstructions<T>(
@@ -514,11 +631,20 @@ export class SqliteReviewStorage implements ReviewStorage {
     return this.#transaction({
       operationId: input.operationId,
       request,
-      apply: (state) => {
-        if (input.scope === 'document' && !state.documents.some((item) => item.id === input.docId))
+      apply: () => {
+        if (
+          input.scope === 'document' &&
+          !this.db
+            .prepare('SELECT 1 FROM review_kernel_documents WHERE id=?')
+            .get(input.docId ?? '')
+        )
           fail('DOCUMENT_NOT_FOUND', 'Document not found');
         const key = input.scope === 'global' ? 'global' : `doc:${input.docId}`;
-        const current = state.instructions[key];
+        const row = this.db
+          .prepare('SELECT payload FROM review_kernel_instructions WHERE scope=?')
+          .get(key);
+        const payload = typeof row?.payload === 'string' ? row.payload : undefined;
+        const current: unknown = payload === undefined ? null : JSON.parse(payload);
         const currentVersion =
           typeof current === 'object' &&
           current !== null &&
@@ -527,7 +653,11 @@ export class SqliteReviewStorage implements ReviewStorage {
             ? current.version
             : 0;
         const result = mutate(currentVersion);
-        state.instructions[key] = result;
+        syncKernelInstructions(
+          this.db,
+          { [key]: result },
+          payload === undefined ? new Map() : new Map([[key, payload]]),
+        );
         return result;
       },
     });

@@ -1,5 +1,7 @@
 # 浏览器 Companion：Rust 二进制与国内站点分发方案
 
+> **历史归档。** 归档于 2026-12-13。文中的发布版本和部署状态是设计阶段快照。现行操作见[发布手册](../releasing.md)和 [EdgeOne Makers 部署手册](../edgeone-makers-deployment.md)。
+
 > 状态：Phase 0–1 已完成并已验证，Companion Release 已发布；Phase 2（Makers 部署）等待域名。
 >
 > 已完成：`apps/cospace-companion/` 的 Rust 双模式二进制（`mcp` 与 Native Messaging Host），与参考实现的 28 组线上交换逐字段对齐（`contract/` 快照 + `tests/contract.rs` 回放）；浏览器注册覆盖 Chrome/Edge/Brave/Chromium 与 macOS/Linux/Windows；无 Node 安装脚本与版本化资产清单；站点下载卡与构建脚本。
@@ -200,7 +202,7 @@ skill 默认取 `apps/cospace-companion/skill/cospace-review/SKILL.md`（Rust �
 - 网络约束：Makers 构建环境必须能访问发布源（默认 `api.github.com` 与 `github.com` 的 Release 下载地址）。不可达或限流时，用 `--base https://<镜像>/<tag>` 指向镜像，或把已生成的 `apps/site/downloads` 提交进仓库/由 CDN 提供；`fetch-companion-assets.mts --check` 只检查资产是否齐备，不写文件。
 - 发布后验收：`node scripts/verify-companion-assets.mts --base https://<域名>/downloads/browser-companion`，逐项核对 `latest.json`、`latest.txt`、清单、sidecar、归档摘要与归档入口。
 - **换域名要同时重建扩展**：浏览器扩展弹窗里的安装提示仍硬编码站点地址（`packages/locales/extension/{en,zh}.json`），`npm run check:site-base` 要求它与 `scripts/build-site.mts` 的 `DEFAULT_SITE_BASE_URL` 一致。切换 Makers 域名时必须改这一处、重建并重新提交扩展；只改站点构建的 `--base-url` / `COSPACE_SITE_BASE` 只会影响页面生成的指引与新部署站点的 `install/*` 默认值，无法改动已装扩展中的旧地址。
-> 具体操作顺序、控制台配置与验收命令见 [EdgeOne Makers 部署手册](./edgeone-makers-deployment.md)。
+> 具体操作顺序、控制台配置与验收命令见 [EdgeOne Makers 部署手册](../edgeone-makers-deployment.md)。
 
 - **仍待验证（Makers 侧）**：构建产物的单文件大小上限、文件数量上限、二进制下载的响应头（`Content-Type`/`Content-Disposition`）、缓存与回源行为、构建时长与网络出口、以及是否会把 `apps/site/dist/downloads` 下的非 HTML 文件原样发布。在这些限制确认前，不把 Makers 当作唯一源，保留 GitHub Release 作为备用镜像。
 

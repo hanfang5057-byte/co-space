@@ -8,7 +8,7 @@
 
 扩展商店更新和 Companion 更新分别进行。连接器更新期间，当前浏览器的本地文档仍可使用；明确检测到另一个浏览器占用时，遵循现有冲突策略。用户资料留在扩展 IndexedDB；更新程序不读取、上传或清理文档。更新不修改 Agent 配置、外部 skill 或浏览器数据。二进制内嵌的 MCP skill 随二进制更新；客户端是否重新读取由各 Agent 决定。
 
-当前代码以安装脚本下载 `latest` 和归档为主；Rust 二进制没有联网、版本发现或更新命令。Rust MCP 心跳目前不提供 `latestVersion`。macOS 安装器使用版本目录和稳定链接，Windows 使用固定的 `bin/cospace-companion.exe` 副本；Linux 安装脚本默认 `$XDG_DATA_HOME` 而 Rust 的 `install_root()` 使用 `~/.cospace-companion`，实施前必须先统一这一差异。现有资源清单与校验和结构见 `scripts/build-companion-assets.mts`，不得把同源 SHA-256 描述为发布者身份认证。
+实施前，安装脚本通过 `latest` 获取归档，Rust 二进制尚未提供联网检查。设计工作统一了安装入口，并引入签名更新清单。现行签名配置见 [Rust Companion 说明](../apps/cospace-companion/README.md#release-signing-configuration)，资产分发见 [EdgeOne Makers 部署手册](edgeone-makers-deployment.md)。
 
 ## 2. 用户流程
 

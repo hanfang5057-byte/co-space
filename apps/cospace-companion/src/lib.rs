@@ -9,8 +9,8 @@
 //!
 //! `mcp` and `host` are the same executable in two modes. The browser launches
 //! it with the extension origin as the first argument; the Agent config calls
-//! it with `mcp`. Keeping one binary per platform matches the distribution plan
-//! in `docs/rust-companion-domestic-distribution.md`.
+//! it with `mcp`. The release and deployment runbooks are
+//! `docs/releasing.md` and `docs/edgeone-makers-deployment.md`.
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

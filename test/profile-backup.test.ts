@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { IDBObjectStore } from 'fake-indexeddb';
 import { createHarness } from './support/storage.ts';
 import type { StorageHarness } from './support/storage.ts';
 import { readRawStores } from './support/indexeddb.ts';
@@ -198,6 +199,168 @@ test('repair removes only unreadable rows and unblocks directory writes', async 
   }
 });
 
+/** Add raw operation rows so a test can prove which replays a repair expires. */
+async function seedOperations(
+  harness: StorageHarness,
+  rows: Record<string, unknown>[],
+): Promise<void> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = harness.factory!.open('cospace-review-prototype');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('operations', 'readwrite');
+      for (const row of rows) tx.objectStore('operations').add(row);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+test('repair expires replay rows of the discarded documents in the same commit', async () => {
+  const { harness, dispose } = createHarness('IndexedDB');
+  try {
+    const storage = storageOf(harness);
+    const tree = await harness.kernel.readTree();
+    const kept = await harness.kernel.createDocument({
+      content: 'kept',
+      baseTreeRevision: tree.treeRevision,
+      operationId: 'op-kept',
+    });
+    const factory = harness.factory!;
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open('cospace-review-prototype');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('documents', 'readwrite');
+        for (const row of [
+          { id: 'broken-one', body: 'one' },
+          { id: 'broken-two', body: 'two' },
+        ])
+          tx.objectStore('documents').add(row);
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+    await seedOperations(harness, [
+      {
+        id: 'op-broken-indexed',
+        documentId: 'broken-one',
+        fingerprint: { algorithm: 'sha256', value: '0'.repeat(64), length: 1 },
+        result: { id: 'broken-one', content: 'SECRET' },
+      },
+      {
+        id: 'op-broken-legacy',
+        fingerprint: JSON.stringify({
+          operation: 'updateContent',
+          input: { docId: 'broken-two', content: 'SECRET' },
+        }),
+        result: { id: 'broken-two' },
+      },
+      { id: 'op-unattributed', fingerprint: 'opaque', result: { value: 'kept' } },
+    ]);
+
+    assert.deepEqual(await storage.discardUnreadableDocuments(), { discarded: 2 });
+    const raw = await readRawStores(factory);
+    assert.deepEqual(
+      raw.documents.map((row) => row.id),
+      [kept.id],
+    );
+    const expired = raw.operations.filter((row) => row.expired === true);
+    assert.deepEqual(expired.map((row) => row.id).sort(), [
+      'op-broken-indexed',
+      'op-broken-legacy',
+    ]);
+    for (const row of expired) assert.equal(Object.hasOwn(row, 'result'), false);
+    const unattributed = raw.operations.find((row) => row.id === 'op-unattributed');
+    assert.ok(unattributed);
+    assert.equal(unattributed.expired, undefined);
+    assert.ok(unattributed.result);
+
+    // Unrelated operations still replay after the repair.
+    await assert.rejects(
+      async () =>
+        harness.kernel.createDocument({
+          content: 'different',
+          baseTreeRevision: (await harness.kernel.readTree()).treeRevision,
+          operationId: 'op-kept',
+        }),
+      { code: 'OPERATION_ID_CONFLICT' },
+    );
+    assert.equal((await harness.kernel.listDocuments()).length, 1);
+  } finally {
+    harness.close();
+    dispose();
+  }
+});
+
+test('a failed replay cleanup rolls the repair back and a retry finishes it', async (t) => {
+  const { harness, dispose } = createHarness('IndexedDB');
+  t.after(dispose);
+  const factory = harness.factory!;
+  const storage = storageOf(harness);
+  await harness.kernel.readTree();
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = factory.open('cospace-review-prototype');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('documents', 'readwrite');
+      tx.objectStore('documents').add({ id: 'broken', body: 'one' });
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+  await seedOperations(harness, [
+    {
+      id: 'op-broken',
+      documentId: 'broken',
+      fingerprint: { algorithm: 'sha256', value: '0'.repeat(64), length: 1 },
+      result: { id: 'broken' },
+    },
+  ]);
+
+  let failCleanup = true;
+  const { put } = IDBObjectStore.prototype;
+  t.mock.method(
+    IDBObjectStore.prototype,
+    'put',
+    function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+      if (failCleanup && this.name === 'operations')
+        throw new Error('injected replay cleanup failure');
+      return put.call(this, value, key);
+    },
+  );
+
+  await assert.rejects(() => storage.discardUnreadableDocuments(), /injected replay cleanup/);
+  let raw = await readRawStores(factory);
+  assert.deepEqual(
+    raw.documents.map((row) => row.id),
+    ['broken'],
+  );
+  assert.equal(raw.operations.find((row) => row.id === 'op-broken')?.expired, undefined);
+
+  failCleanup = false;
+  assert.deepEqual(await storage.discardUnreadableDocuments(), { discarded: 1 });
+  raw = await readRawStores(factory);
+  assert.deepEqual(raw.documents, []);
+  assert.equal(raw.operations.find((row) => row.id === 'op-broken')?.expired, true);
+  harness.close();
+});
+
 test('deleting a document prunes its retained payload and leaves a tombstone', async () => {
   const { harness, dispose } = createHarness('IndexedDB');
   try {
@@ -343,5 +506,123 @@ test('parts are plain slices, so a missing or reordered part is rejected', async
     source.dispose();
     target.harness.close();
     target.dispose();
+  }
+});
+
+test('a full backup restores Unicode content through the single-file entry', async () => {
+  const source = createHarness('IndexedDB');
+  const target = createHarness('IndexedDB');
+  try {
+    const content = '中文 😀 \uFEFF café — line\nsecond line';
+    const tree = await source.harness.kernel.readTree();
+    const created = await source.harness.kernel.createDocument({
+      content,
+      baseTreeRevision: tree.treeRevision,
+      operationId: 'unicode-document',
+    });
+
+    const restored = await storageOf(target.harness).restoreBackupText(
+      await storageOf(source.harness).exportBackupText(),
+    );
+    assert.deepEqual(restored, { documents: 1, folders: 0, preserved: 0 });
+    const documents = await target.harness.kernel.listDocuments();
+    assert.equal(documents.length, 1);
+    assert.equal(documents[0]?.id, created.id);
+    assert.equal(documents[0]?.content, content);
+
+    // The same profile can leave as parts and come back unchanged.
+    const { parts, manifest } = await storageOf(source.harness).exportBackupChunks(1024);
+    const partsTarget = createHarness('IndexedDB');
+    try {
+      await storageOf(partsTarget.harness).restoreBackupParts(parts, manifest);
+      const partDocuments = await partsTarget.harness.kernel.listDocuments();
+      assert.equal(partDocuments[0]?.content, content);
+    } finally {
+      partsTarget.harness.close();
+      partsTarget.dispose();
+    }
+  } finally {
+    source.harness.close();
+    source.dispose();
+    target.harness.close();
+    target.dispose();
+  }
+});
+
+test('a chunked restore verifies the manifest before writing anything', async () => {
+  const source = createHarness('IndexedDB', { backupByteLimit: 4096 });
+  try {
+    await seedDocuments(source.harness, 6, 2048, 'verified');
+    const storage = storageOf(source.harness);
+    const { parts, manifest } = await storage.exportBackupChunks(1024);
+    assert.ok(parts.length > 1);
+
+    /** A fresh target proves a rejected restore wrote nothing. */
+    const rejected = async (value: string[], meta: unknown, code: string) => {
+      const target = createHarness('IndexedDB', { backupByteLimit: 4096 });
+      try {
+        await assert.rejects(() => storageOf(target.harness).restoreBackupParts(value, meta), {
+          code,
+        });
+        assert.deepEqual(await target.harness.kernel.listDocuments(), []);
+        assert.deepEqual(await storageOf(target.harness).inspectIntegrity(), {
+          documents: 0,
+          folders: 0,
+          misplaced: 0,
+        });
+      } finally {
+        target.harness.close();
+        target.dispose();
+      }
+    };
+
+    const last = parts.length - 1;
+    // Whitespace keeps the archive valid JSON while changing its bytes.
+    await rejected(
+      parts.map((part, index) => (index === last ? `${part} ` : part)),
+      manifest,
+      'BACKUP_INTEGRITY',
+    );
+    await rejected(parts.slice(0, -1), manifest, 'BACKUP_INTEGRITY');
+    await rejected([...parts, ''], manifest, 'BACKUP_INTEGRITY');
+    await rejected(
+      [parts[1] ?? '', parts[0] ?? '', ...parts.slice(2)],
+      manifest,
+      'BACKUP_INTEGRITY',
+    );
+
+    const wrongPartDigest = structuredClone(manifest);
+    const [firstFile] = wrongPartDigest.files;
+    assert.ok(firstFile);
+    wrongPartDigest.files[0] = { ...firstFile, sha256: '0'.repeat(64) };
+    await rejected(parts, wrongPartDigest, 'BACKUP_INTEGRITY');
+
+    const wrongArchiveDigest = { ...structuredClone(manifest), sha256: '0'.repeat(64) };
+    await rejected(parts, wrongArchiveDigest, 'BACKUP_INTEGRITY');
+
+    // A legacy manifest without digests still verifies sizes and part count.
+    const withoutDigests = structuredClone(manifest);
+    withoutDigests.sha256 = null;
+    for (const file of withoutDigests.files) file.sha256 = null;
+    await rejected(parts.slice(0, -1), withoutDigests, 'BACKUP_INTEGRITY');
+
+    // A manifest from another format is refused before any comparison.
+    await rejected(parts, { ...manifest, formatVersion: 3 }, 'INVALID_INPUT');
+
+    const target = createHarness('IndexedDB', { backupByteLimit: 4096 });
+    try {
+      const restored = await storageOf(target.harness).restoreBackupParts(parts, manifest);
+      assert.equal(restored.documents, 6);
+      assert.equal(restored.preserved, 0);
+      const documents = await target.harness.kernel.listDocuments();
+      assert.equal(documents.length, 6);
+      assert.ok(documents.every((document) => document.content.startsWith('verified-')));
+    } finally {
+      target.harness.close();
+      target.dispose();
+    }
+  } finally {
+    source.harness.close();
+    source.dispose();
   }
 });

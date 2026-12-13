@@ -1,9 +1,9 @@
 import type { ReviewStorage } from './model.ts';
 
 /**
- * Review storage contract v3.
+ * Review storage contract v4.
  *
- * Version 2 adds required semantics, not methods:
+ * Required semantics:
  * - a directory (tree) write refuses to run when any stored row cannot be
  *   parsed by the current rules, instead of rewriting a partial tree;
  * - deleting a document removes its document-scoped collaboration instructions
@@ -12,13 +12,11 @@ import type { ReviewStorage } from './model.ts';
  * - an omitted tree revision means "no precondition", identically on every
  *   backend;
  * - a transaction result is JSON-serializable; `undefined` is stored as `null`;
- * - operation rows are identified by a digest and, where the backend supports
- *   it, pruned when their document is deleted (`purgeDocumentHistory`), so a
- *   replayed pruned operation reports `OPERATION_EXPIRED` rather than writing
- *   again.
+ * - deletion expires identifiable document operations in the tree transaction.
+ *   Their IDs stay reserved and replay reports `OPERATION_EXPIRED`.
  */
 export const REVIEW_STORAGE_CONTRACT = Object.freeze({
-  version: 3,
+  version: 4,
   methods: Object.freeze([
     'readDocument',
     'listDocuments',

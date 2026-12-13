@@ -1350,6 +1350,10 @@
     "name": "review_backup_invalid",
     "placeholders": []
   },
+  "review.backup.integrityFailed": {
+    "name": "review_backup_integrityFailed",
+    "placeholders": []
+  },
   "review.backup.restoreTooLarge": {
     "name": "review_backup_restoreTooLarge",
     "placeholders": []

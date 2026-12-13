@@ -2,17 +2,21 @@
  * The two axes along which a profile's data can change, read in one place.
  *
  * `layout` is the schema/row version the normalized migrations recorded;
- * `representation` is how the data is organized, which changed when the
- * aggregate state replaced the normalized tables. Keeping both in one result
+ * `representation` identifies the active review storage format. Keeping both in one result
  * lets the writer, the reader and the offline CLI agree on what "up to date"
  * means instead of each probing a different table.
  */
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync } from 'node:fs';
-import { hasKernelState, hasLegacyData } from './kernel-state.ts';
+import {
+  hasKernelRows,
+  hasKernelState,
+  hasLegacyData,
+  readKernelTreeRevision,
+} from './kernel-state.ts';
 
 /** How the review data is organized on disk. */
-export type DataRepresentation = 'kernel' | 'normalized' | 'empty';
+export type DataRepresentation = 'kernel' | 'aggregate' | 'normalized' | 'empty';
 
 /**
  * Every representation a stored profile can be in.
@@ -22,6 +26,7 @@ export type DataRepresentation = 'kernel' | 'normalized' | 'empty';
  */
 export const DATA_REPRESENTATIONS = [
   'kernel',
+  'aggregate',
   'normalized',
   'empty',
 ] as const satisfies readonly DataRepresentation[];
@@ -77,6 +82,11 @@ export function readDataState(databasePath: string): DataProfileState {
   const db = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
   try {
     const layout = readLayout(db);
+    if (hasKernelRows(db)) {
+      readKernelTreeRevision(db);
+      const documents = count(db, 'SELECT COUNT(*) AS n FROM review_kernel_documents');
+      return { layout, representation: 'kernel', documents, needsConversion: false };
+    }
     if (hasKernelState(db)) {
       // Count inside SQLite: the payload holds whole documents, and parsing it
       // just to report a number would cost more than the answer is worth.
@@ -86,7 +96,7 @@ export function readDataState(databasePath: string): DataProfileState {
         )
         .get() as { n?: unknown } | undefined;
       const documents = typeof row?.n === 'number' && Number.isSafeInteger(row.n) ? row.n : 0;
-      return { layout, representation: 'kernel', documents, needsConversion: false };
+      return { layout, representation: 'aggregate', documents, needsConversion: true };
     }
     if (hasLegacyData(db)) {
       const hasDocuments = Boolean(

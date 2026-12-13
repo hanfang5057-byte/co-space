@@ -72,13 +72,14 @@ Documents, comments, and suggestions are stored in IndexedDB in your current Chr
 ## Store assets to capture from a real Chrome build
 
 - Upload the 128 px icon from `apps/browser-extension/icons/icon128.png`.
-- The 1280×800 review screenshot for this release is `artifacts/chrome-web-store/cospace-0.1.6-review.png`, captured from the unpacked extension in Chromium with sample content and a pending suggestion.
+- The 1280×800 review screenshots for this release are `artifacts/chrome-web-store/cospace-0.1.6-review-zh.png` and `cospace-0.1.6-review-en.png`, captured from the unpacked extension in Chromium with sample content, three pending suggestions, and one user comment.
 - Capture a second screenshot of the workbench data-backup dialog. Capture bridge status in the popup screenshot. Use synthetic content only; do not use DSH or desktop screenshots.
 - Confirm screenshots meet the current Dashboard dimensions and contain no real user data.
 
 ## Data-use declaration checklist
 
 - Disclose that document text, comments, suggestions, review decisions and the last assistant session are handled locally. CoSpace does not upload this data to its servers. When a user asks a connected assistant to work on a document, that assistant and its provider may process the content under their own privacy terms.
+- The publishing workflow requires the Rust Companion and extension end-to-end check in Chrome for Testing, then verifies the store ZIP before submission.
 - Confirm the public privacy notice URL (https://cospace.hakov.cn/privacy/browser-extension/) loads after the site deployment.
 - Review the final listing, data-use declarations, icon, screenshots, support route, and availability region before submission.
 

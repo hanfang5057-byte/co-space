@@ -17,7 +17,8 @@
     "packages/storage-sqlite",
     "packages/storage-indexeddb",
     "packages/profile",
-    "packages/id"
+    "packages/id",
+    "packages/skill-install"
   ],
   "engines": {
     "node": ">=22.22.2"
@@ -26,7 +27,7 @@
     "pretest": "npm run build:client",
     "test": "node --test test/*.test.ts",
     "precheck": "npm run generate:locales && npm run generate:agents && npm run check:agents && npm run generate:popup-tokens && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && node scripts/check-node-floor.mts && npm run build:client && npm run verify:architecture",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:kernel && node --test test/*.test.ts && npm run check:copy",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:install-commands && npm run check:kernel && node --test test/*.test.ts && npm run check:copy",
     "check:kernel": "npm run test --workspace @cospace/review-core",
     "typecheck": "tsc --noEmit && tsc -p packages/review-core/tsconfig.json",
     "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,mjs,cjs}\"",
@@ -41,6 +42,7 @@
     "dev:dsh": "node scripts/dev-dsh.mts",
     "dev:skill": "node scripts/dev-skill.mts",
     "build:site": "node scripts/build-site.mts",
+    "build:site:release": "node scripts/build-site.mts --require-companion-downloads",
     "build:browser-extension": "npm run package --prefix apps/browser-extension",
     "dev:browser-extension": "node scripts/dev-browser-extension.mts watch",
     "check:browser-extension": "node scripts/dev-browser-extension.mts check",
@@ -59,13 +61,13 @@
     "check:companion-contract": "node scripts/companion-contract.mts --check",
     "sync:companion-skill": "node scripts/check-companion-skill.mts --write",
     "check:companion-skill": "node scripts/check-companion-skill.mts",
-    "smoke:browser-companion": "npm run build:browser-companion && node apps/browser-extension/scripts/smoke-mcp.mts",
     "build:companion-assets": "node scripts/build-companion-assets.mts",
     "verify:companion-assets": "node scripts/verify-companion-assets.mts",
     "fetch:companion-assets": "node scripts/fetch-companion-assets.mts",
     "verify:architecture": "node scripts/verify-adapter-boundaries.mts",
     "migrate:review-kernel-state": "node scripts/migrate-review-kernel-state.mts",
     "sync:install-commands": "node scripts/sync-install-commands.mts",
+    "check:install-commands": "node scripts/sync-install-commands.mts --check",
     "pack:dsh": "node scripts/pack-dsh.mts",
     "verify:extension-package": "node scripts/verify-extension-package.mts",
     "version:dsh": "node scripts/dsh-release-intent.mts set",

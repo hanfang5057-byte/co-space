@@ -1,5 +1,7 @@
 # Wave 0+1 实施设计
 
+> **历史归档。** 归档于 2026-12-13。Wave 0/1 的设计与验收条件保留供追溯。现行数据规则见[数据升级手册](../data-upgrades.md)。
+
 - 归属：[audit-remediation-plan.md](audit-remediation-plan.md) 的 Wave 0 与 Wave 1
 - 状态：**已实施（2026-12-13）**，结果与偏差见 [audit-remediation-plan.md](audit-remediation-plan.md) 第十节
 - 覆盖：A1、A5、A2 止血、N1、N2、N7；Wave 0 的验收基建
@@ -29,7 +31,7 @@ cd /tmp/cospace-baseline && npm ci
 npm run check            # 记录：类型/lint/格式/内核/根测试/拷贝检查
 ```
 
-把输出版本、Node 版本、通过数与耗时记入 `docs/audit-remediation-plan.md` 第十节。本机当前 `node_modules` 是 `--omit=dev` 的部分安装，因此**必须在干净副本上做**，不能以本地结果代替。
+把输出版本、Node 版本、通过数与耗时记入[修复与验收计划](audit-remediation-plan.md)第十节。本机当前 `node_modules` 是 `--omit=dev` 的部分安装，因此**必须在干净副本上做**，不能以本地结果代替。
 
 ### 1.2 `npm test` 自足（N4）
 
