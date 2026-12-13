@@ -600,6 +600,8 @@ test('a chunked restore verifies the manifest before writing anything', async ()
     const wrongArchiveDigest = { ...structuredClone(manifest), sha256: '0'.repeat(64) };
     await rejected(parts, wrongArchiveDigest, 'BACKUP_INTEGRITY');
 
+    await rejected(parts, { ...manifest, totalBytes: manifest.totalBytes + 1 }, 'BACKUP_INTEGRITY');
+
     // A legacy manifest without digests still verifies sizes and part count.
     const withoutDigests = structuredClone(manifest);
     withoutDigests.sha256 = null;
@@ -622,6 +624,39 @@ test('a chunked restore verifies the manifest before writing anything', async ()
       target.dispose();
     }
   } finally {
+    source.harness.close();
+    source.dispose();
+  }
+});
+
+test('a backup without checksums restores into an empty profile and cannot overwrite existing data', async () => {
+  const source = createHarness('IndexedDB');
+  const target = createHarness('IndexedDB');
+  try {
+    await seedDocuments(source.harness, 1, 1024, 'restored');
+    const { parts, manifest } = await storageOf(source.harness).exportBackupChunks(1024);
+    const sizeOnlyManifest = {
+      ...manifest,
+      sha256: null,
+      files: manifest.files.map((file) => ({ ...file, sha256: null })),
+    };
+    const targetStorage = storageOf(target.harness);
+    assert.deepEqual(await targetStorage.restoreBackupParts(parts, sizeOnlyManifest), {
+      documents: 1,
+      folders: 0,
+      preserved: 0,
+    });
+    await seedDocuments(target.harness, 1, 1024, 'existing');
+    const before = JSON.parse(await targetStorage.exportBackupText()) as { stores: unknown };
+
+    await assert.rejects(() => targetStorage.restoreBackupParts(parts, sizeOnlyManifest), {
+      code: 'ALREADY_EXISTS',
+    });
+    const after = JSON.parse(await targetStorage.exportBackupText()) as { stores: unknown };
+    assert.deepEqual(after.stores, before.stores);
+  } finally {
+    target.harness.close();
+    target.dispose();
     source.harness.close();
     source.dispose();
   }
