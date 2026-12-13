@@ -1,6 +1,7 @@
 import { translateExtension } from './i18n.ts';
 import { createId } from '@cospace/id';
-import { hasExclusiveAccess } from './bridge-access.ts';
+import { compatibleCompanionVersion, hasExclusiveAccess } from './bridge-access.ts';
+import { setToolbarStatus } from './toolbar-status.ts';
 import { parseCompanionUpdateStart, parseCompanionUpdateStatus } from './companion-update.ts';
 import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
@@ -345,6 +346,7 @@ function connectHost() {
     if (!message) return;
     if (message.kind === 'lifecycle') {
       if (message.event === 'restarting') {
+        setToolbarStatus('attention');
         updateReconnectAfter = Date.now() + 20_000;
         void chrome.storage?.session
           ?.set({ [reconnectAfterKey]: updateReconnectAfter })
@@ -352,6 +354,7 @@ function connectHost() {
         void broadcast({ type: 'companion-restarting' });
       } else {
         bridgeInUse = true;
+        setToolbarStatus('attention');
         void chrome.alarms.clear(bridgeReconnectAlarm);
         for (const waiter of pending.values()) {
           waiter.reject(
@@ -416,6 +419,7 @@ function connectHost() {
     bridgeVerified = false;
     for (const waiter of pending.values()) waiter.reject(new Error('Native bridge disconnected'));
     pending.clear();
+    setToolbarStatus(bridgeInUse || Date.now() < updateReconnectAfter ? 'attention' : 'offline');
     void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });
     if (!bridgeInUse) scheduleBridgeReconnect();
   });
@@ -677,12 +681,14 @@ async function ensureBridgeConnected(): Promise<unknown> {
   // A previous conflict may have ended while this browser was disconnected.
   // Only a new explicit host signal confirms that it is still present.
   bridgeInUse = false;
+  if (!bridgeVerified) setToolbarStatus('attention');
   bridgeCheck = pingHost()
     .then((result) => {
       if (!hasExclusiveAccess(result)) {
         throw Object.assign(new Error('Companion must be updated'), { code: 'UPDATE_COMPANION' });
       }
       bridgeVerified = true;
+      setToolbarStatus(compatibleCompanionVersion(result) === null ? 'attention' : 'online');
       void hostRequest('previewReady', { language: translateExtension('htmlLang') }).catch(
         () => {},
       );
@@ -692,6 +698,16 @@ async function ensureBridgeConnected(): Promise<unknown> {
       return result;
     })
     .catch((error: unknown) => {
+      const code = responseErrorCode(error);
+      const needsAttention =
+        bridgeInUse ||
+        Date.now() < updateReconnectAfter ||
+        code === 'BRIDGE_IN_USE' ||
+        code === 'UPDATE_EXTENSION' ||
+        code === 'UPDATE_COMPANION' ||
+        code === 'BRIDGE_PROTOCOL_MISMATCH' ||
+        code === 'SERVICE_DRAINING';
+      setToolbarStatus(needsAttention ? 'attention' : 'offline');
       void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });
       if (!bridgeInUse) scheduleBridgeReconnect();
       throw error;

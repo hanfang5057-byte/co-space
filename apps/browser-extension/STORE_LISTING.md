@@ -1,6 +1,6 @@
 # Chrome Web Store listing draft
 
-Keep this copy aligned with the shipped build. Confirm the data-use declarations and privacy statements against the Chrome Web Store Dashboard before submission.
+Updated December 13, 2026 for the 0.1.6 release candidate. Confirm the data-use declarations and privacy statements against the Chrome Web Store Dashboard before submission.
 
 ## Basic details
 
@@ -9,6 +9,7 @@ Keep this copy aligned with the shipped build. Confirm the data-use declarations
 - Short description: **在浏览器中整理文档并与 AI 助手协作；逐条查看修改建议，由你决定是否采纳。**
 - Category: **Productivity**
 - Language: **Chinese (Simplified)**
+- Single purpose: **Review documents and decide which edits suggested by an AI assistant to keep.**
 - Support URL: `https://github.com/hanfang5057-byte/co-space/issues`
 - Privacy policy URL: `https://cospace.hakov.cn/privacy/browser-extension/`
 - English privacy section: `https://cospace.hakov.cn/privacy/browser-extension/#privacy-en`
@@ -23,6 +24,7 @@ CoSpace 是一款本地优先的 AI 文档协作工作台。你可以在浏览�
 - 在独立的浏览器工作台管理文档和文件夹。
 - 为文档片段添加评论，并查看 AI 助手提出的修改建议。
 - 逐条采纳或拒绝建议；AI 助手不会替你作决定。
+- 在助手支持的侧栏或浏览器工作台中审阅同一份文档，两处的修改会同步。
 - 在工作台中导出完整 JSON 备份，并恢复到空的 CoSpace 浏览器资料库。
 - 通过 Chrome Native Messaging 连接用户安装的本机 MCP Companion。
 
@@ -48,6 +50,7 @@ CoSpace is a local-first workspace for collaborating with an AI assistant on doc
 - Organize documents and folders in a dedicated browser workspace.
 - Comment on specific passages and see related suggested edits.
 - Keep or reject each suggestion yourself; the AI assistant never makes that decision for you.
+- Review the same document in the browser workspace and in a compatible assistant sidebar. Edits stay in sync while both are open.
 - Export a complete JSON backup and restore it to an empty CoSpace browser profile.
 - Connect the separately installed MCP Companion through Chrome Native Messaging.
 
@@ -63,16 +66,26 @@ Documents, comments, and suggestions are stored in IndexedDB in your current Chr
 ## Permission justification
 
 - `nativeMessaging`: Connects to the separately installed, user-local CoSpace MCP Companion so the AI assistant configured by the user can access selected CoSpace documents and comments. The extension does not declare broad host access or read the active webpage.
+- `alarms`: Schedules local reconnection attempts so the browser and assistant can resume their connection after the browser goes idle or the connector restarts.
+- `storage`: Remembers the last local assistant session so the connection can resume when the extension wakes up.
 
 ## Store assets to capture from a real Chrome build
 
 - Upload the 128 px icon from `apps/browser-extension/icons/icon128.png`.
-- Capture a screenshot of the actual extension review page in Chrome, showing a sample document and pending suggestions.
+- The 1280×800 review screenshot for this release is `artifacts/chrome-web-store/cospace-0.1.6-review.png`, captured from the unpacked extension in Chromium with sample content and a pending suggestion.
 - Capture a second screenshot of the workbench data-backup dialog. Capture bridge status in the popup screenshot. Use synthetic content only; do not use DSH or desktop screenshots.
 - Confirm screenshots meet the current Dashboard dimensions and contain no real user data.
 
 ## Data-use declaration checklist
 
-- Declare document/comment content and user activity only as required by the Dashboard questionnaire; explain local storage and user-initiated MCP transfer.
+- Disclose that document text, comments, suggestions, review decisions and the last assistant session are handled locally. CoSpace does not upload this data to its servers. When a user asks a connected assistant to work on a document, that assistant and its provider may process the content under their own privacy terms.
 - Confirm the public privacy notice URL (https://cospace.hakov.cn/privacy/browser-extension/) loads after the site deployment.
 - Review the final listing, data-use declarations, icon, screenshots, support route, and availability region before submission.
+
+## Version history
+
+| Version | Date | Changes | Status |
+| --- | --- | --- | --- |
+| 0.1.6 | 2026-12-13 | Live review in a compatible assistant sidebar, synchronized workbench edits, and clearer connection status. | Draft |
+
+The last automated submission attempt failed at Chrome Web Store OAuth token exchange. Confirm the current item status and highest uploaded version in the Dashboard before submitting 0.1.6. Revalidate the OAuth configuration before relying on automated submissions.

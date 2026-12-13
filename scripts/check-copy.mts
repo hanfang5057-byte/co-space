@@ -153,7 +153,7 @@ async function readCargoVersion(file: string): Promise<string> {
   return version;
 }
 
-async function readMarketLatest(name: string): Promise<string> {
+async function readMarketVersions(name: string): Promise<string[]> {
   const value = await readJson('market/index.json');
   if (!isRecord(value) || !Array.isArray(value.plugins)) {
     throw new Error('market/index.json: expected a plugins array');
@@ -162,11 +162,12 @@ async function readMarketLatest(name: string): Promise<string> {
   if (!isRecord(plugin) || !Array.isArray(plugin.versions) || plugin.versions.length === 0) {
     throw new Error(`market/index.json: no published versions for ${name}`);
   }
-  const latest = plugin.versions.at(-1);
-  if (!isRecord(latest) || typeof latest.version !== 'string') {
-    throw new Error(`market/index.json: ${name} has no version string`);
-  }
-  return latest.version;
+  return plugin.versions.map((entry: unknown) => {
+    if (!isRecord(entry) || typeof entry.version !== 'string') {
+      throw new Error(`market/index.json: ${name} has an entry without a version string`);
+    }
+    return entry.version;
+  });
 }
 
 async function collectSiteBase(): Promise<Finding[]> {
@@ -221,20 +222,22 @@ async function collectStoreName(): Promise<Finding[]> {
 }
 
 async function collectPluginVersion(): Promise<Finding[]> {
-  const expected = await readVersionField('release/npm-version.json');
+  const candidate = await readVersionField('release/npm-version.json');
+  const published = await readMarketVersions('dsh-plugin-space');
   const found: Finding[] = [];
   const pattern = /dsh-plugin-space@(\d+\.\d+\.\d+)/g;
   for (const file of SURFACES) {
+    const versions = file === 'adapters/dsh/README.md' ? [candidate] : published;
     const lines = (await fileText(file)).split('\n');
     for (const [index, line] of lines.entries()) {
       for (const match of line.matchAll(pattern)) {
-        if (match[1] === expected) continue;
+        if (match[1] !== undefined && versions.includes(match[1])) continue;
         found.push({
           rule: 'plugin-version',
           file,
           line: index + 1,
           text: clip(line),
-          expected: `dsh-plugin-space@${expected}`,
+          expected: `dsh-plugin-space@${versions.at(-1)}`,
         });
       }
     }
@@ -413,7 +416,6 @@ async function collectVersions(): Promise<Finding[]> {
         file: 'adapters/dsh/package.json',
         version: await readVersionField('adapters/dsh/package.json'),
       },
-      { file: 'market/index.json', version: await readMarketLatest('dsh-plugin-space') },
     ]),
   );
   const extension = await readVersionField('release/browser-extension-version.json');

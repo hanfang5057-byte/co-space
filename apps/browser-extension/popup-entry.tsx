@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChevronRight, Copy } from 'lucide-react';
 import { ConflictPage } from './conflict-page.tsx';
-import { BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED } from './version.ts';
+import { compatibleCompanionVersion } from './bridge-access.ts';
 import type { ReviewDocumentSummary } from '../../packages/adapter-contract/src/index.ts';
 import { reviewDisplayName, translateExtension } from './i18n.ts';
 import { agentAvatars } from '../../packages/review-ui/src/agents.generated.ts';
@@ -36,7 +36,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const extensionId = chrome.runtime.id;
 const t = translateExtension;
-let iconUpdate = 0;
 const promptTextKey: Record<PromptKind, string> = {
   install: 'popup.prompt.text',
   configure: 'popup.prompt.configureText',
@@ -130,72 +129,6 @@ function parseSessions(value: unknown): AssistantSession[] {
       },
     ];
   });
-}
-
-/** Status dot radius as a fraction of the icon size. */
-const TRAFFIC_DOT_SCALE = 0.19;
-
-/** Status dot inner (coloured) radius as a fraction of the dot radius. */
-const TRAFFIC_DOT_CORE = 0.62;
-
-/** Draw the bridge status onto the action icon, without blocking the caller. */
-function setTrafficIcon(status: BridgeStatus): void {
-  void updateTrafficIcon(status);
-}
-
-/**
- * Repaint the toolbar icon for the current bridge status.
- *
- * Chrome uses the 16 px representation on standard displays and 32 px on
- * HiDPI ones, so both are drawn from their own raster at 1:1 and handed over
- * together. Resampling one bitmap into the other is what previously left the
- * toolbar mark soft, so each size is composited separately.
- */
-async function updateTrafficIcon(status: BridgeStatus): Promise<void> {
-  const color =
-    status === 'online'
-      ? '#21845a'
-      : status === 'checking' || status === 'attention'
-        ? '#cc8a12'
-        : '#c74640';
-  const update = ++iconUpdate;
-  const sizes = [16, 32] as const;
-  try {
-    const images = await Promise.all(sizes.map((size) => loadActionIcon(size)));
-    if (update !== iconUpdate) return;
-    const imageData: Record<number, ImageData> = {};
-    for (const [index, size] of sizes.entries()) {
-      const image = images[index];
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const context = canvas.getContext('2d');
-      if (!image || !context) continue;
-      context.drawImage(image, 0, 0, size, size);
-      const radius = size * TRAFFIC_DOT_SCALE;
-      const center = size - radius;
-      context.beginPath();
-      context.arc(center, center, radius, 0, Math.PI * 2);
-      context.fillStyle = '#fff';
-      context.fill();
-      context.beginPath();
-      context.arc(center, center, radius * TRAFFIC_DOT_CORE, 0, Math.PI * 2);
-      context.fillStyle = color;
-      context.fill();
-      imageData[size] = context.getImageData(0, 0, size, size);
-    }
-    await chrome.action.setIcon({ imageData });
-  } catch {
-    // The action icon is decoration: never let it break the popup.
-  }
-}
-
-/** Load one generated action icon at its native size. */
-async function loadActionIcon(size: number): Promise<HTMLImageElement> {
-  const image = new Image();
-  image.src = chrome.runtime.getURL(`icons/icon${size}.png`);
-  await image.decode();
-  return image;
 }
 
 function StatusChip({ tone, label, ring }: { tone: ChipTone; label: string; ring: boolean }) {
@@ -330,32 +263,23 @@ function PopupApp() {
   async function checkBridge() {
     setBridge('checking');
     setBridgeDetail(t('popup.bridge.checking'));
-    setTrafficIcon('checking');
     setHostVersion(null);
     try {
       const raw: unknown = await chrome.runtime.sendMessage({ type: 'bridge-ping' });
       const response: Envelope = isRecord(raw) ? raw : {};
       if (response.ok === true && isRecord(response.result)) {
-        const result = response.result;
-        const protocol = result.negotiatedProtocolVersion;
-        if (
-          typeof result.companionVersion === 'string' &&
-          typeof protocol === 'number' &&
-          protocol >= BRIDGE_PROTOCOL_MIN_SUPPORTED &&
-          protocol <= BRIDGE_PROTOCOL_MAX_SUPPORTED
-        ) {
-          setHostVersion(result.companionVersion);
+        const version = compatibleCompanionVersion(response.result);
+        if (version !== null) {
+          setHostVersion(version);
           setConflict(false);
           setBridge('online');
-          setBridgeDetail(t('popup.bridge.companionVersion', { version: result.companionVersion }));
-          setTrafficIcon('online');
+          setBridgeDetail(t('popup.bridge.companionVersion', { version }));
           await refreshSessions();
           return;
         }
         setHostVersion(null);
         setBridge('attention');
         setBridgeDetail(t('popup.bridge.incompatible'));
-        setTrafficIcon('attention');
         return;
       }
       if (response.code === 'BRIDGE_IN_USE') {
@@ -370,16 +294,13 @@ function PopupApp() {
       ) {
         setBridge('attention');
         setBridgeDetail(t('popup.bridge.extensionMismatch'));
-        setTrafficIcon('attention');
         return;
       }
       setBridge('offline');
       setBridgeDetail(t('popup.bridge.disconnected'));
-      setTrafficIcon('offline');
     } catch {
       setBridge('offline');
       setBridgeDetail(t('popup.bridge.unreachable'));
-      setTrafficIcon('offline');
     }
   }
 

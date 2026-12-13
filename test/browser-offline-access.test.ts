@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 interface RequestEnvelope {
   ok: boolean;
@@ -20,7 +21,7 @@ function isRecordPayload(value: unknown): value is Record<string, unknown> {
 }
 
 /** Exercise actual worker dispatch with simulated native messaging and IndexedDB. */
-test('local operations remain available offline and on old hosts, but confirmed conflicts block them', async () => {
+test('local operations remain available offline and on old hosts, but confirmed conflicts block them', async (context) => {
   let mode: 'missing' | 'old' | 'conflict' | 'current' = 'missing';
   let worker: RuntimeListener | undefined;
   let activeDisconnect: (() => void) | undefined;
@@ -30,7 +31,43 @@ test('local operations remain available offline and on old hosts, but confirmed 
   let connections = 0;
   let lastUpdatePayload: unknown;
   const sessionValues: Record<string, unknown> = {};
+  let iconColor: string | undefined;
+  const assertIconColor = async (color: string) => {
+    await setImmediate();
+    assert.equal(iconColor, color);
+  };
+  context.mock.method(globalThis, 'fetch', async () => ({
+    blob: async () => new Blob(),
+  }));
+  const canvas = class {
+    getContext() {
+      return {
+        fillStyle: '',
+        drawImage() {},
+        beginPath() {},
+        arc() {},
+        fill() {},
+        getImageData() {
+          return this.fillStyle;
+        },
+      };
+    }
+  };
+  Object.defineProperties(globalThis, {
+    OffscreenCanvas: { value: canvas, configurable: true },
+    createImageBitmap: { value: async () => ({ close() {} }), configurable: true },
+  });
+  context.after(() => {
+    Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
+    Reflect.deleteProperty(globalThis, 'createImageBitmap');
+  });
   const chromeMock = {
+    action: {
+      async setIcon({ imageData }: { imageData: Record<number, string> }) {
+        iconColor = imageData[16];
+      },
+    },
+    i18n: { getMessage: () => 'en' },
     runtime: {
       id: 'test-extension',
       getURL: (page: string) => `chrome-extension://test-extension/${page}`,
@@ -85,6 +122,10 @@ test('local operations remain available offline and on old hosts, but confirmed 
                   result: { operationId: 'AbCdEf0123456789', state: 'downloading' },
                 }),
               );
+              return;
+            }
+            if (message.method === 'previewReady') {
+              queueMicrotask(() => onMessage?.({ id: message.id, result: {} }));
               return;
             }
             if (message.method !== 'ping') return;
@@ -154,12 +195,15 @@ test('local operations remain available offline and on old hosts, but confirmed 
   };
   const first = await create();
   assert.equal(first.ok, true, JSON.stringify(first));
+  await assertIconColor('#c74640');
   mode = 'old';
   assert.equal((await send({ type: 'bridge-ping' })).code, 'UPDATE_COMPANION');
+  await assertIconColor('#cc8a12');
   assert.equal((await create()).ok, true, 'old host allows document creation');
   activeDisconnect?.();
   mode = 'conflict';
   assert.equal((await send({ type: 'bridge-ping' })).code, 'BRIDGE_IN_USE');
+  await assertIconColor('#cc8a12');
   const blocked = await create();
   assert.equal(blocked.ok, false);
   assert.equal(blocked.code, 'BRIDGE_IN_USE');
@@ -199,6 +243,11 @@ test('local operations remain available offline and on old hosts, but confirmed 
   );
   mode = 'current';
   assert.equal((await send({ type: 'bridge-ping' })).ok, true);
+  await assertIconColor('#21845a');
+  activeDisconnect?.();
+  await assertIconColor('#c74640');
+  assert.equal((await send({ type: 'bridge-ping' })).ok, true);
+  await assertIconColor('#21845a');
   assert.equal((await create()).ok, true, 'verified host allows local operations');
   const summaries = await send({ type: 'review-api', method: 'getDocumentSummaries' });
   assert.equal(summaries.ok, true);
@@ -232,6 +281,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
   assert.equal(sessions[0]?.companionVersion, '1.0.0');
 
   activeNativeMessage?.({ kind: 'lifecycle', event: 'restarting' });
+  await assertIconColor('#cc8a12');
   assert.equal(typeof sessionValues.companionUpdateReconnectAfter, 'number');
   assert.equal((await send({ type: 'companion-status', force: false })).code, 'SERVICE_DRAINING');
   assert.equal((await create()).ok, true, 'local documents stay available while switching');
