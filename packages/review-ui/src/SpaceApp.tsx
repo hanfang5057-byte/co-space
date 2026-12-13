@@ -759,6 +759,7 @@ export function useSpaceReview(
   );
   const [zoom, setZoom] = useState(1);
   const [busy, setBusy] = useState(false);
+  const sendingRef = useRef(false);
   const [message, setMessage] = useState('');
   // Failures are reported through the shared alert dialog; `message` keeps
   // only non-blocking notices such as "prompt copied".
@@ -1217,8 +1218,13 @@ export function useSpaceReview(
         : canCopy
           ? 'copy'
           : 'unavailable',
-  ) =>
-    perform(async () => {
+  ) => {
+    // The dialog closes before React re-renders the disabled send button, so a
+    // double click can reach this twice. The first call owns the operation until
+    // it settles, which also keeps the prompt count at one.
+    if (sendingRef.current) return Promise.resolve(null);
+    sendingRef.current = true;
+    return perform(async () => {
       if (!docId) throw Object.assign(new Error(t('send.none')), { code: 'DOCUMENT_NOT_FOUND' });
       // Unknown results are retryable only through this explicit action; the
       // caller confirms it in the send dialog.
@@ -1294,7 +1300,10 @@ export function useSpaceReview(
         await reload(docId);
         setActiveComment(null);
       }
+    }).finally(() => {
+      sendingRef.current = false;
     });
+  };
   const deleteComment = (id: string) =>
     perform(async () => {
       if (!docId)
