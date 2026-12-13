@@ -76,10 +76,16 @@ test('the required check loads the guard from the base SHA with a read-only toke
     'utf8',
   );
   assert.doesNotMatch(workflow, /^ {2}pull_request_target:/m);
-  assert.match(workflow, /^ {2}pull_request:\n {4}types:.*\n {4}branches: \[codex\/pr-129-verification-base\]$/m);
+  assert.match(
+    workflow,
+    /^ {2}pull_request:\n {4}types:.*\n {4}branches: \[codex\/pr-129-verification-base\]$/m,
+  );
   assert.match(workflow, /^ {2}pull_request_review:\n {4}types: \[submitted, dismissed\]$/m);
   assert.match(workflow, /^ {4}name: Check agent PR contract$/m);
-  assert.match(workflow, /^ {4}if: github\.event\.pull_request\.base\.ref == 'codex\/pr-129-verification-base'$/m);
+  assert.match(
+    workflow,
+    /^ {4}if: github\.event\.pull_request\.base\.ref == 'codex\/pr-129-verification-base'$/m,
+  );
   assert.match(workflow, /group: agent-pr-guard-\$\{\{ github\.event\.pull_request\.number \}\}/u);
   assert.match(workflow, /cancel-in-progress: false/u);
   assert.match(workflow, /^ +ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/m);
