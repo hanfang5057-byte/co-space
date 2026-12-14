@@ -75,7 +75,6 @@ test('technical gate requires every technical check, excluding contract and appr
         ...checks,
         { name: 'Check agent PR contract', conclusion: 'FAILURE' },
         { name: 'Check human approval', conclusion: 'PENDING' },
-        { name: 'Human approval', conclusion: 'PENDING' },
         { name: 'Classify approval requirement', conclusion: 'SUCCESS' },
       ],
       'MERGEABLE',

@@ -116,17 +116,23 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.doesNotMatch(workflow, /secrets\./u);
   assert.match(workflow, /group: agent-approval-\$\{\{ github\.event\.pull_request\.number \}\}/u);
   assert.match(workflow, /cancel-in-progress: true/u);
-  assert.match(workflow, /^ {4}environment: agent-human-approval$/m);
-  assert.match(workflow, /^ {4}if: needs\.classify\.outputs\.required == 'true'$/m);
-  assert.match(workflow, /Check human approval/u);
-  assert.match(workflow, /^ {4}needs: \[classify, approval\]$/m);
+  const gate = workflow.split('\n  gate:')[1] ?? '';
+  assert.match(gate, /Check human approval/u);
+  assert.match(gate, /^ {4}needs: classify$/m);
+  assert.ok(
+    gate.includes(
+      "needs.classify.outputs.required == 'true' && 'agent-human-approval' || 'agent-ordinary'",
+    ),
+  );
+  assert.match(gate, /runs\/\$GITHUB_RUN_ID\/approvals/u);
+  assert.doesNotMatch(workflow, /^ {2}approval:/m);
   assert.match(workflow, /always\(\)/u);
   assert.match(workflow, /^ +ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/m);
   assert.match(workflow, /^ +persist-credentials: false$/m);
   assert.doesNotMatch(workflow, /^ +ref:.*pull_request\.head/m);
   assert.match(workflow, /issues\/\$issue/u);
   assert.match(workflow, /CLASSIFY" != "success"/u);
-  assert.match(workflow, /APPROVAL" != "success"/u);
+  assert.ok(gate.includes('if [ "$REQUIRED" = "false" ]; then exit 0; fi'));
   assert.match(workflow, /REQUIRED" != "true" \] && \[ "\$REQUIRED" != "false"/u);
   assert.match(workflow, /true\|false\) ;;/u);
   assert.match(workflow, /! -f scripts\/agent\/approval\.mts/u);

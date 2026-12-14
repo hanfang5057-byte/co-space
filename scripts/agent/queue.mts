@@ -168,7 +168,6 @@ const required = [
 export const NON_TECHNICAL_CHECKS = [
   'Check agent PR contract',
   'Classify approval requirement',
-  'Human approval',
   'Check human approval',
 ] as const;
 /** Technical review ignores the merge-time contract and human approval checks. */
