@@ -20,7 +20,7 @@ concurrency:
 jobs:
   classify:
     name: Classify approval requirement
-    if: github.event.pull_request.base.ref == 'dev'
+    if: github.event.pull_request.base.ref == 'dev' || github.event.pull_request.base.ref == 'probe/issue-147-base'
     runs-on: ubuntu-latest
     outputs:
       required: ${{ steps.classify.outputs.required }}
