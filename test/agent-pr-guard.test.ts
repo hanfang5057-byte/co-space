@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   evaluatePullRequest,
-  legacyApprovalRequired,
   isAgentPullRequest,
   isProtectedPath,
   PROTECTED_FILES,
@@ -94,7 +96,7 @@ test('the contract workflow loads the base SHA with a read-only token', () => {
   assert.match(workflow, /^ +persist-credentials: false$/m);
   assert.doesNotMatch(workflow, /^ +\w+: write$/m);
   assert.doesNotMatch(workflow, /^ +ref:.*pull_request\.head/m);
-  assert.match(workflow, /reviews\?per_page/u);
+  assert.doesNotMatch(workflow, /reviews\?per_page/u);
 });
 
 test('the approval gate waits on a protected environment and fails closed', () => {
@@ -301,25 +303,41 @@ test('a non-batch PR with a review marker is still held to the batch receipt', (
   assert.equal(evaluatePullRequest(pr).ok, false);
 });
 
-test('rollout keeps the legacy enforcement and checks actual approval evidence', () => {
+test('only the approval gate checks actual approval evidence', () => {
   const workflow = (name: string) =>
     readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
-  assert.match(workflow('agent-pr-guard'), /reviews\?per_page/u);
+  assert.doesNotMatch(workflow('agent-pr-guard'), /reviews\?per_page/u);
   assert.match(workflow('agent-approval'), /runs\/\$GITHUB_RUN_ID\/approvals/u);
   assert.match(workflow('agent-approval'), /edited, labeled, unlabeled/u);
   assert.match(workflow('agent-issue-risk'), /issues:\s+types: \[labeled, unlabeled\]/u);
 });
 
-test('legacy approval still distinguishes the owner from an App during migration', () => {
-  const bot = base({ files: ['AGENTS.md'], labels: ['human-approved'] });
-  const review = { author: 'hanfang5057-byte', commit: bot.head, state: 'APPROVED' };
-  assert.ok(legacyApprovalRequired(bot, []));
-  assert.ok(legacyApprovalRequired(bot, [{ ...review, commit: 'b'.repeat(40) }]));
-  assert.ok(legacyApprovalRequired(bot, [review, { ...review, state: 'DISMISSED' }]));
-  assert.equal(legacyApprovalRequired(bot, [review]), false);
-  const owner = { ...bot, author: review.author, branch: 'codex/issue-42' };
-  assert.equal(legacyApprovalRequired(owner, []), false);
-  assert.ok(legacyApprovalRequired({ ...owner, labels: [] }, []));
-  assert.ok(legacyApprovalRequired(base({ labels: ['risk:high'] }), []));
-  assert.equal(legacyApprovalRequired(base(), []), false);
+test('contract CLI accepts pending approval but still blocks forbidden labels', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'contract-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'pr.json');
+  const run = (labels: string[]) => {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        baseRefName: 'dev',
+        body: 'Closes #42',
+        files: [{ path: 'AGENTS.md' }],
+        author: { login: 'cospace-issue-agent[bot]' },
+        title: 'Check approval',
+        additions: 1,
+        deletions: 0,
+        headRefOid: 'a'.repeat(40),
+        labels: labels.map((name) => ({ name })),
+      }),
+    );
+    return spawnSync(process.execPath, ['scripts/agent/pr-guard.mts', file], { encoding: 'utf8' });
+  };
+  const pending = run(['risk:high']);
+  assert.equal(pending.status, 0, pending.stderr);
+  for (const label of ['needs-human', 'do-not-merge']) {
+    const blocked = run([label, 'human-approved']);
+    assert.equal(blocked.status, 1);
+    assert.ok(blocked.stderr.includes(label));
+  }
 });

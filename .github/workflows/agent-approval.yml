@@ -5,7 +5,7 @@ on:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
     branches: [dev]
 
-# The legacy contract remains enforced during rollout. This is the new human
+# This workflow provides human
 # approval for protected paths and risk:high pull requests. The approval
 # job references a protected environment, so the gate waits instead of failing
 # while a maintainer decides. It never uses release credentials or deploys.
