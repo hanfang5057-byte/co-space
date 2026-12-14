@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { worktree } from '../scripts/agent/worktree.mts';
+import { worktree, sweepMerged } from '../scripts/agent/worktree.mts';
 
 function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'worktree-')));
@@ -23,7 +23,15 @@ function fixture() {
   const path = (n: number) => join(root, 'issue-' + n, 'repo');
   const run = (n: number, mode: 'ensure' | 'preview' | 'apply' = 'ensure', prs: unknown[] = []) =>
     worktree(cwd, root, n, mode, () => prs);
-  return { git, run, path, dev, dispose: () => rmSync(root, { recursive: true, force: true }) };
+  return {
+    cwd,
+    root,
+    git,
+    run,
+    path,
+    dev,
+    dispose: () => rmSync(root, { recursive: true, force: true }),
+  };
 }
 test('resume isolated local and remote branches and preserve conflicts', (t) => {
   const { git, run, path, dispose } = fixture();
@@ -89,4 +97,81 @@ test('cleanup requires the reviewed merged head and preserves a second task', (t
   assert.equal(git('branch', '--list', 'codex/issue-1'), '');
   assert.equal(git('rev-parse', 'origin/codex/issue-1'), head);
   assert.equal(run(2).action, 'reused');
+});
+
+test('batch sweep handles pruned squash heads, generated outputs and orphan branches without touching active work', (t) => {
+  const { git, run, path, dev, dispose, cwd, root } = fixture();
+  t.after(dispose);
+  writeFileSync(join(cwd, '.gitignore'), 'node_modules/\nadapters/dsh/client.js\n.env\n');
+  git('add', '.gitignore');
+  git('commit', '-qm', 'ignore builds');
+  git('update-ref', dev, 'HEAD');
+  const prs = new Map<string, unknown[]>();
+  for (const id of [1, 2, 3, 4, 5, 6, 7]) {
+    run(id);
+    writeFileSync(join(path(id), 'feature-' + id), 'feature');
+    git('-C', path(id), 'add', '.');
+    git('-C', path(id), 'commit', '-qm', 'feature');
+    const branch = 'codex/issue-' + id;
+    const head = git('rev-parse', branch);
+    git('merge', '--squash', branch);
+    git('commit', '-qm', 'squash');
+    prs.set(branch, [
+      {
+        number: 100 + id,
+        headRefName: branch,
+        headRefOid: head,
+        baseRefName: 'dev',
+        isCrossRepository: false,
+        body: 'Closes #' + id + '\n<!-- cospace-reviewed ' + head + ' -->',
+        state: id === 4 ? 'OPEN' : 'MERGED',
+        mergeCommit: { oid: git('rev-parse', 'HEAD') },
+      },
+    ]);
+  }
+  git('update-ref', dev, 'HEAD');
+  git('branch', 'codex/unrelated');
+  mkdirSync(join(path(1), 'node_modules'));
+  writeFileSync(join(path(1), 'node_modules', 'file'), 'installed');
+  mkdirSync(join(path(1), 'adapters', 'dsh'), { recursive: true });
+  writeFileSync(join(path(1), 'adapters', 'dsh', 'client.js'), 'built');
+  writeFileSync(join(path(2), '.env'), 'keep');
+  git('worktree', 'remove', path(3));
+  git('-C', path(5), 'commit', '--allow-empty', '-qm', 'local only');
+  writeFileSync(join(path(6), 'file'), 'user edit');
+  const legacy = join(cwd, '.worktrees', 'issue-7');
+  mkdirSync(join(cwd, '.worktrees'));
+  git('worktree', 'move', path(7), legacy);
+  const sweep = (apply: boolean) => sweepMerged(cwd, root, apply, (_, branch) => prs.get(branch));
+  assert.equal(sweep(false).filter((r) => r.action === 'would-remove').length, 3);
+  assert.ok(existsSync(path(1)));
+  assert.equal(sweep(true).filter((r) => r.action === 'removed').length, 3);
+  assert.ok(!existsSync(path(1)));
+  assert.ok(!existsSync(legacy));
+  assert.equal(git('branch', '--list', 'codex/issue-1', 'codex/issue-3'), '');
+  assert.ok(git('branch', '--list', 'codex/unrelated'));
+  for (const id of [2, 4, 5, 6]) assert.ok(existsSync(path(id)));
+  assert.ok(existsSync(join(path(2), '.env')));
+  assert.ok(sweep(true).every((r) => r.action === 'preserved'));
+});
+
+test('only live planning sweeps once before querying the queue', async () => {
+  const { batchClient } = await import('../scripts/agent/batch.mts');
+  const calls: string[][] = [];
+  const execute = batchClient({
+    pages: () => {
+      if (calls.length) throw new Error('stop-before-report');
+      return [];
+    },
+    run: (bin, args) => {
+      assert.equal(bin, process.execPath);
+      calls.push(args);
+      return '[]';
+    },
+  });
+  execute(['plan', '3']);
+  assert.throws(() => execute(['plan', '0', '--record']));
+  assert.deepEqual(calls, []);
+  assert.throws(() => execute(['plan', '3', '--record']), /stop-before-report/u);
+  assert.deepEqual(calls, [['scripts/agent/worktree.mts', 'sweep', '--apply']]);
 });
