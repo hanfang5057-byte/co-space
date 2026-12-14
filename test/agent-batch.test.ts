@@ -7,6 +7,7 @@ import test from 'node:test';
 import { batchClient, intake } from '../scripts/agent/batch.mts';
 import { NON_TECHNICAL_CHECKS, plan, technicalStatus } from '../scripts/agent/queue.mts';
 import { evaluatePullRequest } from '../scripts/agent/pr-guard.mts';
+import type { SyncResult } from '../scripts/agent/worktree.mts';
 
 const request = {
   title: 'Fix sync',
@@ -125,42 +126,46 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
   let created = false;
   let opened = false;
   let failing = true;
-  const cmd = batchClient({
-    pages: (_, route) =>
-      route.startsWith('issues?') ? (created ? [apiRow(issue)] : []) : opened ? [apiRow(pr)] : [],
-    run: (bin, args) => {
-      assert.equal(bin, 'gh');
-      const [kind, op, id] = args;
-      const option = (name: string) =>
-        args.includes(name) ? (args[args.indexOf(name) + 1] ?? '') : '';
-      if (kind === 'issue' && op === 'create') {
-        issue.labels = new Set(option('--label').split(','));
-        issue.body = option('--body');
-        created = true;
-        return '#42';
-      }
-      if (op === 'edit') {
-        const row = kind === 'pr' ? pr : issue;
-        assert.equal(String(row.number), id);
-        for (const name of option('--remove-label').split(',')) row.labels.delete(name);
-        for (const name of option('--add-label').split(',').filter(Boolean)) row.labels.add(name);
-        return '';
-      }
-      if (kind === 'api' && op?.endsWith('issues/42')) return JSON.stringify(apiRow(issue));
-      if (kind === 'api' && op?.endsWith('pulls/47')) {
-        if (args.includes('PATCH')) pr.body = option('-f').slice(5);
-        return JSON.stringify(apiRow(pr));
-      }
-      if (kind === 'pr' && op === 'view')
-        return JSON.stringify({
-          headRefOid: pr.head.sha,
-          mergeable: 'MERGEABLE',
-          mergeStateStatus: 'BLOCKED',
-          statusCheckRollup: failing ? [{ name: 'unit', conclusion: 'FAILURE' }] : checks,
-        });
-      throw new Error('Unexpected operation ' + args.join(' '));
+  const cmd = batchClient(
+    {
+      pages: (_, route) =>
+        route.startsWith('issues?') ? (created ? [apiRow(issue)] : []) : opened ? [apiRow(pr)] : [],
+      run: (bin, args) => {
+        assert.equal(bin, 'gh');
+        const [kind, op, id] = args;
+        const option = (name: string) =>
+          args.includes(name) ? (args[args.indexOf(name) + 1] ?? '') : '';
+        if (kind === 'issue' && op === 'create') {
+          issue.labels = new Set(option('--label').split(','));
+          issue.body = option('--body');
+          created = true;
+          return '#42';
+        }
+        if (op === 'edit') {
+          const row = kind === 'pr' ? pr : issue;
+          assert.equal(String(row.number), id);
+          for (const name of option('--remove-label').split(',')) row.labels.delete(name);
+          for (const name of option('--add-label').split(',').filter(Boolean)) row.labels.add(name);
+          return '';
+        }
+        if (kind === 'api' && op?.endsWith('issues/42')) return JSON.stringify(apiRow(issue));
+        if (kind === 'api' && op?.endsWith('pulls/47')) {
+          if (args.includes('PATCH')) pr.body = option('-f').slice(5);
+          return JSON.stringify(apiRow(pr));
+        }
+        if (kind === 'pr' && op === 'view')
+          return JSON.stringify({
+            headRefOid: pr.head.sha,
+            mergeable: 'MERGEABLE',
+            mergeStateStatus: 'BLOCKED',
+            statusCheckRollup: failing ? [{ name: 'unit', conclusion: 'FAILURE' }] : checks,
+          });
+        throw new Error('Unexpected operation ' + args.join(' '));
+      },
     },
-  });
+    undefined,
+    (_issue, head) => ({ head, base: 'd'.repeat(40), patch: 'e'.repeat(64), files: [] }),
+  );
   assert.equal(cmd(['create', file, '--apply']), '#42');
   assert.deepEqual(cmd(['plan']), [{ issue: 42, pr: 0, head: '', action: 'claim', priority: 1 }]);
   cmd(['claim', '42']);
@@ -185,6 +190,8 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
       head: pr.head.sha,
       issue: 42,
       verdict: 'pass',
+      base: 'd'.repeat(40),
+      patch: 'e'.repeat(64),
       acceptance: 'Restart persisted',
       tests: 'Storage passed',
       failurePaths: 'Rollback verified',
@@ -192,6 +199,8 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
     }),
   );
   assert.equal(step('pass', file), 'queued');
+  assert.match(pr.body, /\*\*reviewedBase\*\*\nd{40}/u);
+  assert.match(pr.body, /\*\*patchFingerprint\*\*\ne{64}/u);
   assert.ok(pr.labels.has('agent:queued'));
   assert.ok(!pr.labels.has('agent:merge-ready'));
   assert.deepEqual(cmd(['plan']), []);
@@ -337,6 +346,19 @@ function queueFixture() {
         if (!row) throw new Error('Missing pull request');
         return JSON.stringify(row.files.map((filename) => ({ filename })));
       }
+      const pullMatch = /^pulls\/(\d+)$/u.exec(route);
+      if (pullMatch) {
+        const row = prs.find((entry) => entry.number === Number(pullMatch[1]));
+        if (!row) throw new Error('Missing pull request');
+        return JSON.stringify({
+          ...row,
+          state: 'open',
+          auto_merge: null,
+          head: { ref: row.branch, sha: row.head, repo },
+          base: { ref: 'dev', sha: '0'.repeat(40), repo },
+          labels: apiLabels(row.labels),
+        });
+      }
       const commentsMatch = /^issues\/(\d+)\/comments\?/u.exec(route);
       if (commentsMatch) {
         const row = prs.find((entry) => entry.number === Number(commentsMatch[1]));
@@ -394,10 +416,10 @@ function queueFixture() {
       }));
     throw new Error('Unexpected page ' + route);
   };
-  return { transport: { run, page }, issues, prs, addIssue, addPull };
+  return { transport: { run, page }, issues, prs, addIssue, addPull, green };
 }
 test('the delivery queue promotes one head, records the reason and skips blocked work', () => {
-  const { transport, addIssue, addPull, prs } = queueFixture();
+  const { transport, addIssue, addPull, prs, green } = queueFixture();
   for (const [issue, priority] of [
     [1, 1],
     [2, 1],
@@ -454,7 +476,14 @@ test('the delivery queue promotes one head, records the reason and skips blocked
   addIssue(7, 1, ['agent:pr-open']);
   addIssue(8, 1, ['agent:pr-open'], 'No priority line');
   addIssue(10, 1, ['agent:pr-open'], 'Priority: p1\n\nBlocked by #9');
-  addPull(104, 7, 'agent:queued', { files: ['scripts/agent/batch.mts'] });
+  addPull(104, 7, 'agent:queued', {
+    files: ['scripts/agent/batch.mts'],
+    checks: [
+      ...green,
+      { name: 'Check human approval', conclusion: 'CANCELLED' },
+      { name: 'Check human approval', conclusion: 'SUCCESS' },
+    ],
+  });
   addPull(105, 8, 'agent:queued', { mergeState: 'BEHIND' });
   addPull(106, 10);
   assert.deepEqual(cmd(['queue']), {
@@ -597,4 +626,63 @@ test('the report records a reviewed pull request waiting in the delivery queue',
   assert.throws(() =>
     store.command([id, 'set', '1', 'merged', '5', head, 'pass', 'pass', '0', 'unknown']),
   );
+});
+
+test('a behind head syncs once, records the decision and stops on conflict, race or limit', () => {
+  const { transport, addIssue, addPull } = queueFixture();
+  addIssue(1, 1, ['agent:pr-open']);
+  const pull = addPull(201, 1, 'agent:syncing', { mergeState: 'BEHIND' });
+  const head = pull.head;
+  let expectedHead = head;
+  const cmd = batchClient(
+    { run: transport.run, pages: (_bin: string, route: string) => transport.page('gh', route) },
+    (issue, expected) => {
+      assert.equal(issue, 1);
+      assert.equal(expected, expectedHead);
+      return outcome;
+    },
+  );
+  let outcome: SyncResult = {
+    action: 'synced',
+    previousHead: head,
+    head: 'b'.repeat(40),
+    base: 'c'.repeat(40),
+    previousBase: 'd'.repeat(40),
+    dev: 'e'.repeat(40),
+    patch: 'f'.repeat(64),
+    previousPatch: 'f'.repeat(64),
+    patchChanged: false,
+    scope: 'auto',
+  };
+  assert.equal(cmd(['advance', '1', '201', head, '0']), 'behind');
+  assert.ok(pull.labels.includes('agent:syncing'));
+  assert.deepEqual(cmd(['sync', '1', '201', head]), outcome);
+  assert.ok(pull.labels.includes('agent:review'));
+  assert.ok(!pull.labels.includes('agent:syncing'));
+  assert.match(pull.comments.at(-1) ?? '', /cospace-sync/u);
+  assert.match(pull.comments.at(-1) ?? '', /review scope is auto/u);
+
+  const limited = addPull(204, 1, 'agent:syncing', { mergeState: 'BEHIND' });
+  limited.comments.push('<!-- cospace-sync ' + limited.head + ' ' + limited.head + ' race -->');
+  limited.comments.push('<!-- cospace-sync ' + limited.head + ' ' + limited.head + ' race -->');
+  expectedHead = limited.head;
+  assert.deepEqual(cmd(['sync', '1', '204', limited.head]), {
+    action: 'limit',
+    head: limited.head,
+    attempts: 2,
+  });
+
+  const conflict = addPull(202, 1, 'agent:syncing', { mergeState: 'BEHIND' });
+  expectedHead = conflict.head;
+  outcome = { action: 'conflict', previousHead: conflict.head, base: 'c'.repeat(40) };
+  assert.deepEqual(cmd(['sync', '1', '202', conflict.head]), outcome);
+  assert.ok(conflict.labels.includes('agent:conflict'));
+  assert.ok(!conflict.labels.includes('agent:syncing'));
+
+  const raced = addPull(203, 1, 'agent:syncing', { mergeState: 'BEHIND' });
+  expectedHead = raced.head;
+  outcome = { action: 'race', previousHead: raced.head, base: 'c'.repeat(40) };
+  assert.deepEqual(cmd(['sync', '1', '203', raced.head]), outcome);
+  assert.match(raced.comments.at(-1) ?? '', /No push was made/u);
+  assert.ok(raced.labels.includes('agent:syncing'));
 });

@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { recommend } from './impact.mts';
 import { numberId, record, string } from './github.mts';
-import { reviewedHead } from './pr-guard.mts';
+import { isProtectedPath, reviewedHead } from './pr-guard.mts';
 import { issueBranch } from './queue.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 
@@ -63,6 +65,282 @@ function inspectPull(data: unknown, issue: number, branch: string) {
     head,
     reviewed: reviewedHead(body, head),
     merge: pr.mergeCommit ? string(record(pr.mergeCommit).oid) : '',
+  };
+}
+
+/** Stable sha256 of the complete patch between two commits. */
+function patchHash(cwd: string, base: string, head: string) {
+  const diff = execFileSync(
+    'git',
+    [
+      '-C',
+      cwd,
+      'diff',
+      '--binary',
+      '--no-color',
+      '--no-ext-diff',
+      '--no-textconv',
+      base,
+      head,
+      '--',
+    ],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  return createHash('sha256').update(diff).digest('hex');
+}
+
+/** Files changed between two commits, independent of rename detection. */
+function patchFiles(cwd: string, base: string, head: string) {
+  return execFileSync(
+    'git',
+    ['-C', cwd, 'diff', '--name-only', '--no-renames', '-z', base, head, '--'],
+    {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
+    .split('\0')
+    .filter(Boolean)
+    .sort();
+}
+
+/**
+ * Decide how much of the previous review still applies after merging dev into
+ * the delivery head. Documentation and test-only dev changes are safe to
+ * re-check automatically; code changes need an incremental dependency review;
+ * a changed patch, a sensitive path or unknown evidence needs a full pass.
+ * The patch identity is necessary but never sufficient on its own.
+ */
+export function syncScope(prFiles: string[], devFiles: string[], patchChanged: boolean) {
+  if (patchChanged) return 'full' as const;
+  if ([...prFiles, ...devFiles].some(isProtectedPath)) return 'full' as const;
+  if (recommend(prFiles).status === 'unknown' || recommend(devFiles).status === 'unknown')
+    return 'full' as const;
+  const code = devFiles.some(
+    (file) => !/(?:\.mdx?$|^docs\/|^test\/|^tests\/|^LICENSE|^CHANGELOG)/u.test(file),
+  );
+  return code ? ('incremental' as const) : ('auto' as const);
+}
+
+export interface SyncResult {
+  action: 'current' | 'synced' | 'conflict' | 'race';
+  previousHead?: string;
+  head?: string;
+  base?: string;
+  previousBase?: string;
+  dev?: string;
+  patch?: string;
+  previousPatch?: string;
+  scope?: 'auto' | 'incremental' | 'full';
+  patchChanged?: boolean;
+  files?: string[];
+}
+
+/**
+ * Read the exact reviewed patch for a head from its issue worktree. The
+ * caller records the base and fingerprint with the review conclusion so a
+ * later sync can prove whether the patch changed.
+ */
+export function reviewEvidence(
+  cwd: string,
+  root: string,
+  issue: number,
+  expectedHead: string,
+  refresh: () => void = () => {},
+) {
+  const branch = issueBranch(issue);
+  const primary = realpathSync(cwd);
+  const target = join(resolve(root), 'issue-' + issue, basename(primary));
+  const localRef = 'refs/heads/' + branch;
+  const remoteRef = 'refs/remotes/origin/' + branch;
+  const git = (...args: string[]) => command(primary, 'git', ...args);
+  const at = (...args: string[]) => command(target, 'git', ...args);
+  requireSafe(
+    lstatSync(target, { throwIfNoEntry: false })?.isDirectory() === true,
+    'missing-worktree',
+  );
+  function ref(name: string) {
+    return git('for-each-ref', '--format=%(refname) %(objectname)', name)
+      .split('\n')
+      .find((line) => line.startsWith(name + ' '))
+      ?.slice(name.length + 1);
+  }
+  refresh();
+  requireSafe(ref(remoteRef) === expectedHead, 'head-mismatch');
+  const dev = ref('refs/remotes/origin/dev');
+  if (!dev) throw new Error('missing-dev');
+  requireSafe(at('symbolic-ref', 'HEAD').trim() === localRef, 'branch-mismatch');
+  requireSafe(at('rev-parse', 'HEAD').trim() === expectedHead, 'head-mismatch');
+  requireSafe(
+    at('ls-files', '-v', '-z')
+      .split('\0')
+      .every((row) => !row || row.startsWith('H ')),
+    'hidden-index-state',
+  );
+  const status = at(
+    'status',
+    '--porcelain=v1',
+    '-z',
+    '--untracked-files=normal',
+    '--ignore-submodules=none',
+    '--ignored=matching',
+  );
+  requireSafe(
+    status
+      .split('\0')
+      .every((row) => !row || row === '!! node_modules/' || row === '!! adapters/dsh/client.js'),
+    'dirty-worktree',
+  );
+  const base = at('merge-base', dev, expectedHead).trim();
+  return {
+    head: expectedHead,
+    base,
+    patch: patchHash(target, base, expectedHead),
+    files: patchFiles(target, base, expectedHead),
+  };
+}
+
+/**
+ * Merge origin/dev into the queue head's issue worktree without rewriting
+ * history, then push only when the head and dev are unchanged since the
+ * decision. Call from the trusted primary checkout. A conflict aborts the
+ * merge; a race preserves the prepared merge commit and pushes nothing.
+ */
+export function syncIssueBranch(
+  cwd: string,
+  root: string,
+  issue: number,
+  expectedHead: string,
+  refresh: () => void = () => {},
+): SyncResult {
+  const branch = issueBranch(issue);
+  const primary = realpathSync(cwd);
+  const target = join(resolve(root), 'issue-' + issue, basename(primary));
+  const localRef = 'refs/heads/' + branch;
+  const remoteRef = 'refs/remotes/origin/' + branch;
+  const devRef = 'refs/remotes/origin/dev';
+  const git = (...args: string[]) => command(primary, 'git', ...args);
+  const at = (...args: string[]) => command(target, 'git', ...args);
+  requireSafe(
+    lstatSync(target, { throwIfNoEntry: false })?.isDirectory() === true,
+    'missing-worktree',
+  );
+  const trees = git('worktree', 'list', '--porcelain', '-z')
+    .split('\0\0')
+    .filter(Boolean)
+    .map((entry) => {
+      const rows = entry.split('\0');
+      return {
+        path: rows[0]?.slice(9),
+        ref: rows.find((row) => row.startsWith('branch '))?.slice(7),
+        locked: rows.some((row) => /^(locked|prunable)\b/u.test(row)),
+      };
+    });
+  requireSafe(trees[0]?.path === primary && primary !== target, 'not-primary');
+  requireSafe(
+    trees.filter((tree) => tree.path === target).length === 1 &&
+      trees.filter((tree) => tree.ref === localRef).length === 1 &&
+      trees.find((tree) => tree.path === target)?.ref === localRef &&
+      !trees.find((tree) => tree.path === target)?.locked,
+    'worktree-conflict',
+  );
+  function ref(name: string) {
+    return git('for-each-ref', '--format=%(refname) %(objectname)', name)
+      .split('\n')
+      .find((line) => line.startsWith(name + ' '))
+      ?.slice(name.length + 1);
+  }
+  refresh();
+  requireSafe(ref(remoteRef) === expectedHead, 'head-mismatch');
+  const dev = ref(devRef);
+  if (!dev) throw new Error('missing-dev');
+  requireSafe(at('symbolic-ref', 'HEAD').trim() === localRef, 'branch-mismatch');
+  const head = at('rev-parse', 'HEAD').trim();
+  requireSafe(ref(localRef) === head, 'head-mismatch');
+  requireSafe(
+    at('ls-files', '-v', '-z')
+      .split('\0')
+      .every((row) => !row || row.startsWith('H ')),
+    'hidden-index-state',
+  );
+  const status = at(
+    'status',
+    '--porcelain=v1',
+    '-z',
+    '--untracked-files=normal',
+    '--ignore-submodules=none',
+    '--ignored=matching',
+  );
+  requireSafe(
+    status
+      .split('\0')
+      .every((row) => !row || row === '!! node_modules/' || row === '!! adapters/dsh/client.js'),
+    'dirty-worktree',
+  );
+  const ancestor = (a: string, b: string) => {
+    try {
+      at('merge-base', '--is-ancestor', a, b);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const prepared = head !== expectedHead;
+  if (!prepared && ancestor(dev, head)) return { action: 'current', head, dev };
+  const base = at('merge-base', dev, expectedHead).trim();
+  const previousPatch = patchHash(target, base, expectedHead);
+  const prFiles = patchFiles(target, base, expectedHead);
+  let merged: string;
+  if (!prepared) {
+    try {
+      at('merge', '--no-edit', '--no-ff', dev);
+    } catch {
+      try {
+        at('merge', '--abort');
+      } catch {
+        // The merge may have failed before creating state; the worktree stays untouched.
+      }
+      return { action: 'conflict', previousHead: expectedHead, base };
+    }
+    merged = at('rev-parse', 'HEAD').trim();
+    const parents = at('rev-list', '--parents', '-n', '1', merged).trim().split(' ');
+    requireSafe(
+      parents.length === 3 && parents[1] === expectedHead && parents[2] === dev,
+      'merge-failed',
+    );
+  } else {
+    // Recover a merge prepared by an interrupted or raced push attempt.
+    const parents = at('rev-list', '--parents', '-n', '1', head).trim().split(' ');
+    requireSafe(
+      head !== expectedHead &&
+        parents.length === 3 &&
+        parents[1] === expectedHead &&
+        parents[2] === dev,
+      'stale-merge',
+    );
+    merged = head;
+  }
+  const patch = patchHash(target, dev, merged);
+  const devFiles = patchFiles(target, base, dev);
+  const scope = syncScope(prFiles, devFiles, patch !== previousPatch);
+  refresh();
+  if (ref(remoteRef) !== expectedHead || ref(devRef) !== dev)
+    return { action: 'race', previousHead: expectedHead, base };
+  at('push', 'origin', 'HEAD:' + localRef);
+  const pushed = git('ls-remote', '--heads', 'origin', branch).split('\t')[0]?.trim();
+  requireSafe(pushed === merged, 'push-failed');
+  return {
+    action: 'synced',
+    previousHead: expectedHead,
+    head: merged,
+    base: dev,
+    previousBase: base,
+    dev,
+    patch,
+    previousPatch,
+    scope,
+    patchChanged: patch !== previousPatch,
+    files: [...new Set([...prFiles, ...devFiles])].sort(),
   };
 }
 
