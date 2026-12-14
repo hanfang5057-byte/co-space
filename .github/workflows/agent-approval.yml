@@ -16,15 +16,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: agent-approval-${{ github.event.pull_request.number }}-${{ ((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base)) && github.run_id || 'active' }}
+  group: agent-approval-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   classify:
     name: Classify approval requirement
-    if: >-
-      github.event.pull_request.base.ref == 'dev' &&
-      !((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base))
     runs-on: ubuntu-latest
     outputs:
       required: ${{ steps.classify.outputs.required }}
@@ -96,15 +93,13 @@ jobs:
           echo "required=$required" >> "$GITHUB_OUTPUT"
 
   gate:
-    # Never publish a skipped check under the required name for irrelevant metadata.
-    name: >-
-      ${{ ((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base)) && 'Ignore unrelated metadata' || 'Check human approval' }}
+    # GitHub requires this exact name in the newest suite, even on metadata edits.
+    name: Check human approval
     needs: classify
     # The required check itself must wait. A downstream job leaves an older
     # successful result visible while this same commit is reclassified.
     environment: ${{ needs.classify.outputs.required == 'true' && 'agent-human-approval' || 'agent-ordinary' }}
-    if: >-
-      always() && !((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base))
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Fail closed unless the current head is approved

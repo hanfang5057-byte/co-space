@@ -117,7 +117,9 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.match(workflow, /group: agent-approval-\$\{\{ github\.event\.pull_request\.number \}\}/u);
   assert.match(workflow, /cancel-in-progress: true/u);
   const gate = workflow.split('\n  gate:')[1] ?? '';
-  assert.match(gate, /Check human approval/u);
+  assert.match(gate, /^ {4}name: Check human approval$/m);
+  assert.match(gate, /^ {4}if: always\(\)$/m);
+  assert.doesNotMatch(workflow, /Ignore unrelated metadata|github\.event\.changes/u);
   assert.match(gate, /^ {4}needs: classify$/m);
   assert.ok(
     gate.includes(
