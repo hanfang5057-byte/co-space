@@ -118,7 +118,7 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.match(workflow, /cancel-in-progress: true/u);
   const gate = workflow.split('\n  gate:')[1] ?? '';
   assert.match(gate, /^ {4}name: Check human approval$/m);
-  assert.match(gate, /^ {4}if: always\(\)$/m);
+  assert.ok(gate.includes('if: ${{ !cancelled() }}'));
   assert.doesNotMatch(workflow, /Ignore unrelated metadata|github\.event\.changes/u);
   assert.match(gate, /^ {4}needs: classify$/m);
   assert.ok(
@@ -128,7 +128,7 @@ test('the approval gate waits on a protected environment and fails closed', () =
   );
   assert.match(gate, /runs\/\$GITHUB_RUN_ID\/approvals/u);
   assert.doesNotMatch(workflow, /^ {2}approval:/m);
-  assert.match(workflow, /always\(\)/u);
+  assert.doesNotMatch(workflow, /always\(\)/u);
   assert.match(workflow, /^ +ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/m);
   assert.match(workflow, /^ +persist-credentials: false$/m);
   assert.doesNotMatch(workflow, /^ +ref:.*pull_request\.head/m);

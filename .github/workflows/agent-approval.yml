@@ -99,7 +99,7 @@ jobs:
     # The required check itself must wait. A downstream job leaves an older
     # successful result visible while this same commit is reclassified.
     environment: ${{ needs.classify.outputs.required == 'true' && 'agent-human-approval' || 'agent-ordinary' }}
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Fail closed unless the current head is approved
