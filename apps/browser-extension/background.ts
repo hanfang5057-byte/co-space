@@ -13,7 +13,8 @@ import {
 } from '../agent-co-space/native-host-config.ts';
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
 import { agentLabelPattern } from '../../packages/agents/label.generated.ts';
-import { ReviewKernel, dispatchReviewApi } from '../../packages/review-core/index.ts';
+import { ReviewKernel } from '../../packages/review-core/index.ts';
+import { dispatchReviewApi } from '../../packages/host-api/src/index.ts';
 import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.ts';
 import {
   assertReviewApiMethod,

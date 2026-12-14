@@ -29,7 +29,7 @@ async function until<T>(fn: () => Promise<T> | T, message: string, attempts = 10
 
 test(
   'open editor updates replacement decorations and clears them on decisions',
-  { skip: !chrome, timeout: 30000 },
+  { skip: !chrome && 'Chromium executable missing; set CHROME_BIN', timeout: 30000 },
   async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cospace-editor-'));
     let chromeProcess: ChildProcess | undefined, socket: WebSocket | undefined;

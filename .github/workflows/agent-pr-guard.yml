@@ -1,0 +1,65 @@
+name: Agent PR guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    branches: [dev]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard:
+    if: github.event.pull_request.base.ref == 'dev'
+    name: Check agent PR contract
+    concurrency:
+      group: agent-pr-guard-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - name: Validate issue link, base branch and protected paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          endpoint="repos/$REPO/pulls/$PR"
+          gh api "$endpoint" > "$RUNNER_TEMP/pr-meta.json"
+          gh api --paginate --slurp "$endpoint/files?per_page=100" > "$RUNNER_TEMP/pr-files.json"
+          gh api --paginate --slurp "$endpoint/reviews?per_page=100" > "$RUNNER_TEMP/pr-reviews.json"
+          gh api "$endpoint" > "$RUNNER_TEMP/pr-current.json"
+          jq -e --arg head "$HEAD_SHA" --slurpfile before "$RUNNER_TEMP/pr-meta.json" \
+            --slurpfile files "$RUNNER_TEMP/pr-files.json" \
+            --slurpfile reviews "$RUNNER_TEMP/pr-reviews.json" '
+            ($files[0] | add // []) as $paths |
+            if .head.sha != $head or $before[0].head.sha != $head
+              or .changed_files != ($paths | length) then
+              error("PR head changed or the changed-file list is incomplete")
+            else {
+              headRefName: .head.ref,
+              baseRefName: .base.ref,
+              body: (.body // ""),
+              title,
+              author: {login: .user.login},
+              labels,
+              additions,
+              deletions,
+              headRefOid: .head.sha,
+              files: ($paths | map({path: .filename, previousPath: .previous_filename})),
+              reviews: ($reviews[0] | add // [] | map({
+                author: {login: .user.login}, commit: {oid: .commit_id}, state
+              }))
+            } end
+          ' "$RUNNER_TEMP/pr-current.json" > "$RUNNER_TEMP/pr.json"
+          node scripts/agent/pr-guard.mts "$RUNNER_TEMP/pr.json"

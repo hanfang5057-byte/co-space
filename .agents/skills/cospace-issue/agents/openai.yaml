@@ -1,0 +1,6 @@
+interface:
+  display_name: "CoSpace issue"
+  short_description: "Run the CoSpace issue workflow on demand"
+  default_prompt: "Use $cospace-issue for this CoSpace request."
+policy:
+  allow_implicit_invocation: false
