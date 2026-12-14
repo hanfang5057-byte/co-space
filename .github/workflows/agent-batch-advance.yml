@@ -1,0 +1,75 @@
+name: Agent batch advance
+
+# A human squash merge is the only release signal. This workflow verifies it,
+# advances the delivery queue and prepares the next authorized head. It never
+# reviews, approves, merges or claims a new issue, and it never runs code from a
+# pull request branch.
+on:
+  pull_request:
+    types: [closed]
+    branches: [dev]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Merged pull request number to recover or re-check
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: agent-batch-advance
+  cancel-in-progress: false
+
+jobs:
+  advance:
+    name: Advance the authorized delivery queue
+    if: |
+      vars.COSPACE_BATCH_ADVANCE != 'off' &&
+      (github.event_name != 'pull_request' ||
+        (github.event.pull_request.merged == true &&
+         github.event.pull_request.head.repo.full_name == github.repository &&
+         contains(github.event.pull_request.labels.*.name, 'agent:batch')))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: dev
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - name: Verify the merge and prepare the next head
+        id: advance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || inputs.pr || '' }}
+        run: |
+          test -n "$PR"
+          out="$(node scripts/agent/batch.mts merged "$PR")"
+          printf '%s\n' "$out"
+          next="$(printf '%s' "$out" | jq -c '.next // empty')"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+          if [ -n "$next" ]; then
+            echo "Next delivery head: $next" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No queued pull request needs advancement." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Report the next action on the merged pull request
+        if: steps.advance.outputs.next != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || inputs.pr || '' }}
+          NEXT: ${{ steps.advance.outputs.next }}
+        run: |
+          test -n "$PR"
+          printf 'The batch advanced automatically. Next delivery head: #%s (%s). %s\nReview the current head before approval; no extra "done" message is required.\n' \
+            "$(jq -r '.pr' <<<"$NEXT')" \
+            "$(jq -r '.state' <<<"$NEXT")" \
+            "$(jq -r '.link // ""' <<<"$NEXT")" \
+            | gh pr comment "$PR" --body-file -

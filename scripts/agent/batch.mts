@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { names, numberId, pages, record, run, string } from './github.mts';
 import {
   dependencies,
+  latestChecks,
+  mergeReadiness,
   plan,
   queueOrder,
   technicalStatus,
@@ -20,7 +22,7 @@ import {
   reviewedHead,
 } from './pr-guard.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
-import { reviewEvidence, syncIssueBranch, type SyncResult } from './worktree.mts';
+import { reviewEvidence, syncIssueBranch, worktree, type SyncResult } from './worktree.mts';
 
 const text = (value: unknown) => {
   const result = string(value).trim();
@@ -120,24 +122,45 @@ function primaryCheckout() {
   return row.slice('worktree '.length).trim();
 }
 
-/** The command and sync adapters are replaceable for isolated acceptance tests. */
-export function batchClient(
-  transport = { run, pages },
-  sync: (issue: number, head: string, refresh: () => void) => SyncResult = (issue, head, refresh) =>
-    syncIssueBranch(
-      primaryCheckout(),
-      join(homedir(), '.codex', 'worktrees'),
-      issue,
-      head,
-      refresh,
-    ),
-  readEvidence: (
+export interface BatchAdapters {
+  sync?: (issue: number, head: string, refresh: () => void) => SyncResult;
+  readEvidence?: (
     issue: number,
     head: string,
     refresh: () => void,
-  ) => { head: string; base: string; patch: string; files: string[] } = (issue, head, refresh) =>
-    reviewEvidence(primaryCheckout(), join(homedir(), '.codex', 'worktrees'), issue, head, refresh),
-) {
+  ) => { head: string; base: string; patch: string; files: string[] };
+  verifyMerge?: (merge: string) => boolean;
+  ensureWorktree?: (issue: number) => void;
+}
+
+const worktreeRoot = () => join(homedir(), '.codex', 'worktrees');
+
+/** The command, sync, evidence and merge adapters are replaceable for tests. */
+export function batchClient(transport = { run, pages }, adapters: BatchAdapters = {}) {
+  const sync =
+    adapters.sync ??
+    ((issue: number, head: string, refresh: () => void) =>
+      syncIssueBranch(primaryCheckout(), worktreeRoot(), issue, head, refresh));
+  const readEvidence =
+    adapters.readEvidence ??
+    ((issue: number, head: string, refresh: () => void) =>
+      reviewEvidence(primaryCheckout(), worktreeRoot(), issue, head, refresh));
+  const verifyMerge =
+    adapters.verifyMerge ??
+    ((merge: string) => {
+      try {
+        transport.run('git', ['fetch', 'origin', 'dev']);
+        transport.run('git', ['merge-base', '--is-ancestor', merge, 'origin/dev']);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const ensureWorktree =
+    adapters.ensureWorktree ??
+    ((issue: number) => {
+      worktree(primaryCheckout(), worktreeRoot(), issue, 'ensure', () => {});
+    });
   const gh = (...args: string[]) => transport.run('gh', args);
   const api = (route: string, ...args: string[]) =>
     record(JSON.parse(gh('api', 'repos/{owner}/{repo}/' + route, ...args)));
@@ -174,12 +197,11 @@ export function batchClient(
     });
     // Label and body edits restart the approval suite, so GitHub returns every
     // past run. Only the newest run per check name describes the current head.
-    const latest = new Map<string, (typeof observed)[number]>();
-    for (const check of observed) {
-      const prior = latest.get(check.name);
-      if (!prior || check.at >= prior.at) latest.set(check.name, check);
-    }
-    const checks = [...latest.values()].map(({ name, conclusion }) => ({ name, conclusion }));
+    const checks = latestChecks(observed).map(({ name, conclusion, at }) => ({
+      name,
+      conclusion,
+      at,
+    }));
     const approvalCheck = checks.find((entry) => entry.name === 'Check human approval');
     const approval: 'pass' | 'wait' | 'fail' =
       approvalCheck === undefined
@@ -193,6 +215,8 @@ export function batchClient(
       head: string(row.headRefOid),
       mergeable: string(row.mergeable),
       mergeState: string(row.mergeStateStatus),
+      review: string(row.reviewDecision ?? ''),
+      checks,
       approval,
       status: technicalStatus(
         checks,
@@ -536,6 +560,160 @@ export function batchClient(
     return result(null, 'idle');
   }
 
+  function readinessSnapshot(pr: number) {
+    const row = api('pulls/' + pr);
+    const branch = record(row.head);
+    const base = record(row.base);
+    const body = string(row.body ?? '');
+    const labels = names(row.labels);
+    const full = string(record(base.repo).full_name);
+    const links = parseClosingIssueNumbers(body);
+    let issueLabels: string[] = [];
+    if (links.length === 1) issueLabels = names(api('issues/' + links[0]).labels);
+    const current = detail(pr);
+    const [owner, name] = full.split('/');
+    if (!owner || !name) throw new Error('Invalid repository');
+    const query =
+      'query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}';
+    const response = record(
+      JSON.parse(
+        gh(
+          'api',
+          'graphql',
+          '-f',
+          'query=' + query,
+          '-f',
+          'owner=' + owner,
+          '-f',
+          'repo=' + name,
+          '-F',
+          'number=' + String(pr),
+        ),
+      ),
+    );
+    const threads = record(
+      record(record(record(response.data).repository).pullRequest).reviewThreads,
+    );
+    if (!Array.isArray(threads.nodes)) throw new Error('Invalid review discussion data');
+    const unresolvedDiscussions = threads.nodes.filter(
+      (node) => record(node).isResolved === false,
+    ).length;
+    return {
+      snapshot: {
+        number: pr,
+        state: string(row.state).toUpperCase(),
+        merged: row.merged === true,
+        draft: row.draft === true,
+        base: string(base.ref),
+        sameRepo: text(record(branch.repo).full_name) === full,
+        head: current.head || string(branch.sha),
+        body,
+        labels,
+        issueLabels,
+        mergeable: current.mergeable,
+        mergeState: current.mergeState,
+        reviewDecision: current.review,
+        checks: current.checks,
+        unresolvedDiscussions,
+      },
+      link: 'https://github.com/' + full + '/pull/' + pr,
+      managed: labels.includes('agent:batch'),
+    };
+  }
+
+  function readiness(pr: number) {
+    if (!Number.isSafeInteger(pr) || pr < 1) throw new Error('Invalid pull request');
+    const { snapshot, link, managed } = readinessSnapshot(pr);
+    const result = mergeReadiness(snapshot);
+    if (parseClosingIssueNumbers(snapshot.body).length !== 1)
+      result.blockers.unshift({
+        code: 'link',
+        message: 'The pull request must close exactly one issue.',
+      });
+    if (!managed)
+      result.blockers.unshift({
+        code: 'unmanaged',
+        message: 'The pull request has no agent:batch label.',
+      });
+    return {
+      pr,
+      head: snapshot.head,
+      link,
+      ready: result.blockers.length === 0,
+      blockers: result.blockers,
+    };
+  }
+
+  /**
+   * Verify a human merge, advance the delivery queue and prepare the next head
+   * once. The marker is written last so an interrupted run is safe to repeat.
+   */
+  function advanceMerged(pr: number) {
+    if (!Number.isSafeInteger(pr) || pr < 1) throw new Error('Invalid pull request');
+    const row = api('pulls/' + pr);
+    const body = string(row.body ?? '');
+    const labels = names(row.labels);
+    const merge = string(row.merge_commit_sha ?? '');
+    if (row.merged !== true) return { action: 'not-merged', pr };
+    if (!labels.includes('agent:batch')) throw new Error('Unmanaged PR');
+    if (string(record(row.base).ref) !== 'dev') throw new Error('Merged outside dev');
+    if (!/^[a-f0-9]{40}$/u.test(merge)) throw new Error('Invalid merge commit');
+    const links = parseClosingIssueNumbers(body);
+    if (links.length !== 1) throw new Error('Expected one linked issue');
+    const marker = '<!-- cospace-advanced ' + merge + ' -->';
+    const comments = rest('issues/' + pr + '/comments?per_page=100');
+    if (comments.some((entry) => text(record(entry).body).includes(marker)))
+      return { action: 'already', pr, merge };
+    if (!verifyMerge(merge)) throw new Error('Merge commit is not in dev');
+    const queued = promoteQueue(true);
+    let next = null;
+    if (queued.head !== null) {
+      const nextRow = api('pulls/' + queued.head);
+      const nextHead = string(record(nextRow.head).sha);
+      const nextBody = string(nextRow.body ?? '');
+      const nextLinks = parseClosingIssueNumbers(nextBody);
+      const issue = nextLinks[0] ?? null;
+      let state = queued.state;
+      if (queued.state === 'syncing' && issue !== null) {
+        ensureWorktree(issue);
+        const synced = record(execute(['sync', String(issue), String(queued.head), nextHead]));
+        state = string(synced.action ?? state);
+      }
+      const full = string(record(record(nextRow.base).repo).full_name);
+      next = {
+        pr: queued.head,
+        issue,
+        head: nextHead,
+        state,
+        link: full ? 'https://github.com/' + full + '/pull/' + queued.head : null,
+      };
+    }
+    gh('pr', 'comment', String(pr), '--body', marker);
+    return { action: 'advanced', pr, merge, issue: links[0], next };
+  }
+
+  function reconcileMerged() {
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const results: unknown[] = [];
+    for (const raw of transport.pages('gh', 'pulls?base=dev&state=closed&per_page=50')) {
+      const row = record(raw);
+      const mergedAt = string(row.merged_at ?? '');
+      if (!mergedAt || Date.parse(mergedAt) < cutoff) continue;
+      if (!names(row.labels).includes('agent:batch')) continue;
+      const pr = Number(row.number);
+      try {
+        results.push(advanceMerged(pr));
+      } catch (error) {
+        results.push({
+          action: 'error',
+          pr,
+          message: error instanceof Error ? error.message : 'unknown',
+        });
+      }
+    }
+    return { action: 'reconciled', results };
+  }
+
   function active(id: number) {
     const row = api('issues/' + id);
     const issue = item(row);
@@ -587,6 +765,14 @@ export function batchClient(
     if (action === 'plan') {
       const planned = snapshot(Number(first ?? 3));
       return second === '--record' ? reports().start(planned) : planned;
+    }
+    if (action === 'readiness') {
+      if (args.length !== 2) throw new Error('Invalid readiness arguments');
+      return readiness(Number(first));
+    }
+    if (action === 'merged') {
+      if (args.length !== 2) throw new Error('Invalid merged arguments');
+      return first === '--reconcile' ? reconcileMerged() : advanceMerged(Number(first));
     }
     if (action === 'queue') {
       if (first !== undefined && first !== '--dry-run') throw new Error('Invalid queue arguments');
