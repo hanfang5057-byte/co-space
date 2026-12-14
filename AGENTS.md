@@ -69,3 +69,5 @@ DSH uses its host logger. Browser diagnostics stay in a bounded memory buffer un
 Probe approval marker two.
 
 Second protected marker.
+
+Third protected marker.
