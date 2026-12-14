@@ -73,11 +73,30 @@ jobs:
         env:
           DSH_DIST_TAG: ${{ steps.registry.outputs.tag }}
         run: echo "DSH_DIST_TAG=$DSH_DIST_TAG" >> "$GITHUB_ENV"
+      - name: Select the verified DSH source for required seam checks
+        if: steps.registry.outputs.publish == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: bb6cdc38265d7e445b9ae6e18ff025cc918a9b87
+          path: .acceptance-dsh
+          persist-credentials: false
+      - name: Require DSH seams before publishing
+        id: seams
+        if: steps.registry.outputs.publish == 'true'
+        timeout-minutes: 10
+        env:
+          COSPACE_DSH_INSTALL: ${{ github.workspace }}/.acceptance-dsh
+          NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
+        run: node scripts/check-scope.mts release dsh "$NPM_TARBALL"
       - name: Publish with Trusted Publisher
         if: steps.registry.outputs.publish == 'true'
         env:
           NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
-        run: npm publish "$NPM_TARBALL" --tag "$DSH_DIST_TAG"
+          ACCEPTED_SHA: ${{ steps.seams.outputs.artifact }}
+        run: |
+          test -n "$ACCEPTED_SHA" && test "$(sha256sum "$NPM_TARBALL" | cut -d' ' -f1)" = "$ACCEPTED_SHA" || exit 1
+          npm publish "$NPM_TARBALL" --tag "$DSH_DIST_TAG"
       - name: Verify the published version
         env:
           NPM_PACKAGE: dsh-plugin-space

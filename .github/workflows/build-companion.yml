@@ -64,9 +64,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes gcc-aarch64-linux-gnu
-      - name: Test the crate
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: cargo test --locked --manifest-path apps/cospace-companion/Cargo.toml
       - name: Build the crate
         shell: bash
         env:
@@ -96,6 +93,22 @@ jobs:
             "artifacts/companion/${{ matrix.platform }}/$binary"
           cp "build-info-${{ matrix.platform }}.txt" \
             "artifacts/companion/${{ matrix.platform }}/build-info.txt"
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        with:
+          node-version: 24
+      - name: Require native Linux Companion tests
+        id: native
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        timeout-minutes: 20
+        run: node scripts/check-scope.mts release companion artifacts/companion/linux-x64/cospace-companion
+      - name: Record accepted Linux binary
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          ACCEPTED_SHA: ${{ steps.native.outputs.artifact }}
+        run: |
+          test -n "$ACCEPTED_SHA"
+          echo "$ACCEPTED_SHA" > artifacts/companion/linux-x64/accepted.sha256
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: companion-${{ matrix.platform }}
@@ -134,6 +147,11 @@ jobs:
             mkdir -p "artifacts/companion/$platform"
             cp "$directory"/* "artifacts/companion/$platform/"
           done
+      - name: Require matching Linux acceptance before packaging
+        run: |
+          cd artifacts/companion/linux-x64
+          test "$(cat accepted.sha256)" = "$(sha256sum cospace-companion | cut -d' ' -f1)"
+          rm accepted.sha256
       - name: Generate the version manifest and archives
         run: node scripts/build-companion-assets.mts
       - name: Verify every archive and skill digest

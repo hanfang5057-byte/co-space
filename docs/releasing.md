@@ -1,5 +1,22 @@
 # Release runbook
 
+## Required product acceptance
+
+Ordinary workspace tests may skip unavailable hosts. Read the skip reason in
+the test output. A skip counts separately from passes. The migration and sending
+scopes require each listed file to run cases. Publisher jobs require all named
+checks in `scripts/lib/release-acceptance.mts`. Missing hosts, skipped checks,
+zero cases, cancellation, timeout or incomplete evidence block the affected
+product. The job summary records the artifact SHA-256, expected and completed
+required counts, missing names and exit status. Preserve that summary with the
+release record. A cancelled job without a summary cannot authorize publication.
+
+| Product | Required evidence and local invocation |
+| --- | --- |
+| DSH | Six source seam tests. Set `COSPACE_DSH_INSTALL` to the absolute source root and run `node scripts/check-scope.mts release dsh <packed.tgz>`. The publisher pins DSH 0.3.0-rc.1. Update its checkout SHA when changing the supported host. This does not replace candidate installation in a real host. |
+| Extension | Ten Chromium and MCP milestones. Set `COSPACE_E2E_CHROME` and `COSPACE_E2E_EXTENSION` to the browser executable and verified extraction of the ZIP on Linux. Build the debug Companion and run `node scripts/check-scope.mts release extension <extension.zip>`. The publisher downloads the tested ZIP and checks its digest. |
+| Companion | Linux x64 runs the Rust suite including host relay, wire contract and origin retention before uploading. Run `node scripts/check-scope.mts release companion <binary>`. Other cross-built targets rely on this matrix job. The suite exercises the test binaries. |
+
 ## Prepare and promote
 
 1. Land feature work on `dev` through a squash PR or a local merge. Run
