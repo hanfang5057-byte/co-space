@@ -103,7 +103,7 @@ export function plan(
     )
       return [];
     const linked = prs.filter(
-      (pr) => pr.branch === 'codex/issue-' + id || parseClosingIssueNumbers(pr.body).includes(id),
+      (pr) => pr.branch === issueBranch(id) || parseClosingIssueNumbers(pr.body).includes(id),
     );
     const pr = linked[0];
     const priority = Number(/(?:^|\n)Priority: p([123])\b/iu.exec(issue.body)?.[1] ?? 3);
@@ -116,7 +116,7 @@ export function plan(
         linked.length !== 1 ||
         pr.draft ||
         has(pr.labels, paused) ||
-        pr.branch !== 'codex/issue-' + id ||
+        pr.branch !== issueBranch(id) ||
         (!pr.labels.includes('agent:batch') && !interrupted) ||
         parseClosingIssueNumbers(pr.body).length !== 1 ||
         !parseClosingIssueNumbers(pr.body).includes(id)
@@ -198,4 +198,10 @@ export function repairState(reason: string, attempt: number) {
     : reason === 'conflict'
       ? 'agent:conflict'
       : 'agent:changes-requested';
+}
+
+/** Canonical branch shared by planning and local worktree management. */
+export function issueBranch(id: number) {
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error('invalid-issue');
+  return 'codex/issue-' + id;
 }

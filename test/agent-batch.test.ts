@@ -1,5 +1,6 @@
+import { decodeReport, reports } from '../scripts/agent/report.mts';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -220,4 +221,81 @@ test('recover interrupted PR registration and prevent deferred work starving fre
   const deferred = { ...issue, labels: ['agent:deferred'] };
   const ready = { ...issue, number: 13, labels: ['agent:ready'] };
   assert.equal(plan([deferred, ready], [], new Set(), 7200001, 1)[0]?.issue, 13);
+});
+
+test('fixed report resumes with every item, absolute retries and the first CI outcome', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = reports(dir);
+  assert.ok(store.start([]).endedAt);
+  const plan = [1, 2, 3, 4].map((issue) => ({
+    issue,
+    pr: 0,
+    head: '',
+    priority: 1,
+    action: 'claim',
+    body: '/secret',
+  }));
+  const { id } = store.start(plan);
+  const set = (...args: string[]) => reports(dir).command([id, 'set', ...args]);
+  set('1', 'working', '8', '-', 'pass', 'fail', '0', 'ci');
+  const waiting = ['1', 'waiting', '8', '-', 'pass', 'waiting', '1', 'unknown'];
+  set(...waiting);
+  set(...waiting);
+  set('2', 'deferred', '-', '-', 'fail', 'unknown', '2', 'limit');
+  set('3', 'failed', '-', '-', 'fail', 'unknown', '0', 'tests');
+  assert.throws(() => store.command([id, 'finish']));
+  const read = () => decodeReport(reports(dir).command([id]));
+  assert.equal(read().endedAt, null);
+  assert.deepEqual(
+    read().items.map((i) => i.state),
+    ['waiting', 'deferred', 'failed', 'planned'],
+  );
+  assert.equal(read().items[0]?.repairs, 1);
+  assert.doesNotMatch(readFileSync(join(dir, id + '.json'), 'utf8'), /secret/u);
+  set('4', 'waiting', '9', '-', 'pass', 'waiting', '0', 'unknown');
+  const head = 'a'.repeat(40);
+  const delivered = (state: string) => set('1', state, '8', head, 'pass', 'pass', '1', 'unknown');
+  delivered('ready');
+  const end = store.command([id, 'finish']);
+  assert.deepEqual(store.command([id, 'finish']), end);
+  assert.equal(read().items[0]?.firstCI, 'fail');
+  const summary = String(store.command([id, 'summary']));
+  for (const row of read().items) {
+    const line = summary.split('\n').find((s) => s.startsWith('#' + row.issue + ' ')) ?? '';
+    for (const part of [
+      row.state,
+      'repairs ' + row.repairs,
+      'CI ' + row.ci,
+      'tests ' + row.tests,
+      'reason ' + row.reason,
+      row.reviewedHead ?? 'unknown',
+    ])
+      assert.ok(line.includes(part));
+  }
+  delivered('merged');
+  assert.equal(read().items[0]?.state, 'merged');
+  delivered('published');
+  assert.equal(read().items[0]?.state, 'published');
+  assert.throws(() => delivered('ready'));
+});
+test('invalid updates, missing rows and storage failures cannot manufacture a pass', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sample = decodeReport(
+    JSON.parse(readFileSync(new URL('../docs/agent-report-v1.json', import.meta.url), 'utf8')),
+  );
+  assert.throws(() => decodeReport({ ...sample, version: 2 }));
+  assert.throws(() => decodeReport({ ...sample, items: [] }));
+  const store = reports(dir);
+  const report = store.start(sample.plan);
+  assert.throws(() =>
+    store.command([report.id, 'set', '1', 'ready', '3', '-', 'unknown', 'unknown', '0', 'unknown']),
+  );
+  assert.throws(() =>
+    store.command([report.id, 'set', '1', 'failed', '3', '-', 'fail', 'unknown', '0', '/secret']),
+  );
+  assert.deepEqual(store.command([report.id]), report);
+  assert.throws(() => reports(join(dir, report.id + '.json')).start([]));
+  assert.throws(() => store.command(['../secret']));
 });
