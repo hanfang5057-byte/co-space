@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  latestChecks,
+  mergeReadiness,
   nextRole,
   plan,
+  REQUIRED_CHECKS,
   queueAction,
   queueOrder,
   selectQueueHead,
@@ -82,4 +85,95 @@ test('queue order is priority then the stable pull number and skips ineligible r
   );
   assert.equal(selectQueueHead(rows)?.number, 9);
   assert.equal(selectQueueHead(rows.map((row) => ({ ...row, eligible: false }))), undefined);
+});
+
+test('merge readiness requires a real, current and fully green pull request', () => {
+  const head = 'a'.repeat(40);
+  const at = '2026-01-01T00:00:00Z';
+  const ready = {
+    number: 45,
+    state: 'OPEN',
+    merged: false,
+    draft: false,
+    base: 'dev',
+    sameRepo: true,
+    head,
+    body: 'Closes #42\n\n<!-- cospace-reviewed ' + head + ' -->',
+    labels: ['agent:batch', 'agent:merge-ready'],
+    issueLabels: ['agent:pr-open'],
+    mergeable: 'MERGEABLE',
+    mergeState: 'CLEAN',
+    reviewDecision: '',
+    checks: [
+      ...REQUIRED_CHECKS.map((name) => ({ name, conclusion: 'SUCCESS', at })),
+      { name: 'Check agent PR contract', conclusion: 'SUCCESS', at },
+      { name: 'Check human approval', conclusion: 'SUCCESS', at },
+    ],
+    unresolvedDiscussions: 0,
+  };
+  assert.deepEqual(mergeReadiness(ready), { ready: true, blockers: [] });
+  const codes = (patch: Partial<typeof ready>) =>
+    mergeReadiness({ ...ready, ...patch }).blockers.map((blocker) => blocker.code);
+
+  assert.deepEqual(codes({ draft: true }), ['draft']);
+  assert.deepEqual(codes({ mergeState: 'BEHIND' }), ['behind']);
+  assert.deepEqual(codes({ mergeState: 'DIRTY', mergeable: 'CONFLICTING' }), ['conflict']);
+  assert.deepEqual(codes({ mergeState: 'UNKNOWN' }), ['unknown']);
+  assert.deepEqual(codes({ mergeable: 'UNKNOWN' }), ['unknown']);
+  assert.deepEqual(codes({ mergeState: 'BLOCKED' }), ['blocked']);
+  assert.deepEqual(codes({ base: 'main' }), ['base']);
+  assert.deepEqual(codes({ sameRepo: false }), ['cross-repo']);
+  assert.deepEqual(codes({ state: 'CLOSED' }), ['closed']);
+  assert.deepEqual(codes({ state: 'CLOSED', merged: true }), ['merged']);
+  assert.deepEqual(codes({ body: 'Closes #42' }), ['review']);
+  assert.deepEqual(codes({ reviewDecision: 'CHANGES_REQUESTED' }), ['changes']);
+  assert.deepEqual(codes({ reviewDecision: 'REVIEW_REQUIRED' }), ['review-required']);
+  assert.deepEqual(codes({ unresolvedDiscussions: 2 }), ['discussion']);
+  assert.deepEqual(codes({ labels: ['agent:batch', 'agent:merge-ready', 'needs-human'] }), [
+    'label',
+  ]);
+  assert.deepEqual(codes({ labels: ['agent:batch', 'agent:queued'] }), ['queue']);
+  assert.deepEqual(codes({ issueLabels: ['release:pending'] }), ['label']);
+  assert.deepEqual(
+    codes({
+      checks: ready.checks.map((check) =>
+        check.name === 'Check human approval' ? { ...check, conclusion: 'PENDING' } : check,
+      ),
+    }),
+    ['approval'],
+  );
+  assert.deepEqual(
+    codes({
+      checks: ready.checks.map((check) =>
+        check.name === REQUIRED_CHECKS[0] ? { ...check, conclusion: 'PENDING' } : check,
+      ),
+    }),
+    ['checks'],
+  );
+  assert.deepEqual(
+    codes({
+      checks: ready.checks.map((check) =>
+        check.name === 'Check agent PR contract' ? { ...check, conclusion: 'FAILURE' } : check,
+      ),
+    }),
+    ['contract'],
+  );
+});
+
+test('latest checks ignore superseded failures and keep the newest result', () => {
+  const old = '2026-01-01T00:00:00Z';
+  const fresh = '2026-01-02T00:00:00Z';
+  const raw = [
+    { name: 'unit', conclusion: 'FAILURE', at: fresh },
+    { name: 'unit', conclusion: 'SUCCESS', at: old },
+    { name: 'lint', conclusion: 'SUCCESS', at: old },
+    { name: 'lint', conclusion: 'CANCELLED', at: fresh },
+  ];
+  assert.deepEqual(
+    latestChecks(raw).map(({ name, conclusion }) => ({ name, conclusion })),
+    [
+      { name: 'unit', conclusion: 'FAILURE' },
+      { name: 'lint', conclusion: 'CANCELLED' },
+    ],
+  );
 });

@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { batchClient, intake } from '../scripts/agent/batch.mts';
-import { NON_TECHNICAL_CHECKS, plan, technicalStatus } from '../scripts/agent/queue.mts';
+import {
+  NON_TECHNICAL_CHECKS,
+  plan,
+  REQUIRED_CHECKS,
+  technicalStatus,
+} from '../scripts/agent/queue.mts';
 import { evaluatePullRequest } from '../scripts/agent/pr-guard.mts';
 import type { SyncResult } from '../scripts/agent/worktree.mts';
 
@@ -163,8 +168,14 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
         throw new Error('Unexpected operation ' + args.join(' '));
       },
     },
-    undefined,
-    (_issue, head) => ({ head, base: 'd'.repeat(40), patch: 'e'.repeat(64), files: [] }),
+    {
+      readEvidence: (_issue, head) => ({
+        head,
+        base: 'd'.repeat(40),
+        patch: 'e'.repeat(64),
+        files: [],
+      }),
+    },
   );
   assert.equal(cmd(['create', file, '--apply']), '#42');
   assert.deepEqual(cmd(['plan']), [{ issue: 42, pr: 0, head: '', action: 'claim', priority: 1 }]);
@@ -636,10 +647,12 @@ test('a behind head syncs once, records the decision and stops on conflict, race
   let expectedHead = head;
   const cmd = batchClient(
     { run: transport.run, pages: (_bin: string, route: string) => transport.page('gh', route) },
-    (issue, expected) => {
-      assert.equal(issue, 1);
-      assert.equal(expected, expectedHead);
-      return outcome;
+    {
+      sync: (issue, expected) => {
+        assert.equal(issue, 1);
+        assert.equal(expected, expectedHead);
+        return outcome;
+      },
     },
   );
   let outcome: SyncResult = {
@@ -685,4 +698,248 @@ test('a behind head syncs once, records the decision and stops on conflict, race
   assert.deepEqual(cmd(['sync', '1', '203', raced.head]), outcome);
   assert.match(raced.comments.at(-1) ?? '', /No push was made/u);
   assert.ok(raced.labels.includes('agent:syncing'));
+});
+
+function readinessFixture() {
+  const head = 'a'.repeat(40);
+  const green = [
+    ...REQUIRED_CHECKS.map((name) => ({ name, conclusion: 'SUCCESS' })),
+    { name: 'Check agent PR contract', conclusion: 'SUCCESS' },
+    { name: 'Check human approval', conclusion: 'SUCCESS' },
+  ];
+  const state = {
+    draft: false,
+    merged: false,
+    prState: 'open',
+    mergeState: 'CLEAN',
+    unresolved: 0,
+    labels: ['agent:batch', 'agent:merge-ready'],
+  };
+  const run = (bin: string, args: string[]) => {
+    assert.equal(bin, 'gh');
+    if (args[0] === 'api' && args[1]?.includes('/pulls/88'))
+      return JSON.stringify({
+        number: 88,
+        state: state.prState,
+        merged: state.merged,
+        draft: state.draft,
+        base: { ref: 'dev', repo: { full_name: 'owner/project' } },
+        head: {
+          ref: 'codex/issue-42',
+          sha: head,
+          repo: { full_name: 'owner/project' },
+        },
+        body: 'Closes #42\n\n<!-- cospace-reviewed ' + head + ' -->',
+        labels: state.labels.map((name) => ({ name })),
+      });
+    if (args[0] === 'api' && args[1] === 'graphql')
+      return JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              reviewThreads: { nodes: state.unresolved ? [{ isResolved: false }] : [] },
+            },
+          },
+        },
+      });
+    if (args[0] === 'api' && args[1]?.includes('/issues/42'))
+      return JSON.stringify({ labels: [{ name: 'agent:pr-open' }] });
+    if (args[0] === 'pr' && args[1] === 'view')
+      return JSON.stringify({
+        headRefOid: head,
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: state.mergeState,
+        reviewDecision: '',
+        statusCheckRollup: green,
+      });
+    throw new Error('Unexpected operation ' + args.join(' '));
+  };
+  return { cmd: batchClient({ run, pages: () => [] }), state };
+}
+
+test('readiness answers the draft CLEAN case and every blocking dimension', () => {
+  const { cmd, state } = readinessFixture();
+  const read = () =>
+    cmd(['readiness', '88']) as {
+      ready: boolean;
+      link: string;
+      blockers: { code: string }[];
+    };
+  assert.equal(read().ready, true);
+  assert.equal(read().link, 'https://github.com/owner/project/pull/88');
+  state.draft = true;
+  assert.deepEqual(
+    read().blockers.map((blocker) => blocker.code),
+    ['draft'],
+  );
+  state.draft = false;
+  state.mergeState = 'BEHIND';
+  assert.deepEqual(
+    read().blockers.map((blocker) => blocker.code),
+    ['behind'],
+  );
+  state.mergeState = 'CLEAN';
+  state.prState = 'closed';
+  state.merged = true;
+  assert.deepEqual(
+    read().blockers.map((blocker) => blocker.code),
+    ['merged'],
+  );
+  state.prState = 'open';
+  state.merged = false;
+  state.labels = ['agent:batch', 'agent:merge-ready', 'needs-human'];
+  assert.deepEqual(
+    read().blockers.map((blocker) => blocker.code),
+    ['label'],
+  );
+  state.labels = ['agent:batch', 'agent:merge-ready'];
+  state.unresolved = 1;
+  assert.deepEqual(
+    read().blockers.map((blocker) => blocker.code),
+    ['discussion'],
+  );
+});
+
+function mergedFixture() {
+  const mergedHead = 'a'.repeat(40);
+  const merge = 'b'.repeat(40);
+  const nextHead = 'c'.repeat(40);
+  const syncedHead = 'd'.repeat(40);
+  const mergedRow = {
+    number: 88,
+    state: 'closed',
+    merged: true,
+    merge_commit_sha: merge,
+    base: { ref: 'dev', repo: { full_name: 'owner/project' } },
+    head: { ref: 'codex/issue-42', sha: mergedHead, repo: { full_name: 'owner/project' } },
+    body: 'Closes #42',
+    labels: [{ name: 'agent:batch' }],
+  };
+  const nextIssue = {
+    number: 99,
+    state: 'open',
+    labels: [{ name: 'agent:pr-open' }],
+    body: 'Priority: p1',
+    updated_at: new Date().toISOString(),
+    assignees: [],
+    assigned: false,
+  };
+  const nextRow = {
+    number: 99,
+    state: 'open',
+    merged: false,
+    draft: false,
+    auto_merge: null,
+    base: { ref: 'dev', repo: { full_name: 'owner/project' } },
+    head: { ref: 'codex/issue-99', sha: nextHead, repo: { full_name: 'owner/project' } },
+    body: 'Closes #99\n\n<!-- cospace-reviewed ' + nextHead + ' -->',
+    labels: [{ name: 'agent:batch' }, { name: 'agent:queued' }],
+    user: { login: 'owner' },
+    title: 'next',
+  };
+  const checks = [
+    ...REQUIRED_CHECKS.map((name) => ({ name, conclusion: 'SUCCESS' })),
+    { name: 'Check agent PR contract', conclusion: 'SUCCESS' },
+    { name: 'Check human approval', conclusion: 'SUCCESS' },
+  ];
+  const comments = new Map<number, string[]>([
+    [88, []],
+    [99, []],
+  ]);
+  const run = (bin: string, args: string[]) => {
+    assert.equal(bin, 'gh');
+    const option = (name: string) =>
+      args.includes(name) ? (args[args.indexOf(name) + 1] ?? '') : '';
+    if (args[0] === 'api' && args[1]?.endsWith('/pulls/88')) return JSON.stringify(mergedRow);
+    if (args[0] === 'api' && args[1]?.endsWith('/pulls/99')) return JSON.stringify(nextRow);
+    if (args[0] === 'api' && args[1]?.endsWith('/issues/99')) return JSON.stringify(nextIssue);
+    if (args[0] === 'api' && args[1]?.includes('/issues/88/comments?'))
+      return JSON.stringify(comments.get(88)!.map((body) => ({ body })));
+    if (args[0] === 'api' && args[1]?.includes('/issues/99/comments?'))
+      return JSON.stringify(comments.get(99)!.map((body) => ({ body })));
+    if (args[0] === 'api' && args[1]?.includes('/pulls/99/files?'))
+      return JSON.stringify([{ filename: 'docs/next.md' }]);
+    if (args[0] === 'pr' && args[1] === 'view' && args[2] === '99')
+      return JSON.stringify({
+        headRefOid: nextHead,
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'BEHIND',
+        reviewDecision: '',
+        statusCheckRollup: checks,
+      });
+    if ((args[0] === 'pr' || args[0] === 'issue') && args[1] === 'edit') {
+      const row = Number(args[2]) === 88 ? mergedRow : args[2] === '99' ? nextRow : nextIssue;
+      const names = (row.labels as { name: string }[]).map((label) => label.name);
+      for (const name of option('--remove-label').split(',').filter(Boolean))
+        names.splice(names.indexOf(name), names.indexOf(name) >= 0 ? 1 : 0);
+      for (const name of option('--add-label').split(',').filter(Boolean))
+        if (!names.includes(name)) names.push(name);
+      row.labels = names.map((name) => ({ name })) as { name: string }[];
+      return '';
+    }
+    if (args[0] === 'pr' && args[1] === 'comment') {
+      comments.get(Number(args[2]))?.push(option('--body'));
+      return '';
+    }
+    throw new Error('Unexpected operation ' + args.join(' '));
+  };
+  const pages = (_bin: string, route: string) => {
+    if (route.startsWith('issues?')) return [nextIssue];
+    if (route.startsWith('pulls?')) return [nextRow];
+    throw new Error('Unexpected pages ' + route);
+  };
+  const cmd = batchClient(
+    { run, pages },
+    {
+      verifyMerge: (sha) => sha === merge,
+      ensureWorktree: () => {},
+      sync: (issue, expected) => {
+        assert.equal(issue, 99);
+        assert.equal(expected, nextHead);
+        return {
+          action: 'synced',
+          previousHead: nextHead,
+          head: syncedHead,
+          base: 'e'.repeat(40),
+          previousBase: 'f'.repeat(40),
+          dev: 'e'.repeat(40),
+          patch: '1'.repeat(64),
+          previousPatch: '1'.repeat(64),
+          patchChanged: false,
+          scope: 'auto',
+        };
+      },
+    },
+  );
+  return { cmd, comments, mergedRow, nextRow, nextIssue };
+}
+
+test('a merged pull request verifies its merge, advances and syncs the next head once', () => {
+  const { cmd, comments, nextRow } = mergedFixture();
+  const first = cmd(['merged', '88']) as {
+    action: string;
+    next: { pr: number; issue: number; state: string };
+  };
+  assert.equal(first.action, 'advanced');
+  assert.deepEqual(first.next, {
+    pr: 99,
+    issue: 99,
+    head: 'c'.repeat(40),
+    state: 'synced',
+    link: 'https://github.com/owner/project/pull/99',
+  });
+  assert.ok(nextRow.labels.some((label) => label.name === 'agent:review'));
+  assert.ok(comments.get(88)!.some((body) => body.includes('cospace-advanced')));
+  assert.deepEqual(cmd(['merged', '88']), {
+    action: 'already',
+    pr: 88,
+    merge: 'b'.repeat(40),
+  });
+});
+
+test('a closed unmerged pull request never advances or counts as delivered', () => {
+  const { cmd, comments, mergedRow } = mergedFixture();
+  mergedRow.merged = false;
+  assert.deepEqual(cmd(['merged', '88']), { action: 'not-merged', pr: 88 });
+  assert.equal(comments.get(88)!.length, 0);
 });
