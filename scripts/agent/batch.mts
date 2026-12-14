@@ -252,7 +252,14 @@ export function batchClient(transport = { run, pages }) {
    * approval or become merge-ready. Returns a portable record of the decision.
    */
   function promoteQueue(apply: boolean) {
-    const paused = ['needs-human', 'do-not-merge', 'agent:blocked', 'tracker', 'release:pending'];
+    const paused = [
+      'needs-human',
+      'do-not-merge',
+      'agent:blocked',
+      'agent:deferred',
+      'tracker',
+      'release:pending',
+    ];
     const revision = ['agent:changes-requested', 'agent:conflict'];
     const dependencyCache = new Map<number, boolean>();
     const dependencyDone = (body: string) =>
@@ -318,7 +325,7 @@ export function batchClient(transport = { run, pages }) {
         issueOpen &&
         dependenciesDone &&
         !draft &&
-        !labels.some((label) => [...paused, ...revision, 'agent:deferred'].includes(label)) &&
+        !labels.some((label) => [...paused, ...revision].includes(label)) &&
         !issueLabels.some((label) => paused.includes(label)) &&
         reviewedHead(body, head);
       rows.push({

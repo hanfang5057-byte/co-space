@@ -492,6 +492,18 @@ test('the delivery queue promotes one head, records the reason and skips blocked
     skipped: [],
   });
   assert.ok(pausedHead.labels.includes('agent:queued'));
+
+  prs.length = 0;
+  addIssue(15, 1, ['agent:pr-open', 'agent:deferred']);
+  addIssue(16, 1, ['agent:pr-open']);
+  addPull(111, 15, 'agent:queued');
+  addPull(112, 16, 'agent:queued');
+  assert.deepEqual(cmd(['queue']), {
+    head: 112,
+    state: 'merge-ready',
+    demoted: [],
+    skipped: [],
+  });
 });
 
 test('fixed report resumes with every item, absolute retries and the first CI outcome', (t) => {
