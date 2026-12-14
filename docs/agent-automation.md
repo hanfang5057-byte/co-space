@@ -42,3 +42,9 @@ After human merge fetch again. Preview with `node scripts/agent/worktree.mts cle
 Open the [human merge queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Amerge-ready). Inspect the reviewed head and required checks. Only a human squash-merges to dev. For protected paths and high risk also make the final owner decision and apply `human-approved`. Bot PRs require a current maintainer review. A personal account cannot approve its own PR. A workflow label does not replace required CODEOWNERS reviews. If GitHub requires an independent owner, leave it pending. A shared account cannot technically distinguish an agent from the human. Keep merge permissions separate for hard enforcement.
 
 After merge, Actions queues the linked issue. The promotion job verifies the actual snapshot before closing eligible issues. Preview with `node scripts/agent/release-issues.mts close --dev DEV_SHA --sha MAIN_SHA --dry-run`. Trackers stay manual.
+
+## Read-only preflight
+
+Before claiming, run `node scripts/agent/doctor.mts`. Add `--json` for structured checks. Both formats exit nonzero for blockers. The queue probe checks eligibility without claiming or saving the batch selection. An empty queue is healthy. Use the normal plan command to choose the batch.
+
+Add `--companion` for Rust work, `--dsh` for installed-host seam tests or `--install` for installation tests. These flags make the corresponding optional checks required. On macOS, use a canonical temporary directory for the test process, for example `TMPDIR="$(realpath "$TMPDIR")" npm run check`.
