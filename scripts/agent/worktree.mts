@@ -125,6 +125,14 @@ export function worktree(
   if (pr && ((local && local !== pr.head) || (remote && remote !== pr.head)))
     throw new Error('head-mismatch');
   if (tree) {
+    // Git status can silently omit edited paths carrying these index flags.
+    requireSafe(
+      git('-C', target, 'ls-files', '-v', '-z')
+        .split('\0')
+        .every((row) => !row || row.startsWith('H ')),
+      'hidden-index-state',
+    );
+    requireSafe(git('-C', target, 'symbolic-ref', 'HEAD').trim() === localRef, 'branch-mismatch');
     requireSafe(
       Boolean(local) && git('-C', target, 'rev-parse', 'HEAD').trim() === local,
       'head-mismatch',
@@ -136,6 +144,7 @@ export function worktree(
         'status',
         '--porcelain',
         '--untracked-files=all',
+        '--ignore-submodules=none',
         ...(mode === 'ensure' ? [] : ['--ignored']),
       ),
       'dirty-worktree',

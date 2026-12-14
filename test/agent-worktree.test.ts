@@ -76,6 +76,14 @@ test('cleanup requires the reviewed merged head and preserves a second task', (t
   assert.throws(() => run(1, 'apply', [{ ...merged, body: 'Closes #1' }]), /unverified/u);
   assert.equal(run(1, 'preview', [merged]).action, 'would-remove');
   assert.ok(existsSync(dir));
+  for (const flag of ['assume-unchanged', 'skip-worktree']) {
+    git('-C', dir, 'update-index', '--' + flag, 'file');
+    writeFileSync(join(dir, 'file'), 'private edit');
+    assert.throws(() => run(1, 'apply', [merged]), /hidden-index-state/u);
+    assert.ok(existsSync(dir));
+    writeFileSync(join(dir, 'file'), 'after');
+    git('-C', dir, 'update-index', '--no-' + flag, 'file');
+  }
   assert.equal(run(1, 'apply', [merged]).action, 'removed');
   assert.ok(!existsSync(dir));
   assert.equal(git('branch', '--list', 'codex/issue-1'), '');
