@@ -178,10 +178,10 @@ pub fn install(
     let mut all_ids = extension_ids.to_vec();
     for browser in browsers {
         if browser.is_installed() {
-            all_ids.extend(existing_extension_ids(
-                &browser.manifest_path(),
-                executable,
-            )?);
+            let path = browser.manifest_path();
+            all_ids.extend(existing_extension_ids(&path, executable).map_err(|reason| {
+                format!("{} registration at {:?}: {reason}. Inspect the host path and origins. Back up the file and verify the copy. Only after confirming the old host is no longer needed, move the original aside and rerun the full installer with the same options. If unsure, leave it in place.", browser.id, path)
+            })?);
         }
     }
     let origins = allowed_origins(&all_ids);

@@ -216,7 +216,12 @@ test('one-command installers install the Rust Companion without a Node runtime',
     assert.match(installer, /downloads\/browser-companion/);
     assert.match(installer, /latest\.txt/);
     assert.match(installer, /\.sha256/);
-    assert.match(installer, /install-host/);
+    assert.match(
+      installer,
+      /^Rebuild a managed registration: .*" install-host --extension-id <id>$/m,
+    );
+    assert.match(installer, /^Troubleshoot with: .*" doctor$/m);
+    assert.doesNotMatch(installer, /repair-host/);
     assert.match(installer, /--extension-id/);
     // The retired Node installer must not come back through this path.
     assert.doesNotMatch(installer, /cospace-agent-space/);
