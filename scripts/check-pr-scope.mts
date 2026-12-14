@@ -13,6 +13,7 @@ const everyCheck: CheckPaths = {
     '.github/workflows/ci.yml',
     'scripts/check-pr-scope.mts',
     'scripts/check-scope.mts',
+    'scripts/lib/release-acceptance.mts',
   ],
   prefixes: ['packages/review-core/'],
 };

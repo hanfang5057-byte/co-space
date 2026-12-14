@@ -1,5 +1,9 @@
 name: Verify extension with Rust Companion
 description: Use the built extension to verify Native Messaging and the MCP review flow
+outputs:
+  archive:
+    description: SHA-256 of the extension ZIP after successful acceptance
+    value: ${{ steps.gate.outputs.artifact }}
 runs:
   using: composite
   steps:
@@ -15,5 +19,6 @@ runs:
           exit 1
         fi
         echo "COSPACE_E2E_CHROME=$chrome" >> "$GITHUB_ENV"
-    - run: npm run e2e:companion
+    - id: gate
+      run: node scripts/check-scope.mts release extension apps/browser-extension/dist/cospace-browser-extension.zip
       shell: bash
