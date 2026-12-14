@@ -14,6 +14,12 @@ const range = manifest.engines?.dsh ?? '';
  * so the floor must never move below this version.
  */
 const supportedDshFloor = '0.2.3-alpha.2';
+/**
+ * Newest DSH release the plugin has been exercised against. The requirement
+ * stays `>=<floor>`, so this records evidence rather than a ceiling; the install
+ * surfaces must name the same release.
+ */
+const verifiedDshUpperBound = '0.3.0-rc.1';
 
 // DSH evaluates `engines.dsh` with semver.satisfies(version, range, { includePrerelease: true }).
 const satisfies = (version: string): boolean =>
@@ -31,6 +37,7 @@ test('the requirement accepts the verified hosts and every later release', () =>
     '0.2.3',
     '0.2.4-alpha.1',
     '0.2.4',
+    verifiedDshUpperBound,
     '0.3.0',
     '1.0.0',
   ]) {
@@ -69,5 +76,20 @@ test('every install surface advertises the same DSH floor', async () => {
         `${file} still advertises the retired DSH floor ${retired}`,
       );
     }
+  }
+});
+
+test('every install surface names the same verified DSH release', async () => {
+  for (const file of [
+    'README.md',
+    'README.en.md',
+    'adapters/dsh/README.md',
+    'apps/site/copy.tsx',
+  ]) {
+    const text = await readFile(path.join(root, file), 'utf8');
+    assert.ok(
+      text.includes(verifiedDshUpperBound),
+      `${file} must name the verified DSH release ${verifiedDshUpperBound}`,
+    );
   }
 });

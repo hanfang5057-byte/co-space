@@ -1,6 +1,7 @@
 import { build } from 'esbuild';
 import { rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { requireClientCss } from './lib/client-css.mts';
 import { localBuildVersion } from './local-build-version.mts';
 const root = path.resolve(import.meta.dirname, '..');
 const adapter = path.join(root, 'adapters/dsh');
@@ -33,8 +34,13 @@ if (packaged.length)
   throw new Error(`Refusing to bundle React into the client: ${packaged.join(', ')}`);
 
 const code = result.outputFiles?.find((file) => file.path.endsWith('.js'))?.text;
-const css = result.outputFiles?.find((file) => file.path.endsWith('.css'))?.text ?? '';
 if (code === undefined) throw new Error('Client build produced no JavaScript output');
+// A missing stylesheet used to be baked in as `""`, which shipped an unstyled
+// panel with every check green; fail here instead of writing that bundle.
+const css = requireClientCss(
+  result.outputFiles?.find((file) => file.path.endsWith('.css'))?.text,
+  path.join(adapter, 'client/index.tsx'),
+);
 // The wrapper's require is the host module table; React must stay external there.
 if (!/require\(["']react["']\)/.test(code) || !/require\(["']react\/jsx-runtime["']\)/.test(code))
   throw new Error('Client bundle must require the host React runtime');
