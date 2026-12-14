@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { copyFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -219,3 +221,71 @@ test('dev:skill rejects unusable arguments', () => {
   assert.equal(parseDevSkillOptions(['--agent', 'workbuddy', '--agent', 'cursor']).kind, 'error');
   assert.equal(parseDevSkillOptions(['--watch']).kind, 'error');
 });
+
+test(
+  'development isolates the browser, MCP and Skill and guards explicit restoration',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const home = await mkdtemp('/tmp/dev-test-');
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const script = path.join(home, 'scripts/configure-workbuddy-browser-mcp.mts');
+    const binary = path.join(home, 'apps/cospace-companion/target/release/cospace-companion');
+    const config = path.join(home, '.workbuddy/mcp.json');
+    const skill = path.join(skillDirectoryForAgent('workbuddy', home), 'SKILL.md');
+    const host = path.join(
+      home,
+      process.platform === 'darwin'
+        ? 'Library/Application Support/Google/Chrome'
+        : '.config/google-chrome',
+      'NativeMessagingHosts/com.cospace.review_bridge.json',
+    );
+    for (const file of [script, binary, config, skill, host])
+      await mkdir(path.dirname(file), { recursive: true });
+    await copyFile('scripts/configure-workbuddy-browser-mcp.mts', script);
+    await symlink(path.resolve('packages'), path.join(home, 'packages'));
+    await symlink(
+      path.resolve('apps/browser-extension'),
+      path.join(home, 'apps/browser-extension'),
+    );
+    const initial = '{"mcpServers":{"cospace":{"args":["custom"]}}}';
+    await writeFile(config, initial);
+    await writeFile(host, 'managed');
+    await writeFile(skill, 'edited');
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [script, ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') },
+      });
+    assert.notEqual(run().status, 0);
+    await symlink(process.execPath, binary);
+    for (let i = 0; i < 2; i++) {
+      const result = run();
+      assert.equal(result.status, 0, result.stderr);
+      const dir = result.stdout.trim();
+      assert.match(dir, /^\/tmp\/cospace-dev-[a-zA-Z0-9]+$/);
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      assert.equal(
+        await readFile(path.join(dir, '.workbuddy/skills/cospace-review/SKILL.md'), 'utf8'),
+        desired,
+      );
+      for (const relative of [
+        '.workbuddy/mcp.json',
+        'chrome/NativeMessagingHosts/com.cospace.review_bridge.json',
+      ])
+        assert.ok(
+          (await readFile(path.join(dir, relative), 'utf8')).includes(path.join(dir, 'companion')),
+        );
+      assert.equal(await readFile(config, 'utf8'), initial);
+    }
+    assert.equal(run('--workbuddy').status, 0);
+    assert.notEqual(run('--workbuddy').status, 0);
+    assert.equal(run('--restore').status, 0);
+    assert.equal(await readFile(config, 'utf8'), initial);
+    assert.equal(run('--workbuddy').status, 0);
+    await writeFile(config, 'user edit');
+    assert.notEqual(run('--restore').status, 0);
+    assert.equal(await readFile(config, 'utf8'), 'user edit');
+    assert.equal(await readFile(host, 'utf8'), 'managed');
+    assert.equal(await readFile(skill, 'utf8'), 'edited');
+  },
+);

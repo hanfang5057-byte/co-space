@@ -132,35 +132,34 @@ Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,
 kernel, IndexedDB storage, MCP sources and Rust Companion, then rebuilds the
 unpacked extension at `apps/browser-extension/dist/unpacked`, the packaged ZIP
-and the Rust Companion at `apps/cospace-companion/target/release`. It creates or updates only the `cospace-browser-test` entry
-in `~/.workbuddy/mcp.json`, preserving other MCP entries and backing up an
-existing config before changing it. It also installs or refreshes the Chrome
-Native Messaging Host for this debug build (Chrome on Linux/macOS; the shipped
-Rust installer registers every installed Chromium browser on all platforms). The development extension ID is stable because its
-public key is included in the manifest, so you can run the script before
-loading the extension. After the first build, load
-`apps/browser-extension/dist/unpacked` in Chrome. Restart the Workbuddy MCP
-server after a build and click Reload for CoSpace at `chrome://extensions/`;
-the watcher updates both the unpacked directory and ZIP, while Chrome still
-requires the reload click to load changed extension code. The extension
-reconnects to the Native Messaging Host automatically after reload or update;
-refresh the review tab to load changed review UI code. The production
-Chrome Web Store listing keeps its separately assigned extension ID.
+and the Rust Companion at `apps/cospace-companion/target/release`.
 
-Popup settings provide the Companion install prompt for normal use. That prompt
-installs the Rust Companion from the CoSpace site as a single binary, with no
-Node.js or npm; the developer command rebuilds the Rust binary from this checkout
-for local iteration. A build without `COSPACE_UPDATE_KEY_ID` and
-`COSPACE_UPDATE_PUBLIC_KEY_HEX` cannot check signed updates.
-If the managed Host needs manual recovery, use the stable development ID shown
-in popup settings:
+On macOS or Linux the first build prints a private development HOME. Use
+Chrome for Testing with that HOME and a separate user data directory.
+Replace the two values below with the printed directory and browser executable.
 
 ```sh
-cargo run --release --manifest-path apps/cospace-companion/Cargo.toml -- install-host --extension-id <extension-id>
+DEV_HOME=/tmp/cospace-dev-XXXXXX
+CHROME=/path/to/chrome
+HOME="$DEV_HOME" "$CHROME" --user-data-dir="$DEV_HOME/chrome" --load-extension="$PWD/apps/browser-extension/dist/unpacked"
 ```
 
-The watcher does not edit browser data. It reports build failures but does not
-attach to Chrome DevTools or collect browser logs.
+The Host and test MCP launcher share an isolated IPC endpoint. The test
+config and Skill live under `$DEV_HOME/.workbuddy`. Reload the extension
+and restart the test MCP after rebuilding. The watcher never stops other
+Hosts or edits personal registrations, MCP settings or Skills. If isolation
+fails, stop and fix the error. Windows automatic setup is unavailable.
+
+To connect a real WorkBuddy client, close it and run
+`node scripts/configure-workbuddy-browser-mcp.mts --workbuddy` after building.
+Launch the browser with the **new** printed HOME. This adds only
+`cospace-browser-test` to an existing mcpServers object and refuses a name collision.
+Close WorkBuddy before running
+`node scripts/configure-workbuddy-browser-mcp.mts --restore`.
+If either file changed, reconcile manually using
+`~/.workbuddy/mcp.json.cospace-debug/original`. Keep the private directory
+until both clients have stopped and restoration is complete, then remove
+only that run's printed directory.
 
 ### Trace a runtime failure
 
