@@ -5,7 +5,7 @@ on:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
     branches: [dev]
 
-# The legacy contract remains enforced during rollout. This is the new human
+# This workflow provides human
 # approval for protected paths and risk:high pull requests. The approval
 # job references a protected environment, so the gate waits instead of failing
 # while a maintainer decides. It never uses release credentials or deploys.
@@ -16,15 +16,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: agent-approval-${{ github.event.pull_request.number }}-${{ ((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base)) && github.run_id || 'active' }}
+  group: agent-approval-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   classify:
     name: Classify approval requirement
-    if: >-
-      github.event.pull_request.base.ref == 'dev' &&
-      !((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base))
     runs-on: ubuntu-latest
     outputs:
       required: ${{ steps.classify.outputs.required }}
@@ -95,20 +92,34 @@ jobs:
           esac
           echo "required=$required" >> "$GITHUB_OUTPUT"
 
-  approval:
-    name: Human approval
+  gate:
+    # GitHub requires this exact name in the newest suite, even on metadata edits.
+    name: Check human approval
     needs: classify
-    if: needs.classify.outputs.required == 'true'
-    environment: agent-human-approval
+    # The required check itself must wait. A downstream job leaves an older
+    # successful result visible while this same commit is reclassified.
+    environment: ${{ needs.classify.outputs.required == 'true' && 'agent-human-approval' || 'agent-ordinary' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Confirm the approved head is still current
+      - name: Fail closed unless the current head is approved
         env:
+          CLASSIFY: ${{ needs.classify.result }}
+          REQUIRED: ${{ needs.classify.outputs.required }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          if [ "$CLASSIFY" != "success" ]; then
+            echo "Approval requirement was not classified; refusing to pass." >&2
+            exit 1
+          fi
+          if [ "$REQUIRED" != "true" ] && [ "$REQUIRED" != "false" ]; then
+            echo "Approval requirement is missing or invalid; refusing to pass." >&2
+            exit 1
+          fi
+          if [ "$REQUIRED" = "false" ]; then exit 0; fi
           current="$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')"
           state="$(gh api "repos/$REPO/pulls/$PR" --jq '.state')"
           test "$current" = "$HEAD_SHA"
@@ -122,32 +133,3 @@ jobs:
               .[0].user.id == 230938498 and .[0].user.login == "hanfang5057-byte")
           ' "$RUNNER_TEMP/decisions.json" > /dev/null
           echo "Human approval recorded for $HEAD_SHA."
-
-  gate:
-    # Never publish a skipped check under the required name for irrelevant metadata.
-    name: >-
-      ${{ ((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base)) && 'Ignore unrelated metadata' || 'Check human approval' }}
-    needs: [classify, approval]
-    if: >-
-      always() && !((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base))
-    runs-on: ubuntu-latest
-    steps:
-      - name: Fail closed unless the current head is approved
-        env:
-          CLASSIFY: ${{ needs.classify.result }}
-          REQUIRED: ${{ needs.classify.outputs.required }}
-          APPROVAL: ${{ needs.approval.result }}
-        run: |
-          if [ "$CLASSIFY" != "success" ]; then
-            echo "Approval requirement was not classified; refusing to pass." >&2
-            exit 1
-          fi
-          if [ "$REQUIRED" != "true" ] && [ "$REQUIRED" != "false" ]; then
-            echo "Approval requirement is missing or invalid; refusing to pass." >&2
-            exit 1
-          fi
-          if [ "$REQUIRED" = "true" ] && [ "$APPROVAL" != "success" ]; then
-            echo "Human approval is required and is $APPROVAL; refusing to pass." >&2
-            exit 1
-          fi
-          echo "Human approval gate passed (required=$REQUIRED, approval=$APPROVAL)."

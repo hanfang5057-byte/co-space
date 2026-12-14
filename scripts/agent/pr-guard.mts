@@ -65,14 +65,6 @@ export function agentRole(login: string) {
   return (match?.[1] ?? match?.[2])?.toLowerCase();
 }
 
-const maintainer = 'hanfang5057-byte';
-
-interface PullRequestReview {
-  author: string;
-  commit: string;
-  state: string;
-}
-
 export interface PullRequestGuardInput {
   branch?: string;
   base: string;
@@ -218,19 +210,6 @@ function record(value: unknown): Record<string, unknown> | undefined {
     return value as Record<string, unknown>;
 }
 
-function readReviews(value: unknown): PullRequestReview[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item: unknown) => {
-    const review = record(item);
-    const author = record(review?.author)?.login;
-    const commit = record(review?.commit)?.oid;
-    const state = review?.state;
-    return typeof author === 'string' && typeof commit === 'string' && typeof state === 'string'
-      ? [{ author, commit, state }]
-      : [];
-  });
-}
-
 export function readGuardInput(value: unknown): PullRequestGuardInput | null {
   const raw = record(value);
   if (!raw || !Array.isArray(raw.files) || !Array.isArray(raw.labels)) return null;
@@ -279,42 +258,11 @@ export function readGuardInput(value: unknown): PullRequestGuardInput | null {
   };
 }
 
-/** Keep the existing required check effective until a separate, verified cutover. */
-export function legacyApprovalRequired(
-  input: PullRequestGuardInput,
-  reviews: readonly PullRequestReview[],
-) {
-  const app = Boolean(agentRole(input.author));
-  const batch = isBatchPullRequest(input);
-  const agentPullRequest = app || batch;
-  const approvalLabel = hasLabel(input.labels, 'human-approved');
-  const latestDecision = reviews.findLast(
-    (review) =>
-      review.author.toLowerCase() === maintainer &&
-      ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state),
-  );
-  const currentApproval =
-    latestDecision?.state === 'APPROVED' &&
-    /^[a-f0-9]{40}$/u.test(input.head) &&
-    latestDecision.commit === input.head;
-  // A maintainer cannot approve their own PR. Their final label is only a
-  // workflow signal, never a substitute for GitHub CODEOWNERS enforcement.
-  const ownBatch = batch && !app && input.author.toLowerCase() === maintainer;
-  const humanApproved = approvalLabel && (!agentPullRequest || currentApproval || ownBatch);
-  return (
-    !humanApproved &&
-    (hasLabel(input.labels, 'risk:high') || (agentPullRequest && input.files.some(isProtectedPath)))
-  );
-}
-
 const file = process.argv[2];
 if (import.meta.main && file) {
   let input: PullRequestGuardInput | null = null;
-  let reviews: PullRequestReview[] = [];
   try {
-    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    input = readGuardInput(raw);
-    reviews = readReviews(record(raw)?.reviews);
+    input = readGuardInput(JSON.parse(readFileSync(file, 'utf8')) as unknown);
   } catch (error) {
     console.error(`agent-pr-guard: ${error instanceof Error ? error.message : 'invalid PR data'}`);
     process.exitCode = 2;
@@ -323,10 +271,7 @@ if (import.meta.main && file) {
     const result = evaluatePullRequest(input);
     for (const warning of result.warnings) console.log(`warning: ${warning}`);
     for (const error of result.errors) console.error(`error: ${error}`);
-    if (legacyApprovalRequired(input, reviews)) {
-      console.error('error: Legacy human-approved gate is still required during rollout.');
-      process.exitCode = 1;
-    } else if (!result.ok) process.exitCode = 1;
+    if (!result.ok) process.exitCode = 1;
     else console.log('agent-pr-guard: passed');
   } else {
     console.error('agent-pr-guard: invalid PR data');
