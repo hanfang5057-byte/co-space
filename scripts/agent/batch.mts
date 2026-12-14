@@ -409,10 +409,8 @@ export function batchClient(transport = { run, pages }) {
       }
       if (winner.eligible) {
         if (winner.mergeState === 'BEHIND') {
-          if (deliveryState(winner.labels) !== 'agent:syncing') {
-            set(winner, 'agent:syncing');
-            note(winner, 'agent:syncing');
-          }
+          if (deliveryState(winner.labels) !== 'agent:syncing') set(winner, 'agent:syncing');
+          note(winner, 'agent:syncing');
           return result(winner.number, 'syncing');
         }
         const state = deliveryState(winner.labels);
@@ -424,12 +422,13 @@ export function batchClient(transport = { run, pages }) {
           set(winner, winner.status === 'conflict' ? 'agent:conflict' : 'agent:changes-requested');
           demoted.push(winner.number);
         } else if (state === 'agent:syncing' && winner.status === 'review') {
-          if (winner.needsApproval) {
+          if (winner.needsApproval || winner.approval !== 'pass') {
             set(winner, 'agent:awaiting-approval');
             note(winner, 'agent:awaiting-approval');
             return result(winner.number, 'awaiting-approval');
           }
           set(winner, 'agent:merge-ready');
+          note(winner, 'agent:merge-ready');
           return result(winner.number, 'merge-ready');
         } else {
           if (
@@ -438,9 +437,13 @@ export function batchClient(transport = { run, pages }) {
             winner.approval === 'pass'
           ) {
             set(winner, 'agent:merge-ready');
+            note(winner, 'agent:merge-ready');
             return result(winner.number, 'merge-ready');
           }
-          return result(winner.number, state === undefined ? 'queued' : state.slice(6));
+          const current = state === undefined ? 'queued' : state.slice(6);
+          if (state === 'agent:awaiting-approval' || state === 'agent:merge-ready')
+            note(winner, state);
+          return result(winner.number, current);
         }
       } else {
         set(winner, 'agent:queued');
@@ -468,7 +471,7 @@ export function batchClient(transport = { run, pages }) {
         skipped.push(row.number + ':approval');
         continue;
       }
-      if (row.needsApproval) {
+      if (row.needsApproval || row.approval !== 'pass') {
         set(row, 'agent:awaiting-approval');
         note(row, 'agent:awaiting-approval');
         return result(row.number, 'awaiting-approval');
