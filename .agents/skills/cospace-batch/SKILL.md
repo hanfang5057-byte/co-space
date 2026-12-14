@@ -10,6 +10,8 @@ Follow AGENTS.md and docs/agent-automation.md from the trusted checkout. This in
    For a real batch always include a single `--record` to the plan command in step 1. This runs verified local cleanup once, even for an empty queue. On recovery without replanning run `node scripts/agent/worktree.mts sweep --apply` once from the primary checkout. Include cleanup results in the summary. Never force removal. Preview uses plain plan.
 3. Show each issue, PR, reviewed commit, checks, repair count, delivery queue state and outstanding blocker. Run `queue --dry-run` before `queue`; apply `queue` after each passing review and when resuming after a human merge. Link the final human queue and approval queue. Never merge, enable auto-merge, approve the human approval gate, mark human-approved, bypass a rule or publish. Human merge is the only handoff.
 
+For a head that is behind dev, run `queue` then `sync I P SHA`. After `synced`, re-review by the returned `scope` (`auto`, `incremental`, `full`); the sync moves the new head to review, `race` stops delivery, `conflict` goes to repair and `limit` defers. Never force-push or reset unknown work. Run `evidence I P` and include the returned base and patch in the pass evidence. Sync waits do not consume repair attempts.
+
 
 ## Local delivery record
 

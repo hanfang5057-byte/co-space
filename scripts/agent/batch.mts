@@ -1,5 +1,8 @@
 import { reports } from './report.mts';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { names, numberId, pages, record, run, string } from './github.mts';
 import {
   dependencies,
@@ -17,6 +20,7 @@ import {
   reviewedHead,
 } from './pr-guard.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
+import { reviewEvidence, syncIssueBranch, type SyncResult } from './worktree.mts';
 
 const text = (value: unknown) => {
   const result = string(value).trim();
@@ -104,8 +108,36 @@ function item(row: Record<string, unknown>): Item {
     assigned: row.assignees.length > 0,
   };
 }
-/** The command adapter is replaceable for isolated acceptance tests. */
-export function batchClient(transport = { run, pages }) {
+/** The trusted primary checkout, even when the batch CLI runs from a tooling worktree. */
+function primaryCheckout() {
+  const row = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+  })
+    .split('\n')
+    .find((line) => line.startsWith('worktree '));
+  if (!row) throw new Error('Missing primary checkout');
+  return row.slice('worktree '.length).trim();
+}
+
+/** The command and sync adapters are replaceable for isolated acceptance tests. */
+export function batchClient(
+  transport = { run, pages },
+  sync: (issue: number, head: string, refresh: () => void) => SyncResult = (issue, head, refresh) =>
+    syncIssueBranch(
+      primaryCheckout(),
+      join(homedir(), '.codex', 'worktrees'),
+      issue,
+      head,
+      refresh,
+    ),
+  readEvidence: (
+    issue: number,
+    head: string,
+    refresh: () => void,
+  ) => { head: string; base: string; patch: string; files: string[] } = (issue, head, refresh) =>
+    reviewEvidence(primaryCheckout(), join(homedir(), '.codex', 'worktrees'), issue, head, refresh),
+) {
   const gh = (...args: string[]) => transport.run('gh', args);
   const api = (route: string, ...args: string[]) =>
     record(JSON.parse(gh('api', 'repos/{owner}/{repo}/' + route, ...args)));
@@ -596,6 +628,74 @@ export function batchClient(transport = { run, pages }) {
       return 'review';
     }
     if (!labels.includes('agent:batch')) throw new Error('Unmanaged PR');
+    if (action === 'sync') {
+      if (!labels.includes('agent:syncing')) throw new Error('Sync is only for the queue head');
+      const attempts = rest('issues/' + pr + '/comments?per_page=100').filter((entry) =>
+        text(record(entry).body).includes('<!-- cospace-sync ' + head + ' '),
+      ).length;
+      if (attempts >= 2) return { action: 'limit', head, attempts };
+      const result = sync(id, head, () => {
+        transport.run('git', ['fetch', 'origin', '--prune']);
+      });
+      if (result.action === 'conflict') {
+        move(pr, labels, 'agent:conflict');
+        return result;
+      }
+      if (result.action === 'synced') {
+        const fresh = api('pulls/' + pr);
+        move(pr, names(fresh.labels), 'agent:review', [
+          'agent:batch',
+          ...issue.labels.filter((label) => label.startsWith('risk:')),
+        ]);
+        move(id, issue.labels, 'agent:pr-open');
+        gh(
+          'pr',
+          'comment',
+          String(pr),
+          '--body',
+          'Delivery sync: merged dev ' +
+            result.dev +
+            ' into ' +
+            result.previousHead +
+            ', creating ' +
+            result.head +
+            '. The patch is ' +
+            (result.patchChanged ? 'changed' : 'identical') +
+            '; review scope is ' +
+            result.scope +
+            '. The previous review receipt and approval are invalid.\n\n' +
+            '<!-- cospace-sync ' +
+            [result.previousHead, result.head, result.base, result.patch, result.scope].join(' ') +
+            ' -->',
+        );
+      }
+      if (result.action === 'race') {
+        gh(
+          'pr',
+          'comment',
+          String(pr),
+          '--body',
+          'Delivery sync stopped: the head or dev changed during the merge. Re-evaluate the queue before retrying. No push was made.\n\n' +
+            '<!-- cospace-sync ' +
+            head +
+            ' ' +
+            head +
+            ' race -->',
+        );
+      }
+      return result;
+    }
+    if (action === 'evidence') {
+      return reviewEvidence(
+        primaryCheckout(),
+        join(homedir(), '.codex', 'worktrees'),
+        id,
+        head,
+        () => {
+          transport.run('git', ['fetch', 'origin', '--prune']);
+        },
+      );
+    }
     if (action === 'defer' || action === 'repair') {
       const state =
         action === 'defer' ? 'agent:deferred' : repairState(args[5] ?? 'changes', Number(round));
@@ -608,6 +708,7 @@ export function batchClient(transport = { run, pages }) {
     if (action === 'status') return checks.status;
     if (action === 'advance') {
       if (checks.status === 'wait' || checks.status === 'review') return checks.status;
+      if (checks.status === 'conflict' && checks.mergeState === 'BEHIND') return 'behind';
       const state = repairState(checks.status, Number(round));
       move(pr, labels, state);
       if (state === 'agent:deferred') move(id, issue.labels, state);
@@ -623,6 +724,15 @@ export function batchClient(transport = { run, pages }) {
     const evidence = record(JSON.parse(readFileSync(round, 'utf8')));
     if (evidence.head !== head || evidence.issue !== id || evidence.verdict !== 'pass')
       throw new Error('Review is for a different revision or did not pass');
+    const reviewedBase = text(evidence.base);
+    const patch = text(evidence.patch);
+    if (!/^[a-f0-9]{40,64}$/u.test(reviewedBase)) throw new Error('Invalid reviewed base');
+    if (!/^[a-f0-9]{64}$/u.test(patch)) throw new Error('Invalid patch fingerprint');
+    const actual = readEvidence(id, head, () => {
+      transport.run('git', ['fetch', 'origin', '--prune']);
+    });
+    if (actual.head !== head || actual.base !== reviewedBase || actual.patch !== patch)
+      throw new Error('Review evidence does not match the head');
     const report = ['acceptance', 'tests', 'failurePaths', 'risks']
       .map((field) => '**' + field + '**\n' + text(evidence[field]))
       .join('\n\n');
@@ -637,6 +747,12 @@ export function batchClient(transport = { run, pages }) {
     const updated =
       original +
       '\n<!-- cospace-review-start -->\n### Batch review\n' +
+      '**reviewedBase**\n' +
+      reviewedBase +
+      '\n\n' +
+      '**patchFingerprint**\n' +
+      patch +
+      '\n\n' +
       report +
       '\n<!-- cospace-reviewed ' +
       head +
