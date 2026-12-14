@@ -20,6 +20,4 @@ replays them. When the wire contract changes intentionally, run
 `npm run capture:companion-contract` after building the reference and review the
 updated fixtures.
 
-For historical package and installer details, see the
-[archived Node.js guide](../../docs/archive/node-companion-installation.md).
 For current product releases, see the [release runbook](../../docs/releasing.md).

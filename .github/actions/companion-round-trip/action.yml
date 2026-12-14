@@ -1,0 +1,19 @@
+name: Verify extension with Rust Companion
+description: Use the built extension to verify Native Messaging and the MCP review flow
+runs:
+  using: composite
+  steps:
+    - run: cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml
+      shell: bash
+    - name: Install Chrome for Testing
+      shell: bash
+      run: |
+        npx --yes @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/browsers"
+        chrome="$(find "$RUNNER_TEMP/browsers" -type f -name chrome -path '*chrome-linux64*' -print -quit)"
+        if [ ! -x "$chrome" ]; then
+          echo "::error::Chrome for Testing was not installed"
+          exit 1
+        fi
+        echo "COSPACE_E2E_CHROME=$chrome" >> "$GITHUB_ENV"
+    - run: npm run e2e:companion
+      shell: bash

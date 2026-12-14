@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { createId } from '@cospace/id';
 import { TOOL } from '../agent-contract/src/index.ts';
 import { safeErrorCode, safeFaultDomain, isKnownReviewError } from '../diagnostics/src/index.ts';
-import { validateReviewApiResult } from '../adapter-contract/src/review-api.ts';
+import { validateReviewApiResult } from '@cospace/adapter-contract';
 import { requireVersion, page, readRange, findMatches } from './document-tools.ts';
 
 const READ_ONLY = Object.freeze({

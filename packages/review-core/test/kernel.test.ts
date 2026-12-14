@@ -604,6 +604,36 @@ test('direct editing requires a current version and no active review work', () =
   );
 });
 
+test('legacy comments recover a replaced quote using context and reject ambiguous locations', () => {
+  const before = 'left ';
+  const after = ' right';
+  const replacement = 'edited';
+  const text = `${before}${replacement}${after}`;
+  const legacy = {
+    quote: 'original',
+    from: before.length,
+    to: before.length + 'original'.length,
+    docVersion: 1,
+    context_before: before,
+    context_after: after,
+  };
+  assert.deepEqual(resolveCommentAnchor(text, legacy, 2), {
+    from: before.length,
+    to: before.length + replacement.length,
+  });
+  assert.deepEqual(resolveCommentAnchor(text, { ...legacy, context_before: undefined }, 2), {
+    from: 0,
+    to: before.length + replacement.length,
+  });
+  assert.deepEqual(resolveCommentAnchor(text, { ...legacy, context_after: undefined }, 2), {
+    from: before.length,
+    to: text.length,
+  });
+  assert.equal(resolveCommentAnchor(`${text}${text}`, legacy, 2), null);
+  assert.equal(resolveCommentAnchor('surrounding text also changed', legacy, 2), null);
+  assert.equal(resolveCommentAnchor(text, { ...legacy, docVersion: undefined }, 2), null);
+});
+
 test('comment selection, relocation, linking and deletion use shared rules', () => {
   const doc: CommentDocumentState & SuggestionDocumentState = {
     id: 'd',

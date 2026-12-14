@@ -157,7 +157,9 @@ const ZH: SiteCopy = {
       supportNote: (
         <>
           支持 DSH <code>0.2.3-alpha.2</code> 及以上（已实测 <code>0.2.3-alpha.2</code>–
-          <code>0.3.0-alpha.1</code>，后续版本同样加载）。
+          <code>0.3.0-rc.1</code>，后续版本同样加载）。从 0.3.x 之前的插件升级时，profile 里固定为{' '}
+          <code>^0.1.9</code> 的声明不会解析到 0.3.x，需在该 profile 重新安装：
+          <code>dsh plugin --profile &lt;profile&gt; add dsh-plugin-space@0.3.4</code>。
         </>
       ),
       runtimeNote: <>Node.js 24.x（≥24.22.3）或 ≥26.13.1，与宿主引擎范围一致。</>,
@@ -287,7 +289,9 @@ const EN: SiteCopy = {
       supportNote: (
         <>
           Requires DSH <code>0.2.3-alpha.2</code> or later (verified on <code>0.2.3-alpha.2</code>–
-          <code>0.3.0-alpha.1</code>; later releases load as well).
+          <code>0.3.0-rc.1</code>; later releases load as well). Upgrading from a plugin below 0.3.x
+          needs a reinstall into that profile, because a pinned <code>^0.1.9</code> never resolves
+          to 0.3.x: <code>dsh plugin --profile &lt;profile&gt; add dsh-plugin-space@0.3.4</code>.
         </>
       ),
       runtimeNote: <>Node.js 24.x (≥24.22.3) or ≥26.13.1, matching the host engine range.</>,

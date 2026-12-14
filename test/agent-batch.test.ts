@@ -1,0 +1,327 @@
+import { decodeReport, reports } from '../scripts/agent/report.mts';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { batchClient, intake } from '../scripts/agent/batch.mts';
+import { NON_TECHNICAL_CHECKS, plan, technicalStatus } from '../scripts/agent/queue.mts';
+import { evaluatePullRequest } from '../scripts/agent/pr-guard.mts';
+
+const request = {
+  title: 'Fix sync',
+  area: 'extension',
+  priority: 'p1',
+  risk: 'normal',
+  dependencies: [],
+  acceptance: ['Persists after restart'],
+  problem: 'Lost state',
+  expected: 'Keep state',
+  scope: 'Storage',
+  exclusions: 'UI',
+  verification: 'Check storage',
+};
+const checks = [
+  'Verify workspace (ubuntu-latest, Node 24)',
+  'Verify Rust Companion (ubuntu-latest)',
+  'Minimum Rust version (1.85)',
+  'DSH on its declared Node floor',
+].map((name) => ({ name, conclusion: 'SUCCESS' }));
+test('intake validates the handoff and dependencies wait for actual completion', () => {
+  assert.throws(() => intake({ ...request, acceptance: [] }));
+  assert.throws(() => intake({ ...request, dependencies: [-1] }));
+  const dependent = {
+    ...intake({ ...request, dependencies: [7] }),
+    number: 9,
+    updated: 0,
+    assigned: false,
+  };
+  const free = { ...intake(request), number: 10, updated: 0, assigned: false };
+  assert.ok(dependent.labels.includes('agent:deferred'));
+  const list = [
+    dependent,
+    free,
+    { ...free, number: 11, assigned: true },
+    { ...free, number: 12, labels: ['tracker', 'agent:ready'] },
+  ];
+  assert.deepEqual(
+    plan(list, [], new Set(), 1, 3).map((i) => i.issue),
+    [10],
+  );
+  assert.deepEqual(
+    plan(list, [], new Set([7]), 1, 1).map((i) => i.issue),
+    [9],
+  );
+  assert.throws(() => plan(list, [], new Set(), 1, 0));
+});
+test('technical gate requires every technical check, excluding contract and approval', () => {
+  assert.equal(technicalStatus(checks.slice(1), 'MERGEABLE', 'BLOCKED', ''), 'wait');
+  assert.equal(technicalStatus(checks, 'UNKNOWN', 'UNKNOWN', ''), 'wait');
+  assert.equal(technicalStatus(checks, 'CONFLICTING', 'DIRTY', ''), 'conflict');
+  assert.equal(technicalStatus(checks, 'MERGEABLE', 'BEHIND', ''), 'conflict');
+  assert.equal(technicalStatus(checks, 'MERGEABLE', 'BLOCKED', 'CHANGES_REQUESTED'), 'changes');
+  assert.equal(
+    technicalStatus(
+      [...checks, { name: 'Check agent PR contract', conclusion: 'FAILURE' }],
+      'MERGEABLE',
+      'BLOCKED',
+      '',
+    ),
+    'review',
+  );
+  assert.equal(
+    technicalStatus(
+      [
+        ...checks,
+        { name: 'Check agent PR contract', conclusion: 'FAILURE' },
+        { name: 'Check human approval', conclusion: 'PENDING' },
+        { name: 'Human approval', conclusion: 'PENDING' },
+        { name: 'Classify approval requirement', conclusion: 'SUCCESS' },
+      ],
+      'MERGEABLE',
+      'BLOCKED',
+      '',
+    ),
+    'review',
+  );
+});
+
+test('every merge-time workflow check name stays excluded from technical review', () => {
+  const workflows = [
+    readFileSync(new URL('../.github/workflows/agent-pr-guard.yml', import.meta.url), 'utf8'),
+    readFileSync(new URL('../.github/workflows/agent-approval.yml', import.meta.url), 'utf8'),
+  ].join('\n');
+  for (const name of NON_TECHNICAL_CHECKS)
+    assert.ok(
+      workflows.includes('name: ' + name) || workflows.includes("|| '" + name + "' }}"),
+      `Workflow check ${name} is missing`,
+    );
+});
+
+test('isolated batch runs intake, claim, CI repair, review repair and human handoff without merge', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'batch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'input.json');
+  writeFileSync(file, JSON.stringify(request));
+  const issue = {
+    number: 42,
+    assignees: [],
+    updated_at: new Date().toISOString(),
+    state: 'open',
+    labels: new Set<string>(),
+    body: '',
+  };
+  const repo = { full_name: 'owner/project' };
+  const pr = {
+    number: 47,
+    state: 'open',
+    draft: false,
+    head: { sha: 'a'.repeat(40), ref: 'codex/issue-42', repo },
+    base: { ref: 'dev', repo },
+    body: 'Closes #42',
+    user: { login: 'owner' },
+    labels: new Set<string>(),
+  };
+  const apiRow = (row: typeof issue | typeof pr) => ({
+    ...row,
+    labels: [...row.labels].map((name) => ({ name })),
+  });
+  let created = false;
+  let opened = false;
+  let failing = true;
+  const cmd = batchClient({
+    pages: (_, route) =>
+      route.startsWith('issues?') ? (created ? [apiRow(issue)] : []) : opened ? [apiRow(pr)] : [],
+    run: (bin, args) => {
+      assert.equal(bin, 'gh');
+      const [kind, op, id] = args;
+      const option = (name: string) =>
+        args.includes(name) ? (args[args.indexOf(name) + 1] ?? '') : '';
+      if (kind === 'issue' && op === 'create') {
+        issue.labels = new Set(option('--label').split(','));
+        issue.body = option('--body');
+        created = true;
+        return '#42';
+      }
+      if (op === 'edit') {
+        const row = kind === 'pr' ? pr : issue;
+        assert.equal(String(row.number), id);
+        for (const name of option('--remove-label').split(',')) row.labels.delete(name);
+        for (const name of option('--add-label').split(',').filter(Boolean)) row.labels.add(name);
+        return '';
+      }
+      if (kind === 'api' && op?.endsWith('issues/42')) return JSON.stringify(apiRow(issue));
+      if (kind === 'api' && op?.endsWith('pulls/47')) {
+        if (args.includes('PATCH')) pr.body = option('-f').slice(5);
+        return JSON.stringify(apiRow(pr));
+      }
+      if (kind === 'pr' && op === 'view')
+        return JSON.stringify({
+          headRefOid: pr.head.sha,
+          mergeable: 'MERGEABLE',
+          mergeStateStatus: 'BLOCKED',
+          statusCheckRollup: failing ? [{ name: 'unit', conclusion: 'FAILURE' }] : checks,
+        });
+      throw new Error('Unexpected operation ' + args.join(' '));
+    },
+  });
+  assert.equal(cmd(['create', file, '--apply']), '#42');
+  assert.deepEqual(cmd(['plan']), [{ issue: 42, pr: 0, head: '', action: 'claim', priority: 1 }]);
+  cmd(['claim', '42']);
+  assert.throws(() => cmd(['claim', '42']));
+  opened = true;
+  const step = (action: string, ...rest: string[]) =>
+    cmd([action, '42', '47', pr.head.sha, ...rest]);
+  step('submit');
+  assert.equal(step('advance', '0'), 'agent:changes-requested');
+  assert.ok(pr.labels.has('agent:changes-requested'));
+  failing = false;
+  pr.head.sha = 'b'.repeat(40);
+  step('submit');
+  assert.equal(step('advance', '1'), 'review');
+  assert.equal(step('repair', '1', 'changes'), 'agent:changes-requested');
+  pr.head.sha = 'c'.repeat(40);
+  step('submit');
+  assert.throws(() => step('pass', file));
+  writeFileSync(
+    file,
+    JSON.stringify({
+      head: pr.head.sha,
+      issue: 42,
+      verdict: 'pass',
+      acceptance: 'Restart persisted',
+      tests: 'Storage passed',
+      failurePaths: 'Rollback verified',
+      risks: 'No schema changes',
+    }),
+  );
+  assert.equal(step('pass', file), 'awaiting-human-merge');
+  assert.deepEqual(cmd(['plan']), []);
+  const guard = () =>
+    evaluatePullRequest({
+      author: 'owner',
+      base: 'dev',
+      head: pr.head.sha,
+      branch: pr.head.ref,
+      body: pr.body,
+      labels: [...pr.labels],
+      title: 'Sync',
+      files: ['test/sample.ts'],
+      additions: 5,
+      deletions: 1,
+    });
+  assert.equal(guard().ok, true);
+  pr.head.sha = 'd'.repeat(40);
+  assert.equal(guard().ok, false);
+  assert.deepEqual(cmd(['plan']), [
+    { issue: 42, pr: 47, head: pr.head.sha, action: 'repair', priority: 1 },
+  ]);
+  step('submit');
+  assert.throws(() => step('pass', file));
+  assert.equal(step('repair', '2', 'changes'), 'agent:deferred');
+  assert.ok(issue.labels.has('agent:deferred'));
+  assert.ok(!pr.labels.has('agent:merge-ready'));
+  assert.equal(issue.state, 'open');
+  assert.equal(pr.state, 'open');
+});
+
+test('recover interrupted PR registration and prevent deferred work starving fresh issues', () => {
+  const issue = {
+    number: 12,
+    body: '',
+    labels: ['agent:in-progress'],
+    assigned: false,
+    updated: 0,
+  };
+  const pr = {
+    number: 88,
+    branch: 'codex/issue-12',
+    body: 'Closes #12',
+    labels: [],
+    head: 'a'.repeat(40),
+    author: 'owner',
+    draft: false,
+    stale: false,
+  };
+  assert.equal(plan([issue], [pr], new Set(), 7200001, 1)[0]?.pr, 88);
+  const deferred = { ...issue, labels: ['agent:deferred'] };
+  const ready = { ...issue, number: 13, labels: ['agent:ready'] };
+  assert.equal(plan([deferred, ready], [], new Set(), 7200001, 1)[0]?.issue, 13);
+});
+
+test('fixed report resumes with every item, absolute retries and the first CI outcome', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = reports(dir);
+  assert.ok(store.start([]).endedAt);
+  const plan = [1, 2, 3, 4].map((issue) => ({
+    issue,
+    pr: 0,
+    head: '',
+    priority: 1,
+    action: 'claim',
+    body: '/secret',
+  }));
+  const { id } = store.start(plan);
+  const set = (...args: string[]) => reports(dir).command([id, 'set', ...args]);
+  set('1', 'working', '8', '-', 'pass', 'fail', '0', 'ci');
+  const waiting = ['1', 'waiting', '8', '-', 'pass', 'waiting', '1', 'unknown'];
+  set(...waiting);
+  set(...waiting);
+  set('2', 'deferred', '-', '-', 'fail', 'unknown', '2', 'limit');
+  set('3', 'failed', '-', '-', 'fail', 'unknown', '0', 'tests');
+  assert.throws(() => store.command([id, 'finish']));
+  const read = () => decodeReport(reports(dir).command([id]));
+  assert.equal(read().endedAt, null);
+  assert.deepEqual(
+    read().items.map((i) => i.state),
+    ['waiting', 'deferred', 'failed', 'planned'],
+  );
+  assert.equal(read().items[0]?.repairs, 1);
+  assert.doesNotMatch(readFileSync(join(dir, id + '.json'), 'utf8'), /secret/u);
+  set('4', 'waiting', '9', '-', 'pass', 'waiting', '0', 'unknown');
+  const head = 'a'.repeat(40);
+  const delivered = (state: string) => set('1', state, '8', head, 'pass', 'pass', '1', 'unknown');
+  delivered('ready');
+  const end = store.command([id, 'finish']);
+  assert.deepEqual(store.command([id, 'finish']), end);
+  assert.equal(read().items[0]?.firstCI, 'fail');
+  const summary = String(store.command([id, 'summary']));
+  for (const row of read().items) {
+    const line = summary.split('\n').find((s) => s.startsWith('#' + row.issue + ' ')) ?? '';
+    for (const part of [
+      row.state,
+      'repairs ' + row.repairs,
+      'CI ' + row.ci,
+      'tests ' + row.tests,
+      'reason ' + row.reason,
+      row.reviewedHead ?? 'unknown',
+    ])
+      assert.ok(line.includes(part));
+  }
+  delivered('merged');
+  assert.equal(read().items[0]?.state, 'merged');
+  delivered('published');
+  assert.equal(read().items[0]?.state, 'published');
+  assert.throws(() => delivered('ready'));
+});
+test('invalid updates, missing rows and storage failures cannot manufacture a pass', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sample = decodeReport(
+    JSON.parse(readFileSync(new URL('../docs/agent-report-v1.json', import.meta.url), 'utf8')),
+  );
+  assert.throws(() => decodeReport({ ...sample, version: 2 }));
+  assert.throws(() => decodeReport({ ...sample, items: [] }));
+  const store = reports(dir);
+  const report = store.start(sample.plan);
+  assert.throws(() =>
+    store.command([report.id, 'set', '1', 'ready', '3', '-', 'unknown', 'unknown', '0', 'unknown']),
+  );
+  assert.throws(() =>
+    store.command([report.id, 'set', '1', 'failed', '3', '-', 'fail', 'unknown', '0', '/secret']),
+  );
+  assert.deepEqual(store.command([report.id]), report);
+  assert.throws(() => reports(join(dir, report.id + '.json')).start([]));
+  assert.throws(() => store.command(['../secret']));
+});

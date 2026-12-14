@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { build } from 'esbuild';
+import { createDependencyCheck, moduleSource } from './lib/architecture-dependencies.mts';
 import { assertKernelPurity } from './lib/kernel-purity.mts';
 import {
   HOST_CAPABILITIES,
@@ -9,7 +9,12 @@ import {
 } from '../packages/adapter-contract/src/index.ts';
 import type { AdapterDeclaration, HostCapability } from '../packages/adapter-contract/src/index.ts';
 
-const root = path.resolve(import.meta.dirname, '..');
+const args = process.argv.slice(2);
+assert.ok(
+  args.length === 0 || (args.length === 2 && args[0] === '--root'),
+  'Usage: verify-adapter-boundaries.mts [--root <workspace>]',
+);
+const root = path.resolve(args[1] ?? path.join(import.meta.dirname, '..'));
 const readJson = async (file: string): Promise<unknown> =>
   JSON.parse(await readFile(path.join(root, file), 'utf8'));
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -32,10 +37,11 @@ async function sourceFiles(relative: string): Promise<Array<[string, string]>> {
   const found: string[] = [];
   async function visit(directory: string): Promise<void> {
     for (const entry of await readdir(path.join(root, directory), { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      if (['node_modules', 'dist', 'target'].includes(entry.name) || entry.name.startsWith('.'))
+        continue;
       const child = path.join(directory, entry.name);
       if (entry.isDirectory()) await visit(child);
-      else if (/\.(?:js|jsx|ts|tsx|css)$/.test(entry.name)) found.push(child);
+      else if (moduleSource.test(entry.name) || entry.name.endsWith('.css')) found.push(child);
     }
   }
   await visit(relative);
@@ -187,13 +193,13 @@ for (const [directory, forbidden] of boundaries) {
   }
 }
 
-// Parse import/require expressions with esbuild, including re-exports and
-// dynamic imports. Resolve workspace aliases and relative paths before checking
-// the allowed package graph, so spelling an edge differently cannot bypass it.
 const allowed: Record<string, string[]> = {
   // `agents` holds the label shape and the known-Agent list; it has no host,
   // transport or storage dependency, so the neutral packages may share it.
   agents: [],
+  brand: [],
+  id: [],
+  'skill-install': [],
   diagnostics: ['id'],
   'agent-contract': [],
   'review-core': ['agents', 'id'],
@@ -204,7 +210,7 @@ const allowed: Record<string, string[]> = {
   'host-api': ['adapter-contract', 'id', 'review-core'],
   locales: [],
   'review-ui': ['adapter-contract', 'agents', 'brand', 'diagnostics', 'id', 'locales'],
-  'transport-http': ['diagnostics', 'id'],
+  'transport-http': ['adapter-contract', 'diagnostics', 'id'],
   'transport-mcp': [
     'adapter-contract',
     'agent-contract',
@@ -214,47 +220,25 @@ const allowed: Record<string, string[]> = {
     'review-core',
   ],
 };
-const packageOf = (file: string): string | undefined => {
-  const match = file.replaceAll('\\', '/').match(/(?:^|\/)packages\/([^/]+)\//);
-  return match?.[1];
-};
-for (const [name, dependencies] of Object.entries(allowed)) {
-  const sources = (await sourceFiles(`packages/${name}`))
-    .map(([file]) => file)
-    .filter((file) => /\.(?:js|jsx|ts|tsx)$/.test(file) && !file.endsWith('.d.ts'));
-  if (!sources.length) continue;
-  const result = await build({
-    absWorkingDir: root,
-    entryPoints: sources,
-    bundle: true,
-    write: false,
-    outdir: '/tmp/cospace-boundary-check',
-    metafile: true,
-    packages: 'external',
-    external: ['*'],
-    logLevel: 'silent',
-  });
-  for (const [file, input] of Object.entries(result.metafile.inputs)) {
-    for (const dependency of input.imports) {
-      const specifier = dependency.original || dependency.path;
-      const alias = specifier.match(/^@cospace\/([^/]+)/)?.[1];
-      const resolved = specifier.startsWith('.')
-        ? path.resolve(root, path.dirname(file), specifier)
-        : '';
-      const target = alias || packageOf(resolved);
-      const product =
-        resolved &&
-        path
-          .relative(root, resolved)
-          .replaceAll('\\', '/')
-          .match(/^(?:apps|adapters)\//);
-      assert.ok(!product, `${file} imports product or adapter ${specifier}`);
-      if (target && target !== name)
-        assert.ok(dependencies.includes(target), `${file} imports forbidden package ${specifier}`);
+const violations: string[] = [];
+const checkDependencies = createDependencyCheck(root, allowed, { 'review-ui': ['review-core'] });
+for (const directory of ['packages', 'adapters', 'apps']) {
+  for (const [file, source] of await sourceFiles(directory)) {
+    if (!moduleSource.test(file)) continue;
+    try {
+      checkDependencies(file.replaceAll('\\', '/'), source);
+    } catch (error) {
+      if (!(error instanceof assert.AssertionError)) throw error;
+      violations.push(error.message);
     }
   }
 }
 
-console.log(
-  `Verified ${integrationDeclarations.length} integration declaration(s) and host-neutral core, service API, transports, and UI boundaries.`,
-);
+if (violations.length) {
+  console.error(violations.join('\n'));
+  process.exitCode = 1;
+} else {
+  console.log(
+    `Verified ${integrationDeclarations.length} integration declaration(s) and host-neutral core, service API, transports, and UI boundaries.`,
+  );
+}
