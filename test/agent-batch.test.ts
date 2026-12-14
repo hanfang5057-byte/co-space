@@ -191,22 +191,30 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
       risks: 'No schema changes',
     }),
   );
-  assert.equal(step('pass', file), 'awaiting-human-merge');
+  assert.equal(step('pass', file), 'queued');
+  assert.ok(pr.labels.has('agent:queued'));
+  assert.ok(!pr.labels.has('agent:merge-ready'));
   assert.deepEqual(cmd(['plan']), []);
-  const guard = () =>
+  const guard = (labels = [...pr.labels]) =>
     evaluatePullRequest({
       author: 'owner',
       base: 'dev',
       head: pr.head.sha,
       branch: pr.head.ref,
       body: pr.body,
-      labels: [...pr.labels],
+      labels,
       title: 'Sync',
       files: ['test/sample.ts'],
       additions: 5,
       deletions: 1,
     });
-  assert.equal(guard().ok, true);
+  assert.equal(guard().ok, false);
+  const headLabels = [
+    ...[...pr.labels].filter((label) => label !== 'agent:queued'),
+    'agent:merge-ready',
+  ];
+  assert.equal(guard(headLabels).ok, true);
+  pr.labels = new Set(headLabels);
   pr.head.sha = 'd'.repeat(40);
   assert.equal(guard().ok, false);
   assert.deepEqual(cmd(['plan']), [
@@ -243,6 +251,247 @@ test('recover interrupted PR registration and prevent deferred work starving fre
   const deferred = { ...issue, labels: ['agent:deferred'] };
   const ready = { ...issue, number: 13, labels: ['agent:ready'] };
   assert.equal(plan([deferred, ready], [], new Set(), 7200001, 1)[0]?.issue, 13);
+});
+
+interface QueuePr {
+  number: number;
+  branch: string;
+  head: string;
+  body: string;
+  labels: string[];
+  draft: boolean;
+  mergeState: string;
+  checks: { name: string; conclusion: string }[];
+  files: string[];
+  comments: string[];
+}
+interface QueueIssueRow {
+  number: number;
+  state: string;
+  labels: string[];
+  body: string;
+}
+function queueFixture() {
+  const repo = { full_name: 'owner/project' };
+  const issues = new Map<number, QueueIssueRow>();
+  const prs: QueuePr[] = [];
+  const green = [
+    'Verify workspace (ubuntu-latest, Node 24)',
+    'Verify Rust Companion (ubuntu-latest)',
+    'Minimum Rust version (1.85)',
+    'DSH on its declared Node floor',
+  ].map((name) => ({ name, conclusion: 'SUCCESS' }));
+  const addIssue = (number: number, priority: number, labels: string[] = [], body?: string) => {
+    issues.set(number, {
+      number,
+      state: 'open',
+      labels,
+      body: body ?? 'Priority: p' + priority + '\n\n## Problem\nx',
+    });
+  };
+  const addPull = (
+    number: number,
+    issue: number,
+    state = 'agent:queued',
+    overrides: Partial<QueuePr> = {},
+  ) => {
+    const head = 'a'.repeat(36) + number.toString(16).padStart(4, '0');
+    const pull: QueuePr = {
+      number,
+      branch: 'codex/issue-' + issue,
+      head,
+      body: 'Closes #' + issue + '\n<!-- cospace-reviewed ' + head + ' -->',
+      labels: ['agent:batch', state],
+      draft: false,
+      mergeState: 'CLEAN',
+      checks: [...green, { name: 'Check human approval', conclusion: 'SUCCESS' }],
+      files: ['packages/review-core/src/kernel.ts'],
+      comments: [],
+      ...overrides,
+    };
+    prs.push(pull);
+    return pull;
+  };
+  const apiLabels = (labels: string[]) => labels.map((name) => ({ name }));
+  const run = (bin: string, args: string[]) => {
+    if (bin !== 'gh') throw new Error('Unexpected binary');
+    const [kind, op] = args;
+    const option = (name: string) =>
+      args.includes(name) ? (args[args.indexOf(name) + 1] ?? '') : '';
+    if (kind === 'api') {
+      const route = (op ?? '').replace('repos/{owner}/{repo}/', '');
+      const issueMatch = /^issues\/(\d+)$/u.exec(route);
+      if (issueMatch) {
+        const row = issues.get(Number(issueMatch[1]));
+        if (!row) throw new Error('Missing issue');
+        return JSON.stringify({
+          ...row,
+          labels: apiLabels(row.labels),
+          updated_at: new Date().toISOString(),
+          assignees: [],
+        });
+      }
+      const filesMatch = /^pulls\/(\d+)\/files\?/u.exec(route);
+      if (filesMatch) {
+        const row = prs.find((entry) => entry.number === Number(filesMatch[1]));
+        if (!row) throw new Error('Missing pull request');
+        return JSON.stringify(row.files.map((filename) => ({ filename })));
+      }
+      const commentsMatch = /^issues\/(\d+)\/comments\?/u.exec(route);
+      if (commentsMatch) {
+        const row = prs.find((entry) => entry.number === Number(commentsMatch[1]));
+        if (!row) throw new Error('Missing pull request');
+        return JSON.stringify(row.comments.map((body) => ({ body })));
+      }
+      throw new Error('Unexpected API route ' + route);
+    }
+    if (kind !== 'pr') throw new Error('Unexpected command');
+    const pull = prs.find((entry) => entry.number === Number(args[2]));
+    if (!pull) throw new Error('Missing pull request');
+    if (op === 'view')
+      return JSON.stringify({
+        headRefOid: pull.head,
+        mergeable: pull.mergeState === 'CONFLICTING' ? 'CONFLICTING' : 'MERGEABLE',
+        mergeStateStatus: pull.mergeState,
+        reviewDecision: '',
+        statusCheckRollup: pull.checks,
+      });
+    if (op === 'edit') {
+      const removed = option('--remove-label');
+      if (removed) pull.labels = pull.labels.filter((label) => label !== removed);
+      const added = option('--add-label');
+      if (added)
+        for (const label of added.split(','))
+          if (!pull.labels.includes(label)) pull.labels.push(label);
+      return '';
+    }
+    if (op === 'comment') {
+      pull.comments.push(option('--body'));
+      return '';
+    }
+    throw new Error('Unexpected pull command');
+  };
+  const page = (bin: string, route: string) => {
+    if (bin !== 'gh') throw new Error('Unexpected binary');
+    if (route === 'issues?state=open')
+      return [...issues.values()].map((row) => ({
+        ...row,
+        labels: apiLabels(row.labels),
+        updated_at: new Date().toISOString(),
+        assignees: [],
+      }));
+    if (route === 'pulls?base=dev&state=open')
+      return prs.map((pull) => ({
+        number: pull.number,
+        state: 'open',
+        draft: pull.draft,
+        head: { ref: pull.branch, sha: pull.head, repo },
+        base: { ref: 'dev', repo },
+        body: pull.body,
+        user: { login: 'owner' },
+        title: 'queue test',
+        labels: apiLabels(pull.labels),
+      }));
+    throw new Error('Unexpected page ' + route);
+  };
+  return { transport: { run, page }, issues, prs, addIssue, addPull };
+}
+test('the delivery queue promotes one head, records the reason and skips blocked work', () => {
+  const { transport, addIssue, addPull, prs } = queueFixture();
+  for (const [issue, priority] of [
+    [1, 1],
+    [2, 1],
+    [3, 2],
+    [4, 2],
+    [5, 1],
+    [6, 1],
+  ] as const)
+    addIssue(issue, priority, ['agent:pr-open']);
+  addIssue(9, 3, ['release:pending']);
+  const first = addPull(101, 1);
+  addPull(102, 2);
+  addPull(103, 3);
+  const cmd = batchClient({
+    run: transport.run,
+    pages: (_bin: string, route: string) => transport.page('gh', route),
+  });
+  assert.deepEqual(cmd(['queue']), {
+    head: 101,
+    state: 'merge-ready',
+    demoted: [],
+    skipped: [],
+  });
+  assert.ok(first.labels.includes('agent:merge-ready'));
+  assert.equal(first.comments.length, 1);
+  assert.match(first.comments[0] ?? '', /cospace-queue agent:merge-ready/u);
+  assert.deepEqual(cmd(['queue']), {
+    head: 101,
+    state: 'merge-ready',
+    demoted: [],
+    skipped: [],
+  });
+  assert.equal(first.comments.length, 1);
+  assert.deepEqual(cmd(['plan']), []);
+
+  prs.splice(0, 1);
+  assert.deepEqual(cmd(['queue']), {
+    head: 102,
+    state: 'merge-ready',
+    demoted: [],
+    skipped: [],
+  });
+
+  for (const pull of prs) pull.labels = ['agent:batch', 'agent:merge-ready'];
+  assert.deepEqual(cmd(['queue']), {
+    head: 102,
+    state: 'merge-ready',
+    demoted: [103],
+    skipped: [],
+  });
+  assert.ok(prs.find((pull) => pull.number === 103)?.labels.includes('agent:queued'));
+
+  prs.length = 0;
+  addIssue(7, 1, ['agent:pr-open']);
+  addIssue(8, 1, ['agent:pr-open'], 'No priority line');
+  addIssue(10, 1, ['agent:pr-open'], 'Priority: p1\n\nBlocked by #9');
+  addPull(104, 7, 'agent:queued', { files: ['scripts/agent/batch.mts'] });
+  addPull(105, 8, 'agent:queued', { mergeState: 'BEHIND' });
+  addPull(106, 10);
+  assert.deepEqual(cmd(['queue']), {
+    head: 104,
+    state: 'awaiting-approval',
+    demoted: [],
+    skipped: [],
+  });
+  assert.ok(prs.find((pull) => pull.number === 104)?.labels.includes('agent:awaiting-approval'));
+
+  prs.length = 0;
+  addIssue(11, 1, ['agent:pr-open']);
+  addIssue(12, 1, ['agent:pr-open']);
+  addPull(107, 11, 'agent:queued', {
+    labels: ['agent:batch', 'agent:queued', 'needs-human'],
+  });
+  addPull(108, 12, 'agent:queued');
+  assert.deepEqual(cmd(['queue']), {
+    head: 108,
+    state: 'merge-ready',
+    demoted: [],
+    skipped: [],
+  });
+
+  prs.length = 0;
+  addIssue(13, 1, ['agent:pr-open']);
+  addIssue(14, 1, ['agent:pr-open']);
+  const pausedHead = addPull(109, 13, 'agent:merge-ready');
+  addPull(110, 14, 'agent:queued');
+  pausedHead.labels.push('needs-human');
+  assert.deepEqual(cmd(['queue']), {
+    head: 110,
+    state: 'merge-ready',
+    demoted: [109],
+    skipped: [],
+  });
+  assert.ok(pausedHead.labels.includes('agent:queued'));
 });
 
 test('fixed report resumes with every item, absolute retries and the first CI outcome', (t) => {
@@ -320,4 +569,20 @@ test('invalid updates, missing rows and storage failures cannot manufacture a pa
   assert.deepEqual(store.command([report.id]), report);
   assert.throws(() => reports(join(dir, report.id + '.json')).start([]));
   assert.throws(() => store.command(['../secret']));
+});
+
+test('the report records a reviewed pull request waiting in the delivery queue', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = reports(dir);
+  const head = 'a'.repeat(40);
+  const { id } = store.start([{ issue: 1, pr: 5, head, priority: 1, action: 'review' }]);
+  const read = () => decodeReport(reports(dir).command([id]));
+  reports(dir).command([id, 'set', '1', 'queued', '5', head, 'pass', 'pass', '0', 'unknown']);
+  assert.equal(read().items[0]?.state, 'queued');
+  store.command([id, 'finish']);
+  assert.ok(read().endedAt);
+  assert.throws(() =>
+    store.command([id, 'set', '1', 'merged', '5', head, 'pass', 'pass', '0', 'unknown']),
+  );
 });

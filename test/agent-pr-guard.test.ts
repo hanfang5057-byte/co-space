@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
+  deliveryState,
   evaluatePullRequest,
   isAgentPullRequest,
   isProtectedPath,
@@ -12,8 +13,10 @@ import {
   PROTECTED_PREFIXES,
   readGuardInput,
   requiresHumanApproval,
+  reviewComplete,
   type PullRequestGuardInput,
 } from '../scripts/agent/pr-guard.mts';
+import { approvalRequired } from '../scripts/agent/approval.mts';
 
 const base = (overrides: Partial<PullRequestGuardInput> = {}): PullRequestGuardInput => ({
   base: 'dev',
@@ -309,6 +312,45 @@ test('a non-batch PR with a review marker is still held to the batch receipt', (
     labels: ['agent:merge-ready'],
   });
   assert.equal(evaluatePullRequest(pr).ok, false);
+});
+
+test('the delivery queue gates merge-ready on review and the head state', () => {
+  const pr = {
+    ...base({ author: 'hanfang5057-byte', labels: ['agent:batch', 'agent:queued'] }),
+    branch: 'codex/issue-42',
+  };
+  const reviewed = { ...pr, body: pr.body + '\n<!-- cospace-reviewed ' + pr.head + ' -->' };
+  assert.equal(reviewComplete(reviewed.labels), false);
+  assert.equal(deliveryState(reviewed.labels), 'agent:queued');
+  for (const state of ['agent:queued', 'agent:syncing'])
+    assert.equal(evaluatePullRequest({ ...reviewed, labels: ['agent:batch', state] }).ok, false);
+  for (const state of ['agent:awaiting-approval', 'agent:merge-ready']) {
+    assert.equal(reviewComplete([state]), true);
+    assert.equal(evaluatePullRequest({ ...reviewed, labels: ['agent:batch', state] }).ok, true);
+  }
+});
+
+test('approval is requested only once the pull request is the delivery head', () => {
+  const protectedFiles = ['AGENTS.md'];
+  for (const state of ['agent:queued', 'agent:syncing', 'agent:review']) {
+    assert.equal(
+      approvalRequired(base({ files: protectedFiles, labels: ['agent:batch', state] })),
+      false,
+      state,
+    );
+  }
+  for (const state of ['agent:awaiting-approval', 'agent:merge-ready']) {
+    assert.equal(
+      approvalRequired(base({ files: protectedFiles, labels: ['agent:batch', state] })),
+      true,
+      state,
+    );
+  }
+  assert.equal(approvalRequired(base({ files: protectedFiles, labels: ['agent:pr-open'] })), true);
+  assert.equal(
+    approvalRequired(base({ author: 'maintainer', files: protectedFiles, labels: [] })),
+    true,
+  );
 });
 
 test('only the approval gate checks actual approval evidence', () => {

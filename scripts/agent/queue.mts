@@ -1,4 +1,4 @@
-import { agentRole } from './pr-guard.mts';
+import { agentRole, deliveryState } from './pr-guard.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 
 interface Pull {
@@ -122,8 +122,9 @@ export function plan(
         !parseClosingIssueNumbers(pr.body).includes(id)
       )
         return [];
-      if (pr.labels.includes('agent:merge-ready') && !pr.stale && !has(pr.labels, revision))
-        return [];
+      // A reviewed pull request waiting in the delivery queue is not ready for
+      // another review pass. Only a stale receipt or a revision sends it back.
+      if (deliveryState(pr.labels) && !pr.stale && !has(pr.labels, revision)) return [];
       return [
         {
           issue: id,
@@ -170,13 +171,14 @@ export const NON_TECHNICAL_CHECKS = [
   'Classify approval requirement',
   'Check human approval',
 ] as const;
+export type TechnicalState = 'conflict' | 'changes' | 'failed' | 'wait' | 'review';
 /** Technical review ignores the merge-time contract and human approval checks. */
 export function technicalStatus(
   checks: { name: string; conclusion: string }[],
   mergeable: string,
   state: string,
   review: string,
-) {
+): TechnicalState {
   if (mergeable === 'CONFLICTING' || state === 'BEHIND' || state === 'DIRTY') return 'conflict';
   if (review === 'CHANGES_REQUESTED') return 'changes';
   const relevant = checks.filter(
@@ -210,6 +212,21 @@ export function repairState(reason: string, attempt: number) {
     : reason === 'conflict'
       ? 'agent:conflict'
       : 'agent:changes-requested';
+}
+
+/** Deterministic delivery order: priority first, then the stable pull number. */
+export function queueOrder(
+  a: { number: number; priority: number },
+  b: { number: number; priority: number },
+) {
+  return a.priority - b.priority || a.number - b.number;
+}
+
+/** The first eligible queued pull request, independent of input order. */
+export function selectQueueHead<T extends { number: number; priority: number; eligible: boolean }>(
+  rows: readonly T[],
+): T | undefined {
+  return [...rows].filter((row) => row.eligible).sort(queueOrder)[0];
 }
 
 /** Canonical branch shared by planning and local worktree management. */
