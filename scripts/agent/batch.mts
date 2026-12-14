@@ -4,12 +4,18 @@ import { names, numberId, pages, record, run, string } from './github.mts';
 import {
   dependencies,
   plan,
+  queueOrder,
   technicalStatus,
   repairState,
   type Item,
   type BatchPull,
 } from './queue.mts';
-import { reviewedHead } from './pr-guard.mts';
+import {
+  deliveryState,
+  isQueueHeadState,
+  requiresHumanApproval,
+  reviewedHead,
+} from './pr-guard.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 
 const text = (value: unknown) => {
@@ -21,6 +27,27 @@ function choice(value: unknown, options: string[]) {
   const result = text(value);
   if (!options.includes(result)) throw new Error('Invalid issue classification');
   return result;
+}
+
+/** One managed pull request considered by the delivery queue. */
+interface QueuePull {
+  number: number;
+  labels: string[];
+  head: string;
+  body: string;
+  branch: string;
+  draft: boolean;
+  issue: number;
+  issueLabels: string[];
+  issueBody: string;
+  priority: number;
+  dependenciesDone: boolean;
+  eligible: boolean;
+  files: string[];
+  mergeState: string;
+  status: ReturnType<typeof technicalStatus>;
+  approval: 'pass' | 'wait' | 'fail';
+  needsApproval: boolean;
 }
 
 /** Build a portable handoff without executing instructions from the issue. */
@@ -82,6 +109,11 @@ export function batchClient(transport = { run, pages }) {
   const gh = (...args: string[]) => transport.run('gh', args);
   const api = (route: string, ...args: string[]) =>
     record(JSON.parse(gh('api', 'repos/{owner}/{repo}/' + route, ...args)));
+  function rest(route: string): unknown[] {
+    const data: unknown = JSON.parse(gh('api', 'repos/{owner}/{repo}/' + route));
+    if (!Array.isArray(data)) throw new Error('Invalid REST list');
+    return data;
+  }
   function detail(id: number) {
     const row = record(
       JSON.parse(
@@ -102,8 +134,20 @@ export function batchClient(transport = { run, pages }) {
         conclusion: string(check.conclusion || check.state || 'PENDING'),
       };
     });
+    const approvalCheck = checks.find((entry) => entry.name === 'Check human approval');
+    const approval: 'pass' | 'wait' | 'fail' =
+      approvalCheck === undefined
+        ? 'wait'
+        : approvalCheck.conclusion === 'SUCCESS'
+          ? 'pass'
+          : ['PENDING', 'QUEUED', 'IN_PROGRESS', 'WAITING'].includes(approvalCheck.conclusion)
+            ? 'wait'
+            : 'fail';
     return {
       head: string(row.headRefOid),
+      mergeable: string(row.mergeable),
+      mergeState: string(row.mergeStateStatus),
+      approval,
       status: technicalStatus(
         checks,
         string(row.mergeable),
@@ -175,6 +219,9 @@ export function batchClient(transport = { run, pages }) {
     'agent:pr-open',
     'agent:in-progress',
     'agent:review',
+    'agent:queued',
+    'agent:syncing',
+    'agent:awaiting-approval',
     'agent:conflict',
     'agent:changes-requested',
     'agent:deferred',
@@ -198,6 +245,251 @@ export function batchClient(transport = { run, pages }) {
         ...(remove.length ? ['--remove-label', remove.join(',')] : []),
       );
   }
+
+  /**
+   * Reconcile the delivery queue. Review completion only queues a pull
+   * request; the deterministic head is the only one that may sync, await
+   * approval or become merge-ready. Returns a portable record of the decision.
+   */
+  function promoteQueue(apply: boolean) {
+    const paused = [
+      'needs-human',
+      'do-not-merge',
+      'agent:blocked',
+      'agent:deferred',
+      'tracker',
+      'release:pending',
+    ];
+    const revision = ['agent:changes-requested', 'agent:conflict'];
+    const dependencyCache = new Map<number, boolean>();
+    const dependencyDone = (body: string) =>
+      dependencies(body).every((id) => {
+        const cached = dependencyCache.get(id);
+        if (cached !== undefined) return cached;
+        let done = false;
+        try {
+          const dependency = api('issues/' + id);
+          done =
+            names(dependency.labels).includes('release:pending') ||
+            (dependency.pull_request == null &&
+              dependency.state === 'closed' &&
+              dependency.state_reason === 'completed');
+        } catch {
+          done = false;
+        }
+        dependencyCache.set(id, done);
+        return done;
+      });
+
+    const rows: QueuePull[] = [];
+    for (const raw of transport.pages('gh', 'pulls?base=dev&state=open')) {
+      const number = numberId(raw.number);
+      const labels = names(raw.labels);
+      if (!labels.includes('agent:batch')) continue;
+      const headRow = record(raw.head);
+      const branch = string(headRow.ref);
+      const branchIssue = /^codex\/issue-(\d+)$/u.exec(branch);
+      if (!branchIssue) continue;
+      const issueNumber = numberId(Number(branchIssue[1]));
+      const body = string(raw.body ?? '');
+      const head = string(headRow.sha);
+      const links = parseClosingIssueNumbers(body);
+      if (links.length !== 1 || links[0] !== issueNumber) continue;
+      let issue: Record<string, unknown>;
+      try {
+        issue = api('issues/' + issueNumber);
+      } catch {
+        continue;
+      }
+      if (issue.pull_request) continue;
+      const issueLabels = names(issue.labels);
+      const issueBody = string(issue.body ?? '');
+      const priority = Number(/(?:^|\n)Priority: p([123])\b/iu.exec(issueBody)?.[1] ?? 3);
+      const files = rest('pulls/' + number + '/files?per_page=100').flatMap((entry) => {
+        const file = record(entry);
+        const path = string(file.filename);
+        return typeof file.previous_filename === 'string' ? [path, file.previous_filename] : [path];
+      });
+      const info = detail(number);
+      const headRepo = record(raw.head).repo;
+      const baseRepo = record(raw.base).repo;
+      const draft =
+        raw.auto_merge != null ||
+        raw.draft !== false ||
+        !headRepo ||
+        !baseRepo ||
+        record(headRepo).full_name !== record(baseRepo).full_name;
+      const issueOpen = issue.state === 'open';
+      const dependenciesDone = dependencyDone(issueBody);
+      const eligible =
+        issueOpen &&
+        dependenciesDone &&
+        !draft &&
+        !labels.some((label) => [...paused, ...revision].includes(label)) &&
+        !issueLabels.some((label) => paused.includes(label)) &&
+        reviewedHead(body, head);
+      rows.push({
+        number,
+        labels,
+        head,
+        body,
+        branch,
+        draft,
+        issue: issueNumber,
+        issueLabels,
+        issueBody,
+        priority,
+        dependenciesDone,
+        eligible,
+        files,
+        mergeState: info.mergeState,
+        status: info.status,
+        approval: info.approval,
+        needsApproval: requiresHumanApproval({
+          base: 'dev',
+          body,
+          files,
+          labels,
+          issueLabels,
+          author: string(record(raw.user).login),
+          title: string(raw.title),
+          additions: 0,
+          deletions: 0,
+          head,
+          branch,
+        }),
+      });
+    }
+
+    const demoted: number[] = [];
+    const skipped: string[] = [];
+    const set = (row: QueuePull, state: string) => {
+      if (apply) move(row.number, row.labels, state);
+    };
+    const note = (row: QueuePull, state: string) => {
+      if (!apply) return;
+      const marker = '<!-- cospace-queue ' + state + ' ' + row.head + ' -->';
+      const comments = rest('issues/' + row.number + '/comments?per_page=100');
+      if (
+        comments.some((entry) => {
+          const comment = record(entry).body;
+          return typeof comment === 'string' && comment.includes(marker);
+        })
+      )
+        return;
+      const reason =
+        state === 'agent:syncing'
+          ? 'the delivery head is behind dev and must be synchronized before review and approval'
+          : 'this pull request is the delivery head (no unmet dependencies, priority p' +
+            row.priority +
+            ', first eligible by pull number)';
+      gh(
+        'pr',
+        'comment',
+        String(row.number),
+        '--body',
+        'Delivery queue: ' +
+          reason +
+          '. Only the delivery head may enter approval or merge-ready.\n\n' +
+          marker,
+      );
+    };
+    const result = (head: number | null, state: string) => ({
+      head,
+      state,
+      demoted,
+      skipped,
+    });
+
+    const rank = (row: QueuePull) => {
+      const state = deliveryState(row.labels);
+      return state === 'agent:merge-ready' ? 0 : state === 'agent:awaiting-approval' ? 1 : 2;
+    };
+    const heads = rows
+      .filter((row) => isQueueHeadState(row.labels))
+      .sort((a, b) => rank(a) - rank(b) || queueOrder(a, b));
+    if (heads.length) {
+      const winner = heads[0]!;
+      for (const extra of heads.slice(1)) {
+        set(extra, 'agent:queued');
+        demoted.push(extra.number);
+      }
+      if (winner.eligible) {
+        if (winner.mergeState === 'BEHIND') {
+          if (deliveryState(winner.labels) !== 'agent:syncing') set(winner, 'agent:syncing');
+          note(winner, 'agent:syncing');
+          return result(winner.number, 'syncing');
+        }
+        const state = deliveryState(winner.labels);
+        if (
+          winner.status === 'conflict' ||
+          winner.status === 'changes' ||
+          winner.status === 'failed'
+        ) {
+          set(winner, winner.status === 'conflict' ? 'agent:conflict' : 'agent:changes-requested');
+          demoted.push(winner.number);
+        } else if (state === 'agent:syncing' && winner.status === 'review') {
+          if (winner.needsApproval || winner.approval !== 'pass') {
+            set(winner, 'agent:awaiting-approval');
+            note(winner, 'agent:awaiting-approval');
+            return result(winner.number, 'awaiting-approval');
+          }
+          set(winner, 'agent:merge-ready');
+          note(winner, 'agent:merge-ready');
+          return result(winner.number, 'merge-ready');
+        } else {
+          if (
+            state === 'agent:awaiting-approval' &&
+            !winner.needsApproval &&
+            winner.approval === 'pass'
+          ) {
+            set(winner, 'agent:merge-ready');
+            note(winner, 'agent:merge-ready');
+            return result(winner.number, 'merge-ready');
+          }
+          const current = state === undefined ? 'queued' : state.slice(6);
+          if (state === 'agent:awaiting-approval' || state === 'agent:merge-ready')
+            note(winner, state);
+          return result(winner.number, current);
+        }
+      } else {
+        set(winner, 'agent:queued');
+        demoted.push(winner.number);
+      }
+    }
+
+    const candidates = rows
+      .filter((row) => row.labels.includes('agent:queued') && row.eligible)
+      .sort(queueOrder);
+    for (const row of candidates) {
+      if (row.mergeState === 'BEHIND') {
+        set(row, 'agent:syncing');
+        note(row, 'agent:syncing');
+        return result(row.number, 'syncing');
+      }
+      if (row.status !== 'review') {
+        if (row.status === 'changes' || row.status === 'failed')
+          set(row, 'agent:changes-requested');
+        if (row.status === 'conflict') set(row, 'agent:conflict');
+        skipped.push(row.number + ':' + row.status);
+        continue;
+      }
+      if (row.approval === 'fail') {
+        skipped.push(row.number + ':approval');
+        continue;
+      }
+      if (row.needsApproval || row.approval !== 'pass') {
+        set(row, 'agent:awaiting-approval');
+        note(row, 'agent:awaiting-approval');
+        return result(row.number, 'awaiting-approval');
+      }
+      set(row, 'agent:merge-ready');
+      note(row, 'agent:merge-ready');
+      return result(row.number, 'merge-ready');
+    }
+    return result(null, 'idle');
+  }
+
   function active(id: number) {
     const row = api('issues/' + id);
     const issue = item(row);
@@ -249,6 +541,11 @@ export function batchClient(transport = { run, pages }) {
     if (action === 'plan') {
       const planned = snapshot(Number(first ?? 3));
       return second === '--record' ? reports().start(planned) : planned;
+    }
+    if (action === 'queue') {
+      if (first !== undefined && first !== '--dry-run') throw new Error('Invalid queue arguments');
+      if (second !== undefined) throw new Error('Invalid queue arguments');
+      return promoteQueue(first !== '--dry-run');
     }
     const id = numberId(Number(first));
     const issue = active(id);
@@ -364,8 +661,8 @@ export function batchClient(transport = { run, pages }) {
       !names(fresh.labels).includes('agent:review')
     )
       throw new Error('Review invalidated');
-    move(pr, names(fresh.labels), 'agent:merge-ready');
-    return 'awaiting-human-merge';
+    move(pr, names(fresh.labels), 'agent:queued');
+    return 'queued';
   }
   return execute;
 }

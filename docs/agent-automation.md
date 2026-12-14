@@ -10,14 +10,28 @@ stateDiagram-v2
   Ready --> Working: Manual batch starts
   Working --> Review: Push and submit
   Review --> Working: CI failure, conflict or findings
-  Review --> MergeReady: Verified head
+  Review --> Queued: Verified head
+  Queued --> Syncing: Head is behind dev
+  Syncing --> Review: Synced and resubmitted
+  Queued --> Awaiting: Head needs approval
+  Awaiting --> MergeReady: Approval not required
+  Queued --> MergeReady: Head needs no approval
   MergeReady --> Review: Head changes
+  Awaiting --> Pending: Approved head merged
   MergeReady --> Pending: Human squash merge
   Pending --> [*]: Successful promotion
   Working --> Deferred: Blocker or retry limit
   Review --> Deferred: Blocker or retry limit
   Deferred --> Working: Eligible in a later batch
 ```
+
+Only one delivery head exists per target branch. `agent:queued` means review is
+done and the pull request is waiting. The head alone may become
+`agent:syncing`, `agent:awaiting-approval` or `agent:merge-ready`; a queued pull
+request never requests a human approval. The head is chosen from eligible
+queued pull requests by dependency (unmet dependencies wait), priority and then
+the stable pull number. The choice and its reason are recorded as a pull
+request comment for each head stage.
 
 ## Worker loop
 
@@ -26,10 +40,20 @@ Use `node scripts/agent/batch.mts` from the trusted checkout for all commands be
 1. Fetch origin and run `plan 3 --record` once (limit 1–50). Existing PRs precede new tasks, then priority and issue number. A dependency line `Blocked by #123` waits for release:pending or completed closure. Assigned issues, trackers, ambiguous PRs and manual holds stay out. Recheck live state before each operation. Do not overlap batches.
 2. For claim or resume run `claim I`. Inspect the issue, related PRs and git worktree list. Recover the existing worktree or branch after interruption, preserving edits. For new work use `git worktree add -b codex/issue-I PATH origin/dev` under the host's worktree root. For an existing PR use its exact branch and verify its SHA. Never reset, force-push, or remove uncertain work. If in doubt defer. Unassigned abandoned claims become eligible after two hours of inactivity.
 3. Reproduce the problem, implement the smallest complete fix, test success and failure paths and run the affected checks plus `npm run check` in the issue worktree. On macOS use a realpath for TMPDIR if needed. Install dependencies with npm ci only as required. Apply the repair budget to local failures too. Commit and push only the issue branch. Open one non-draft PR to dev with `gh pr create --base dev --head codex/issue-I --body-file FILE --title TITLE` if absent. Include a standalone `Closes #I`, scope, risk, test results and protected paths. Reuse an existing PR. Never submit a second one.
-4. Run `submit I P SHA` after pushing and when resuming review. This resets flow labels and carries risk to the PR. Run `advance I P SHA R`. On wait, poll again every 15 seconds for up to 10 minutes. On timeout leave review pending for the next invocation. The four technical checks must pass. The contract and human-approval checks are merge-time gates: do not wait for either before review.
+4. Run `submit I P SHA` after pushing and when resuming review. This resets flow labels and carries risk to the PR. Run `advance I P SHA R`. On wait, poll again every 15 seconds for up to 10 minutes. On timeout leave review pending for the next invocation. The four technical checks must pass. The contract and human-approval checks are merge-time gates: do not wait for either before review. A pull request with `agent:syncing` is the head and behind dev: merge origin/dev into its branch, push and resubmit before reviewing again. Never sync a pull request that is not the head.
 5. On changes-requested or conflict inspect the failing check, review threads and diff. Merge origin/dev into the issue branch if behind, resolve safe conflicts locally, increment R, then repeat from step 3. Never merge a PR. For deferred items stop work on this issue. For review, perform a separate critical pass in this session. Read the original issue anew, compare the complete diff to origin/dev, inspect changed tests, failure handling, data safety, unintended scope and outstanding discussions. Verify every criterion with evidence. Do not treat the implementation summary or green CI as a review. Do not resolve a human discussion on their behalf.
 6. For findings run `repair I P SHA R changes` and follow step 5. At R=2 further failures defer automatically. For other blockers run `defer I P SHA` or `defer I` before a PR exists. Record the reason and condition for resuming on the issue when permitted. Continue the batch. When retrying deferred work, check that the blocker has cleared first.
-7. Only on a clean review write a private JSON file with numeric issue, head (SHA), verdict ("pass") and four nonempty evidence strings named acceptance, tests, failurePaths and risks. Run `pass I P SHA FILE`. The CLI rechecks the head and CI, records the review on the PR and labels it `agent:merge-ready`. Verify the resulting contract check; the human-approval gate may stay pending until the maintainer approves the current head. A new commit invalidates the receipt. Summarize links, checks and deferred work. Stop here.
+7. Only on a clean review write a private JSON file with numeric issue, head (SHA), verdict ("pass") and four nonempty evidence strings named acceptance, tests, failurePaths and risks. Run `pass I P SHA FILE`. The CLI rechecks the head and CI, records the review on the PR and queues it as `agent:queued`. Run `queue --dry-run` to inspect the delivery decision, then `queue` to apply it. If this pull request is the head it becomes `agent:awaiting-approval` when approval is required, or `agent:merge-ready` when the approval gate has already cleared and no approval is required. Otherwise it stays `agent:queued` behind the current head. The contract and human-approval checks are merge-time gates. A new commit invalidates the receipt. Summarize links, checks, the queue decision and deferred work. Stop here.
+
+## Delivery queue
+
+Run `node scripts/agent/batch.mts queue` after a review pass and at the start of a later invocation. It reconciles the queue and returns `{ head, state, demoted, skipped }`; `queue --dry-run` makes no changes. `demoted` lists pull requests returned from the head position, `skipped` lists queued pull requests that could not be promoted in this run, and the state is `merge-ready`, `awaiting-approval`, `syncing`, `idle` or the current head state.
+
+- A draft, `needs-human`, `do-not-merge`, `agent:blocked`, `agent:conflict`, `agent:changes-requested` or `agent:deferred` pull request is never promoted. A head that gains one of those states is returned to `agent:queued` and the next eligible pull request advances; the paused pull request keeps its blocker label and waits for repair.
+- `agent:syncing` is used only when the head is behind dev. The worker synchronizes that head, resubmits it for review and the head returns to the queue. A true conflict goes back to `agent:conflict` through repair, not to the queue.
+- When a pull request is merged or closed without merging it leaves the open queue; the next `queue` invocation advances. A closed unmerged pull request is never delivered: its issue keeps its flow labels and must be deferred or reopened by a human. Worktrees and batch reports are never changed by queue reconciliation.
+- Duplicate head labels are corruption, not concurrency. Reconciliation keeps the most advanced deterministic head (merge-ready, then awaiting approval, then syncing, then priority and pull number) and returns every other head to `agent:queued`. Selection is deterministic, so repeated or concurrent runs converge on one head and repeated comments are suppressed.
+- New labels are additive. To roll back, stop using `agent:queued`, `agent:syncing` and `agent:awaiting-approval` and resume labeling `agent:merge-ready` after a passing review; no stored data or worktree layout changes.
 
 ## Local worktrees
 
@@ -40,9 +64,13 @@ From the primary checkout with exclusive worktree access, `plan 3 --record` auto
 
 ## Human gate and release
 
-Open the [human merge queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Amerge-ready). Inspect the reviewed head and required checks. Only a human squash-merges to dev.
+Open the [human merge queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Amerge-ready) and the [approval queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Aawaiting-approval). Only the head appears in either. Inspect the reviewed head and required checks. Only a human squash-merges to dev.
 
 The required `Check agent PR contract` validates branch, issue, current-head receipt and forbidden labels. Only the separate required `Check human approval` handles approval. A legacy `human-approved` label has no effect. Keep CODEOWNERS and App review requirements in place.
+
+The contract check passes only for `agent:awaiting-approval` and `agent:merge-ready`. It stays red while a pull request is in review or `agent:queued`, which is expected; technical review ignores it and a queued pull request must not be merged.
+
+An approval-required head stops at `agent:awaiting-approval`. The pending `Check human approval` is the request for the maintainer decision; the reviewed head is mergeable once that check passes, so the head is merged from the approval queue. Marking it `agent:merge-ready` instead would start a new approval run for the same head. An ordinary head uses the automatic `agent-ordinary` gate and becomes `agent:merge-ready`.
 
 The separate `Check human approval` gate uses the base SHA classifier (missing classifier requires approval). Protected paths or `risk:high` on the PR or its closing issue require the `agent-human-approval` environment. The required check itself waits for approval. Ordinary changes use the unprotected `agent-ordinary` environment without credentials, approval or deployment steps. Each push starts a new run. The job checks the open head and requires a single approved environment decision for this run by `hanfang5057-byte` (ID 230938498). No release credentials or deployment steps are used. Missing or conflicting evidence fails closed. Reopen the PR to start a fresh run if a retry has ambiguous history.
 

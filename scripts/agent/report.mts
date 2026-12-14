@@ -50,6 +50,7 @@ function item(value: unknown) {
     'waiting',
     'failed',
     'deferred',
+    'queued',
     ...delivered,
   ]);
   const tests = choice(row.tests, outcomes);
@@ -70,7 +71,8 @@ function item(value: unknown) {
   ]);
   const reviewedHead = sha(row.reviewedHead);
   valid(!reviewedHead || Boolean(pr));
-  if (delivered.includes(state)) valid(Boolean(reviewedHead) && tests === 'pass' && ci === 'pass');
+  if (delivered.includes(state) || state === 'queued')
+    valid(Boolean(reviewedHead) && tests === 'pass' && ci === 'pass');
   if (state === 'waiting') valid(Boolean(pr) && ci === 'waiting');
   if (reason === 'limit')
     valid(state === 'deferred' && repairState('changes', repairs) === 'agent:deferred');

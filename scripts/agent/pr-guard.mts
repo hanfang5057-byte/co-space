@@ -106,12 +106,41 @@ export function reviewedHead(body: string, head: string) {
   );
 }
 
+/**
+ * Delivery stages after review. A pull request only reaches `queued` when a
+ * clean review passed; only the queue head may leave it.
+ */
+export const DELIVERY_LABELS = [
+  'agent:queued',
+  'agent:syncing',
+  'agent:awaiting-approval',
+  'agent:merge-ready',
+] as const;
+export type DeliveryState = (typeof DELIVERY_LABELS)[number];
+
+/** The single delivery label a pull request currently carries, if any. */
+export function deliveryState(labels: readonly string[]): DeliveryState | undefined {
+  return [...DELIVERY_LABELS].reverse().find((label) => labels.includes(label));
+}
+
+/** Syncing, awaiting approval and merge-ready are only valid for the head. */
+export function isQueueHeadState(labels: readonly string[]) {
+  return ['agent:syncing', 'agent:awaiting-approval', 'agent:merge-ready'].some((label) =>
+    labels.includes(label),
+  );
+}
+
+/** Review is complete once a ready to deliver state is reached. */
+export function reviewComplete(labels: readonly string[]) {
+  return labels.includes('agent:awaiting-approval') || labels.includes('agent:merge-ready');
+}
+
 /** Batch PRs use the reviewed `codex/issue-*` branch shape and a review receipt. */
-function isBatchPullRequest(input: PullRequestGuardInput) {
+export function isBatchPullRequest(input: PullRequestGuardInput) {
   return (
     input.branch?.startsWith('codex/issue-') === true ||
     input.labels.some((label) =>
-      ['agent:batch', 'agent:merge-ready', 'agent:deferred'].includes(label),
+      ['agent:batch', ...DELIVERY_LABELS, 'agent:deferred'].includes(label),
     ) ||
     input.body.includes('<!-- cospace-reviewed ')
   );
@@ -154,11 +183,13 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
     )
       errors.push('Expected one matching issue and batch branch.');
     if (
-      !input.labels.includes('agent:merge-ready') ||
+      !reviewComplete(input.labels) ||
       input.labels.some((label) => ['agent:review', 'agent:deferred'].includes(label)) ||
       !reviewedHead(input.body, input.head)
     )
-      errors.push('Batch review must pass on the current head before human merge.');
+      errors.push(
+        'Batch review must pass and the pull request must be the approval or merge head before human merge.',
+      );
   }
   const protectedFiles = input.files.filter(isProtectedPath);
 
