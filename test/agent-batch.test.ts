@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { batchClient, intake } from '../scripts/agent/batch.mts';
-import { plan, technicalStatus } from '../scripts/agent/queue.mts';
+import { NON_TECHNICAL_CHECKS, plan, technicalStatus } from '../scripts/agent/queue.mts';
 import { evaluatePullRequest } from '../scripts/agent/pr-guard.mts';
 
 const request = {
@@ -84,6 +84,15 @@ test('technical gate requires every technical check, excluding contract and appr
     ),
     'review',
   );
+});
+
+test('every merge-time workflow check name stays excluded from technical review', () => {
+  const workflows = [
+    readFileSync(new URL('../.github/workflows/agent-pr-guard.yml', import.meta.url), 'utf8'),
+    readFileSync(new URL('../.github/workflows/agent-approval.yml', import.meta.url), 'utf8'),
+  ].join('\n');
+  for (const name of NON_TECHNICAL_CHECKS)
+    assert.ok(workflows.includes('name: ' + name), `Workflow check ${name} is missing`);
 });
 
 test('isolated batch runs intake, claim, CI repair, review repair and human handoff without merge', (t) => {
