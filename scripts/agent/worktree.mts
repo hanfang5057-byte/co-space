@@ -77,7 +77,7 @@ export function worktree(
   const branch = issueBranch(issue);
   const git = (...args: string[]) => command(cwd, 'git', ...args);
   const primary = realpathSync(cwd);
-  const target = join(resolve(root), 'issue-' + issue, basename(primary));
+  const standard = join(resolve(root), 'issue-' + issue, basename(primary));
   const localRef = 'refs/heads/' + branch;
   const remoteRef = 'refs/remotes/origin/' + branch;
   const dev = 'refs/remotes/origin/dev';
@@ -94,6 +94,14 @@ export function worktree(
         };
       });
   const list = trees();
+  // Earlier batches used the repository-local layout. Only accept its exact registered path.
+  const legacy = join(primary, '.worktrees', 'issue-' + issue);
+  const target =
+    mode !== 'ensure' && list.some((t) => t.path === legacy && t.ref === localRef)
+      ? legacy
+      : standard;
+  if (target === legacy)
+    requireSafe(!lstatSync(standard, { throwIfNoEntry: false }), 'worktree-conflict');
   requireSafe(list[0]?.path === primary && primary !== target, 'not-primary');
   for (let dir = target; dirname(dir) !== dir; dir = dirname(dir)) {
     const stat = lstatSync(dir, { throwIfNoEntry: false });
@@ -137,16 +145,20 @@ export function worktree(
       Boolean(local) && git('-C', target, 'rev-parse', 'HEAD').trim() === local,
       'head-mismatch',
     );
+    const status = git(
+      '-C',
+      target,
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--untracked-files=normal',
+      '--ignore-submodules=none',
+      ...(mode === 'ensure' ? [] : ['--ignored=matching']),
+    );
     requireSafe(
-      !git(
-        '-C',
-        target,
-        'status',
-        '--porcelain',
-        '--untracked-files=all',
-        '--ignore-submodules=none',
-        ...(mode === 'ensure' ? [] : ['--ignored']),
-      ),
+      status
+        .split('\0')
+        .every((row) => !row || row === '!! node_modules/' || row === '!! adapters/dsh/client.js'),
       'dirty-worktree',
     );
   }
@@ -164,44 +176,76 @@ export function worktree(
       unpublished: Boolean(local && !remote && local !== base),
     };
   }
-  if (
-    !pr ||
-    pr.state !== 'MERGED' ||
-    !pr.reviewed ||
-    !local ||
-    !tree ||
-    !/^[a-f0-9]{40}$/u.test(pr.merge)
-  )
+  if (!pr || pr.state !== 'MERGED' || !pr.reviewed || !local || !/^[a-f0-9]{40}$/u.test(pr.merge))
     throw new Error('unverified-merge');
   // Squash merges retain the merge commit in dev, not the original issue head.
   git('merge-base', '--is-ancestor', pr.merge, base);
   if (mode === 'preview') return { ...result, action: 'would-remove' };
   requireSafe(mode === 'apply' && ref(localRef) === pr.head, 'head-mismatch');
-  git('worktree', 'remove', target);
+  if (tree) git('worktree', 'remove', target);
   requireSafe(!trees().some((t) => t.ref === localRef), 'branch-in-use');
   git('update-ref', '-d', localRef, pr.head);
   return { ...result, action: 'removed' };
 }
 
+/** Inspect only canonical local issue branches, including branches left after worktree removal. */
+export function sweepMerged(cwd: string, root: string, apply: boolean, lookup = pulls) {
+  const branches = command(
+    cwd,
+    'git',
+    'for-each-ref',
+    '--format=%(refname:short)',
+    'refs/heads/codex/issue-*',
+  ).split('\n');
+  return branches
+    .filter((branch) => /^codex\/issue-[1-9]\d*$/u.test(branch))
+    .map((branch) => {
+      try {
+        return worktree(
+          cwd,
+          root,
+          Number(branch.slice('codex/issue-'.length)),
+          apply ? 'apply' : 'preview',
+          lookup,
+        );
+      } catch (error) {
+        const reason =
+          error instanceof Error && /^[a-z-]+$/u.test(error.message)
+            ? error.message
+            : 'git-or-github-check-failed';
+        return { branch, action: 'preserved', reason };
+      }
+    });
+}
+
 if (import.meta.main) {
   const [action, id, flag, ...extra] = process.argv.slice(2);
   try {
-    requireSafe(
-      !extra.length &&
-        ((action === 'ensure' && !flag) ||
-          (action === 'clean' && (flag === undefined || flag === '--apply'))),
-      'usage',
-    );
-    console.log(
-      JSON.stringify(
-        worktree(
-          process.cwd(),
-          join(homedir(), '.codex', 'worktrees'),
-          Number(id),
-          action === 'ensure' ? 'ensure' : flag ? 'apply' : 'preview',
+    if (action === 'sweep') {
+      requireSafe(!flag && !extra.length && (id === undefined || id === '--apply'), 'usage');
+      const cwd = process.cwd();
+      if (id === '--apply') command(cwd, 'git', 'fetch', 'origin', '--prune');
+      console.log(
+        JSON.stringify(sweepMerged(cwd, join(homedir(), '.codex', 'worktrees'), id === '--apply')),
+      );
+    } else {
+      requireSafe(
+        !extra.length &&
+          ((action === 'ensure' && !flag) ||
+            (action === 'clean' && (flag === undefined || flag === '--apply'))),
+        'usage',
+      );
+      console.log(
+        JSON.stringify(
+          worktree(
+            process.cwd(),
+            join(homedir(), '.codex', 'worktrees'),
+            Number(id),
+            action === 'ensure' ? 'ensure' : flag ? 'apply' : 'preview',
+          ),
         ),
-      ),
-    );
+      );
+    }
   } catch (e) {
     const reason =
       e instanceof Error && /^[a-z-]+$/u.test(e.message) ? e.message : 'git-or-github-check-failed';

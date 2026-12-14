@@ -217,6 +217,17 @@ export function batchClient(transport = { run, pages }) {
   /** Commands never approve, enable auto-merge, merge, publish or close an issue. */
   function execute(args: string[]) {
     const [action = 'plan', first, second, head, round] = args;
+    // Only a live batch can remove reviewed work. Keep stdout reserved for the plan.
+    if (action === 'plan' && second === '--record') {
+      if (args.length !== 3 || !first || !/^(?:[1-9]|[1-4][0-9]|50)$/u.test(first))
+        throw new Error('Invalid batch size');
+      const summary = transport.run(process.execPath, [
+        'scripts/agent/worktree.mts',
+        'sweep',
+        '--apply',
+      ]);
+      console.error(summary);
+    }
     if (action === 'create') {
       const proposal = intake(JSON.parse(readFileSync(text(first), 'utf8')));
       if (second !== '--apply') return proposal;
