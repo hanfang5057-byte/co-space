@@ -162,9 +162,15 @@ const required = [
 ];
 /**
  * The contract check validates the review receipt at merge time, and the
- * approval check waits for a human. Neither may hold up technical review.
+ * approval workflow waits for a human. None of its checks may hold up
+ * technical review.
  */
-export const NON_TECHNICAL_CHECKS = ['Check agent PR contract', 'Check human approval'] as const;
+export const NON_TECHNICAL_CHECKS = [
+  'Check agent PR contract',
+  'Classify approval requirement',
+  'Human approval',
+  'Check human approval',
+] as const;
 /** Technical review ignores the merge-time contract and human approval checks. */
 export function technicalStatus(
   checks: { name: string; conclusion: string }[],
