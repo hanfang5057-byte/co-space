@@ -64,6 +64,7 @@ export function agentRole(login: string) {
     );
   return (match?.[1] ?? match?.[2])?.toLowerCase();
 }
+
 const maintainer = 'hanfang5057-byte';
 
 interface PullRequestReview {
@@ -78,12 +79,13 @@ export interface PullRequestGuardInput {
   body: string;
   files: readonly string[];
   labels: readonly string[];
+  /** Labels of the linked issue, used by the separate approval gate. */
+  issueLabels?: readonly string[];
   author: string;
   title: string;
   additions: number;
   deletions: number;
   head: string;
-  reviews: readonly PullRequestReview[];
 }
 
 export interface PullRequestGuardResult {
@@ -112,16 +114,44 @@ export function reviewedHead(body: string, head: string) {
   );
 }
 
+/** Batch PRs use the reviewed `codex/issue-*` branch shape and a review receipt. */
+function isBatchPullRequest(input: PullRequestGuardInput) {
+  return (
+    input.branch?.startsWith('codex/issue-') === true ||
+    input.labels.some((label) =>
+      ['agent:batch', 'agent:merge-ready', 'agent:deferred'].includes(label),
+    ) ||
+    input.body.includes('<!-- cospace-reviewed ')
+  );
+}
+
+/** A GitHub App author or a batch-shaped branch belongs to the Agent workflow. */
+export function isAgentPullRequest(input: PullRequestGuardInput) {
+  return Boolean(agentRole(input.author)) || isBatchPullRequest(input);
+}
+
+/**
+ * Protected paths and `risk:high` pull requests need an explicit maintainer
+ * approval. The approval gate is a separate required check, never a contract
+ * error: waiting for a human must not look like a rule violation.
+ */
+export function requiresHumanApproval(input: PullRequestGuardInput) {
+  return (
+    input.files.some(isProtectedPath) ||
+    hasLabel(input.labels, 'risk:high') ||
+    hasLabel(input.issueLabels ?? [], 'risk:high')
+  );
+}
+
+/**
+ * Validate the mechanical PR contract. This function must stay technical: it
+ * never waits for or encodes a human approval decision.
+ */
 export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGuardResult {
   const errors: string[] = [];
   const warnings: string[] = [];
   const app = Boolean(agentRole(input.author));
-  const batch =
-    input.branch?.startsWith('codex/issue-') ||
-    input.labels.some((label) =>
-      ['agent:batch', 'agent:merge-ready', 'agent:deferred'].includes(label),
-    ) ||
-    input.body.includes('<!-- cospace-reviewed ');
+  const batch = isBatchPullRequest(input);
   const agentPullRequest = app || batch;
   if (batch) {
     const ids = parseClosingIssueNumbers(input.body);
@@ -138,20 +168,6 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
     )
       errors.push('Batch review must pass on the current head before human merge.');
   }
-  const approvalLabel = hasLabel(input.labels, 'human-approved');
-  const latestDecision = input.reviews.findLast(
-    (review) =>
-      review.author.toLowerCase() === maintainer &&
-      ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state),
-  );
-  const currentApproval =
-    latestDecision?.state === 'APPROVED' &&
-    /^[a-f0-9]{40}$/u.test(input.head) &&
-    latestDecision.commit === input.head;
-  // A maintainer cannot approve their own PR. Their final label is only a
-  // workflow signal, never a substitute for GitHub CODEOWNERS enforcement.
-  const ownBatch = batch && !app && input.author.toLowerCase() === maintainer;
-  const humanApproved = approvalLabel && (!agentPullRequest || currentApproval || ownBatch);
   const protectedFiles = input.files.filter(isProtectedPath);
 
   if (input.base !== 'dev') {
@@ -166,19 +182,17 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
 
   if (protectedFiles.length > 0) {
     const message = `Protected paths changed: ${protectedFiles.join(', ')}.`;
-    if (humanApproved) warnings.push(`${message} Human approval label is present.`);
-    else if (agentPullRequest)
-      errors.push(
-        `${message} A maintainer approval on the current head and the human-approved label are required.`,
-      );
-    else warnings.push(message);
+    warnings.push(
+      requiresHumanApproval(input)
+        ? `${message} The separate human approval check must pass before merge.`
+        : message,
+    );
+  } else if (requiresHumanApproval(input)) {
+    warnings.push('risk:high PRs need the separate human approval check before merge.');
   }
 
-  if (hasLabel(input.labels, 'risk:high') && !humanApproved)
-    errors.push('A risk:high PR needs human approval and the human-approved label before merge.');
-
-  if (hasLabel(input.labels, 'needs-human') && !humanApproved)
-    errors.push('The needs-human label blocks automated merge until human approval is recorded.');
+  if (hasLabel(input.labels, 'needs-human'))
+    errors.push('The needs-human label blocks merge until a maintainer removes it.');
 
   if (hasLabel(input.labels, 'do-not-merge')) errors.push('The do-not-merge label blocks merge.');
 
@@ -233,6 +247,14 @@ export function readGuardInput(value: unknown): PullRequestGuardInput | null {
     if (typeof label?.name !== 'string') return null;
     labels.push(label.name);
   }
+  const issueLabels: string[] = [];
+  if (raw.issueLabels !== undefined) {
+    if (!Array.isArray(raw.issueLabels)) return null;
+    for (const name of raw.issueLabels as unknown[]) {
+      if (typeof name !== 'string') return null;
+      issueLabels.push(name);
+    }
+  }
   const author = record(raw.author)?.login;
   if (
     typeof raw.baseRefName !== 'string' ||
@@ -248,20 +270,51 @@ export function readGuardInput(value: unknown): PullRequestGuardInput | null {
     body: raw.body,
     files,
     labels,
+    issueLabels,
     author,
     title: raw.title,
     additions: typeof raw.additions === 'number' ? raw.additions : 0,
     deletions: typeof raw.deletions === 'number' ? raw.deletions : 0,
     head: typeof raw.headRefOid === 'string' ? raw.headRefOid : '',
-    reviews: readReviews(raw.reviews),
   };
+}
+
+/** Keep the existing required check effective until a separate, verified cutover. */
+export function legacyApprovalRequired(
+  input: PullRequestGuardInput,
+  reviews: readonly PullRequestReview[],
+) {
+  const app = Boolean(agentRole(input.author));
+  const batch = isBatchPullRequest(input);
+  const agentPullRequest = app || batch;
+  const approvalLabel = hasLabel(input.labels, 'human-approved');
+  const latestDecision = reviews.findLast(
+    (review) =>
+      review.author.toLowerCase() === maintainer &&
+      ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state),
+  );
+  const currentApproval =
+    latestDecision?.state === 'APPROVED' &&
+    /^[a-f0-9]{40}$/u.test(input.head) &&
+    latestDecision.commit === input.head;
+  // A maintainer cannot approve their own PR. Their final label is only a
+  // workflow signal, never a substitute for GitHub CODEOWNERS enforcement.
+  const ownBatch = batch && !app && input.author.toLowerCase() === maintainer;
+  const humanApproved = approvalLabel && (!agentPullRequest || currentApproval || ownBatch);
+  return (
+    !humanApproved &&
+    (hasLabel(input.labels, 'risk:high') || (agentPullRequest && input.files.some(isProtectedPath)))
+  );
 }
 
 const file = process.argv[2];
 if (import.meta.main && file) {
   let input: PullRequestGuardInput | null = null;
+  let reviews: PullRequestReview[] = [];
   try {
-    input = readGuardInput(JSON.parse(readFileSync(file, 'utf8')) as unknown);
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    input = readGuardInput(raw);
+    reviews = readReviews(record(raw)?.reviews);
   } catch (error) {
     console.error(`agent-pr-guard: ${error instanceof Error ? error.message : 'invalid PR data'}`);
     process.exitCode = 2;
@@ -270,10 +323,13 @@ if (import.meta.main && file) {
     const result = evaluatePullRequest(input);
     for (const warning of result.warnings) console.log(`warning: ${warning}`);
     for (const error of result.errors) console.error(`error: ${error}`);
-    if (!result.ok) process.exitCode = 1;
+    if (legacyApprovalRequired(input, reviews)) {
+      console.error('error: Legacy human-approved gate is still required during rollout.');
+      process.exitCode = 1;
+    } else if (!result.ok) process.exitCode = 1;
     else console.log('agent-pr-guard: passed');
   } else {
-    console.error('agent-pr-guard: unexpected gh pr view payload');
+    console.error('agent-pr-guard: invalid PR data');
     process.exitCode = 2;
   }
 }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { batchClient, intake } from '../scripts/agent/batch.mts';
-import { plan, technicalStatus } from '../scripts/agent/queue.mts';
+import { NON_TECHNICAL_CHECKS, plan, technicalStatus } from '../scripts/agent/queue.mts';
 import { evaluatePullRequest } from '../scripts/agent/pr-guard.mts';
 
 const request = {
@@ -54,7 +54,7 @@ test('intake validates the handoff and dependencies wait for actual completion',
   );
   assert.throws(() => plan(list, [], new Set(), 1, 0));
 });
-test('technical gate requires every technical check, excluding only the contract', () => {
+test('technical gate requires every technical check, excluding contract and approval', () => {
   assert.equal(technicalStatus(checks.slice(1), 'MERGEABLE', 'BLOCKED', ''), 'wait');
   assert.equal(technicalStatus(checks, 'UNKNOWN', 'UNKNOWN', ''), 'wait');
   assert.equal(technicalStatus(checks, 'CONFLICTING', 'DIRTY', ''), 'conflict');
@@ -69,6 +69,33 @@ test('technical gate requires every technical check, excluding only the contract
     ),
     'review',
   );
+  assert.equal(
+    technicalStatus(
+      [
+        ...checks,
+        { name: 'Check agent PR contract', conclusion: 'FAILURE' },
+        { name: 'Check human approval', conclusion: 'PENDING' },
+        { name: 'Human approval', conclusion: 'PENDING' },
+        { name: 'Classify approval requirement', conclusion: 'SUCCESS' },
+      ],
+      'MERGEABLE',
+      'BLOCKED',
+      '',
+    ),
+    'review',
+  );
+});
+
+test('every merge-time workflow check name stays excluded from technical review', () => {
+  const workflows = [
+    readFileSync(new URL('../.github/workflows/agent-pr-guard.yml', import.meta.url), 'utf8'),
+    readFileSync(new URL('../.github/workflows/agent-approval.yml', import.meta.url), 'utf8'),
+  ].join('\n');
+  for (const name of NON_TECHNICAL_CHECKS)
+    assert.ok(
+      workflows.includes('name: ' + name) || workflows.includes("|| '" + name + "' }}"),
+      `Workflow check ${name} is missing`,
+    );
 });
 
 test('isolated batch runs intake, claim, CI repair, review repair and human handoff without merge', (t) => {
@@ -179,7 +206,6 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
       body: pr.body,
       labels: [...pr.labels],
       title: 'Sync',
-      reviews: [],
       files: ['test/sample.ts'],
       additions: 5,
       deletions: 1,

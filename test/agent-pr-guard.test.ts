@@ -3,10 +3,13 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   evaluatePullRequest,
+  legacyApprovalRequired,
+  isAgentPullRequest,
   isProtectedPath,
   PROTECTED_FILES,
   PROTECTED_PREFIXES,
   readGuardInput,
+  requiresHumanApproval,
   type PullRequestGuardInput,
 } from '../scripts/agent/pr-guard.mts';
 
@@ -20,16 +23,19 @@ const base = (overrides: Partial<PullRequestGuardInput> = {}): PullRequestGuardI
   additions: 20,
   deletions: 5,
   head: 'a'.repeat(40),
-  reviews: [],
   ...overrides,
 });
-
-const approval = { author: 'hanfang5057-byte', commit: 'a'.repeat(40), state: 'APPROVED' };
 
 test('an agent PR with an issue link and normal files may proceed', () => {
   const result = evaluatePullRequest(base());
   assert.equal(result.ok, true);
   assert.deepEqual(result.errors, []);
+  assert.equal(requiresHumanApproval(base()), false);
+  assert.equal(isAgentPullRequest(base()), true);
+  assert.equal(
+    isAgentPullRequest(base({ author: 'maintainer', branch: 'feature/change', labels: [] })),
+    false,
+  );
 });
 
 test('agent PRs must target dev and reference their issue', () => {
@@ -45,14 +51,14 @@ test('GitHub App authors are guarded even when their PR has no flow labels', () 
     assert.equal(evaluatePullRequest(pr).ok, true);
     assert.match(evaluatePullRequest({ ...pr, body: '' }).errors.join('\n'), /closing reference/);
     assert.match(evaluatePullRequest({ ...pr, base: 'main' }).errors.join('\n'), /must target dev/);
-    assert.match(
-      evaluatePullRequest({ ...pr, files: ['.github/workflows/ci.yml'] }).errors.join('\n'),
-      /human-approved/,
-    );
+    const guarded = { ...pr, files: ['.github/workflows/ci.yml'] };
+    assert.equal(evaluatePullRequest(guarded).ok, true);
+    assert.match(evaluatePullRequest(guarded).warnings.join('\n'), /human approval/);
+    assert.equal(requiresHumanApproval(guarded), true);
   }
 });
 
-test('an Agent needs human approval to change its verification rules', () => {
+test('an Agent needs a separate human approval to change its verification rules', () => {
   for (const file of [
     'AGENTS.md',
     'eslint.config.mjs',
@@ -65,12 +71,14 @@ test('an Agent needs human approval to change its verification rules', () => {
     'test/architecture-dependencies.test.ts',
   ]) {
     assert.equal(isProtectedPath(file), true, file);
-    assert.equal(evaluatePullRequest(base({ files: [file] })).ok, false, file);
+    const pr = base({ files: [file] });
+    assert.equal(evaluatePullRequest(pr).ok, true, file);
+    assert.equal(requiresHumanApproval(pr), true, file);
   }
   assert.equal(isProtectedPath('test/agent-pr-guard.test.ts.bak'), false);
 });
 
-test('the required check loads the guard from the base SHA with a read-only token', () => {
+test('the contract workflow loads the base SHA with a read-only token', () => {
   const workflow = readFileSync(
     new URL('../.github/workflows/agent-pr-guard.yml', import.meta.url),
     'utf8',
@@ -86,6 +94,41 @@ test('the required check loads the guard from the base SHA with a read-only toke
   assert.match(workflow, /^ +persist-credentials: false$/m);
   assert.doesNotMatch(workflow, /^ +\w+: write$/m);
   assert.doesNotMatch(workflow, /^ +ref:.*pull_request\.head/m);
+  assert.match(workflow, /reviews\?per_page/u);
+});
+
+test('the approval gate waits on a protected environment and fails closed', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/agent-approval.yml', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(workflow, /^ {2}pull_request_target:/m);
+  assert.doesNotMatch(workflow, /^ {2}pull_request_review:/m);
+  assert.match(
+    workflow,
+    /^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, edited, labeled, unlabeled\]\n {4}branches: \[dev\]$/m,
+  );
+
+  assert.match(workflow, /^ {2}contents: read\n {2}pull-requests: read$/m);
+  assert.doesNotMatch(workflow, /^ +\w+: write$/m);
+  assert.doesNotMatch(workflow, /secrets\./u);
+  assert.match(workflow, /group: agent-approval-\$\{\{ github\.event\.pull_request\.number \}\}/u);
+  assert.match(workflow, /cancel-in-progress: true/u);
+  assert.match(workflow, /^ {4}environment: agent-human-approval$/m);
+  assert.match(workflow, /^ {4}if: needs\.classify\.outputs\.required == 'true'$/m);
+  assert.match(workflow, /Check human approval/u);
+  assert.match(workflow, /^ {4}needs: \[classify, approval\]$/m);
+  assert.match(workflow, /always\(\)/u);
+  assert.match(workflow, /^ +ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/m);
+  assert.match(workflow, /^ +persist-credentials: false$/m);
+  assert.doesNotMatch(workflow, /^ +ref:.*pull_request\.head/m);
+  assert.match(workflow, /issues\/\$issue/u);
+  assert.match(workflow, /CLASSIFY" != "success"/u);
+  assert.match(workflow, /APPROVAL" != "success"/u);
+  assert.match(workflow, /REQUIRED" != "true" \] && \[ "\$REQUIRED" != "false"/u);
+  assert.match(workflow, /true\|false\) ;;/u);
+  assert.match(workflow, /! -f scripts\/agent\/approval\.mts/u);
+  assert.doesNotMatch(workflow, /npm publish|gh release|tcb hosting/u);
 });
 
 test('CODEOWNERS protects the same guard and release paths', () => {
@@ -101,59 +144,64 @@ test('CODEOWNERS protects the same guard and release paths', () => {
   );
 });
 
-test('protected paths and high-risk changes need a human approval label', () => {
+test('protected paths and high-risk changes need the separate approval gate', () => {
   for (const file of ['.github/workflows/ci.yml', 'release/npm-version.json', 'install/install.sh'])
     assert.equal(isProtectedPath(file), true);
   assert.equal(isProtectedPath('packages/review-ui/src/SpaceApp.tsx'), false);
 
   const protectedPr = base({ files: ['release/npm-version.json'] });
-  assert.equal(evaluatePullRequest(protectedPr).ok, false);
-  assert.equal(
-    evaluatePullRequest({
-      ...protectedPr,
-      labels: [...protectedPr.labels, 'human-approved'],
-      reviews: [approval],
-    }).ok,
-    true,
-  );
+  assert.equal(evaluatePullRequest(protectedPr).ok, true);
+  assert.match(evaluatePullRequest(protectedPr).warnings.join('\n'), /human approval/);
+  assert.equal(requiresHumanApproval(protectedPr), true);
 
-  assert.equal(evaluatePullRequest(base({ labels: ['agent:review', 'risk:high'] })).ok, false);
+  const highRisk = base({ labels: ['agent:pr-open', 'risk:high'] });
+  assert.equal(evaluatePullRequest(highRisk).ok, true);
+  assert.equal(requiresHumanApproval(highRisk), true);
   assert.equal(
-    evaluatePullRequest(
-      base({ labels: ['agent:review', 'risk:high', 'human-approved'], reviews: [approval] }),
-    ).ok,
+    requiresHumanApproval(base({ labels: ['agent:pr-open'], issueLabels: ['risk:high'] })),
     true,
   );
+  assert.equal(requiresHumanApproval(base({ labels: ['agent:pr-open'] })), false);
 });
 
-test('a protected Agent PR needs a maintainer review on the commit being checked', () => {
-  const pr = base({ labels: ['human-approved'], files: ['eslint.config.mjs'] });
-  for (const reviews of [
-    [],
-    [{ ...approval, author: 'cospace-reviewer-agent[bot]' }],
-    [{ ...approval, commit: 'b'.repeat(40) }],
-    [{ ...approval, state: 'DISMISSED' }],
-    [approval, { ...approval, state: 'CHANGES_REQUESTED' }],
-  ]) {
-    assert.match(evaluatePullRequest({ ...pr, reviews }).errors.join('\n'), /maintainer approval/);
-  }
+test('human PRs keep the same protected-path and risk approval requirement', () => {
+  const protectedResult = evaluatePullRequest(
+    base({
+      author: 'maintainer',
+      body: 'Human change.',
+      files: ['.github/workflows/ci.yml'],
+      labels: [],
+    }),
+  );
+  assert.equal(protectedResult.ok, true);
+  assert.match(protectedResult.warnings.join('\n'), /Protected paths/);
+  assert.match(protectedResult.warnings.join('\n'), /human approval/);
+  assert.equal(requiresHumanApproval(base({ author: 'maintainer', files: ['AGENTS.md'] })), true);
   assert.equal(
-    evaluatePullRequest({ ...pr, reviews: [approval, { ...approval, state: 'COMMENTED' }] }).ok,
+    requiresHumanApproval(base({ author: 'maintainer', files: ['packages/review-ui/src/a.tsx'] })),
+    false,
+  );
+  assert.equal(
+    requiresHumanApproval(
+      base({
+        author: 'maintainer',
+        labels: ['risk:high'],
+        files: ['packages/review-ui/src/a.tsx'],
+      }),
+    ),
     true,
   );
-});
-
-test('human PRs get warnings instead of being blocked by the agent contract', () => {
-  const result = evaluatePullRequest(
-    base({ author: 'maintainer', body: 'Human change.', files: ['.github/workflows/ci.yml'] }),
-  );
-  assert.equal(result.ok, true);
-  assert.match(result.warnings.join('\n'), /Protected paths/);
 });
 
 test('needs-human and do-not-merge always block', () => {
   assert.equal(evaluatePullRequest(base({ labels: ['agent:pr-open', 'needs-human'] })).ok, false);
   assert.equal(evaluatePullRequest(base({ labels: ['agent:pr-open', 'do-not-merge'] })).ok, false);
+  assert.equal(
+    evaluatePullRequest(
+      base({ author: 'maintainer', labels: ['needs-human'], files: ['AGENTS.md'] }),
+    ).ok,
+    false,
+  );
 });
 
 test('gh pr view payloads are validated before use', () => {
@@ -162,6 +210,7 @@ test('gh pr view payloads are validated before use', () => {
     body: 'Closes #1',
     files: [{ path: 'a.ts' }],
     labels: [{ name: 'agent:pr-open' }],
+    issueLabels: ['risk:high'],
     author: { login: 'agent-a' },
     title: 'Fix',
     additions: 1,
@@ -170,7 +219,20 @@ test('gh pr view payloads are validated before use', () => {
   assert.ok(parsed);
   assert.deepEqual(parsed.files, ['a.ts']);
   assert.deepEqual(parsed.labels, ['agent:pr-open']);
+  assert.deepEqual(parsed.issueLabels, ['risk:high']);
   assert.equal(readGuardInput({ baseRefName: 'dev' }), null);
+  assert.equal(
+    readGuardInput({
+      baseRefName: 'dev',
+      body: 'Closes #1',
+      files: [{ path: 'a.ts' }],
+      labels: [{ name: 'agent:pr-open' }],
+      issueLabels: [3],
+      author: { login: 'agent-a' },
+      title: 'Fix',
+    }),
+    null,
+  );
 });
 
 test('renamed files retain the protection of the old path', () => {
@@ -183,7 +245,8 @@ test('renamed files retain the protection of the old path', () => {
     files: [{ path: 'regular.mjs', previousPath: 'eslint.config.mjs' }],
   });
   assert.ok(pr);
-  assert.equal(evaluatePullRequest(pr).ok, false);
+  assert.equal(evaluatePullRequest(pr).ok, true);
+  assert.equal(requiresHumanApproval(pr), true);
 });
 
 test('CLI and REST App authors share the same restrictions', () => {
@@ -195,6 +258,7 @@ test('CLI and REST App authors share the same restrictions', () => {
     assert.equal(evaluatePullRequest(base({ author, body: '' })).ok, false);
   }
 });
+
 test('installation, trust, authentication and agent policy require approval', () => {
   for (const file of [
     'apps/cospace-companion/src/install.rs',
@@ -207,7 +271,8 @@ test('installation, trust, authentication and agent policy require approval', ()
   ])
     assert.ok(isProtectedPath(file), file);
 });
-test('revision and conflict states block even with stale approval', () => {
+
+test('revision and conflict states block even with stale flow labels', () => {
   for (const state of ['agent:conflict', 'agent:changes-requested'])
     assert.equal(evaluatePullRequest(base({ labels: [state, 'agent:approved'] })).ok, false);
 });
@@ -223,5 +288,38 @@ test('personal batch PR requires review for the exact head and matching issue', 
   assert.equal(evaluatePullRequest({ ...reviewed, head: 'b'.repeat(40) }).ok, false);
   assert.equal(evaluatePullRequest({ ...reviewed, labels: ['agent:review'] }).ok, false);
   assert.equal(evaluatePullRequest({ ...reviewed, branch: 'codex/issue-43' }).ok, false);
-  assert.equal(evaluatePullRequest({ ...reviewed, files: ['AGENTS.md'] }).ok, false);
+  assert.equal(evaluatePullRequest({ ...reviewed, files: ['AGENTS.md'] }).ok, true);
+  assert.equal(requiresHumanApproval({ ...reviewed, files: ['AGENTS.md'] }), true);
+});
+
+test('a non-batch PR with a review marker is still held to the batch receipt', () => {
+  const pr = base({
+    author: 'hanfang5057-byte',
+    branch: 'feature/change',
+    labels: ['agent:merge-ready'],
+  });
+  assert.equal(evaluatePullRequest(pr).ok, false);
+});
+
+test('rollout keeps the legacy enforcement and checks actual approval evidence', () => {
+  const workflow = (name: string) =>
+    readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
+  assert.match(workflow('agent-pr-guard'), /reviews\?per_page/u);
+  assert.match(workflow('agent-approval'), /runs\/\$GITHUB_RUN_ID\/approvals/u);
+  assert.match(workflow('agent-approval'), /edited, labeled, unlabeled/u);
+  assert.match(workflow('agent-issue-risk'), /issues:\s+types: \[labeled, unlabeled\]/u);
+});
+
+test('legacy approval still distinguishes the owner from an App during migration', () => {
+  const bot = base({ files: ['AGENTS.md'], labels: ['human-approved'] });
+  const review = { author: 'hanfang5057-byte', commit: bot.head, state: 'APPROVED' };
+  assert.ok(legacyApprovalRequired(bot, []));
+  assert.ok(legacyApprovalRequired(bot, [{ ...review, commit: 'b'.repeat(40) }]));
+  assert.ok(legacyApprovalRequired(bot, [review, { ...review, state: 'DISMISSED' }]));
+  assert.equal(legacyApprovalRequired(bot, [review]), false);
+  const owner = { ...bot, author: review.author, branch: 'codex/issue-42' };
+  assert.equal(legacyApprovalRequired(owner, []), false);
+  assert.ok(legacyApprovalRequired({ ...owner, labels: [] }, []));
+  assert.ok(legacyApprovalRequired(base({ labels: ['risk:high'] }), []));
+  assert.equal(legacyApprovalRequired(base(), []), false);
 });

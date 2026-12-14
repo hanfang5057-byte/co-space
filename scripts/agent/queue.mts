@@ -160,7 +160,18 @@ const required = [
   'Minimum Rust version (1.85)',
   'DSH on its declared Node floor',
 ];
-/** The contract check waits for the human gate and must not deadlock technical review. */
+/**
+ * The contract check validates the review receipt at merge time, and the
+ * approval workflow waits for a human. None of its checks may hold up
+ * technical review.
+ */
+export const NON_TECHNICAL_CHECKS = [
+  'Check agent PR contract',
+  'Classify approval requirement',
+  'Human approval',
+  'Check human approval',
+] as const;
+/** Technical review ignores the merge-time contract and human approval checks. */
 export function technicalStatus(
   checks: { name: string; conclusion: string }[],
   mergeable: string,
@@ -169,7 +180,9 @@ export function technicalStatus(
 ) {
   if (mergeable === 'CONFLICTING' || state === 'BEHIND' || state === 'DIRTY') return 'conflict';
   if (review === 'CHANGES_REQUESTED') return 'changes';
-  const relevant = checks.filter((check) => check.name !== 'Check agent PR contract');
+  const relevant = checks.filter(
+    (check) => !(NON_TECHNICAL_CHECKS as readonly string[]).includes(check.name),
+  );
   if (
     relevant.some((check) =>
       ['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(
