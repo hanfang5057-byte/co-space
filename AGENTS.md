@@ -57,12 +57,9 @@ Use `packages/diagnostics/`. Emit named events with stable error codes, validate
 
 DSH uses its host logger. Browser diagnostics stay in a bounded memory buffer until the user chooses to copy/export validated events. MCP stdout is reserved for protocol frames; diagnostics use stderr where available. Do not claim host or platform support without testing it in that host/platform.
 
-## Autonomous maintenance
+## Manual issue batches
 
-Issue-fixing and PR-reviewer agents follow [docs/agent-automation.md](docs/agent-automation.md). In short:
-
-- Only issues labelled `agent:ready` may be claimed; one issue maps to one branch, worktree and PR.
-- Agent PRs target `dev`, link their issue with `Closes #...`, and never target `main`.
-- [The PR Guard](scripts/agent/pr-guard.mts) identifies Agent PRs by GitHub App author. Protected paths need a maintainer review on the current commit and the `human-approved` label. [CODEOWNERS](.github/CODEOWNERS) covers the same paths; the workflow runs the target branch’s guard.
-- The reviewer agent may merge ordinary `dev` PRs after CI and its own review, but never merges a `needs-human`, `risk:high` or protected-path PR without human approval.
-- Issues enter `release:pending` after the dev merge and close only after a successful promotion; `tracker` issues are always closed manually.
+- Use [cospace-issue](.agents/skills/cospace-issue/SKILL.md) for issue intake and [cospace-batch](.agents/skills/cospace-batch/SKILL.md) in a separate manually started session. Other hosts can follow [the same protocol](docs/agent-automation.md).
+- Only claim eligible planned issues. Use one worktree and one `codex/issue-N` branch per issue, one PR to dev with a standalone `Closes #N`. Never target main.
+- Automatically test, review, repair and recheck. Stop at `agent:merge-ready`. Only the human merges, even for ordinary changes. Never approve, set `human-approved`, enable auto-merge or bypass branch rules.
+- Keep protected changes and high risk work subject to final maintainer approval. Issues enter `release:pending` after human merge and close after successful promotion. Trackers remain manual.

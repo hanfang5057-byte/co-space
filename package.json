@@ -89,6 +89,8 @@
     "generate:popup-tokens": "node scripts/generate-popup-tokens.mts",
     "check:popup-tokens": "node scripts/generate-popup-tokens.mts --check",
     "e2e:companion": "node scripts/e2e-companion.mts",
+    "agent:issue": "node scripts/agent/batch.mts create",
+    "agent:batch": "node scripts/agent/batch.mts",
     "check:agent-labels": "node scripts/agent/labels.mts --check",
     "sync:agent-labels": "node scripts/agent/labels.mts --apply"
   },

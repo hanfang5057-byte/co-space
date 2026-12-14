@@ -185,3 +185,43 @@ test('renamed files retain the protection of the old path', () => {
   assert.ok(pr);
   assert.equal(evaluatePullRequest(pr).ok, false);
 });
+
+test('CLI and REST App authors share the same restrictions', () => {
+  for (const author of [
+    'app/cospace-issue-agent',
+    'app/cospace-reviewer-agent',
+    'cospace-issue-agent[bot]',
+  ]) {
+    assert.equal(evaluatePullRequest(base({ author, body: '' })).ok, false);
+  }
+});
+test('installation, trust, authentication and agent policy require approval', () => {
+  for (const file of [
+    'apps/cospace-companion/src/install.rs',
+    'apps/cospace-companion/src/update/trust.rs',
+    'scripts/sign-companion-update.mts',
+    'scripts/companion-contract.mts',
+    'docs/agent-prompts.md',
+    'docs/agent-automation.md',
+    'adapters/dsh/server/user.ts',
+  ])
+    assert.ok(isProtectedPath(file), file);
+});
+test('revision and conflict states block even with stale approval', () => {
+  for (const state of ['agent:conflict', 'agent:changes-requested'])
+    assert.equal(evaluatePullRequest(base({ labels: [state, 'agent:approved'] })).ok, false);
+});
+
+test('personal batch PR requires review for the exact head and matching issue', () => {
+  const pr = {
+    ...base({ author: 'hanfang5057-byte', labels: ['agent:merge-ready'] }),
+    branch: 'codex/issue-42',
+  };
+  assert.equal(evaluatePullRequest(pr).ok, false);
+  const reviewed = { ...pr, body: pr.body + '\n<!-- cospace-reviewed ' + pr.head + ' -->' };
+  assert.equal(evaluatePullRequest(reviewed).ok, true);
+  assert.equal(evaluatePullRequest({ ...reviewed, head: 'b'.repeat(40) }).ok, false);
+  assert.equal(evaluatePullRequest({ ...reviewed, labels: ['agent:review'] }).ok, false);
+  assert.equal(evaluatePullRequest({ ...reviewed, branch: 'codex/issue-43' }).ok, false);
+  assert.equal(evaluatePullRequest({ ...reviewed, files: ['AGENTS.md'] }).ok, false);
+});

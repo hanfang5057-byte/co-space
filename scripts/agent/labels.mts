@@ -36,8 +36,27 @@ export const AGENT_LABELS: readonly AgentLabel[] = [
     color: 'd93f0b',
     description: 'The reviewer requested changes.',
   },
+  {
+    name: 'agent:deferred',
+    color: 'f9d0c4',
+    description: 'Re-evaluate when the dependency or blocker changes.',
+  },
+  {
+    name: 'agent:batch',
+    color: '5319e7',
+    description: 'Manually started batch. Human merge only.',
+  },
+  {
+    name: 'agent:merge-ready',
+    color: '0e8a16',
+    description: 'Reviewed head awaiting human merge.',
+  },
+  { name: 'risk:low', color: 'c2e0c6', description: 'Low risk.' },
+  { name: 'risk:normal', color: 'fbca04', description: 'Normal risk.' },
+  { name: 'area:docs', color: 'bfdadc', description: 'Documentation.' },
+  { name: 'area:multiple', color: 'bfdadc', description: 'Multiple product surfaces.' },
   { name: 'agent:approved', color: '0e8a16', description: 'The reviewer approved the PR.' },
-  { name: 'agent:merged', color: '006b75', description: 'Merged to dev by the reviewer agent.' },
+  { name: 'agent:merged', color: '006b75', description: 'Merged to dev by a human.' },
   {
     name: 'agent:conflict',
     color: 'b60205',
@@ -97,6 +116,7 @@ if (checkOnly) {
   if (missing.length > 0) process.exitCode = 1;
 } else {
   for (const label of AGENT_LABELS) {
+    if (existing.has(label.name) && process.argv.includes('--missing-only')) continue;
     if (existing.has(label.name))
       gh(['label', 'edit', label.name, '--color', label.color, '--description', label.description]);
     else

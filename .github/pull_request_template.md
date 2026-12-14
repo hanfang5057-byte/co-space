@@ -4,7 +4,7 @@ Describe the user-visible behavior and why it is needed.
 
 ## Linked issue
 
-Closes #<!-- issue number; the reviewer agent requires this for agent PRs -->
+Closes #<!-- issue number; use a standalone closing line for batch PRs -->
 
 ## Scope and risk
 
