@@ -21,9 +21,10 @@ if (import.meta.main && mode) {
     if (mode === '--issue') {
       const file = process.argv[3];
       const input = file ? read(file) : null;
-      const issue = input ? linkedIssueNumber(input.body) : null;
-      if (issue === null) throw new Error('Expected one linked issue');
-      console.log(String(issue));
+      if (!input) throw new Error('Invalid PR data');
+      const ids = parseClosingIssueNumbers(input.body);
+      if (ids.length > 1) throw new Error('Ambiguous linked issues');
+      if (ids.length === 1) console.log(String(ids[0]));
     } else {
       const input = read(mode);
       if (!input) throw new Error('Invalid PR data');

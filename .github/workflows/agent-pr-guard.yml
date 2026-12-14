@@ -37,9 +37,11 @@ jobs:
           endpoint="repos/$REPO/pulls/$PR"
           gh api "$endpoint" > "$RUNNER_TEMP/pr-meta.json"
           gh api --paginate --slurp "$endpoint/files?per_page=100" > "$RUNNER_TEMP/pr-files.json"
+          gh api --paginate --slurp "$endpoint/reviews?per_page=100" > "$RUNNER_TEMP/pr-reviews.json"
           gh api "$endpoint" > "$RUNNER_TEMP/pr-current.json"
           jq -e --arg head "$HEAD_SHA" --slurpfile before "$RUNNER_TEMP/pr-meta.json" \
-            --slurpfile files "$RUNNER_TEMP/pr-files.json" '
+            --slurpfile files "$RUNNER_TEMP/pr-files.json" \
+            --slurpfile reviews "$RUNNER_TEMP/pr-reviews.json" '
             ($files[0] | add // []) as $paths |
             if .head.sha != $head or $before[0].head.sha != $head
               or .changed_files != ($paths | length) then
@@ -54,7 +56,10 @@ jobs:
               additions,
               deletions,
               headRefOid: .head.sha,
-              files: ($paths | map({path: .filename, previousPath: .previous_filename}))
+              files: ($paths | map({path: .filename, previousPath: .previous_filename})),
+              reviews: ($reviews[0] | add // [] | map({
+                author: {login: .user.login}, commit: {oid: .commit_id}, state
+              }))
             } end
           ' "$RUNNER_TEMP/pr-current.json" > "$RUNNER_TEMP/pr.json"
           node scripts/agent/pr-guard.mts "$RUNNER_TEMP/pr.json"

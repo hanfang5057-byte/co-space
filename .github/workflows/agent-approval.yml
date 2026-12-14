@@ -2,25 +2,29 @@ name: Agent approval gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
     branches: [dev]
 
-# The contract check is technical. This separate check is the explicit human
+# The legacy contract remains enforced during rollout. This is the new human
 # approval for protected paths and risk:high pull requests. The approval
 # job references a protected environment, so the gate waits instead of failing
 # while a maintainer decides. It never uses release credentials or deploys.
 permissions:
+  actions: read
+  issues: read
   contents: read
   pull-requests: read
 
 concurrency:
-  group: agent-approval-${{ github.event.pull_request.number }}
+  group: agent-approval-${{ github.event.pull_request.number }}-${{ ((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base)) && github.run_id || 'active' }}
   cancel-in-progress: true
 
 jobs:
   classify:
     name: Classify approval requirement
-    if: github.event.pull_request.base.ref == 'dev'
+    if: >-
+      github.event.pull_request.base.ref == 'dev' &&
+      !((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base))
     runs-on: ubuntu-latest
     outputs:
       required: ${{ steps.classify.outputs.required }}
@@ -71,7 +75,7 @@ jobs:
               files: ($paths | map({path: .filename, previousPath: .previous_filename}))
             } end
           ' "$RUNNER_TEMP/pr-current.json" > "$RUNNER_TEMP/pr.json"
-          issue="$(node scripts/agent/approval.mts --issue "$RUNNER_TEMP/pr.json" || true)"
+          issue="$(node scripts/agent/approval.mts --issue "$RUNNER_TEMP/pr.json")"
           if [ -n "$issue" ]; then
             gh api "repos/$REPO/issues/$issue" --jq '[.labels[].name]' \
               > "$RUNNER_TEMP/issue-labels.json"
@@ -109,12 +113,23 @@ jobs:
           state="$(gh api "repos/$REPO/pulls/$PR" --jq '.state')"
           test "$current" = "$HEAD_SHA"
           test "$state" = "open"
+          # A successful environment job alone does not prove anyone approved.
+          gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID/approvals" > "$RUNNER_TEMP/decisions.json"
+          jq -e '
+            type == "array" and
+            ([.[] | select(any(.environments[]; .name == "agent-human-approval"))] |
+              length == 1 and .[0].state == "approved" and
+              .[0].user.id == 230938498 and .[0].user.login == "hanfang5057-byte")
+          ' "$RUNNER_TEMP/decisions.json" > /dev/null
           echo "Human approval recorded for $HEAD_SHA."
 
   gate:
-    name: Check human approval
+    # Never publish a skipped check under the required name for irrelevant metadata.
+    name: >-
+      ${{ ((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base)) && 'Ignore unrelated metadata' || 'Check human approval' }}
     needs: [classify, approval]
-    if: always()
+    if: >-
+      always() && !((github.event.label && github.event.label.name != 'risk:high') || (github.event.action == 'edited' && !github.event.changes.body && !github.event.changes.base))
     runs-on: ubuntu-latest
     steps:
       - name: Fail closed unless the current head is approved

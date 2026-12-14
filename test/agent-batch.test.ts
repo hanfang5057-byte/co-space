@@ -92,7 +92,10 @@ test('every merge-time workflow check name stays excluded from technical review'
     readFileSync(new URL('../.github/workflows/agent-approval.yml', import.meta.url), 'utf8'),
   ].join('\n');
   for (const name of NON_TECHNICAL_CHECKS)
-    assert.ok(workflows.includes('name: ' + name), `Workflow check ${name} is missing`);
+    assert.ok(
+      workflows.includes('name: ' + name) || workflows.includes("|| '" + name + "' }}"),
+      `Workflow check ${name} is missing`,
+    );
 });
 
 test('isolated batch runs intake, claim, CI repair, review repair and human handoff without merge', (t) => {

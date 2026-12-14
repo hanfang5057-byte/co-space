@@ -28,7 +28,7 @@ State which DSH version and host (Desktop / Web) you verified. List anything tha
 ## Protected paths
 
 - [ ] I checked the changed files against [CODEOWNERS](./CODEOWNERS) and the [PR Guard](../scripts/agent/pr-guard.mts).
-- [ ] For protected or `risk:high` changes, the `Check human approval` gate passed for the current head.
+- [ ] For protected or `risk:high` changes, the `Check human approval` gate passed for the current head. During rollout the maintainer also completes the legacy approval.
 
 ## Screenshots
 

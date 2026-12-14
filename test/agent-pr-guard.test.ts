@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   evaluatePullRequest,
+  legacyApprovalRequired,
   isAgentPullRequest,
   isProtectedPath,
   PROTECTED_FILES,
@@ -93,7 +94,7 @@ test('the contract workflow loads the base SHA with a read-only token', () => {
   assert.match(workflow, /^ +persist-credentials: false$/m);
   assert.doesNotMatch(workflow, /^ +\w+: write$/m);
   assert.doesNotMatch(workflow, /^ +ref:.*pull_request\.head/m);
-  assert.doesNotMatch(workflow, /reviews\?per_page/u);
+  assert.match(workflow, /reviews\?per_page/u);
 });
 
 test('the approval gate waits on a protected environment and fails closed', () => {
@@ -105,9 +106,9 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.doesNotMatch(workflow, /^ {2}pull_request_review:/m);
   assert.match(
     workflow,
-    /^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened\]\n {4}branches: \[dev\]$/m,
+    /^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, edited, labeled, unlabeled\]\n {4}branches: \[dev\]$/m,
   );
-  assert.doesNotMatch(workflow, /^ {4}types:.*labeled/m);
+
   assert.match(workflow, /^ {2}contents: read\n {2}pull-requests: read$/m);
   assert.doesNotMatch(workflow, /^ +\w+: write$/m);
   assert.doesNotMatch(workflow, /secrets\./u);
@@ -115,9 +116,9 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.match(workflow, /cancel-in-progress: true/u);
   assert.match(workflow, /^ {4}environment: agent-human-approval$/m);
   assert.match(workflow, /^ {4}if: needs\.classify\.outputs\.required == 'true'$/m);
-  assert.match(workflow, /^ {4}name: Check human approval$/m);
+  assert.match(workflow, /Check human approval/u);
   assert.match(workflow, /^ {4}needs: \[classify, approval\]$/m);
-  assert.match(workflow, /^ {4}if: always\(\)$/m);
+  assert.match(workflow, /always\(\)/u);
   assert.match(workflow, /^ +ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/m);
   assert.match(workflow, /^ +persist-credentials: false$/m);
   assert.doesNotMatch(workflow, /^ +ref:.*pull_request\.head/m);
@@ -298,4 +299,27 @@ test('a non-batch PR with a review marker is still held to the batch receipt', (
     labels: ['agent:merge-ready'],
   });
   assert.equal(evaluatePullRequest(pr).ok, false);
+});
+
+test('rollout keeps the legacy enforcement and checks actual approval evidence', () => {
+  const workflow = (name: string) =>
+    readFileSync(new URL('../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
+  assert.match(workflow('agent-pr-guard'), /reviews\?per_page/u);
+  assert.match(workflow('agent-approval'), /runs\/\$GITHUB_RUN_ID\/approvals/u);
+  assert.match(workflow('agent-approval'), /edited, labeled, unlabeled/u);
+  assert.match(workflow('agent-issue-risk'), /issues:\s+types: \[labeled, unlabeled\]/u);
+});
+
+test('legacy approval still distinguishes the owner from an App during migration', () => {
+  const bot = base({ files: ['AGENTS.md'], labels: ['human-approved'] });
+  const review = { author: 'hanfang5057-byte', commit: bot.head, state: 'APPROVED' };
+  assert.ok(legacyApprovalRequired(bot, []));
+  assert.ok(legacyApprovalRequired(bot, [{ ...review, commit: 'b'.repeat(40) }]));
+  assert.ok(legacyApprovalRequired(bot, [review, { ...review, state: 'DISMISSED' }]));
+  assert.equal(legacyApprovalRequired(bot, [review]), false);
+  const owner = { ...bot, author: review.author, branch: 'codex/issue-42' };
+  assert.equal(legacyApprovalRequired(owner, []), false);
+  assert.ok(legacyApprovalRequired({ ...owner, labels: [] }, []));
+  assert.ok(legacyApprovalRequired(base({ labels: ['risk:high'] }), []));
+  assert.equal(legacyApprovalRequired(base(), []), false);
 });

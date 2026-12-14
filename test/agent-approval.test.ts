@@ -53,8 +53,10 @@ test('the approval CLI classifies protected paths and issue risk labels', (t) =>
 
   writeFileSync(file, JSON.stringify(input({ body: 'No closing issue.' })));
   const issueRun = run('--issue', file);
-  assert.equal(issueRun.status, 2);
-  assert.match(issueRun.stderr, /Expected one linked issue/u);
+  assert.equal(issueRun.status, 0);
+  assert.equal(issueRun.stdout, '');
+  writeFileSync(file, JSON.stringify(input({ body: 'Closes #1\nFixes #2' })));
+  assert.equal(run('--issue', file).status, 2);
 
   writeFileSync(file, JSON.stringify(input()));
   const issue = run('--issue', file);
