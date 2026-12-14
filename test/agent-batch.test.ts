@@ -416,10 +416,10 @@ function queueFixture() {
       }));
     throw new Error('Unexpected page ' + route);
   };
-  return { transport: { run, page }, issues, prs, addIssue, addPull };
+  return { transport: { run, page }, issues, prs, addIssue, addPull, green };
 }
 test('the delivery queue promotes one head, records the reason and skips blocked work', () => {
-  const { transport, addIssue, addPull, prs } = queueFixture();
+  const { transport, addIssue, addPull, prs, green } = queueFixture();
   for (const [issue, priority] of [
     [1, 1],
     [2, 1],
@@ -476,7 +476,14 @@ test('the delivery queue promotes one head, records the reason and skips blocked
   addIssue(7, 1, ['agent:pr-open']);
   addIssue(8, 1, ['agent:pr-open'], 'No priority line');
   addIssue(10, 1, ['agent:pr-open'], 'Priority: p1\n\nBlocked by #9');
-  addPull(104, 7, 'agent:queued', { files: ['scripts/agent/batch.mts'] });
+  addPull(104, 7, 'agent:queued', {
+    files: ['scripts/agent/batch.mts'],
+    checks: [
+      ...green,
+      { name: 'Check human approval', conclusion: 'CANCELLED' },
+      { name: 'Check human approval', conclusion: 'SUCCESS' },
+    ],
+  });
   addPull(105, 8, 'agent:queued', { mergeState: 'BEHIND' });
   addPull(106, 10);
   assert.deepEqual(cmd(['queue']), {

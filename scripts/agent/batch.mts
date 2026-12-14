@@ -159,13 +159,27 @@ export function batchClient(
       ),
     );
     if (!Array.isArray(row.statusCheckRollup)) throw new Error('Invalid check list');
-    const checks = row.statusCheckRollup.map((value: unknown) => {
+    const observed = row.statusCheckRollup.map((value: unknown) => {
       const check = record(value);
       return {
         name: string(check.name ?? check.context),
         conclusion: string(check.conclusion || check.state || 'PENDING'),
+        at:
+          typeof check.startedAt === 'string'
+            ? check.startedAt
+            : typeof check.completedAt === 'string'
+              ? check.completedAt
+              : '',
       };
     });
+    // Label and body edits restart the approval suite, so GitHub returns every
+    // past run. Only the newest run per check name describes the current head.
+    const latest = new Map<string, (typeof observed)[number]>();
+    for (const check of observed) {
+      const prior = latest.get(check.name);
+      if (!prior || check.at >= prior.at) latest.set(check.name, check);
+    }
+    const checks = [...latest.values()].map(({ name, conclusion }) => ({ name, conclusion }));
     const approvalCheck = checks.find((entry) => entry.name === 'Check human approval');
     const approval: 'pass' | 'wait' | 'fail' =
       approvalCheck === undefined
