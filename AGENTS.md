@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+Find entry points and focused tests in the [task index](docs/task-index.md).
+
 Read [the Rust Companion guidelines](apps/cospace-companion/AGENTS.md) before changing `apps/cospace-companion/`, including when working from the repository root.
 
 ## Architecture
