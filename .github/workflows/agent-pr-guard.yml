@@ -47,6 +47,7 @@ jobs:
               or .changed_files != ($paths | length) then
               error("PR head changed or the changed-file list is incomplete")
             else {
+              headRefName: .head.ref,
               baseRefName: .base.ref,
               body: (.body // ""),
               title,

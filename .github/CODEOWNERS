@@ -1,6 +1,5 @@
 # Human approval is required for automation, release and contract surfaces.
-# The reviewer agent may merge ordinary code PRs after its own review, but these
-# paths need a human code owner even when CI is green.
+# All merges are manual. Sensitive changes also require owner review.
 .github/                          @hanfang5057-byte
 release/                          @hanfang5057-byte
 install/                          @hanfang5057-byte
@@ -49,3 +48,5 @@ packages/agent-contract/  @hanfang5057-byte
 /packages/host-api/src/index.ts  @hanfang5057-byte
 /test/dsh-route-auth.test.ts  @hanfang5057-byte
 /apps/cospace-companion/tests/contract.rs  @hanfang5057-byte
+/.agents/skills/  @hanfang5057-byte
+/test/agent-batch.test.ts  @hanfang5057-byte

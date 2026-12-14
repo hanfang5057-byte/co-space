@@ -1,7 +1,5 @@
-import { existsSync } from 'node:fs';
 import { agentRole } from './pr-guard.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
-import { names, numberId, pages, record, run, string } from './github.mts';
 
 interface Pull {
   number: number;
@@ -26,10 +24,9 @@ function has(labels: string[], states: string[]) {
 /** Revision takes precedence over stale review and approval labels. */
 export function nextRole(pr: Pull) {
   if (
-    agentRole(pr.author) !== 'cospace-issue-agent' ||
+    (agentRole(pr.author) !== 'cospace-issue-agent' && !pr.labels.includes('agent:batch')) ||
     pr.draft ||
-    has(pr.labels, paused) ||
-    (pr.labels.includes('risk:high') && !pr.labels.includes('human-approved'))
+    has(pr.labels, paused)
   )
     return;
   if (has(pr.labels, revision)) return 'issue';
@@ -41,7 +38,7 @@ export function queueAction(issue: Claim, prs: Pull[], now: number, work: boolea
   if (
     !issue.labels.includes('agent:in-progress') ||
     issue.assigned ||
-    has(issue.labels, [...paused, 'release:pending', 'risk:high', 'tracker']) ||
+    has(issue.labels, [...paused, 'release:pending', 'tracker']) ||
     now - issue.updated < 7200000
   )
     return 'wait';
@@ -53,7 +50,8 @@ export function queueAction(issue: Claim, prs: Pull[], now: number, work: boolea
   if (
     matches.length === 1 &&
     matches[0] &&
-    agentRole(matches[0].author) === 'cospace-issue-agent' &&
+    (agentRole(matches[0].author) === 'cospace-issue-agent' ||
+      matches[0].labels.includes('agent:batch')) &&
     parseClosingIssueNumbers(matches[0].body).includes(issue.number) &&
     nextRole(matches[0])
   )
@@ -61,87 +59,143 @@ export function queueAction(issue: Claim, prs: Pull[], now: number, work: boolea
   return work || matches.length ? 'blocked' : 'retry';
 }
 
-if (import.meta.main) {
-  const role = process.argv[2];
-  if (role !== 'issue' && role !== 'reviewer') throw new Error('Expected issue or reviewer');
-  const gh = role + '-gh';
-  const prs = pages(gh, 'pulls?state=open&base=dev&sort=created&direction=asc').map((row) => {
-    if (typeof row.draft !== 'boolean') throw new Error('Missing draft status');
-    return {
-      number: numberId(row.number),
-      author: string(record(row.user).login),
-      labels: names(row.labels),
-      draft: row.draft,
-      body: string(row.body ?? ''),
-      branch: string(record(row.head).ref),
-    };
+/** A normalized open issue or PR used by the serial planner. */
+export interface Item {
+  number: number;
+  labels: string[];
+  body: string;
+  updated: number;
+  assigned: boolean;
+}
+export interface BatchPull extends Pull {
+  head: string;
+  stale: boolean;
+}
+const blocked = [...paused, 'release:pending', 'tracker'];
+export function dependencies(body: string) {
+  const lines = body.split(/\r?\n/u).filter((line) => /^\s*(?:- )?blocked by\b/iu.test(line));
+  return lines.flatMap((line) => {
+    const ids = [...line.matchAll(/#([1-9]\d*)/gu)].map((match) => Number(match[1]));
+    return ids.length ? ids : [0];
   });
-  const candidate = prs.find((pr) => nextRole(pr) === role);
-  if (candidate) console.log('PR', candidate.number);
-  else if (role === 'issue') {
-    let result = 'NONE';
-    for (const row of pages(
-      gh,
-      'issues?state=open&labels=agent%3Ain-progress&sort=updated&direction=asc',
-    )) {
-      if (row.pull_request) continue;
-      const id = numberId(row.number);
-      const updated = Date.parse(string(row.updated_at));
-      if (!Number.isFinite(updated) || !Array.isArray(row.assignees))
-        throw new Error('Invalid claim');
-      const issue = {
-        number: id,
-        updated,
-        assigned: row.assignees.length > 0,
-        labels: names(row.labels),
-      };
-      if (queueAction(issue, prs, Date.now(), false) === 'wait') continue;
-      const work =
-        existsSync('.worktrees/issue-' + id) ||
-        Boolean(
-          run('issue-git', [
-            'branch',
-            '--list',
-            '--all',
-            'agent/issue-' + id + '-*',
-            'remotes/origin/agent/issue-' + id + '-*',
-          ]),
-        );
-      const action = queueAction(issue, prs, Date.now(), work);
-      if (action === 'wait') continue;
-      result = action + ' ' + id;
-      if (process.argv[3] === '--apply') {
-        const current = record(JSON.parse(run(gh, ['api', 'repos/{owner}/{repo}/issues/' + id])));
-        if (
-          current.updated_at !== row.updated_at ||
-          current.state !== 'open' ||
-          !names(current.labels).includes('agent:in-progress')
-        )
-          throw new Error('Claim changed');
-        run(gh, [
-          'issue',
-          'edit',
-          String(id),
-          '--remove-label',
-          action === 'retry' ? 'agent:in-progress' : 'agent:in-progress,agent:ready',
-          '--add-label',
-          action === 'restore'
-            ? 'agent:pr-open'
-            : action === 'retry'
-              ? 'agent:ready'
-              : 'agent:blocked,needs-human',
-        ]);
-        if (action === 'blocked')
-          run(gh, [
-            'issue',
-            'comment',
-            String(id),
-            '--body',
-            'Expired claim with existing work or ambiguous PR. Inspect before resuming. No branch or worktree was removed.',
-          ]);
-      }
-      break;
+}
+/** Select one item per issue, revisions first. A missing prerequisite never means released. */
+export function plan(
+  items: Item[],
+  prs: BatchPull[],
+  completed: Set<number>,
+  now: number,
+  limit: number,
+) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50)
+    throw new Error('Expected a batch size of 1–50');
+  const deferred = new Set(
+    items
+      .filter((item) => item.labels.includes('agent:deferred') && !dependencies(item.body).length)
+      .map((item) => item.number),
+  );
+  const pending = items.flatMap((issue) => {
+    const id = issue.number;
+    if (
+      has(issue.labels, blocked) ||
+      issue.assigned ||
+      dependencies(issue.body).some((dep) => !completed.has(dep))
+    )
+      return [];
+    const linked = prs.filter(
+      (pr) => pr.branch === 'codex/issue-' + id || parseClosingIssueNumbers(pr.body).includes(id),
+    );
+    const pr = linked[0];
+    const priority = Number(/(?:^|\n)Priority: p([123])\b/iu.exec(issue.body)?.[1] ?? 3);
+    if (pr) {
+      const interrupted =
+        issue.labels.includes('agent:in-progress') && now - issue.updated >= 7200000;
+      if (!has(issue.labels, ['agent:pr-open', 'agent:deferred', 'agent:in-progress'])) return [];
+      if (pr.labels.includes('agent:deferred')) deferred.add(id);
+      if (
+        linked.length !== 1 ||
+        pr.draft ||
+        has(pr.labels, paused) ||
+        pr.branch !== 'codex/issue-' + id ||
+        (!pr.labels.includes('agent:batch') && !interrupted) ||
+        parseClosingIssueNumbers(pr.body).length !== 1 ||
+        !parseClosingIssueNumbers(pr.body).includes(id)
+      )
+        return [];
+      if (pr.labels.includes('agent:merge-ready') && !pr.stale && !has(pr.labels, revision))
+        return [];
+      return [
+        {
+          issue: id,
+          pr: pr.number,
+          head: pr.head,
+          action: has(pr.labels, revision) || pr.stale ? 'repair' : 'review',
+          priority,
+        },
+      ];
     }
-    console.log(result);
-  } else console.log('NONE');
+    const resume = issue.labels.includes('agent:in-progress');
+    if (resume && queueAction(issue, prs, now, false) === 'wait') return [];
+    if (
+      issue.labels.includes('agent:pr-open') ||
+      (!resume && !has(issue.labels, ['agent:ready', 'agent:deferred']))
+    )
+      return [];
+    return [{ issue: id, pr: 0, head: '', action: resume ? 'resume' : 'claim', priority }];
+  });
+  return pending
+    .sort(
+      (a, b) =>
+        Number(deferred.has(a.issue)) - Number(deferred.has(b.issue)) ||
+        Number(!a.pr) - Number(!b.pr) ||
+        a.priority - b.priority ||
+        a.issue - b.issue,
+    )
+    .slice(0, limit);
+}
+
+const required = [
+  'Verify workspace (ubuntu-latest, Node 24)',
+  'Verify Rust Companion (ubuntu-latest)',
+  'Minimum Rust version (1.85)',
+  'DSH on its declared Node floor',
+];
+/** The contract check waits for the human gate and must not deadlock technical review. */
+export function technicalStatus(
+  checks: { name: string; conclusion: string }[],
+  mergeable: string,
+  state: string,
+  review: string,
+) {
+  if (mergeable === 'CONFLICTING' || state === 'BEHIND' || state === 'DIRTY') return 'conflict';
+  if (review === 'CHANGES_REQUESTED') return 'changes';
+  const relevant = checks.filter((check) => check.name !== 'Check agent PR contract');
+  if (
+    relevant.some((check) =>
+      ['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(
+        check.conclusion,
+      ),
+    )
+  )
+    return 'failed';
+  if (
+    mergeable !== 'MERGEABLE' ||
+    state === 'UNKNOWN' ||
+    !required.every((name) =>
+      relevant.some((check) => check.name === name && check.conclusion === 'SUCCESS'),
+    ) ||
+    relevant.some((check) => !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(check.conclusion))
+  )
+    return 'wait';
+  return 'review';
+}
+
+/** At most two repair cycles in one manually started batch. */
+export function repairState(reason: string, attempt: number) {
+  if (!Number.isInteger(attempt) || attempt < 0) throw new Error('Invalid repair count');
+  return attempt >= 2
+    ? 'agent:deferred'
+    : reason === 'conflict'
+      ? 'agent:conflict'
+      : 'agent:changes-requested';
 }

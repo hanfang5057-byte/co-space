@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { parseClosingIssueNumbers } from './release-issues.mts';
 
 export const PROTECTED_PREFIXES = [
+  '.agents/skills/',
   'packages/agent-contract/',
   'packages/skill-install/',
   'apps/agent-co-space/installer/',
@@ -18,6 +20,7 @@ export const PROTECTED_PREFIXES = [
 ] as const;
 
 export const PROTECTED_FILES = [
+  'test/agent-batch.test.ts',
   'apps/cospace-companion/tests/contract.rs',
   'test/dsh-route-auth.test.ts',
   'packages/host-api/src/index.ts',
@@ -70,6 +73,7 @@ interface PullRequestReview {
 }
 
 export interface PullRequestGuardInput {
+  branch?: string;
   base: string;
   body: string;
   files: readonly string[];
@@ -101,10 +105,39 @@ export function isProtectedPath(file: string): boolean {
   );
 }
 
+export function reviewedHead(body: string, head: string) {
+  return (
+    /^[a-f0-9]{40}$/u.test(head) &&
+    body.trimEnd().endsWith('\n<!-- cospace-reviewed ' + head + ' -->')
+  );
+}
+
 export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGuardResult {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const agentPullRequest = Boolean(agentRole(input.author));
+  const app = Boolean(agentRole(input.author));
+  const batch =
+    input.branch?.startsWith('codex/issue-') ||
+    input.labels.some((label) =>
+      ['agent:batch', 'agent:merge-ready', 'agent:deferred'].includes(label),
+    ) ||
+    input.body.includes('<!-- cospace-reviewed ');
+  const agentPullRequest = app || batch;
+  if (batch) {
+    const ids = parseClosingIssueNumbers(input.body);
+    if (
+      ids.length !== 1 ||
+      input.branch !== 'codex/issue-' + ids[0] ||
+      !input.body.split(/\r?\n/u).includes('Closes #' + ids[0])
+    )
+      errors.push('Expected one matching issue and batch branch.');
+    if (
+      !input.labels.includes('agent:merge-ready') ||
+      input.labels.some((label) => ['agent:review', 'agent:deferred'].includes(label)) ||
+      !reviewedHead(input.body, input.head)
+    )
+      errors.push('Batch review must pass on the current head before human merge.');
+  }
   const approvalLabel = hasLabel(input.labels, 'human-approved');
   const latestDecision = input.reviews.findLast(
     (review) =>
@@ -115,7 +148,10 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
     latestDecision?.state === 'APPROVED' &&
     /^[a-f0-9]{40}$/u.test(input.head) &&
     latestDecision.commit === input.head;
-  const humanApproved = approvalLabel && (!agentPullRequest || currentApproval);
+  // A maintainer cannot approve their own PR. Their final label is only a
+  // workflow signal, never a substitute for GitHub CODEOWNERS enforcement.
+  const ownBatch = batch && !app && input.author.toLowerCase() === maintainer;
+  const humanApproved = approvalLabel && (!agentPullRequest || currentApproval || ownBatch);
   const protectedFiles = input.files.filter(isProtectedPath);
 
   if (input.base !== 'dev') {
@@ -207,6 +243,7 @@ export function readGuardInput(value: unknown): PullRequestGuardInput | null {
   )
     return null;
   return {
+    ...(typeof raw.headRefName === 'string' ? { branch: raw.headRefName } : {}),
     base: raw.baseRefName,
     body: raw.body,
     files,
