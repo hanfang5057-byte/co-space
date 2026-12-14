@@ -24,6 +24,7 @@
     "node": ">=22.22.2"
   },
   "scripts": {
+    "acceptance": "node scripts/acceptance.mts",
     "test": "node scripts/check-scope.mts scope node",
     "precheck": "npm run check:agents && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && node scripts/check-node-floor.mts && npm run verify:architecture",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:install-commands && npm test && npm run check:copy",
