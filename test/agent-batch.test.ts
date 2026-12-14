@@ -787,7 +787,7 @@ test('readiness answers the draft CLEAN case and every blocking dimension', () =
   );
   state.prState = 'open';
   state.merged = false;
-  state.labels = ['agent:batch', 'needs-human'];
+  state.labels = ['agent:batch', 'agent:merge-ready', 'needs-human'];
   assert.deepEqual(
     read().blockers.map((blocker) => blocker.code),
     ['label'],
@@ -911,7 +911,7 @@ function mergedFixture() {
       },
     },
   );
-  return { cmd, comments, nextRow, nextIssue };
+  return { cmd, comments, mergedRow, nextRow, nextIssue };
 }
 
 test('a merged pull request verifies its merge, advances and syncs the next head once', () => {
@@ -935,4 +935,11 @@ test('a merged pull request verifies its merge, advances and syncs the next head
     pr: 88,
     merge: 'b'.repeat(40),
   });
+});
+
+test('a closed unmerged pull request never advances or counts as delivered', () => {
+  const { cmd, comments, mergedRow } = mergedFixture();
+  mergedRow.merged = false;
+  assert.deepEqual(cmd(['merged', '88']), { action: 'not-merged', pr: 88 });
+  assert.equal(comments.get(88)!.length, 0);
 });

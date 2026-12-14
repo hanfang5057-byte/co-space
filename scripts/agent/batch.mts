@@ -574,7 +574,7 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     const [owner, name] = full.split('/');
     if (!owner || !name) throw new Error('Invalid repository');
     const query =
-      'query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}';
+      'query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}';
     const response = record(
       JSON.parse(
         gh(
@@ -595,6 +595,8 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       record(record(record(response.data).repository).pullRequest).reviewThreads,
     );
     if (!Array.isArray(threads.nodes)) throw new Error('Invalid review discussion data');
+    if (threads.pageInfo !== undefined && record(threads.pageInfo).hasNextPage === true)
+      throw new Error('Too many review discussions to verify');
     const unresolvedDiscussions = threads.nodes.filter(
       (node) => record(node).isResolved === false,
     ).length;

@@ -129,7 +129,10 @@ test('merge readiness requires a real, current and fully green pull request', ()
   assert.deepEqual(codes({ reviewDecision: 'CHANGES_REQUESTED' }), ['changes']);
   assert.deepEqual(codes({ reviewDecision: 'REVIEW_REQUIRED' }), ['review-required']);
   assert.deepEqual(codes({ unresolvedDiscussions: 2 }), ['discussion']);
-  assert.deepEqual(codes({ labels: ['agent:batch', 'needs-human'] }), ['label']);
+  assert.deepEqual(codes({ labels: ['agent:batch', 'agent:merge-ready', 'needs-human'] }), [
+    'label',
+  ]);
+  assert.deepEqual(codes({ labels: ['agent:batch', 'agent:queued'] }), ['queue']);
   assert.deepEqual(codes({ issueLabels: ['release:pending'] }), ['label']);
   assert.deepEqual(
     codes({

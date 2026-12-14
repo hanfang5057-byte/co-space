@@ -85,7 +85,6 @@ After claim and `git fetch origin --prune`, run `node scripts/agent/worktree.mts
 
 From the primary checkout with exclusive worktree access, `plan 3 --record` automatically runs `node scripts/agent/worktree.mts sweep --apply` even with no eligible issues. When recovering without planning, run the sweep directly. This fetches origin with pruning, then checks local codex/issue-N branches. Cleanup recognizes the standard layout and registered legacy .worktrees/issue-N checkouts. GitHub deletes the remote head after merge. Local cleanup requires a matching reviewed head and a verified merge commit in origin/dev. An already removed worktree can leave a verified branch to clean up. Only ignored node_modules/ and adapters/dsh/client.js are disposable. Preserve all other edits, unknown files, locked trees and ambiguous results. Never force removal. Preview with `node scripts/agent/worktree.mts sweep` or `node scripts/agent/worktree.mts clean I`. A plan alone never cleans up.
 
-
 ## Human gate and release
 
 Open the [human merge queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Amerge-ready) and the [approval queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Aawaiting-approval) as shortcuts, then run `readiness P` for the head you intend to merge. Prompt or perform a merge only when it reports `ready: true`; otherwise show the blockers and the exact next action (waiting checks, approval, changes, or a sync). Only a human squash-merges to dev.
@@ -95,6 +94,8 @@ The required `Check agent PR contract` validates branch, issue, current-head rec
 The contract check passes only for `agent:awaiting-approval` and `agent:merge-ready`. It stays red while a pull request is in review or `agent:queued`, which is expected; technical review ignores it and a queued pull request must not be merged.
 
 An approval-required head stops at `agent:awaiting-approval`. The pending `Check human approval` is the request for the maintainer decision; the reviewed head is mergeable once that check passes, so the head is merged from the approval queue. Marking it `agent:merge-ready` instead would start a new approval run for the same head. An ordinary head uses the automatic `agent-ordinary` gate and becomes `agent:merge-ready`.
+
+An environment approval revoked after the gate completed does not rewrite that completed check. Make a metadata edit or rerun the approval workflow for the current head and wait for the newest run; readiness uses the newest run and refuses a pending, cancelled or failed approval. Never merge on a superseded success.
 
 The separate `Check human approval` gate uses the base SHA classifier (missing classifier requires approval). Protected paths or `risk:high` on the PR or its closing issue require the `agent-human-approval` environment. The required check itself waits for approval. Ordinary changes use the unprotected `agent-ordinary` environment without credentials, approval or deployment steps. Each push starts a new run. The job checks the open head and requires a single approved environment decision for this run by `hanfang5057-byte` (ID 230938498). No release credentials or deployment steps are used. Missing or conflicting evidence fails closed. Reopen the PR to start a fresh run if a retry has ambiguous history.
 

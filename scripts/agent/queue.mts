@@ -269,6 +269,11 @@ export function mergeReadiness(snapshot: MergeSnapshot): {
     add('changes', 'A reviewer requested changes.');
   else if (snapshot.reviewDecision === 'REVIEW_REQUIRED')
     add('review-required', 'A required human review is still missing.');
+  if (
+    !snapshot.labels.includes('agent:awaiting-approval') &&
+    !snapshot.labels.includes('agent:merge-ready')
+  )
+    add('queue', 'The pull request is not the delivery head; wait for the queue.');
   const checks = latestChecks(snapshot.checks);
   for (const name of REQUIRED_CHECKS) {
     const check = checks.find((entry) => entry.name === name);
