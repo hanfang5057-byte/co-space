@@ -5,14 +5,20 @@
 1. Land feature work on `dev` through a squash PR or a local merge. Run
    `npm run check` on the resulting merge commit before pushing a local merge
    to `dev`. All changes reach `main` through a PR.
-2. Prepare each product's version change from current `dev` and land it there.
+2. Run the seam suite against the DSH host release you intend to support next:
+   `DSH_INSTALL_DIR=<the host's CLI package or source checkout> npm run check:case -- test/dsh-seams.test.ts`.
+   Record the result in `CHANGELOG.md`, name that release on every install surface
+   and in `test/dsh-engine.test.ts`, and re-run it after the version change. A run
+   that skips its seam checks only covers the isolated-host smoke check, so verify
+   a host that ships no source layout by launching it.
+3. Prepare each product's version change from current `dev` and land it there.
    Choose the version commands from the table below. They synchronize the
    version marker and the corresponding product files.
-3. From `dev`, manually dispatch [Promote and publish release](../.github/workflows/release.yml).
+4. From `dev`, manually dispatch [Promote and publish release](../.github/workflows/release.yml).
    It verifies the current `dev` SHA, creates its snapshot PR, waits for
    **Verify workspace (ubuntu-latest, Node 24)**, and squash-merges into `main`.
    Use the workflow's snapshot PR.
-4. Check each product's publisher result before treating its version as
+5. Check each product's publisher result before treating its version as
    published. Normal promotion makes the `dev` and `main` file trees identical.
    Bring any exceptional change on `main` back to `dev` separately before the
    next promotion.
