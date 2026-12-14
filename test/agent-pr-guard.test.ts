@@ -185,3 +185,29 @@ test('renamed files retain the protection of the old path', () => {
   assert.ok(pr);
   assert.equal(evaluatePullRequest(pr).ok, false);
 });
+
+test('CLI and REST App authors share the same restrictions', () => {
+  for (const author of [
+    'app/cospace-issue-agent',
+    'app/cospace-reviewer-agent',
+    'cospace-issue-agent[bot]',
+  ]) {
+    assert.equal(evaluatePullRequest(base({ author, body: '' })).ok, false);
+  }
+});
+test('installation, trust, authentication and agent policy require approval', () => {
+  for (const file of [
+    'apps/cospace-companion/src/install.rs',
+    'apps/cospace-companion/src/update/trust.rs',
+    'scripts/sign-companion-update.mts',
+    'scripts/companion-contract.mts',
+    'docs/agent-prompts.md',
+    'docs/agent-automation.md',
+    'adapters/dsh/server/user.ts',
+  ])
+    assert.ok(isProtectedPath(file), file);
+});
+test('revision and conflict states block even with stale approval', () => {
+  for (const state of ['agent:conflict', 'agent:changes-requested'])
+    assert.equal(evaluatePullRequest(base({ labels: [state, 'agent:approved'] })).ok, false);
+});

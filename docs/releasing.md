@@ -18,8 +18,7 @@
    next promotion.
 
 Agent-maintained issues enter `release:pending` when their PR merges to `dev`.
-The `Agent close released issues` workflow closes those issues only after this
-promotion succeeds; protected or host-specific work stays open until its manual
+The final promotion job checks the exact dev and main snapshots and closes only included issues after promotion and required publishing succeed. Protected or host-specific work stays open until its manual
 verification is complete. Tracking issues stay manual.
 
 ## Product publishers

@@ -18,6 +18,7 @@ jobs:
     name: Verify dev and promote to main
     runs-on: ubuntu-latest
     outputs:
+      dev_sha: ${{ steps.inputs.outputs.dev_sha }}
       changed: ${{ steps.promote.outputs.changed }}
       main_sha: ${{ steps.promote.outputs.main_sha }}
       started_at: ${{ steps.promote.outputs.started_at }}
@@ -243,3 +244,32 @@ jobs:
             echo "| Dev verification and main promotion | $PROMOTION |"
             echo "| DSH npm release | $DSH |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  close-issues:
+    name: Close issues included in this promotion
+    needs: [promote, publish-dsh, summary]
+    if: >-
+      !cancelled() && needs.promote.result == 'success' &&
+      needs.promote.outputs.changed == 'true' && needs.summary.result == 'success' &&
+      (needs.publish-dsh.result == 'success' ||
+      (needs.promote.outputs.dsh == 'false' && needs.publish-dsh.result == 'skipped'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.promote.outputs.main_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - name: Verify the promoted snapshot and close its issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_SHA: ${{ needs.promote.outputs.dev_sha }}
+          MAIN_SHA: ${{ needs.promote.outputs.main_sha }}
+        run: node scripts/agent/release-issues.mts close --dev "$DEV_SHA" --sha "$MAIN_SHA" --apply

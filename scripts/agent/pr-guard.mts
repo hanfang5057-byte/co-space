@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 
 export const PROTECTED_PREFIXES = [
+  'packages/agent-contract/',
+  'packages/skill-install/',
+  'apps/agent-co-space/installer/',
+  'apps/cospace-companion/src/update/',
   '.github/',
   'release/',
   'install/',
@@ -14,6 +18,23 @@ export const PROTECTED_PREFIXES = [
 ] as const;
 
 export const PROTECTED_FILES = [
+  'apps/cospace-companion/tests/contract.rs',
+  'test/dsh-route-auth.test.ts',
+  'packages/host-api/src/index.ts',
+  'packages/transport-http/http-handler.ts',
+  'adapters/dsh/index.ts',
+  'test/agent-queue.test.ts',
+  'test/agent-release-issues.test.ts',
+  'adapters/dsh/server/local-space.ts',
+  'adapters/dsh/server/user.ts',
+  'docs/agent-automation.md',
+  'docs/agent-prompts.md',
+  'scripts/sync-install-commands.mts',
+  'scripts/site-install-policy.mts',
+  'scripts/companion-contract.mts',
+  'scripts/sign-companion-update.mts',
+  'apps/agent-co-space/native-host-config.ts',
+  'apps/cospace-companion/src/install.rs',
   '.nvmrc',
   '.prettierrc.json',
   'AGENTS.md',
@@ -32,7 +53,14 @@ export const PROTECTED_FILES = [
   'test/kernel-purity.test.ts',
 ] as const;
 
-const automationAuthors = new Set(['cospace-issue-agent[bot]', 'cospace-reviewer-agent[bot]']);
+// gh GraphQL and REST expose different login formats for the same App.
+export function agentRole(login: string) {
+  const match =
+    /^(?:app\/(cospace-issue-agent|cospace-reviewer-agent)|(cospace-issue-agent|cospace-reviewer-agent)\[bot\])$/iu.exec(
+      login,
+    );
+  return (match?.[1] ?? match?.[2])?.toLowerCase();
+}
 const maintainer = 'hanfang5057-byte';
 
 interface PullRequestReview {
@@ -76,7 +104,7 @@ export function isProtectedPath(file: string): boolean {
 export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGuardResult {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const agentPullRequest = automationAuthors.has(input.author.toLowerCase());
+  const agentPullRequest = Boolean(agentRole(input.author));
   const approvalLabel = hasLabel(input.labels, 'human-approved');
   const latestDecision = input.reviews.findLast(
     (review) =>
@@ -126,12 +154,11 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
 
   if (
     agentPullRequest &&
-    hasLabel(input.labels, 'agent:changes-requested') &&
-    !hasLabel(input.labels, 'agent:approved')
+    input.labels.some((label) =>
+      ['agent:changes-requested', 'agent:conflict', 'agent:blocked'].includes(label),
+    )
   )
-    warnings.push(
-      'The PR still carries agent:changes-requested; reviewer approval is not recorded.',
-    );
+    errors.push('Resolve revision, conflict or blocked state before merging.');
 
   return { ok: errors.length === 0, errors, warnings };
 }
@@ -194,7 +221,7 @@ export function readGuardInput(value: unknown): PullRequestGuardInput | null {
 }
 
 const file = process.argv[2];
-if (file) {
+if (import.meta.main && file) {
   let input: PullRequestGuardInput | null = null;
   try {
     input = readGuardInput(JSON.parse(readFileSync(file, 'utf8')) as unknown);
