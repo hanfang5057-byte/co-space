@@ -74,6 +74,13 @@ jobs:
             cp "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/pr-classified.json"
           fi
           required="$(node scripts/agent/approval.mts "$RUNNER_TEMP/pr-classified.json")"
+          case "$required" in
+            true|false) ;;
+            *)
+              echo "Approval classification returned an invalid value; refusing to pass." >&2
+              exit 1
+              ;;
+          esac
           echo "required=$required" >> "$GITHUB_OUTPUT"
 
   approval:
@@ -110,6 +117,10 @@ jobs:
         run: |
           if [ "$CLASSIFY" != "success" ]; then
             echo "Approval requirement was not classified; refusing to pass." >&2
+            exit 1
+          fi
+          if [ "$REQUIRED" != "true" ] && [ "$REQUIRED" != "false" ]; then
+            echo "Approval requirement is missing or invalid; refusing to pass." >&2
             exit 1
           fi
           if [ "$REQUIRED" = "true" ] && [ "$APPROVAL" != "success" ]; then
