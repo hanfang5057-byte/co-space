@@ -67,3 +67,5 @@ DSH uses its host logger. Browser diagnostics stay in a bounded memory buffer un
 - Keep protected changes and high risk work subject to final maintainer approval. Issues enter `release:pending` after human merge and close after successful promotion. Trackers remain manual.
 
 Probe approval marker two.
+
+Second protected marker.
