@@ -304,10 +304,14 @@ export function batchClient(transport = { run, pages }) {
         return typeof file.previous_filename === 'string' ? [path, file.previous_filename] : [path];
       });
       const info = detail(number);
+      const headRepo = record(raw.head).repo;
+      const baseRepo = record(raw.base).repo;
       const draft =
         raw.auto_merge != null ||
         raw.draft !== false ||
-        record(record(raw.head).repo).full_name !== record(record(raw.base).repo).full_name;
+        !headRepo ||
+        !baseRepo ||
+        record(headRepo).full_name !== record(baseRepo).full_name;
       const issueOpen = issue.state === 'open';
       const dependenciesDone = dependencyDone(issueBody);
       const eligible =

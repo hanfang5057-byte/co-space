@@ -120,7 +120,7 @@ export type DeliveryState = (typeof DELIVERY_LABELS)[number];
 
 /** The single delivery label a pull request currently carries, if any. */
 export function deliveryState(labels: readonly string[]): DeliveryState | undefined {
-  return DELIVERY_LABELS.find((label) => labels.includes(label));
+  return [...DELIVERY_LABELS].reverse().find((label) => labels.includes(label));
 }
 
 /** Syncing, awaiting approval and merge-ready are only valid for the head. */
