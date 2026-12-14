@@ -31,6 +31,12 @@ Use `node scripts/agent/batch.mts` from the trusted checkout for all commands be
 6. For findings run `repair I P SHA R changes` and follow step 5. At R=2 further failures defer automatically. For other blockers run `defer I P SHA` or `defer I` before a PR exists. Record the reason and condition for resuming on the issue when permitted. Continue the batch. When retrying deferred work, check that the blocker has cleared first.
 7. Only on a clean review write a private JSON file with numeric issue, head (SHA), verdict ("pass") and four nonempty evidence strings named acceptance, tests, failurePaths and risks. Run `pass I P SHA FILE`. The CLI rechecks the head and CI, records the review on the PR and labels it `agent:merge-ready`. Verify the resulting contract check or report the remaining human gate. A new commit invalidates the receipt. Summarize links, checks and deferred work. Stop here.
 
+## Local worktrees
+
+After claim and `git fetch origin --prune`, run `node scripts/agent/worktree.mts ensure I` in the primary checkout. Use `~/.codex/worktrees/issue-I/<repository directory>`. Attach that checkout to the chat. Check unpublished local work before continuing. On a conflict preserve the directory and inspect the reported reason. Never reset a branch to resume.
+
+After human merge fetch again. Preview with `node scripts/agent/worktree.mts clean I`. Only an explicit `clean I --apply` removes the clean worktree and matching local branch. Ignored files also block cleanup. The reviewed PR head must match locally and the actual merge commit must be in origin/dev. Run with exclusive access to the worktree.
+
 ## Human gate and release
 
 Open the [human merge queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Amerge-ready). Inspect the reviewed head and required checks. Only a human squash-merges to dev. For protected paths and high risk also make the final owner decision and apply `human-approved`. Bot PRs require a current maintainer review. A personal account cannot approve its own PR. A workflow label does not replace required CODEOWNERS reviews. If GitHub requires an independent owner, leave it pending. A shared account cannot technically distinguish an agent from the human. Keep merge permissions separate for hard enforcement.
