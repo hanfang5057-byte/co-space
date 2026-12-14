@@ -275,6 +275,6 @@ Next steps:
   2. Restart the assistant.
   3. Open the CoSpace popup and confirm the bridge is connected.
 
-Repair later with: $BIN_LINK repair-host --extension-id <id>
-Troubleshoot with: $BIN_LINK doctor
+Rebuild a managed registration: "$BIN_LINK" install-host --extension-id <id>
+Troubleshoot with: "$BIN_LINK" doctor
 TEXT
