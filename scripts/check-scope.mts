@@ -218,51 +218,56 @@ function checkCompanion(name?: string, target?: string): number {
   return result.status ?? 1;
 }
 
-const [mode, selected, name, ...extra] = process.argv.slice(2);
-try {
-  if (mode === 'coverage' && selected === undefined) {
-    process.exitCode = await checkNode(
-      globSync(scopes.node ?? [])
-        .map(normalize)
-        .sort(),
-      { measureCoverage: true },
-    );
-  } else if (mode === 'scope' && selected === '--list' && name === undefined) {
-    console.log([...Object.keys(scopes), 'companion'].join('\n'));
-  } else if (mode === 'scope' && selected && name === undefined && selected === 'companion') {
-    process.exitCode = checkCompanion();
-  } else if (
-    mode === 'scope' &&
-    selected &&
-    name === undefined &&
-    Object.hasOwn(scopes, selected)
-  ) {
-    const files = [...new Set(globSync(scopes[selected] ?? []).map(normalize))].sort();
-    process.exitCode = await checkNode(files, {
-      measureCoverage: selected === 'node' && process.env.COSPACE_CHECK_COVERAGE === '1',
-      requireAll: selected === 'migration' || selected === 'sending',
-    });
-    if (process.exitCode !== 0) reportReproduction('scope', [selected]);
-  } else if (mode === 'case' && selected && extra.length === 0 && name !== '') {
-    if (selected === 'companion') {
-      process.exitCode = checkCompanion(name);
-    } else {
-      const file = normalize(path.relative(process.cwd(), path.resolve(selected)));
-      const rust = /^apps\/cospace-companion\/tests\/([\w-]+)\.rs$/u.exec(file);
-      if (rust?.[1] && globSync(file).includes(path.normalize(file))) {
-        process.exitCode = checkCompanion(name, rust[1]);
+/** Module names accepted by the focused test runner. */
+export const scopeNames = [...Object.keys(scopes), 'companion'];
+
+if (import.meta.main) {
+  const [mode, selected, name, ...extra] = process.argv.slice(2);
+  try {
+    if (mode === 'coverage' && selected === undefined) {
+      process.exitCode = await checkNode(
+        globSync(scopes.node ?? [])
+          .map(normalize)
+          .sort(),
+        { measureCoverage: true },
+      );
+    } else if (mode === 'scope' && selected === '--list' && name === undefined) {
+      console.log(scopeNames.join('\n'));
+    } else if (mode === 'scope' && selected && name === undefined && selected === 'companion') {
+      process.exitCode = checkCompanion();
+    } else if (
+      mode === 'scope' &&
+      selected &&
+      name === undefined &&
+      Object.hasOwn(scopes, selected)
+    ) {
+      const files = [...new Set(globSync(scopes[selected] ?? []).map(normalize))].sort();
+      process.exitCode = await checkNode(files, {
+        measureCoverage: selected === 'node' && process.env.COSPACE_CHECK_COVERAGE === '1',
+        requireAll: selected === 'migration' || selected === 'sending',
+      });
+      if (process.exitCode !== 0) reportReproduction('scope', [selected]);
+    } else if (mode === 'case' && selected && extra.length === 0 && name !== '') {
+      if (selected === 'companion') {
+        process.exitCode = checkCompanion(name);
       } else {
-        const allowed = globSync(scopes.node ?? []).map(normalize);
-        if (!allowed.includes(file)) throw new Error(`Unknown test file: ${file}`);
-        process.exitCode = await checkNode([file], { name });
+        const file = normalize(path.relative(process.cwd(), path.resolve(selected)));
+        const rust = /^apps\/cospace-companion\/tests\/([\w-]+)\.rs$/u.exec(file);
+        if (rust?.[1] && globSync(file).includes(path.normalize(file))) {
+          process.exitCode = checkCompanion(name, rust[1]);
+        } else {
+          const allowed = globSync(scopes.node ?? []).map(normalize);
+          if (!allowed.includes(file)) throw new Error(`Unknown test file: ${file}`);
+          process.exitCode = await checkNode([file], { name });
+        }
       }
+    } else {
+      throw new Error(
+        'Usage: npm run check:scope -- <module|--list> or npm run check:case -- <test-file|companion> [exact case name]',
+      );
     }
-  } else {
-    throw new Error(
-      'Usage: npm run check:scope -- <module|--list> or npm run check:case -- <test-file|companion> [exact case name]',
-    );
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 2;
   }
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 2;
 }

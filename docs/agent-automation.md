@@ -37,8 +37,15 @@ After claim and `git fetch origin --prune`, run `node scripts/agent/worktree.mts
 
 From the primary checkout with exclusive worktree access, `plan 3 --record` automatically runs `node scripts/agent/worktree.mts sweep --apply` even with no eligible issues. When recovering without planning, run the sweep directly. This fetches origin with pruning, then checks local codex/issue-N branches. Cleanup recognizes the standard layout and registered legacy .worktrees/issue-N checkouts. GitHub deletes the remote head after merge. Local cleanup requires a matching reviewed head and a verified merge commit in origin/dev. An already removed worktree can leave a verified branch to clean up. Only ignored node_modules/ and adapters/dsh/client.js are disposable. Preserve all other edits, unknown files, locked trees and ambiguous results. Never force removal. Preview with `node scripts/agent/worktree.mts sweep` or `node scripts/agent/worktree.mts clean I`. A plan alone never cleans up.
 
+
 ## Human gate and release
 
 Open the [human merge queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Amerge-ready). Inspect the reviewed head and required checks. Only a human squash-merges to dev. For protected paths and high risk also make the final owner decision and apply `human-approved`. Bot PRs require a current maintainer review. A personal account cannot approve its own PR. A workflow label does not replace required CODEOWNERS reviews. If GitHub requires an independent owner, leave it pending. A shared account cannot technically distinguish an agent from the human. Keep merge permissions separate for hard enforcement.
 
 After merge, Actions queues the linked issue. The promotion job verifies the actual snapshot before closing eligible issues. Preview with `node scripts/agent/release-issues.mts close --dev DEV_SHA --sha MAIN_SHA --dry-run`. Trackers stay manual.
+
+## Read-only preflight
+
+Before claiming, run `node scripts/agent/doctor.mts`. Add `--json` for structured checks. Both formats exit nonzero for blockers. The queue probe checks eligibility without claiming or saving the batch selection. An empty queue is healthy. Use the normal plan command to choose the batch.
+
+Add `--companion` for Rust work, `--dsh` for installed-host seam tests or `--install` for installation tests. These flags make the corresponding optional checks required. On macOS, use a canonical temporary directory for the test process, for example `TMPDIR="$(realpath "$TMPDIR")" npm run check`.
