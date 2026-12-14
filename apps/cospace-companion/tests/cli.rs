@@ -58,6 +58,38 @@ fn registering_another_browser_preserves_existing_origins() {
     assert!(run(&home, &["install-host", "--extension-id", second])
         .status
         .success());
+    let path = chrome.join("NativeMessagingHosts/com.cospace.review_bridge.json");
+    let foreign = br#"{"name":"com.cospace.review_bridge","type":"stdio","path":"/external"}"#;
+    std::fs::write(&path, foreign).expect("seed external host");
+    let args = [
+        "install-host",
+        "--browser",
+        "chrome",
+        "--extension-id",
+        EXTENSION_ID,
+    ];
+    let conflict = run(&home, &args);
+    assert!(!conflict.status.success());
+    let message = String::from_utf8_lossy(&conflict.stderr);
+    for step in [
+        "chrome",
+        &format!("{path:?}"),
+        "Inspect",
+        "Back up",
+        "confirming",
+        "move",
+        "full installer",
+    ] {
+        assert!(message.contains(step), "{message}");
+    }
+    let backup = home.join("backup");
+    std::fs::copy(&path, &backup).expect("copy registration");
+    assert_eq!(std::fs::read(&backup).expect("verify backup"), foreign);
+    std::fs::rename(&path, home.join("saved")).expect("move original");
+    assert!(run(&home, &args).status.success());
+    assert!(run(&home, &["install-host", "--extension-id", second])
+        .status
+        .success());
     for browser in [chrome, edge] {
         let path = browser.join("NativeMessagingHosts/com.cospace.review_bridge.json");
         let manifest: Value =
