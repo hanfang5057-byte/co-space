@@ -202,6 +202,30 @@ test('sync scope only trusts a clean patch and excludes sensitive or code depend
   );
   assert.equal(syncScope(['docs/a.md'], ['docs/b.md'], true), 'full');
 });
+
+test('sync scopes a code dependency as incremental and a sensitive path as full', (t) => {
+  const s = syncFixture();
+  t.after(s.dispose);
+  s.ensure(4);
+  s.commit(s.path(4), 'packages/review-core/src/a.ts', 'a');
+  const before = s.head(s.path(4));
+  s.push(s.path(4), 'HEAD:codex/issue-4');
+  s.setRemote('codex/issue-4', before);
+  s.commit(s.cwd, 'packages/review-core/src/b.ts', 'b');
+  s.push(s.cwd, 'dev');
+  s.setRemote('dev', s.head(s.cwd));
+  assert.equal(syncIssueBranch(s.cwd, s.root, 4, before).scope, 'incremental');
+
+  s.ensure(5);
+  s.commit(s.path(5), 'docs/a.md', 'a');
+  const sensitive = s.head(s.path(5));
+  s.push(s.path(5), 'HEAD:codex/issue-5');
+  s.setRemote('codex/issue-5', sensitive);
+  s.commit(s.cwd, 'scripts/agent/sensitive.mts', 'x');
+  s.push(s.cwd, 'dev');
+  s.setRemote('dev', s.head(s.cwd));
+  assert.equal(syncIssueBranch(s.cwd, s.root, 5, sensitive).scope, 'full');
+});
 test('cleanup requires the reviewed merged head and preserves a second task', (t) => {
   const { git, run, path, dev, dispose } = fixture();
   t.after(dispose);
