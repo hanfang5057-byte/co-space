@@ -1,3 +1,4 @@
+import { reports } from './report.mts';
 import { readFileSync } from 'node:fs';
 import { names, numberId, pages, record, run, string } from './github.mts';
 import {
@@ -233,7 +234,11 @@ export function batchClient(transport = { run, pages }) {
         proposal.labels.join(','),
       );
     }
-    if (action === 'plan') return snapshot(Number(first ?? 3));
+    if (action === 'report') return reports().command(args.slice(1));
+    if (action === 'plan') {
+      const planned = snapshot(Number(first ?? 3));
+      return second === '--record' ? reports().start(planned) : planned;
+    }
     const id = numberId(Number(first));
     const issue = active(id);
     if (action === 'claim') {
@@ -353,4 +358,18 @@ export function batchClient(transport = { run, pages }) {
   }
   return execute;
 }
-if (import.meta.main) console.log(JSON.stringify(batchClient()(process.argv.slice(2)), null, 2));
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  try {
+    const output = batchClient()(args);
+    console.log(
+      args[0] === 'report' && typeof output === 'string' ? output : JSON.stringify(output, null, 2),
+    );
+  } catch (error) {
+    if (args[0] !== 'report' && !args.includes('--record')) throw error;
+    console.error(
+      'Batch report failed. Verify the plan, fields and local storage before continuing.',
+    );
+    process.exitCode = 1;
+  }
+}
