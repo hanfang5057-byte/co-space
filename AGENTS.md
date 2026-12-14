@@ -65,3 +65,5 @@ DSH uses its host logger. Browser diagnostics stay in a bounded memory buffer un
 - Only claim eligible planned issues. Use one worktree and one `codex/issue-N` branch per issue, one PR to dev with a standalone `Closes #N`. Never target main.
 - Automatically test, review, repair and recheck. Stop at `agent:merge-ready`. Only the human merges, even for ordinary changes. Never approve, set `human-approved`, enable auto-merge or bypass branch rules.
 - Keep protected changes and high risk work subject to final maintainer approval. Issues enter `release:pending` after human merge and close after successful promotion. Trackers remain manual.
+
+Probe approval marker.
