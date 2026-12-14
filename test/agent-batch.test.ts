@@ -54,7 +54,7 @@ test('intake validates the handoff and dependencies wait for actual completion',
   );
   assert.throws(() => plan(list, [], new Set(), 1, 0));
 });
-test('technical gate requires every technical check, excluding only the contract', () => {
+test('technical gate requires every technical check, excluding contract and approval', () => {
   assert.equal(technicalStatus(checks.slice(1), 'MERGEABLE', 'BLOCKED', ''), 'wait');
   assert.equal(technicalStatus(checks, 'UNKNOWN', 'UNKNOWN', ''), 'wait');
   assert.equal(technicalStatus(checks, 'CONFLICTING', 'DIRTY', ''), 'conflict');
@@ -63,6 +63,19 @@ test('technical gate requires every technical check, excluding only the contract
   assert.equal(
     technicalStatus(
       [...checks, { name: 'Check agent PR contract', conclusion: 'FAILURE' }],
+      'MERGEABLE',
+      'BLOCKED',
+      '',
+    ),
+    'review',
+  );
+  assert.equal(
+    technicalStatus(
+      [
+        ...checks,
+        { name: 'Check agent PR contract', conclusion: 'FAILURE' },
+        { name: 'Check human approval', conclusion: 'PENDING' },
+      ],
       'MERGEABLE',
       'BLOCKED',
       '',
@@ -179,7 +192,6 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
       body: pr.body,
       labels: [...pr.labels],
       title: 'Sync',
-      reviews: [],
       files: ['test/sample.ts'],
       additions: 5,
       deletions: 1,

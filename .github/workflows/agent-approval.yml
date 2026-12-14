@@ -1,0 +1,138 @@
+name: Agent approval gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [dev]
+
+# The contract check is technical. This separate check is the explicit human
+# approval for protected paths and risk:high pull requests. The approval
+# job references a protected environment, so the gate waits instead of failing
+# while a maintainer decides. It never uses release credentials or deploys.
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: agent-approval-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    name: Classify approval requirement
+    if: github.event.pull_request.base.ref == 'dev'
+    runs-on: ubuntu-latest
+    outputs:
+      required: ${{ steps.classify.outputs.required }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - name: Classify the current head from the base-branch rules
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The first pull request that introduces this workflow cannot read
+          # the classifier from the base branch yet. Require approval until the
+          # reviewed classifier is on dev instead of failing open.
+          if [ ! -f scripts/agent/approval.mts ]; then
+            echo "Approval classifier is not on the base branch; requiring approval."
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          endpoint="repos/$REPO/pulls/$PR"
+          gh api "$endpoint" > "$RUNNER_TEMP/pr-meta.json"
+          gh api --paginate --slurp "$endpoint/files?per_page=100" > "$RUNNER_TEMP/pr-files.json"
+          gh api "$endpoint" > "$RUNNER_TEMP/pr-current.json"
+          jq -e --arg head "$HEAD_SHA" --slurpfile before "$RUNNER_TEMP/pr-meta.json" \
+            --slurpfile files "$RUNNER_TEMP/pr-files.json" '
+            ($files[0] | add // []) as $paths |
+            if .head.sha != $head or $before[0].head.sha != $head
+              or .changed_files != ($paths | length) then
+              error("PR head changed or the changed-file list is incomplete")
+            else {
+              headRefName: .head.ref,
+              baseRefName: .base.ref,
+              body: (.body // ""),
+              title,
+              author: {login: .user.login},
+              labels,
+              additions,
+              deletions,
+              headRefOid: .head.sha,
+              files: ($paths | map({path: .filename, previousPath: .previous_filename}))
+            } end
+          ' "$RUNNER_TEMP/pr-current.json" > "$RUNNER_TEMP/pr.json"
+          issue="$(node scripts/agent/approval.mts --issue "$RUNNER_TEMP/pr.json" || true)"
+          if [ -n "$issue" ]; then
+            gh api "repos/$REPO/issues/$issue" --jq '[.labels[].name]' \
+              > "$RUNNER_TEMP/issue-labels.json"
+            jq --slurpfile labels "$RUNNER_TEMP/issue-labels.json" \
+              '.issueLabels = ($labels[0] // [])' \
+              "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr-classified.json"
+          else
+            cp "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/pr-classified.json"
+          fi
+          required="$(node scripts/agent/approval.mts "$RUNNER_TEMP/pr-classified.json")"
+          case "$required" in
+            true|false) ;;
+            *)
+              echo "Approval classification returned an invalid value; refusing to pass." >&2
+              exit 1
+              ;;
+          esac
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+
+  approval:
+    name: Human approval
+    needs: classify
+    if: needs.classify.outputs.required == 'true'
+    environment: agent-human-approval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm the approved head is still current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          current="$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')"
+          state="$(gh api "repos/$REPO/pulls/$PR" --jq '.state')"
+          test "$current" = "$HEAD_SHA"
+          test "$state" = "open"
+          echo "Human approval recorded for $HEAD_SHA."
+
+  gate:
+    name: Check human approval
+    needs: [classify, approval]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail closed unless the current head is approved
+        env:
+          CLASSIFY: ${{ needs.classify.result }}
+          REQUIRED: ${{ needs.classify.outputs.required }}
+          APPROVAL: ${{ needs.approval.result }}
+        run: |
+          if [ "$CLASSIFY" != "success" ]; then
+            echo "Approval requirement was not classified; refusing to pass." >&2
+            exit 1
+          fi
+          if [ "$REQUIRED" != "true" ] && [ "$REQUIRED" != "false" ]; then
+            echo "Approval requirement is missing or invalid; refusing to pass." >&2
+            exit 1
+          fi
+          if [ "$REQUIRED" = "true" ] && [ "$APPROVAL" != "success" ]; then
+            echo "Human approval is required and is $APPROVAL; refusing to pass." >&2
+            exit 1
+          fi
+          echo "Human approval gate passed (required=$REQUIRED, approval=$APPROVAL)."
