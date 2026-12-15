@@ -16,3 +16,9 @@ Split independent outcomes into separate issues. For each, prepare a private tem
 - dependencies as an array of positive issue numbers. File prerequisites first.
 
 Preview with `npm run agent:issue -- FILE`. For authorized filing run `npm run agent:issue -- FILE --apply`. Check the returned issue and labels. Independent items start ready, dependencies defer automatically. If a product decision cannot be inferred, file a backlog issue without a flow label and record the open question. Do not invent requirements. Never claim, change code, approve or merge. Return links and dependency order.
+
+## Scheduling declarations
+
+Inspect expected edits, generated outputs, protocols and test fixtures. Include both arrays in the preview JSON when known, for example `"write_scope":["apps/site/**","test/site.test.ts"],"exclusive_resources":[]`. Use exact repository-relative files or a directory ending in `/**`. Use stable lowercase identifiers shared by all consumers of an exclusive resource, including readers (for example `review-protocol`, `extension-locales`, `native-host-registration`, `browser-test-profile`). An empty resource list means verified independent. Omit both fields when uncertain. The preview and submitted body must agree.
+
+For backlog preparation inspect each open actionable issue and its test entry points, propose only the two generated lines after Priority, preserve all other text, report uncertain entries separately and preview the resulting groups locally. Only update issues when authorized, after rechecking the original body and state.

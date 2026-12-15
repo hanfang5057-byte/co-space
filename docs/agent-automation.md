@@ -2,7 +2,7 @@
 
 Two independent sessions share GitHub issues and PRs. Run the [intake skill](../.agents/skills/cospace-issue/SKILL.md) to file issues. Start the [batch skill](../.agents/skills/cospace-batch/SKILL.md) in a separate session only when requested. The agent drives the loop using its existing tools. No daemon, polling schedule, additional model API key or GitHub App private key is required. Disable any old external auto-merge prompt before switching. Keep release credentials in Actions.
 
-Use one worker at a time per repository. Use the existing gh login for the intended repository. Check `npm run check:agent-labels` and provision missing labels once with `node scripts/agent/labels.mts --apply --missing-only`. No token belongs in a prompt or worktree.
+Use one coordinator at a time per repository. Use the existing gh login for the intended repository. Check `npm run check:agent-labels` and provision missing labels once with `node scripts/agent/labels.mts --apply --missing-only`. No token belongs in a prompt or worktree.
 
 ```mermaid
 stateDiagram-v2
@@ -114,3 +114,14 @@ After merge, Actions queues the linked issue. The promotion job verifies the act
 Before claiming, run `node scripts/agent/doctor.mts`. Add `--json` for structured checks. Both formats exit nonzero for blockers. The queue probe checks eligibility without claiming or saving the batch selection. An empty queue is healthy. Use the normal plan command to choose the batch.
 
 Add `--companion` for Rust work, `--dsh` for installed-host seam tests or `--install` for installation tests. These flags make the corresponding optional checks required. On macOS, use a canonical temporary directory for the test process, for example `TMPDIR="$(realpath "$TMPDIR")" npm run check`.
+
+
+## Two-slot pilot
+
+Run commands below through `node scripts/agent/batch.mts` from the trusted primary checkout. The host owns scheduling and supplies already authorized executor slots. There is no daemon. Use one slot when isolation or host authorization is uncertain.
+
+1. Inspect `parallel LIMIT 2` before any live work. This read-only projection uses the serial planner and shows unmet dependencies, conflicts and independent pairs. Initial observation for #233 on 2026-12-15 with limit 50 found 22 eligible legacy tasks in singleton groups and 11 waiting on dependencies. The isolated two-slot trial uses test/agent-parallel.test.ts.
+2. Use `coordinator begin` and retain its private output as COSPACE_COORDINATOR only in the coordinator. The exclusive file lives in the shared Git directory. This protects linked worktrees on one machine. Never coordinate the same repository from another clone or host concurrently. Run the usual recorded plan once. The report stores an optional SHA-256 digest of each issue body. Old reports without it resume serially.
+3. Run `dispatch ID 1` or `dispatch ID 2`. Only start returned planned rows, serializing claims and report writes. Working rows reserve slots. Recheck after each claim. Skip changed or newly blocked rows and reconcile them separately. Do not start an executor for an existing review. Record waiting once implementation stops for CI. Poll without holding a development slot. Recheck conflicts before any repair, or drain active executors and repair alone. Keep the single delivery head and all existing checks.
+4. Use separate issue worktrees, temporary directories, test data and profiles. The two intake lines are JSON arrays, for example `Write-Scope: ["docs/acceptance.md"]` and `Exclusive-Resources: []`. Use the same resource ID for shared protocol consumers, generated output, installed hosts and non-isolated test fixtures. Treat incomplete declarations as unknown. Before publishing declared work run `scope I PATH ID` against the issue checkout. On failure stop before push or PR, inspect all affected files and resources, drain conflicts and reassess serially. Do not silently broaden reservations.
+5. After interruption verify the former coordinator and workers have stopped before retrieving the existing private token from `git rev-parse --git-path cospace-coordinator`. Reuse the report, inspect local edits, claims, remote branches and all linked PRs including a PR created before a crash. Resume working rows directly with saved counts, never reclaim them. If uncertain, defer. Never steal or expire a live lease. Release with `coordinator end` after finishing.
