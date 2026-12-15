@@ -1,3 +1,4 @@
+import { fingerprint } from '../scripts/agent/parallel.mts';
 import { decodeReport, reports } from '../scripts/agent/report.mts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
@@ -169,6 +170,7 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
       },
     },
     {
+      reportDirectory: dir,
       readEvidence: (_issue, head) => ({
         head,
         base: 'd'.repeat(40),
@@ -179,21 +181,48 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
   );
   assert.equal(cmd(['create', file, '--apply']), '#42');
   assert.deepEqual(cmd(['plan']), [{ issue: 42, pr: 0, head: '', action: 'claim', priority: 1 }]);
-  cmd(['claim', '42']);
+  const store = reports(dir);
+  const { id } = store.start([
+    { issue: 42, pr: 0, head: '', priority: 1, action: 'claim', digest: fingerprint(issue.body) },
+  ]);
+  const read = () => decodeReport(store.command([id])).items[0];
+  const tracking = ['--report', id];
+  cmd(['claim', '42', ...tracking]);
+  assert.equal(read()?.state, 'working');
+  store.command([id, 'event', '42', 'testing']);
+  assert.equal(read()?.timing?.phase, 'testing');
+  store.command([id, 'event', '42', 'tested']);
   assert.throws(() => cmd(['claim', '42']));
   opened = true;
   const step = (action: string, ...rest: string[]) =>
-    cmd([action, '42', '47', pr.head.sha, ...rest]);
+    cmd([action, '42', '47', pr.head.sha, ...rest, ...tracking]);
   step('submit');
+  assert.equal(read()?.state, 'waiting');
   assert.equal(step('advance', '0'), 'agent:changes-requested');
   assert.ok(pr.labels.has('agent:changes-requested'));
+  assert.equal(read()?.firstCI, 'fail');
+  const retry = () => cmd(['retry', id, '42', '1', pr.head.sha]);
+  assert.throws(() => cmd(['retry', id, '42', '1', 'f'.repeat(40)]));
+  assert.deepEqual(retry(), { issue: 42, repairs: 1 });
+  assert.throws(retry);
   failing = false;
   pr.head.sha = 'b'.repeat(40);
   step('submit');
+  store.command([id, 'finish']);
+  assert.throws(() => step('advance', '1'));
+  cmd(['recover', id]);
+  assert.equal(read()?.repairs, 1);
+  assert.equal(read()?.firstCI, 'fail');
+  pr.head.sha = 'f'.repeat(40);
+  assert.throws(() => step('advance', '1'));
+  pr.head.sha = 'b'.repeat(40);
   assert.equal(step('advance', '1'), 'review');
   assert.equal(step('repair', '1', 'changes'), 'agent:changes-requested');
+  assert.deepEqual(retry(), { issue: 42, repairs: 2 });
   pr.head.sha = 'c'.repeat(40);
   step('submit');
+  assert.equal(step('advance', '2'), 'review');
+  assert.equal(read()?.timing?.phase, 'review');
   assert.throws(() => step('pass', file));
   writeFileSync(
     file,
@@ -210,6 +239,12 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
     }),
   );
   assert.equal(step('pass', file), 'queued');
+  assert.equal(read()?.state, 'queued');
+  store.command([id, 'finish']);
+  assert.throws(() => cmd(['recover', id]));
+  assert.equal(read()?.firstCI, 'fail');
+  assert.equal(read()?.reviewedHead, pr.head.sha);
+  tracking.length = 0;
   assert.match(pr.body, /\*\*reviewedBase\*\*\nd{40}/u);
   assert.match(pr.body, /\*\*patchFingerprint\*\*\ne{64}/u);
   assert.ok(pr.labels.has('agent:queued'));
@@ -639,7 +674,9 @@ test('the report records a reviewed pull request waiting in the delivery queue',
   );
 });
 
-test('a behind head syncs once, records the decision and stops on conflict, race or limit', () => {
+test('a behind head syncs once, records the decision and stops on conflict, race or limit', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sync-report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { transport, addIssue, addPull } = queueFixture();
   addIssue(1, 1, ['agent:pr-open']);
   const pull = addPull(201, 1, 'agent:syncing', { mergeState: 'BEHIND' });
@@ -648,9 +685,11 @@ test('a behind head syncs once, records the decision and stops on conflict, race
   const cmd = batchClient(
     { run: transport.run, pages: (_bin: string, route: string) => transport.page('gh', route) },
     {
+      reportDirectory: dir,
       sync: (issue, expected) => {
         assert.equal(issue, 1);
         assert.equal(expected, expectedHead);
+        if (outcome.action === 'synced' && outcome.head) pull.head = outcome.head;
         return outcome;
       },
     },
@@ -669,7 +708,11 @@ test('a behind head syncs once, records the decision and stops on conflict, race
   };
   assert.equal(cmd(['advance', '1', '201', head, '0']), 'behind');
   assert.ok(pull.labels.includes('agent:syncing'));
-  assert.deepEqual(cmd(['sync', '1', '201', head]), outcome);
+  const store = reports(dir);
+  const { id } = store.start([{ issue: 1, pr: 201, head, priority: 1, action: 'review' }]);
+  store.command([id, 'event', '1', 'submitted', '201', head]);
+  assert.deepEqual(cmd(['sync', '1', '201', head, '--report', id]), outcome);
+  assert.equal(decodeReport(store.command([id])).items[0]?.submittedHead, outcome.head);
   assert.ok(pull.labels.includes('agent:review'));
   assert.ok(!pull.labels.includes('agent:syncing'));
   assert.match(pull.comments.at(-1) ?? '', /cospace-sync/u);
@@ -942,4 +985,46 @@ test('a closed unmerged pull request never advances or counts as delivered', () 
   mergedRow.merged = false;
   assert.deepEqual(cmd(['merged', '88']), { action: 'not-merged', pr: 88 });
   assert.equal(comments.get(88)!.length, 0);
+});
+
+test('report totals accumulate across retries and freeze at finish', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const dir = mkdtempSync(join(tmpdir(), 'batch-clock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = reports(dir);
+  const report = store.start([{ issue: 1, pr: 0, head: '', priority: 1, action: 'claim' }]);
+  const { id } = report;
+  const event = (...args: string[]) => store.command([id, 'event', '1', ...args]);
+  t.mock.timers.tick(3);
+  store.observeBlocking(report, new Set([1]));
+  t.mock.timers.tick(5);
+  event('start');
+  t.mock.timers.tick(7);
+  event('testing');
+  t.mock.timers.tick(11);
+  event('test-failed');
+  store.command([id, 'set', '1', 'working', '-', '-', 'unknown', 'unknown', '1', 'unknown']);
+  t.mock.timers.tick(13);
+  event('testing');
+  t.mock.timers.tick(17);
+  event('tested');
+  event('submitted', '8');
+  t.mock.timers.tick(19);
+  event('review');
+  assert.throws(() => store.command([id, 'finish']));
+  t.mock.timers.tick(23);
+  store.command([id, 'set', '1', 'queued', '8', 'a'.repeat(40), 'pass', 'pass', '1', 'unknown']);
+  const finished = decodeReport(store.command([id, 'finish']));
+  assert.deepEqual(finished.items[0]?.timing?.ms, {
+    pending: 3,
+    blocked: 5,
+    implementation: 20,
+    testing: 28,
+    ci: 19,
+    review: 23,
+    idle: 0,
+  });
+  const summary = store.command([id, 'summary']);
+  t.mock.timers.tick(100);
+  assert.equal(store.command([id, 'summary']), summary);
 });

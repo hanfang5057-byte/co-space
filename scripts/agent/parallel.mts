@@ -52,7 +52,8 @@ function parse(body: string) {
 function root(path: string) {
   return path.replace(/\/\*\*$/u, '').toLowerCase() + '/';
 }
-function conflict(a: Reservation | undefined, b: Reservation | undefined) {
+/** Missing declarations require exclusive execution. */
+export function conflict(a: Reservation | null, b: Reservation | null) {
   if (!a || !b) return 'unknown';
   if (a.exclusive_resources.some((r) => b.exclusive_resources.includes(r))) return 'resource';
   if (
@@ -120,7 +121,7 @@ export function preview(items: Item[], tasks: Task[], completed: Set<number>, sl
       if (!next) break;
       let reason = '';
       for (const member of selected) {
-        reason = conflict(member.reservation ?? undefined, next.reservation ?? undefined);
+        reason = conflict(member.reservation, next.reservation);
         if (reason) break;
       }
       if (reason) {

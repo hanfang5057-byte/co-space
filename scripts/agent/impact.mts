@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { isProtectedPath } from './pr-guard.mts';
 import { prChecks } from '../check-pr-scope.mts';
 import { scopeNames } from '../check-scope.mts';
 
@@ -107,7 +108,31 @@ export function recommend(files: string[], start = 'HEAD') {
       }
     }
   }
+  const docs = (file: string) => /^(?:docs\/.*\.md|README\.md)$/u.test(file);
+  const code = files.filter((file) => !docs(file));
+  const components = new Set(
+    code.flatMap((file) =>
+      rules
+        .filter(([pattern]) => pattern.test(file))
+        .map(([, names, scripts]) => names[0] ?? scripts[0]),
+    ),
+  );
+  const full =
+    files.some(isProtectedPath) ||
+    components.size > 1 ||
+    code.some(
+      (file) =>
+        /^packages\/(?:storage-|profile\/|review-core\/|adapter-contract\/|agent-contract\/)/u.test(
+          file,
+        ) || !rules.some(([pattern]) => pattern.test(file)),
+    );
+  const tier = !files.length ? 'clean' : full ? 'full' : code.length ? 'focused' : 'docs';
+  if (full) add('npm run check', 'workspace risk');
+  else if (code.some((file) => /\.[cm]?tsx?$/u.test(file)))
+    for (const name of ['typecheck', 'lint', 'format:check'])
+      add('npm run ' + name, 'TypeScript changes');
   return {
+    tier,
     status: !files.length ? 'clean' : unknown.length ? 'unknown' : 'mapped',
     files,
     unknown,
@@ -127,7 +152,7 @@ if (import.meta.main) {
       args.includes('--json')
         ? JSON.stringify(report)
         : [
-            report.status,
+            report.status + ' ' + report.tier,
             ...report.commands.map((c) => c.command + '  ' + JSON.stringify(c.reasons)),
           ].join('\n'),
     );

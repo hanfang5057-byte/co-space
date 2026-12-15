@@ -232,3 +232,136 @@ test('dispatch adapts to capacity, releases CI slots and reconciles active reser
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('bounded selection looks past conflicts and CI releases reservations without polling', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'throughput-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rows = items.slice(0, 4).map((row) => ({
+    ...row,
+    labels: [{ name: 'agent:ready' }],
+    assignees: [],
+    updated_at: new Date().toISOString(),
+  }));
+  let calls = 0;
+  const client = batchClient(
+    {
+      pages: (_, path) => {
+        calls++;
+        return path.startsWith('issues') ? rows : [];
+      },
+      run: () => '',
+    },
+    { reportDirectory: dir, environment: {} },
+  );
+  const result = client(['plan', '2', '--record', '2']);
+  assert.ok(result && typeof result === 'object' && 'plan' in result);
+  assert.deepEqual(
+    result.plan.map((row) => row.issue),
+    [1, 4],
+  );
+  const id = result.id;
+  client(['report', id, 'set', '1', 'working', '11', '-', 'pass', 'unknown', '0', 'unknown']);
+  const before = calls;
+  assert.deepEqual(client(['dispatch', id, '1']), []);
+  assert.equal(calls, before);
+  client(['report', id, 'set', '1', 'working', '11', '-', 'pass', 'waiting', '0', 'unknown']);
+  const report = reports(dir).command([id]);
+  assert.ok(typeof report !== 'string');
+  assert.equal(report.items[0]?.state, 'waiting');
+  const next = client(['dispatch', id, '1']);
+  assert.ok(Array.isArray(next) && next.length === 1);
+});
+
+test('schedule records contention and retry reserves only compatible bounded work', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rows = items.slice(0, 2).map((row) => ({
+    ...row,
+    state: 'open',
+    labels: [{ name: 'agent:ready' }],
+    assignees: [],
+    updated_at: new Date().toISOString(),
+  }));
+  const client = batchClient(
+    {
+      pages: (_, path) => (path.startsWith('issues') ? rows : []),
+      run: (bin) => (bin === 'gh' ? JSON.stringify(rows[1]) : ''),
+    },
+    { reportDirectory: dir, environment: {} },
+  );
+  const result = client(['plan', '2', '--record', '2']);
+  assert.ok(result && typeof result === 'object' && 'plan' in result);
+  const id = result.id;
+  const store = reports(dir);
+  const read = () => {
+    const report = store.command([id]);
+    assert.ok(typeof report !== 'string');
+    return report.items[1];
+  };
+  store.command([id, 'event', '1', 'start']);
+  assert.deepEqual(client(['schedule', id, '2']), []);
+  assert.equal(read()?.timing?.phase, 'blocked');
+  const second = rows[1];
+  assert.ok(second);
+  second.labels = [{ name: 'agent:in-progress' }];
+  store.command([id, 'event', '2', 'start']);
+  store.command([id, 'event', '2', 'test-failed']);
+  const retry = () => client(['retry', id, '2', '2', '-']);
+  assert.equal(retry(), 'busy');
+  assert.equal(read()?.repairs, 0);
+  store.command([id, 'event', '1', 'submitted', '11']);
+  assert.deepEqual(retry(), { issue: 2, repairs: 1 });
+  store.command([id, 'event', '2', 'test-failed']);
+  assert.deepEqual(retry(), { issue: 2, repairs: 2 });
+  store.command([id, 'event', '2', 'test-failed']);
+  assert.throws(retry, /not authorized/u);
+  assert.match(String(store.command([id, 'summary'])), /"blocked":/u);
+});
+
+test('legacy recovery pins missing bodies once and serializes dispatch, claim and retry', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'legacy-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rows = [candidate(1, 'a'), candidate(2, 'b')].map((row) => ({
+    ...row,
+    state: 'open',
+    labels: [{ name: 'agent:ready' }],
+    assignees: [],
+    updated_at: new Date().toISOString(),
+  }));
+  const first = rows[0];
+  assert.ok(first);
+  const client = batchClient(
+    {
+      pages: (_, path) => (path.startsWith('issues') ? rows : []),
+      run: (_, args) => {
+        if (args[0] === 'api') return JSON.stringify(first);
+        if (args[1] === 'edit') first.labels = [{ name: 'agent:in-progress' }];
+        return '';
+      },
+    },
+    { reportDirectory: dir, environment: {} },
+  );
+  const store = reports(dir);
+  const { id } = store.start(
+    [1, 2].map((issue) => ({ issue, pr: 0, head: '', priority: 3, action: 'claim' })),
+  );
+  const dispatch = () => client(['dispatch', id, '3']);
+  const recover = () => client(['recover', id]);
+  recover();
+  const selected = dispatch();
+  assert.ok(Array.isArray(selected) && selected.length === 1);
+  client(['claim', '1', '--report', id]);
+  assert.throws(() => store.command([id, 'event', '2', 'start']));
+  recover();
+  assert.deepEqual(dispatch(), []);
+  store.command([id, 'event', '1', 'test-failed']);
+  store.command([id, 'event', '2', 'start']);
+  const retry = () => client(['retry', id, '1', '3', '-']);
+  assert.equal(retry(), 'busy');
+  store.command([id, 'event', '2', 'test-failed']);
+  assert.deepEqual(retry(), { issue: 1, repairs: 1 });
+  store.command([id, 'event', '1', 'test-failed']);
+  first.body += ' changed';
+  recover();
+  assert.throws(retry, /reservation/u);
+});
