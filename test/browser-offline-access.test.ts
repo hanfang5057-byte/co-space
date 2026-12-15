@@ -285,6 +285,15 @@ test('local operations remain available offline and on old hosts, but confirmed 
   assert.equal(sessions[0]?.agent, 'claude-code');
   assert.equal(sessions[0]?.companionVersion, '1.0.0');
 
+  activeDisconnect?.();
+  const disconnected = await send({ type: 'sessions' });
+  assert.equal(disconnected.ok, true);
+  assert.equal(
+    (disconnected.result as { sessions: unknown[] }).sessions.length,
+    0,
+    'a native bridge disconnect must drop its live session list',
+  );
+
   activeNativeMessage?.({ kind: 'lifecycle', event: 'restarting' });
   await assertIconColor('#cc8a12');
   assert.equal(typeof sessionValues.companionUpdateReconnectAfter, 'number');
