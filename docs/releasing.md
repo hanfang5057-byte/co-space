@@ -57,8 +57,10 @@ The DSH host compatibility floor has its own commands. Use
 to change it, and `npm run check:dsh-floor` to check its version surfaces.
 
 The [platform compatibility workflow](../.github/workflows/ci-platforms.yml)
-runs weekly and on demand. It covers Node 22, macOS and Windows outside the
-required promotion check.
+runs weekly and on demand, separately from the required promotion check. Every
+listed leg is blocking, so a failing platform fails the workflow. It requires
+`npm run check` on Ubuntu, macOS and Windows with Node 22.22.2, and
+`npm run check:scope -- companion` on macOS and Windows with Node 22.22.2.
 
 The DSH publisher uses npm Trusted Publishing. Submit the first Chrome Web
 Store listing manually in the Chrome Web Store Developer Dashboard. Later

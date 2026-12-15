@@ -3,7 +3,17 @@ import { copyFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
@@ -17,6 +27,13 @@ import type { SkillSyncResult } from '../scripts/dev-skill.mts';
 
 const desired = cospaceReviewSkill();
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
+/**
+ * Real path of the OS temp root: macOS `os.tmpdir()` is `/var/...`, and `/var` is a
+ * symlink to `/private/var`. The skill installer deliberately rejects any symlink in
+ * the path, so fixtures must start from the resolved root while the symlink cases
+ * below keep asserting that protection.
+ */
+const tempRoot = await realpath(os.tmpdir());
 
 interface InstalledCopy {
   home: string;
@@ -36,7 +53,7 @@ async function withInstalledCopy(
   options: { marker?: string | null } = {},
   run: (copy: InstalledCopy) => Promise<void>,
 ): Promise<void> {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+  const home = await mkdtemp(path.join(tempRoot, 'cospace-dev-skill-'));
   try {
     const directory = skillDirectoryForAgent('workbuddy', home);
     await mkdir(directory, { recursive: true });
@@ -128,22 +145,25 @@ test('adopts a marker-less copy that already matches', async () => {
   });
 });
 
-test('leaves a symlinked Agent directory alone', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+test('leaves a symlinked Agent directory alone without touching its target', async () => {
+  const home = await mkdtemp(path.join(tempRoot, 'cospace-dev-skill-'));
   try {
-    await symlink(path.join(home, 'elsewhere'), path.join(home, '.workbuddy'));
+    const elsewhere = path.join(home, 'elsewhere');
+    await mkdir(elsewhere);
+    await symlink(elsewhere, path.join(home, '.workbuddy'));
     const results = await sync(home, true);
     assert.deepEqual(
       results.map((result) => [result.state, result.outcome]),
       [['unsafe', 'left-alone']],
     );
+    assert.deepEqual(await readdir(elsewhere), []);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
 test('never creates an install that is not there', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+  const home = await mkdtemp(path.join(tempRoot, 'cospace-dev-skill-'));
   try {
     const results = await sync(home, true);
     assert.deepEqual(
