@@ -93,3 +93,24 @@ test('committed rename, staged deletion, edits and literal untracked paths survi
   assert.equal(git('status', '--porcelain'), before);
   assert.equal(existsSync(join(cwd, 'marker')), false);
 });
+
+test('batch validation tiers retain TS checks and escalate shared or uncertain edits', () => {
+  assert.equal(recommend(['docs/guide.md']).tier, 'docs');
+  const site = recommend(['apps/site/Site.tsx']);
+  assert.equal(site.tier, 'focused');
+  for (const name of ['typecheck', 'lint', 'format:check'])
+    assert.ok(site.commands.some((c) => c.command === 'npm run ' + name));
+  for (const paths of [
+    ['apps/site/a.ts', 'apps/browser-extension/b.ts'],
+    ['packages/review-core/a.ts'],
+    ['packages/storage-indexeddb/a.ts'],
+    ['scripts/agent/batch.mts'],
+    ['docs/agent-automation.md'],
+    ['unmapped.xyz'],
+    ['package.json'],
+  ]) {
+    const result = recommend(paths);
+    assert.equal(result.tier, 'full');
+    assert.equal(result.commands.filter((c) => c.command === 'npm run check').length, 1);
+  }
+});
