@@ -1,3 +1,5 @@
+import { covered, fingerprint, fields, lease, preview } from './parallel.mts';
+import { existsSync } from 'node:fs';
 import { reports } from './report.mts';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -79,6 +81,7 @@ export function intake(input: unknown) {
   const deps = data.dependencies.map(numberId);
   const body = [
     'Priority: ' + priority,
+    ...fields(data.write_scope, data.exclusive_resources),
     ...deps.map((id) => 'Blocked by #' + id),
     '## Problem',
     text(data.problem),
@@ -123,6 +126,7 @@ function primaryCheckout() {
 }
 
 export interface BatchAdapters {
+  reportDirectory?: string;
   sync?: (issue: number, head: string, refresh: () => void) => SyncResult;
   readEvidence?: (
     issue: number,
@@ -226,7 +230,7 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       ),
     };
   }
-  function snapshot(limit: number) {
+  function candidates(limit: number) {
     const issues = transport
       .pages('gh', 'issues?state=open')
       .filter((row) => !row.pull_request)
@@ -281,7 +285,10 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
         stale,
       };
     });
-    return plan(issues, prs, completed, Date.now(), limit);
+    return { issues, completed, tasks: plan(issues, prs, completed, Date.now(), limit) };
+  }
+  function snapshot(limit: number) {
+    return candidates(limit).tasks;
   }
 
   const flow = [
@@ -736,6 +743,65 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
   /** Commands never approve, enable auto-merge, merge, publish or close an issue. */
   function execute(args: string[]) {
     const [action = 'plan', first, second, head, round] = args;
+    if (action === 'parallel') {
+      if (args.length > 3 || args.includes('--record')) throw new Error('Read-only preview');
+      const { issues, tasks, completed } = candidates(Number(first ?? 3));
+      return preview(issues, tasks, completed, Number(second ?? 2));
+    }
+    if (action === 'dispatch') {
+      const report = reports(adapters.reportDirectory).command([text(first), 'json']);
+      if (typeof report === 'string' || report.endedAt) throw new Error('Expected active report');
+      const { issues, completed, tasks } = candidates(50);
+      const running = report.items.filter((row) => row.state === 'working');
+      const selectable = report.plan
+        .flatMap((task) => {
+          const state = report.items.find((row) => row.issue === task.issue)?.state;
+          if (state !== 'working' && state !== 'planned') return [];
+          const item = issues.find((i) => i.number === task.issue);
+          const live = tasks.find((i) => i.issue === task.issue);
+          if (
+            !item ||
+            task.digest !== fingerprint(item.body) ||
+            dependencies(item.body).some((id) => !completed.has(id)) ||
+            (state === 'planned' &&
+              (!live ||
+                live.action !== task.action ||
+                live.head !== task.head ||
+                live.pr !== task.pr))
+          ) {
+            if (state === 'working') throw new Error('Reconcile active reservation');
+            return [];
+          }
+          return [{ ...task, head: task.head ?? '', running: state === 'working' }];
+        })
+        .sort((a, b) => Number(b.running) - Number(a.running));
+      const slots = Number(second ?? 1);
+      const group = preview(issues, selectable, completed, slots).groups[0];
+      if (running.length >= slots) return [];
+      return group?.tasks.filter((task) => !running.some((row) => row.issue === task.issue)) ?? [];
+    }
+    if (action === 'scope') {
+      const issue = active(numberId(Number(first)));
+      const report = reports(adapters.reportDirectory).command([text(head), 'json']);
+      if (
+        typeof report === 'string' ||
+        report.endedAt ||
+        report.plan.find((row) => row.issue === issue.number)?.digest !== fingerprint(issue.body)
+      )
+        throw new Error('Changed reservation');
+      const cwd = text(second);
+      const git = (...parts: string[]) =>
+        execFileSync('git', ['-C', cwd, ...parts], { encoding: 'utf8' });
+      if (git('branch', '--show-current').trim() !== 'codex/issue-' + issue.number)
+        throw new Error('Unexpected branch');
+      const names =
+        git('diff', '--no-renames', '--name-only', '-z', 'origin/dev...HEAD') +
+        git('diff', '--no-renames', '--name-only', '-z', 'HEAD') +
+        git('ls-files', '--others', '--exclude-standard', '-z');
+      if (!covered(issue.body, names.split('\0').filter(Boolean)))
+        throw new Error('Stop and recheck reservation');
+      return true;
+    }
     // Only a live batch can remove reviewed work. Keep stdout reserved for the plan.
     if (action === 'plan' && second === '--record') {
       if (args.length !== 3 || !first || !/^(?:[1-9]|[1-4][0-9]|50)$/u.test(first))
@@ -763,10 +829,16 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
         proposal.labels.join(','),
       );
     }
-    if (action === 'report') return reports().command(args.slice(1));
+    if (action === 'report') return reports(adapters.reportDirectory).command(args.slice(1));
     if (action === 'plan') {
-      const planned = snapshot(Number(first ?? 3));
-      return second === '--record' ? reports().start(planned) : planned;
+      const { issues, tasks } = candidates(Number(first ?? 3));
+      if (second !== '--record') return tasks;
+      return reports(adapters.reportDirectory).start(
+        tasks.map((task) => ({
+          ...task,
+          digest: fingerprint(issues.find((item) => item.number === task.issue)?.body ?? ''),
+        })),
+      );
     }
     if (action === 'readiness') {
       if (args.length !== 2) throw new Error('Invalid readiness arguments');
@@ -987,6 +1059,24 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
 if (import.meta.main) {
   const args = process.argv.slice(2);
   try {
+    const [action, mode] = args;
+    const guarded =
+      action === 'coordinator' ||
+      action === 'claim' ||
+      (action === 'plan' && args.includes('--record')) ||
+      (action === 'report' && ['set', 'finish'].includes(args[2] ?? '')) ||
+      ['submit', 'advance', 'repair', 'pass', 'defer', 'sync'].includes(action ?? '') ||
+      (action === 'queue' && !mode);
+    if (guarded) {
+      const directory = run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+      if (action === 'coordinator') {
+        if (mode !== 'begin' && mode !== 'end') throw new Error('Expected begin or end');
+        console.log(lease(directory, mode, process.env.COSPACE_COORDINATOR));
+        process.exit(0);
+      }
+      if (process.env.COSPACE_COORDINATOR || existsSync(join(directory, 'cospace-coordinator')))
+        lease(directory, 'check', process.env.COSPACE_COORDINATOR);
+    }
     const output = batchClient()(args);
     console.log(
       args[0] === 'report' && typeof output === 'string' ? output : JSON.stringify(output, null, 2),
