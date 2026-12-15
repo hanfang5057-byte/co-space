@@ -12,23 +12,23 @@ concurrency:
   group: ci-platforms-${{ github.ref }}
   cancel-in-progress: true
 
+# Every leg below is required: a failure on any listed platform fails the workflow and
+# no leg may be downgraded to non-blocking. Required scope: `npm run check` on Ubuntu,
+# macOS and Windows with Node 22.22.2, plus `npm run check:scope -- companion` on macOS
+# and Windows with Node 22.22.2.
 jobs:
   verify:
-    name: Verify workspace (${{ matrix.os }}, Node ${{ matrix.node-version }})${{ matrix.advisory == true && ' (advisory)' || '' }}
-    continue-on-error: ${{ matrix.advisory == true }}
+    name: Verify workspace (${{ matrix.os }}, Node ${{ matrix.node-version }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             node-version: 22.22.2
-            advisory: false
           - os: macos-latest
             node-version: 22.22.2
-            advisory: true
           - os: windows-latest
             node-version: 22.22.2
-            advisory: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -43,19 +43,16 @@ jobs:
       - run: npm run check
 
   companion:
-    name: Companion (${{ matrix.os }})${{ matrix.advisory == true && ' (advisory)' || '' }}
+    name: Companion (${{ matrix.os }})
     # The crate is built for macOS and Windows but its tests only ran on Linux.
     # These jobs execute them on the platforms users actually install, in the
     # weekly compatibility run rather than on every pull request.
-    continue-on-error: ${{ matrix.advisory == true }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
-            advisory: true
           - os: windows-latest
-            advisory: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
