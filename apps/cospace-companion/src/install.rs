@@ -176,12 +176,25 @@ pub fn install(
         }
     }
     let mut all_ids = extension_ids.to_vec();
+    let mut pending = Vec::new();
     for browser in browsers {
         if browser.is_installed() {
             let path = browser.manifest_path();
-            all_ids.extend(existing_extension_ids(&path, executable).map_err(|reason| {
+            let (ids, previous) = existing_extension_ids(&path, executable).map_err(|reason| {
                 format!("{} registration at {:?}: {reason}. Inspect the host path and origins. Back up the file and verify the copy. Only after confirming the old host is no longer needed, move the original aside and rerun the full installer with the same options. If unsure, leave it in place.", browser.id, path)
-            })?);
+            })?;
+            #[cfg(windows)]
+            {
+                let key = browser.registration_key();
+                if registry_key_exists(&key) && !browser.is_registered() {
+                    return Err(format!(
+                        "{}: external registry entry {key}; inspect and back up before retrying",
+                        browser.id
+                    ));
+                }
+            }
+            all_ids.extend(ids);
+            pending.push((*browser, path, previous));
         }
     }
     let origins = allowed_origins(&all_ids);
@@ -205,26 +218,130 @@ pub fn install(
         origins,
         executable: executable.to_path_buf(),
     };
+    let bytes = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&manifest).map_err(|_| "invalid manifest")?
+    )
+    .into_bytes();
+    let mut changed = Vec::new();
     for browser in browsers {
-        if !browser.is_installed() {
+        if !pending.iter().any(|(b, _, _)| b == browser) {
             report.skipped.push(browser.id);
-            continue;
         }
-        let manifest_path = browser.write_manifest(&manifest)?;
-        browser.register(manifest_path.as_path())?;
-        if !report.manifests.contains(&manifest_path) {
-            report.manifests.push(manifest_path);
+    }
+    for (browser, path, previous) in pending {
+        let result = (|| -> Result<(), String> {
+            if !report.manifests.contains(&path) {
+                if let Some(parent) = path.parent() {
+                    paths::create_private_directory(parent)
+                        .map_err(|_| "cannot prepare manifest directory")?;
+                }
+                if read_registration(&path)? != previous {
+                    return Err("registration changed during install".into());
+                }
+                replace_manifest(&path, &bytes)?;
+                changed.push(Change::Manifest(path.clone(), previous));
+                report.manifests.push(path.clone());
+            }
+            #[cfg(windows)]
+            if !browser.is_registered() {
+                let key = browser.registration_key();
+                if registry_key_exists(&key) {
+                    return Err("registry entry changed during install".into());
+                }
+                changed.push(Change::Registry(browser));
+                browser.register(&path)?;
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            let residual = rollback(changed, &bytes);
+            return Err(format!(
+                "{} registration failed at {:?}: {reason}; {residual}",
+                browser.id, path
+            ));
         }
         report.registered.push(browser.id);
     }
     Ok(report)
 }
 
-fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>, String> {
+enum Change {
+    Manifest(PathBuf, Option<Vec<u8>>),
+    #[cfg(windows)]
+    Registry(Browser),
+}
+
+fn rollback(changes: Vec<Change>, written: &[u8]) -> String {
+    let mut residual = Vec::new();
+    for change in changes.into_iter().rev() {
+        match change {
+            Change::Manifest(path, previous) => {
+                if !matches!(read_registration(&path),Ok(Some(current)) if current == written)
+                    || match previous {
+                        Some(original) => replace_manifest(&path, &original).is_err(),
+                        None => std::fs::remove_file(&path).is_err(),
+                    }
+                {
+                    residual.push(format!("{path:?}"));
+                }
+            }
+            #[cfg(windows)]
+            Change::Registry(browser) => {
+                let key = browser.registration_key();
+                let Ok(entry) = windows_registry::CURRENT_USER.open(&key) else {
+                    residual.push(key);
+                    continue;
+                };
+                // A failed set can leave an empty key. Never remove a key
+                // that now contains unrelated values or child registrations.
+                let empty_children = entry.keys().is_ok_and(|mut keys| keys.next().is_none());
+                let owned = entry.values().is_ok_and(|mut values| {
+                    values.all(|(name, _)| name.is_empty() && browser.is_registered())
+                });
+                if !empty_children || !owned || remove_registry_key(&key).is_err() {
+                    residual.push(key);
+                }
+            }
+        }
+    }
+    if residual.is_empty() {
+        "registrations unchanged or restored".into()
+    } else {
+        format!("rollback incomplete: {}", residual.join(", "))
+    }
+}
+
+fn replace_manifest(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let temp = path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|_| "cannot stage registration")?;
+    let result = file.write_all(bytes);
+    drop(file);
+    if result.and_then(|_| std::fs::rename(&temp, path)).is_err() {
+        let _ = std::fs::remove_file(temp);
+        return Err("cannot replace registration".into());
+    }
+    Ok(())
+}
+
+fn read_registration(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
+    if !path.is_absolute() || path.is_symlink() {
+        return Err("unsafe registration path".into());
+    }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("cannot read existing browser registration".to_string()),
     };
     let mut bytes = Vec::new();
@@ -234,6 +351,16 @@ fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>,
     if bytes.len() > 65536 {
         return Err("existing browser registration is too large".to_string());
     }
+    Ok(Some(bytes))
+}
+
+fn existing_extension_ids(
+    path: &Path,
+    executable: &Path,
+) -> Result<(Vec<String>, Option<Vec<u8>>), String> {
+    let Some(bytes) = read_registration(path)? else {
+        return Ok((Vec::new(), None));
+    };
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| "invalid existing browser registration")?;
     if value.get("name").and_then(serde_json::Value::as_str) != Some(NATIVE_HOST_NAME)
@@ -255,7 +382,7 @@ fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>,
         .get("allowed_origins")
         .and_then(serde_json::Value::as_array)
         .ok_or("invalid existing browser registration")?;
-    origins
+    let ids = origins
         .iter()
         .map(|origin| {
             let id = origin
@@ -266,7 +393,8 @@ fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>,
                 .ok_or("invalid existing browser registration")?;
             Ok(id.to_string())
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((ids, Some(bytes)))
 }
 
 fn owned_executable_path(old: &Path, current: &Path, root: Option<&Path>) -> bool {
@@ -442,48 +570,20 @@ impl Browser {
             .unwrap_or_else(|_| PathBuf::from(format!("{NATIVE_HOST_NAME}.json")))
     }
 
-    fn write_manifest(&self, manifest: &serde_json::Value) -> Result<PathBuf, String> {
-        let path = self.manifest_path();
-        if let Some(parent) = path.parent() {
-            paths::create_private_directory(parent).map_err(|error| error.to_string())?;
-        }
-        let text = format!(
-            "{}\n",
-            serde_json::to_string_pretty(manifest).unwrap_or_default()
-        );
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
-        Ok(path)
+    #[cfg(windows)]
+    fn registration_key(&self) -> String {
+        format!(
+            r"{}\NativeMessagingHosts\{}",
+            self.windows_key, NATIVE_HOST_NAME
+        )
     }
 
-    // The signature is uniform across platforms even though only Windows needs
-    // `self` and can fail: call sites stay cfg-free, and the Unix branch is a
-    // no-op because the manifest file itself is the registration.
+    #[cfg(windows)]
     fn register(&self, manifest_path: &Path) -> Result<(), String> {
-        #[cfg(target_os = "windows")]
-        {
-            set_registry_string(
-                &format!(
-                    r"{}\NativeMessagingHosts\{}",
-                    self.windows_key, NATIVE_HOST_NAME
-                ),
-                manifest_path,
-            )?;
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = manifest_path;
-        }
-        Ok(())
+        set_registry_string(&self.registration_key(), manifest_path)
     }
 
-    // See `register`: only the Windows branch can fail, but every platform
+    // Only the Windows branch can fail, but every platform
     // reports whether CoSpace owned the registration it removed.
     fn unregister(&self, executable: &Path) -> Result<bool, String> {
         #[cfg(target_os = "windows")]
@@ -597,6 +697,16 @@ fn remove_registry_key(key: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_reports_intervening_edits_without_overwriting_them() {
+        let path = std::env::temp_dir().join(format!("registration-{}", std::process::id()));
+        std::fs::write(&path, b"edited").expect("seed edit");
+        let result = rollback(vec![Change::Manifest(path.clone(), None)], b"ours");
+        assert!(result.contains("rollback incomplete") && result.contains(&format!("{path:?}")));
+        assert_eq!(std::fs::read(&path).expect("read edit"), b"edited");
+        std::fs::remove_file(path).expect("remove fixture");
+    }
 
     #[test]
     fn browser_lists_accept_names_and_all() {

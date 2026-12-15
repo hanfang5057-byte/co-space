@@ -95,28 +95,56 @@ try {
   if ($expected -ne $actual) {
     throw "Checksum mismatch for $archive; the download was rejected."
   }
-  New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
-  Expand-Archive -LiteralPath $zip -DestinationPath $versionRoot -Force
-  $targetBin = Join-Path $versionRoot 'cospace-companion.exe'
-  if (-not (Test-Path -LiteralPath $targetBin -PathType Leaf)) {
+  $stage = Join-Path $temp 'stage'
+  Expand-Archive -LiteralPath $zip -DestinationPath $stage
+  $candidate = Join-Path $stage 'cospace-companion.exe'
+  if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
     throw 'The archive did not contain cospace-companion.exe.'
   }
-  $binDir = Join-Path $installRoot 'bin'
-  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-  Copy-Item -LiteralPath $targetBin -Destination $binPath -Force
-}
-finally {
+  New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
+  $targetBin = Join-Path $versionRoot 'cospace-companion.exe'
+  New-Item -ItemType Directory -Path (Split-Path $binPath) -Force | Out-Null
+  $journal = Join-Path $installRoot ('.install-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $journal | Out-Null
+  $changes = @()
+  $residual = @()
+  try {
+    foreach ($destination in @($targetBin, $binPath)) {
+      $next = Join-Path $journal 'next.exe'
+      $backup = Join-Path $journal ("previous-" + $changes.Count)
+      Copy-Item -LiteralPath $candidate -Destination $next
+      if (Test-Path -LiteralPath $destination) {
+        [IO.File]::Replace($next, $destination, $backup)
+      } else {
+        [IO.File]::Move($next, $destination)
+      }
+      $changes = @(@{ Path = $destination; Backup = $backup }) + $changes
+    }
+    $hostArgs = @('install-host')
+    if ($Browser) { $hostArgs += @('--browser', $Browser) }
+    foreach ($id in $ExtensionId) { $hostArgs += @('--extension-id', $id) }
+    if ($Agent) { $hostArgs += @('--agent', $Agent) }
+    Write-Output ''
+    & $binPath @hostArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Browser registration failed.' }
+  } catch {
+    $failure = $_
+    foreach ($change in $changes) {
+      try {
+        if (Test-Path -LiteralPath $change.Backup) {
+          [IO.File]::Replace($change.Backup, $change.Path, $null)
+        } else {
+          [IO.File]::Delete($change.Path)
+        }
+      } catch { $residual += $change.Path }
+    }
+    if ($residual.Count) { throw "Rollback incomplete: $residual; backups: $journal; Skill not run" }
+    throw "$failure Binary and entry rolled back; Skill not run"
+  } finally {
+    if (-not $residual.Count) { Remove-Item -LiteralPath $journal -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+} finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-$hostArgs = @('install-host')
-if ($Browser) { $hostArgs += @('--browser', $Browser) }
-foreach ($id in $ExtensionId) { $hostArgs += @('--extension-id', $id) }
-if ($Agent) { $hostArgs += @('--agent', $Agent) }
-Write-Output ''
-& $binPath @hostArgs
-if ($LASTEXITCODE -ne 0) {
-  throw 'Browser registration failed.'
 }
 
 # Record which bytes CoSpace installed, in the same marker format the Companion writes.
