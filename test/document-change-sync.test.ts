@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
+import { documentSummary } from '../packages/review-core/index.ts';
 import { createChangeStreamHandler } from '../packages/transport-http/change-stream.ts';
 import { createDocumentChangeSync } from '../packages/review-ui/src/document-change-sync.ts';
-
-type SpaceChange = Parameters<Parameters<SpaceService['subscribeChanges']>[0]>[0];
+import { createServices, type KernelSpaceChange } from './support/node-services.ts';
 interface TestRequest {
   method: string;
   url: string;
@@ -27,13 +26,21 @@ interface TestResponse {
   on: (event: string, listener: () => void) => void;
 }
 
-test('SpaceService publishes committed visible changes once and ignores idempotent replays', () => {
+function readDocument(space: ReturnType<typeof createServices>['space'], id: string) {
+  const document = space.readDocument(id);
+  assert.ok(document);
+  return document;
+}
+
+test('kernel storage publishes committed visible changes once and ignores idempotent replays', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-change-feed-'));
-  const space = new SpaceService(home);
-  const events: SpaceChange[] = [];
-  const unsubscribe = space.subscribeChanges((event) => events.push(event));
+  const services = createServices(home);
+  const { space } = services;
+  const events: KernelSpaceChange[] = [];
+  const unsubscribe = services.subscribeChanges((event) => events.push(event));
   try {
-    space.createDocument({ id: 'doc', content: 'abc', operationId: 'create' });
+    const document = space.createDocument({ content: 'abc', operationId: 'create' });
+    const docId = document.id;
     assert.deepEqual(
       events
         .filter((event) => event.type !== 'tree.changed')
@@ -43,11 +50,18 @@ test('SpaceService publishes committed visible changes once and ignores idempote
           revision,
           kinds,
         })),
-      [{ cursor: 1, documentId: 'doc', revision: 0, kinds: ['document.created'] }],
+      [
+        {
+          cursor: 1,
+          documentId: docId,
+          revision: undefined,
+          kinds: ['document.changed'],
+        },
+      ],
     );
 
     const proposal = {
-      docId: 'doc',
+      docId,
       baseVersion: 0,
       from: 0,
       to: 1,
@@ -56,76 +70,85 @@ test('SpaceService publishes committed visible changes once and ignores idempote
       operationId: 'proposal',
     };
     space.propose(proposal);
-    const revisionAfterProposal = space.readDocument('doc').revision;
+    const revisionAfterProposal = readDocument(space, docId).revision;
     assert.equal(revisionAfterProposal, 1);
     space.propose(proposal);
-    assert.equal(space.readDocument('doc').revision, revisionAfterProposal);
+    assert.equal(readDocument(space, docId).revision, revisionAfterProposal);
     assert.equal(events.filter((event) => event.type !== 'tree.changed').length, 2);
     assert.deepEqual(events.filter((event) => event.type !== 'tree.changed')[1]!.kinds, [
-      'suggestions',
+      'document.changed',
     ]);
 
-    const suggestionId = space.readDocument('doc').suggestions[0]!.id;
-    space.decide({ docId: 'doc', suggestionId, decision: 'reject', operationId: 'reject' });
-    assert.equal(space.readDocument('doc').revision, 2);
+    const suggestionId = readDocument(space, docId).suggestions[0]!.id;
+    space.decide({ docId, suggestionId, decision: 'reject', operationId: 'reject' });
+    assert.equal(readDocument(space, docId).revision, 2);
     assert.deepEqual(events.filter((event) => event.type !== 'tree.changed')[2]!.kinds, [
-      'suggestions',
+      'document.changed',
     ]);
 
     const comment = space.createComment({
-      docId: 'doc',
+      docId,
       quote: 'a',
       body: 'clarify',
       anchor: { from: 0, to: 1, version: 0 },
+      operationId: 'create-comment',
     });
-    assert.equal(space.readDocument('doc').revision, 3);
-    const send = space.prepareSend({
-      docId: 'doc',
+    assert.equal(readDocument(space, docId).revision, 3);
+    const send = await space.prepareSend({
+      docId,
       commentIds: [comment.id],
       sessionId: 'session',
       operationId: 'send',
     });
     assert.equal(send.status, 'sending');
-    assert.equal(space.readDocument('doc').revision, 4);
-    space.finishSend({ operationId: 'send', status: 'sent' });
-    assert.equal(space.readDocument('doc').revision, 5);
+    assert.equal(readDocument(space, docId).revision, 4);
+    await space.finishSend({ operationId: 'send', status: 'sent' });
+    assert.equal(readDocument(space, docId).revision, 5);
     assert.deepEqual(
       events
         .filter(
-          (event): event is Extract<SpaceChange, { type: 'changed' }> => event.type === 'changed',
+          (event): event is Extract<KernelSpaceChange, { type: 'changed' }> =>
+            event.type === 'changed',
         )
         .slice(-3)
         .map((event) => event.kinds),
-      [['comments'], ['comments'], ['comments']],
+      [['document.changed'], ['document.changed'], ['document.changed']],
     );
 
-    space.deleteDocument('doc');
+    await space.deleteDocument({
+      docId,
+      baseTreeRevision: space.getTreeSnapshot().treeRevision,
+      operationId: 'delete-doc',
+    });
     const lastChange = events
       .filter(
-        (event): event is Extract<SpaceChange, { type: 'changed' }> => event.type === 'changed',
+        (event): event is Extract<KernelSpaceChange, { type: 'changed' }> =>
+          event.type === 'changed',
       )
       .at(-1);
     assert.equal(lastChange?.deleted, true);
-    assert.equal(lastChange?.revision, null);
-    const replay = space.getChangesAfter(2);
+    assert.equal(lastChange?.revision, undefined);
+    const replay = services.getChangesAfter(2);
     assert.equal(replay.reset, false);
     assert.equal(replay.events[0]!.cursor, 3);
-    assert.equal(space.getChangesAfter(999).reset, true);
+    assert.equal(services.getChangesAfter(999).reset, true);
   } finally {
     unsubscribe();
-    space.close();
+    services.close();
     rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('decisions return a current authoritative snapshot while preserving idempotent decision results', () => {
+test('decisions return a current authoritative document while preserving idempotent decision results', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-decision-snapshot-'));
-  const space = new SpaceService(home);
+  const services = createServices(home);
+  const { space } = services;
   try {
     const content = 'one two';
-    space.createDocument({ id: 'doc', content, operationId: 'create' });
+    const document = space.createDocument({ content, operationId: 'create' });
+    const docId = document.id;
     const first = space.propose({
-      docId: 'doc',
+      docId,
       baseVersion: 0,
       from: 0,
       to: 3,
@@ -134,7 +157,7 @@ test('decisions return a current authoritative snapshot while preserving idempot
       operationId: 'first',
     });
     const second = space.propose({
-      docId: 'doc',
+      docId,
       baseVersion: 0,
       from: 4,
       to: 7,
@@ -144,39 +167,51 @@ test('decisions return a current authoritative snapshot while preserving idempot
     });
 
     const accepted = space.decide({
-      docId: 'doc',
+      docId,
       suggestionId: String(first.suggestion.id),
       decision: 'accept',
       operationId: 'accept-first',
     });
     assert.equal(accepted.status, 'accepted');
-    assert.equal(accepted.document.content, 'ONE LONG two');
-    assert.equal(accepted.document.revision, space.readDocument('doc').revision);
+    const acceptedDocument = await space.readReviewDocument(docId);
+    assert.ok(acceptedDocument);
+    assert.equal(acceptedDocument.content, 'ONE LONG two');
+    assert.equal(acceptedDocument.revision, readDocument(space, docId).revision);
     assert.deepEqual(
-      accepted.document.suggestions.map(({ id, from, to, status }) => ({ id, from, to, status })),
+      acceptedDocument.suggestions.map(({ id, from, to, status }) => ({
+        id,
+        from,
+        to,
+        status,
+      })),
       [{ id: second.suggestion.id, from: 9, to: 12, status: 'pending' }],
     );
 
     const rejected = space.decide({
-      docId: 'doc',
+      docId,
       suggestionId: String(second.suggestion.id),
       decision: 'reject',
       operationId: 'reject-second',
     });
-    assert.equal(rejected.document.suggestions.length, 0);
-    assert.equal(rejected.document.revision, space.readDocument('doc').revision);
+    assert.equal(rejected.status, 'rejected');
+    const rejectedDocument = await space.readReviewDocument(docId);
+    assert.ok(rejectedDocument);
+    assert.equal(rejectedDocument.suggestions.length, 0);
+    assert.equal(rejectedDocument.revision, readDocument(space, docId).revision);
     const replay = space.decide({
-      docId: 'doc',
+      docId,
       suggestionId: String(first.suggestion.id),
       decision: 'accept',
       operationId: 'accept-first',
     });
     assert.equal(replay.status, 'accepted');
-    assert.equal(replay.document.content, 'ONE LONG two');
-    assert.equal(replay.document.revision, rejected.document.revision);
-    assert.deepEqual(replay.document.suggestions, []);
+    const replayDocument = await space.readReviewDocument(docId);
+    assert.ok(replayDocument);
+    assert.equal(replayDocument.content, 'ONE LONG two');
+    assert.equal(replayDocument.revision, rejectedDocument.revision);
+    assert.deepEqual(replayDocument.suggestions, []);
   } finally {
-    space.close();
+    services.close();
     rmSync(home, { recursive: true, force: true });
   }
 });
@@ -231,40 +266,43 @@ test('document sync deduplicates an SSE revision already applied from a mutation
   }
 });
 
-test('document summaries project metadata without exposing or deriving titles from document bodies', () => {
+test('document summaries include title metadata without exposing the document body', () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-document-summary-'));
-  const space = new SpaceService(home);
+  const services = createServices(home);
+  const { space } = services;
   try {
-    space.createDocument({
-      id: 'doc',
+    const document = space.createDocument({
       content: '# Secret title\n\nlarge body',
       operationId: 'create',
     });
-    const summary = space.getDocumentSummaries()[0];
-    assert.ok(summary);
+    const summary = documentSummary(readDocument(space, document.id));
     assert.deepEqual(
       Object.keys(summary).sort(),
-      ['createdAt', 'id', 'pending', 'revision', 'updatedAt', 'version'].sort(),
+      ['createdAt', 'id', 'pending', 'revision', 'title', 'updatedAt', 'version'].sort(),
     );
-    assert.equal(summary.id, 'doc');
+    assert.equal(summary.id, document.id);
+    assert.equal(summary.title, 'Secret title');
     assert.equal(summary.version, 0);
     assert.equal(summary.revision, 0);
     assert.equal(summary.pending, 0);
+    assert.ok(!('content' in summary));
   } finally {
-    space.close();
+    services.close();
     rmSync(home, { recursive: true, force: true });
   }
 });
 
 test('SSE handler authenticates local streams, replays cursors, emits changes, and closes owned streams', () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-change-sse-'));
-  const space = new SpaceService(home);
-  const handler = createChangeStreamHandler(space, {
+  const services = createServices(home);
+  const { space } = services;
+  const handler = createChangeStreamHandler(services, {
     token: 'local-token',
     runtimeId: 'runtime-1',
   });
   try {
-    space.createDocument({ id: 'doc', content: 'abc', operationId: 'create' });
+    const document = space.createDocument({ content: 'abc', operationId: 'create' });
+    const docId = document.id;
     const unauthorizedResponse = createResponse();
     handler(createRequest('/cospace-events?after=0&runtimeId=runtime-1', {}), unauthorizedResponse);
     assert.equal(unauthorizedResponse.status, 403);
@@ -285,7 +323,7 @@ test('SSE handler authenticates local streams, replays cursors, emits changes, a
     assert.doesNotMatch(initial, /"content"/);
 
     space.propose({
-      docId: 'doc',
+      docId,
       baseVersion: 0,
       from: 0,
       to: 1,
@@ -294,7 +332,7 @@ test('SSE handler authenticates local streams, replays cursors, emits changes, a
       operationId: 'proposal',
     });
     assert.match(response.chunks.join(''), /id: 3\nevent: document.changed/);
-    assert.match(response.chunks.join(''), /"kinds":\["suggestions"\]/);
+    assert.match(response.chunks.join(''), /"kinds":\["document.changed"\]/);
 
     // A cursor past the retained window is not a resume point: ready reports the
     // current cursor the following reset establishes, never the stale request.
@@ -313,15 +351,15 @@ test('SSE handler authenticates local streams, replays cursors, emits changes, a
     assert.equal(response.ended, true);
     const lastLength = response.chunks.join('').length;
     space.decide({
-      docId: 'doc',
-      suggestionId: space.readDocument('doc').suggestions[0]!.id,
+      docId,
+      suggestionId: readDocument(space, docId).suggestions[0]!.id,
       decision: 'reject',
       operationId: 'reject',
     });
     assert.equal(response.chunks.join('').length, lastLength);
   } finally {
     handler.closeAll();
-    space.close();
+    services.close();
     rmSync(home, { recursive: true, force: true });
   }
 });
@@ -355,10 +393,11 @@ function createResponse(): TestResponse {
 
 test('batch suggestions cannot override the document or base version', () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-batch-isolation-'));
-  const space = new SpaceService(home);
+  const services = createServices(home);
+  const { space } = services;
   try {
-    for (const id of ['a', 'b'])
-      space.createDocument({ id, content: '# hello', operationId: `create-${id}` });
+    const a = space.createDocument({ content: '# hello', operationId: 'create-a' });
+    const b = space.createDocument({ content: '# hello', operationId: 'create-b' });
     const item = {
       from: 2,
       to: 7,
@@ -369,7 +408,11 @@ test('batch suggestions cannot override the document or base version', () => {
     for (const extra of [{ docId: 'b' }, { baseVersion: 1 }, { unexpected: true }]) {
       assert.throws(
         () =>
-          space.proposeBatch({ docId: 'a', baseVersion: 0, suggestions: [{ ...item, ...extra }] }),
+          space.proposeBatch({
+            docId: a.id,
+            baseVersion: 0,
+            suggestions: [{ ...item, ...extra }],
+          }),
         (error: unknown) =>
           error !== null &&
           typeof error === 'object' &&
@@ -377,10 +420,10 @@ test('batch suggestions cannot override the document or base version', () => {
           error.code === 'INVALID_INPUT',
       );
     }
-    assert.equal(space.listSuggestions('b').suggestions.length, 0);
-    assert.equal(space.getChangesAfter(4).events.length, 0);
+    assert.equal(readDocument(space, b.id).suggestions.length, 0);
+    assert.equal(services.getChangesAfter(4).events.length, 0);
   } finally {
-    space.close();
+    services.close();
     rmSync(home, { recursive: true, force: true });
   }
 });
