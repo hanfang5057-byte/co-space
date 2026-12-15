@@ -9,7 +9,18 @@ on:
     branches: [dev]
   pull_request_target:
     branches: [dev]
-    types: [opened, synchronize, reopened, closed, edited, ready_for_review, converted_to_draft, labeled, unlabeled]
+    types:
+      [
+        opened,
+        synchronize,
+        reopened,
+        closed,
+        edited,
+        ready_for_review,
+        converted_to_draft,
+        labeled,
+        unlabeled,
+      ]
   workflow_run:
     workflows: [CI, Agent approval gate]
     types: [completed]
@@ -57,8 +68,11 @@ jobs:
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: agent-delivery-state-${{ github.repository }}
+      cancel-in-progress: false
     permissions:
-      contents: write
+      contents: read
       pull-requests: read
       issues: read
       actions: read
@@ -67,15 +81,27 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: dev
+          persist-credentials: false
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
+      - name: Mint the dedicated state writer token
+        id: state-writer
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        with:
+          app-id: ${{ secrets.DELIVERY_WRITER_APP_ID }}
+          private-key: ${{ secrets.DELIVERY_WRITER_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
       - name: Reconcile current GitHub evidence and worker leases
         env:
           COSPACE_DELIVERY: ${{ vars.COSPACE_DELIVERY }}
           GH_TOKEN: ${{ github.token }}
+          DELIVERY_TOKEN: ${{ steps.state-writer.outputs.token }}
           DELIVERY_ACTION: ${{ inputs.action }}
           DELIVERY_TASK: ${{ inputs.task }}
           DELIVERY_ATTEMPT: ${{ inputs.attempt }}
           DELIVERY_EVIDENCE: ${{ inputs.evidence }}
-        run: node scripts/agent/delivery-cli.mts apply
+        run: |
+          git config --local credential.helper '!f() { echo username=x-access-token; echo password="$DELIVERY_TOKEN"; }; f'
+          node scripts/agent/delivery-cli.mts apply
