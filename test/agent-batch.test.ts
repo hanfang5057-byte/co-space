@@ -208,6 +208,14 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
   failing = false;
   pr.head.sha = 'b'.repeat(40);
   step('submit');
+  store.command([id, 'finish']);
+  assert.throws(() => step('advance', '1'));
+  cmd(['recover', id]);
+  assert.equal(read()?.repairs, 1);
+  assert.equal(read()?.firstCI, 'fail');
+  pr.head.sha = 'f'.repeat(40);
+  assert.throws(() => step('advance', '1'));
+  pr.head.sha = 'b'.repeat(40);
   assert.equal(step('advance', '1'), 'review');
   assert.equal(step('repair', '1', 'changes'), 'agent:changes-requested');
   assert.deepEqual(retry(), { issue: 42, repairs: 2 });
@@ -232,6 +240,8 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
   );
   assert.equal(step('pass', file), 'queued');
   assert.equal(read()?.state, 'queued');
+  store.command([id, 'finish']);
+  assert.throws(() => cmd(['recover', id]));
   assert.equal(read()?.firstCI, 'fail');
   assert.equal(read()?.reviewedHead, pr.head.sha);
   tracking.length = 0;
@@ -664,7 +674,9 @@ test('the report records a reviewed pull request waiting in the delivery queue',
   );
 });
 
-test('a behind head syncs once, records the decision and stops on conflict, race or limit', () => {
+test('a behind head syncs once, records the decision and stops on conflict, race or limit', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sync-report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { transport, addIssue, addPull } = queueFixture();
   addIssue(1, 1, ['agent:pr-open']);
   const pull = addPull(201, 1, 'agent:syncing', { mergeState: 'BEHIND' });
@@ -673,9 +685,11 @@ test('a behind head syncs once, records the decision and stops on conflict, race
   const cmd = batchClient(
     { run: transport.run, pages: (_bin: string, route: string) => transport.page('gh', route) },
     {
+      reportDirectory: dir,
       sync: (issue, expected) => {
         assert.equal(issue, 1);
         assert.equal(expected, expectedHead);
+        if (outcome.action === 'synced' && outcome.head) pull.head = outcome.head;
         return outcome;
       },
     },
@@ -694,7 +708,11 @@ test('a behind head syncs once, records the decision and stops on conflict, race
   };
   assert.equal(cmd(['advance', '1', '201', head, '0']), 'behind');
   assert.ok(pull.labels.includes('agent:syncing'));
-  assert.deepEqual(cmd(['sync', '1', '201', head]), outcome);
+  const store = reports(dir);
+  const { id } = store.start([{ issue: 1, pr: 201, head, priority: 1, action: 'review' }]);
+  store.command([id, 'event', '1', 'submitted', '201', head]);
+  assert.deepEqual(cmd(['sync', '1', '201', head, '--report', id]), outcome);
+  assert.equal(decodeReport(store.command([id])).items[0]?.submittedHead, outcome.head);
   assert.ok(pull.labels.includes('agent:review'));
   assert.ok(!pull.labels.includes('agent:syncing'));
   assert.match(pull.comments.at(-1) ?? '', /cospace-sync/u);

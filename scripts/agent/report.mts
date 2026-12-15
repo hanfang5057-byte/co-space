@@ -107,6 +107,7 @@ function item(value: unknown) {
     pr,
     state,
     reviewedHead,
+    submittedHead: sha(row.submittedHead ?? null),
     tests,
     ci,
     firstCI,
@@ -140,7 +141,9 @@ export function decodeReport(value: unknown) {
     valid(planned?.issue === entry.issue && (!planned.pr || planned.pr === entry.pr));
     if (endedAt) valid(!['planned', 'working', 'reviewing'].includes(entry.state));
   }
-  return { version: 1, id, startedAt, endedAt, plan, items };
+  valid(row.serial === undefined || typeof row.serial === 'boolean');
+  const serial = row.serial === true || plan.some((t) => !t.digest);
+  return { version: 1, id, startedAt, endedAt, plan, items, serial };
 }
 type Report = ReturnType<typeof decodeReport>;
 function summary(report: Report) {
@@ -218,6 +221,34 @@ export function reports(dir = join(homedir(), '.cospace', 'batch-reports')) {
       })),
     });
   }
+  /** Recover only unfinished work. Pin missing reservations once, without expanding capacity. */
+  function recover(id: string, digestFor: (issue: number) => string) {
+    const report = command([id]);
+    valid(typeof report !== 'string');
+    if (report.endedAt) {
+      valid(report.items.some((row) => row.state === 'waiting'));
+      report.endedAt = null;
+      const now = new Date().toISOString();
+      for (const row of report.items) {
+        if (row.timing)
+          row.timing = {
+            ...row.timing,
+            since: now,
+            phase: row.state === 'waiting' ? 'ci' : 'idle',
+          };
+      }
+    }
+    for (const [index, task] of report.plan.entries()) {
+      const row = report.items[index];
+      if (
+        row &&
+        !task.digest &&
+        ['planned', 'working', 'failed', 'waiting', 'reviewing'].includes(row.state)
+      )
+        task.digest = digestFor(task.issue);
+    }
+    return save(report);
+  }
   /** Persist all changed wait phases in one coordinator write. */
   function observeBlocking(report: Report, blocked: Set<number>) {
     valid(!report.endedAt);
@@ -231,32 +262,39 @@ export function reports(dir = join(homedir(), '.cospace', 'batch-reports')) {
     });
     if (changed) save({ ...report, items });
   }
-  function command(args: string[]): Report | string {
+  function command(args: string[], submittedHead?: string): Report | string {
     const [key, action = 'json', ...fields] = args;
     const id = identifier(key);
     const report = decodeReport(JSON.parse(readFileSync(file(id), 'utf8')));
     valid(report.id === id);
     if (action === 'event') {
-      const [issue, event, pr] = fields;
+      const [issue, event, pr, revision] = fields;
       const old = report.items.find((i) => i.issue === Number(issue));
       valid(
-        old !== undefined && !report.endedAt && fields.length === (event === 'submitted' ? 3 : 2),
+        old !== undefined &&
+          !report.endedAt &&
+          fields.length === (event === 'submitted' ? (revision ? 4 : 3) : 2),
       );
       const saveState = (state: string, tests = old.tests, ci = old.ci, reason = 'unknown') =>
-        command([
-          id,
-          'set',
-          String(old.issue),
-          state,
-          String(pr ?? old.pr ?? '-'),
-          '-',
-          tests,
-          ci,
-          String(old.repairs),
-          reason,
-        ]);
+        command(
+          [
+            id,
+            'set',
+            String(old.issue),
+            state,
+            String(pr ?? old.pr ?? '-'),
+            '-',
+            tests,
+            ci,
+            String(old.repairs),
+            reason,
+          ],
+          revision,
+        );
       if (event === 'start' && old.state === 'planned') return saveState('working');
       if (event === 'submitted' && (old.state === 'working' || (old.state === 'planned' && old.pr)))
+        return saveState('waiting', old.tests, 'waiting');
+      if (event === 'submitted' && old.state === 'waiting' && revision)
         return saveState('waiting', old.tests, 'waiting');
       if (event === 'review' && old.state === 'waiting')
         return saveState('reviewing', old.tests, 'pass');
@@ -278,6 +316,7 @@ export function reports(dir = join(homedir(), '.cospace', 'batch-reports')) {
         issue: old.issue,
         state: state === 'working' && ci === 'waiting' ? 'waiting' : state,
         pr: pr === '-' ? null : Number(pr),
+        submittedHead: submittedHead ?? old.submittedHead,
         reviewedHead: head === '-' ? null : head,
         tests,
         ci,
@@ -286,6 +325,8 @@ export function reports(dir = join(homedir(), '.cospace', 'batch-reports')) {
         reason,
       });
       valid(!old.pr || old.pr === next.pr);
+      if (report.serial && next.state === 'working' && old.state !== 'working')
+        valid(!report.items.some((row) => row.state === 'working'));
       if (report.endedAt)
         valid(
           delivered.includes(old.state) &&
@@ -322,5 +363,5 @@ export function reports(dir = join(homedir(), '.cospace', 'batch-reports')) {
     valid(action === 'json');
     return report;
   }
-  return { start, command, observeBlocking };
+  return { start, command, observeBlocking, recover };
 }

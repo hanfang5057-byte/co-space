@@ -787,9 +787,15 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
         typeof tracked === 'string' ||
         tracked.endedAt ||
         tracking !== args.length - 2 ||
-        !['claim', 'submit', 'advance', 'pass', 'repair'].includes(action) ||
+        !['claim', 'submit', 'advance', 'pass', 'repair', 'sync'].includes(action) ||
         tracking !==
-          (action === 'claim' ? 2 : action === 'submit' ? 4 : action === 'repair' ? 6 : 5) ||
+          (action === 'claim'
+            ? 2
+            : ['submit', 'sync'].includes(action)
+              ? 4
+              : action === 'repair'
+                ? 6
+                : 5) ||
         (entry.pr && Number(second) !== entry.pr) ||
         (action === 'submit' &&
           entry.state === 'planned' &&
@@ -797,7 +803,13 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
         (action === 'claim' && tracked.plan.find((t) => t.issue === entry.issue)?.pr !== 0) ||
         (action === 'claim' && entry.state !== 'planned') ||
         (action === 'submit' && !['working', 'planned'].includes(entry.state)) ||
-        (action === 'advance' && entry.state !== 'waiting') ||
+        (['advance', 'sync'].includes(action) && entry.state !== 'waiting') ||
+        (['advance', 'repair', 'pass', 'sync'].includes(action) &&
+          entry.submittedHead &&
+          entry.submittedHead !== head) ||
+        (action === 'claim' &&
+          tracked.serial &&
+          tracked.items.some((i) => i.state === 'working')) ||
         (['advance', 'repair'].includes(action) && entry.repairs !== Number(round)) ||
         (['pass', 'repair'].includes(action) && entry.state !== 'reviewing'))
     )
@@ -820,16 +832,21 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
           reason,
         ]);
     }
+    if (action === 'recover') {
+      if (args.length !== 2) throw new Error('Expected recover ID');
+      return store.recover(text(first), (issue) => fingerprint(active(issue).body));
+    }
     if (action === 'parallel' || action === 'dispatch' || action === 'schedule') {
       if (args.length > 3 || args.includes('--record'))
         throw new Error('Read-only preview or dispatch');
-      const slots = executorSlots(second, adapters.environment ?? process.env);
+      const capacity = executorSlots(second, adapters.environment ?? process.env);
       if (action === 'parallel') {
-        const { issues, tasks, completed } = selection(Number(first ?? 3), slots, true);
-        return preview(issues, tasks, completed, slots);
+        const { issues, tasks, completed } = selection(Number(first ?? 3), capacity, true);
+        return preview(issues, tasks, completed, capacity);
       }
       const report = store.command([text(first), 'json']);
       if (typeof report === 'string' || report.endedAt) throw new Error('Expected active report');
+      const slots = report.serial ? 1 : capacity;
       const running = report.items.filter((row) => row.state === 'working');
       if (running.length >= slots || !report.items.some((row) => row.state === 'planned')) {
         if (action === 'schedule') store.observeBlocking(report, new Set());
@@ -887,7 +904,8 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       const issue = numberId(Number(second));
       const row = report.items.find((i) => i.issue === issue);
       const running = report.items.filter((i) => i.state === 'working' && i.issue !== issue);
-      const slots = executorSlots(head, adapters.environment ?? process.env);
+      const capacity = executorSlots(head, adapters.environment ?? process.env);
+      const slots = report.serial ? 1 : capacity;
       if (
         !row ||
         row.state !== 'failed' ||
@@ -1071,7 +1089,7 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     if (action === 'submit') {
       move(pr, labels, 'agent:review', ['agent:batch', ...risk]);
       move(id, issue.labels, 'agent:pr-open');
-      event('submitted', String(pr));
+      event('submitted', String(pr), head);
       return 'review';
     }
     if (!labels.includes('agent:batch')) throw new Error('Unmanaged PR');
@@ -1090,6 +1108,11 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       }
       if (result.action === 'synced') {
         const fresh = api('pulls/' + pr);
+        if (entry) {
+          if (!result.head || record(fresh.head).sha !== result.head)
+            throw new Error('Head moved during sync');
+          event('submitted', String(pr), result.head);
+        }
         move(pr, names(fresh.labels), 'agent:review', [
           'agent:batch',
           ...issue.labels.filter((label) => label.startsWith('risk:')),
@@ -1254,6 +1277,7 @@ if (import.meta.main) {
     const guarded =
       action === 'coordinator' ||
       action === 'claim' ||
+      action === 'recover' ||
       action === 'retry' ||
       action === 'schedule' ||
       (action === 'plan' && args.includes('--record')) ||

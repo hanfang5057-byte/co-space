@@ -317,3 +317,51 @@ test('schedule records contention and retry reserves only compatible bounded wor
   assert.throws(retry, /not authorized/u);
   assert.match(String(store.command([id, 'summary'])), /"blocked":/u);
 });
+
+test('legacy recovery pins missing bodies once and serializes dispatch, claim and retry', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'legacy-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rows = [candidate(1, 'a'), candidate(2, 'b')].map((row) => ({
+    ...row,
+    state: 'open',
+    labels: [{ name: 'agent:ready' }],
+    assignees: [],
+    updated_at: new Date().toISOString(),
+  }));
+  const first = rows[0];
+  assert.ok(first);
+  const client = batchClient(
+    {
+      pages: (_, path) => (path.startsWith('issues') ? rows : []),
+      run: (_, args) => {
+        if (args[0] === 'api') return JSON.stringify(first);
+        if (args[1] === 'edit') first.labels = [{ name: 'agent:in-progress' }];
+        return '';
+      },
+    },
+    { reportDirectory: dir, environment: {} },
+  );
+  const store = reports(dir);
+  const { id } = store.start(
+    [1, 2].map((issue) => ({ issue, pr: 0, head: '', priority: 3, action: 'claim' })),
+  );
+  const dispatch = () => client(['dispatch', id, '3']);
+  const recover = () => client(['recover', id]);
+  recover();
+  const selected = dispatch();
+  assert.ok(Array.isArray(selected) && selected.length === 1);
+  client(['claim', '1', '--report', id]);
+  assert.throws(() => store.command([id, 'event', '2', 'start']));
+  recover();
+  assert.deepEqual(dispatch(), []);
+  store.command([id, 'event', '1', 'test-failed']);
+  store.command([id, 'event', '2', 'start']);
+  const retry = () => client(['retry', id, '1', '3', '-']);
+  assert.equal(retry(), 'busy');
+  store.command([id, 'event', '2', 'test-failed']);
+  assert.deepEqual(retry(), { issue: 1, repairs: 1 });
+  store.command([id, 'event', '1', 'test-failed']);
+  first.body += ' changed';
+  recover();
+  assert.throws(retry, /reservation/u);
+});
