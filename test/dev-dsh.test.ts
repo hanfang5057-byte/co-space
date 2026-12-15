@@ -333,3 +333,33 @@ test('dev watcher refuses to link a missing build', async () => {
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test(
+  'DSH acceptance is isolated, rejects missing sources and refuses an unrelated revision',
+  { skip: !['linux', 'darwin'].includes(process.platform) },
+  async (t) => {
+    const { spawnSync } = await import('node:child_process');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'cospace-source-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const check = () =>
+      spawnSync(
+        process.execPath,
+        ['scripts/acceptance.mts', 'dsh', '184', '0'.repeat(40), 'preflight'],
+        { env: { ...process.env, COSPACE_DSH_INSTALL: dir }, encoding: 'utf8', timeout: 10000 },
+      );
+    const absent = check();
+    assert.equal(absent.status, 1);
+    assert.match(absent.stdout, /missing_dsh_source/);
+    await mkdir(path.join(dir, 'apps/cli/src'), { recursive: true });
+    await mkdir(path.join(dir, 'node_modules/tsx'), { recursive: true });
+    await writeFile(path.join(dir, 'apps/cli/src/bin.ts'), '');
+    await writeFile(
+      path.join(dir, 'apps/cli/package.json'),
+      JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0' }),
+    );
+    const mismatch = check();
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stdout, /revision_mismatch/);
+    assert.ok(!mismatch.stdout.includes(dir));
+  },
+);
