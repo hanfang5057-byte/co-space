@@ -103,6 +103,13 @@ export function activeAgentCount(sessions: readonly AssistantSession[]): number 
   return labels.size;
 }
 
+/** One source for the manage-page rows and their summary counts. */
+export interface AgentSummary {
+  total: number;
+  active: number;
+  unconfigured: number;
+}
+
 /**
  * Merge the host's inventory with live sessions into manage-page rows.
  *
@@ -130,6 +137,20 @@ export function agentRows(
     rows.push({ id: agent.id, state: 'unconfigured', companionVersion: null });
   }
   return rows;
+}
+
+/**
+ * Summarize the same rows the manage page renders, so a live session and an
+ * inventory entry can never disagree about an Agent's state in the header.
+ */
+export function agentSummary(rows: readonly AgentRow[]): AgentSummary {
+  let active = 0;
+  let unconfigured = 0;
+  for (const row of rows) {
+    if (row.state === 'online') active += 1;
+    if (row.state === 'unconfigured') unconfigured += 1;
+  }
+  return { total: rows.length, active, unconfigured };
 }
 
 /** What the setup prompt should ask for: a download, an MCP entry, or an upgrade. */
