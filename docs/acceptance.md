@@ -36,6 +36,51 @@ Popup 打开文档、侧栏双向同步、建议处理和离线重连。每一�
 可用 `COSPACE_E2E_PR`、`COSPACE_E2E_SHA` 和 `COSPACE_E2E_RUN` 固定验收身份；
 清理失败时按输出提示用同一身份重试 acceptance cleanup。
 
+## 探索式浏览器验收
+
+Agent 可以连接一个已经运行、身份由 PR、SHA 与运行 ID 唯一确定的实例，使用
+`page` 子命令观察和操作页面。start 时可把 `COSPACE_E2E_EXTENSION` 指向扩展目录
+（必要时安装 Native Messaging Host），实例只在该私有浏览器中加载这个扩展；不会连接
+日常浏览器或任意调试端口。
+
+```sh
+export COSPACE_E2E_CHROME=/absolute/path/to/chrome-for-testing
+export COSPACE_E2E_EXTENSION=/absolute/path/to/unpacked-extension
+sha=$(git rev-parse HEAD)
+npm run -s acceptance -- prepare 183 "$sha" explore-1
+npm run -s acceptance -- start 183 "$sha" explore-1
+
+# open 支持 popup、review 与不含真实数据的 synthetic 页面
+npm run -s acceptance -- page 183 "$sha" explore-1 '{"op":"open","kind":"popup"}'
+npm run -s acceptance -- page 183 "$sha" explore-1 '{"op":"locate","kind":"popup"}'
+npm run -s acceptance -- page 183 "$sha" explore-1 '{"op":"state","target":"<目标 ID>"}'
+npm run -s acceptance -- page 183 "$sha" explore-1 '{"op":"click","target":"<目标 ID>","selector":"#apply"}'
+npm run -s acceptance -- page 183 "$sha" explore-1 '{"op":"type","target":"<目标 ID>","selector":"#name","text":"CoSpace synthetic"}'
+npm run -s acceptance -- page 183 "$sha" explore-1 '{"op":"wait","target":"<目标 ID>","text":"Submitted: CoSpace synthetic","timeoutMs":2000}'
+npm run -s acceptance -- page 183 "$sha" explore-1 '{"op":"screenshot","target":"<目标 ID>","name":"synthetic"}'
+```
+
+`locate` 只识别该实例内的扩展 Popup 和评审页（扩展评审页或本机 `/review/` 页面），
+返回目标 ID；open 返回新目标 ID。其余操作只接受该实例当前拥有的目标 ID，跨实例或
+谎报的 ID 返回 failed/instance_mismatch；目标已消失返回 target_missing；等待超时返回
+timeout；浏览器不可用返回 host_unavailable。命令不会接受调试端口或任意 URL，因此
+不能把操作转发到另一个运行实例。
+
+每个 page 结果包含本次身份、场景 `exploration`、断言和（截图时）脱敏文件名与 SHA-256。
+截图写入该实例私有目录的 `screenshot-*.png`，文件权限仅为当前用户可读；cleanup 会一并回收。
+state 返回有界页面文本与控件摘要，只能用于合成数据；不要把真实文档、评论或私人页面内容
+写进报告、日志或提交记录。示例脚本打印的结果只保留操作名、状态、原因和截图摘要，不打印页面文本。
+
+以下示例可在基线与 PR 构建上分别重复执行；每次使用不同的运行 ID，并把被验收构建的完整
+SHA 传入，结果 JSON 中的 `sha` 即对应那次构建：
+
+```sh
+node scripts/explore-example.mts 183 "$baseline_sha" baseline-1 > "/tmp/explore-$baseline_sha.json"
+node scripts/explore-example.mts 183 "$pr_sha" pr-1 > "/tmp/explore-$pr_sha.json"
+npm run -s acceptance -- cleanup 183 "$baseline_sha" baseline-1
+npm run -s acceptance -- cleanup 183 "$pr_sha" pr-1
+```
+
 ## DSH 真实宿主
 
 在 macOS 把 `COSPACE_DSH_INSTALL` 指向已安装开发依赖、能运行
