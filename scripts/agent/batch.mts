@@ -1,4 +1,12 @@
-import { executorSlots, covered, fingerprint, fields, lease, preview } from './parallel.mts';
+import {
+  conflict,
+  executorSlots,
+  covered,
+  fingerprint,
+  fields,
+  lease,
+  preview,
+} from './parallel.mts';
 import { existsSync } from 'node:fs';
 import { reports } from './report.mts';
 import { execFileSync } from 'node:child_process';
@@ -232,17 +240,18 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       ),
     };
   }
-  function candidates(limit: number) {
+  function candidates(limit: number, focus?: Set<number>, previewOnly = false) {
     const issues = transport
-      .pages('gh', 'issues?state=open')
+      .pages('gh', 'issues?state=open', previewOnly)
       .filter((row) => !row.pull_request)
       .map(item);
     const completed = new Set<number>();
     for (const issue of issues) {
       if (issue.labels.includes('release:pending')) completed.add(issue.number);
     }
+    const relevant = focus ? issues.filter((row) => focus.has(row.number)) : issues;
     for (const id of new Set(
-      issues
+      relevant
         .filter((issue) =>
           issue.labels.some((label) =>
             ['agent:ready', 'agent:deferred', 'agent:in-progress', 'agent:pr-open'].includes(label),
@@ -261,33 +270,51 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       if (!dep.pull_request && dep.state === 'closed' && dep.state_reason === 'completed')
         completed.add(id);
     }
-    const prs: BatchPull[] = transport.pages('gh', 'pulls?base=dev&state=open').map((row) => {
-      const head = record(row.head);
-      const number = numberId(row.number);
-      const labels = names(row.labels);
-      const body = string(row.body ?? '');
-      const sha = string(head.sha);
-      const draft =
-        row.auto_merge != null ||
-        row.draft !== false ||
-        !head.repo ||
-        text(record(head.repo).full_name) !== text(record(record(row.base).repo).full_name);
-      const stale =
-        !draft &&
-        labels.includes('agent:merge-ready') &&
-        (!reviewedHead(body, sha) || detail(number).status !== 'review');
-      return {
-        number,
-        labels,
-        draft,
-        author: string(record(row.user).login),
-        branch: string(head.ref),
-        head: sha,
-        body,
-        stale,
-      };
-    });
-    return { issues, completed, tasks: plan(issues, prs, completed, Date.now(), limit) };
+    const prs: BatchPull[] = transport
+      .pages('gh', 'pulls?base=dev&state=open', previewOnly)
+      .map((row) => {
+        const head = record(row.head);
+        const number = numberId(row.number);
+        const labels = names(row.labels);
+        const body = string(row.body ?? '');
+        const sha = string(head.sha);
+        const draft =
+          row.auto_merge != null ||
+          row.draft !== false ||
+          !head.repo ||
+          text(record(head.repo).full_name) !== text(record(record(row.base).repo).full_name);
+        const stale =
+          !draft &&
+          (!focus || relevant.some((i) => head.ref === 'codex/issue-' + i.number)) &&
+          labels.includes('agent:merge-ready') &&
+          (!reviewedHead(body, sha) || detail(number).status !== 'review');
+        return {
+          number,
+          labels,
+          draft,
+          author: string(record(row.user).login),
+          branch: string(head.ref),
+          head: sha,
+          body,
+          stale,
+        };
+      });
+    return { issues, completed, prs, tasks: plan(relevant, prs, completed, Date.now(), limit) };
+  }
+  // Keep the planner's PR prefix. Fill remaining slots from compatible waves.
+  function selection(limit: number, slots: number, previewOnly = false) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error('Invalid batch size');
+    const { issues, tasks, completed } = candidates(50, undefined, previewOnly);
+    if (slots === 1 || tasks.length <= limit)
+      return { issues, completed, tasks: tasks.slice(0, limit) };
+    const waves = preview(issues, tasks, completed, slots).groups;
+    const order = waves.flatMap((group) => group.tasks.map((task) => task.issue));
+    const prefix = tasks
+      .slice(0, limit)
+      .filter((task) => task.pr)
+      .map((task) => task.issue);
+    const selected = new Set([...new Set([...prefix, ...order])].slice(0, limit));
+    return { issues, completed, tasks: tasks.filter((task) => selected.has(task.issue)) };
   }
   function snapshot(limit: number) {
     return candidates(limit).tasks;
@@ -745,18 +772,92 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
   /** Commands never approve, enable auto-merge, merge, publish or close an issue. */
   function execute(args: string[]) {
     const [action = 'plan', first, second, head, round] = args;
-    if (action === 'parallel' || action === 'dispatch') {
+    const tracking = args.indexOf('--report');
+    const store = reports(adapters.reportDirectory);
+    const key = args[tracking + 1];
+    const tracked = tracking < 0 ? undefined : store.command([text(key)]);
+    const entry =
+      typeof tracked === 'object'
+        ? tracked.items.find((row) => row.issue === Number(first))
+        : undefined;
+    if (
+      tracking >= 0 &&
+      (!entry ||
+        !tracked ||
+        typeof tracked === 'string' ||
+        tracked.endedAt ||
+        tracking !== args.length - 2 ||
+        !['claim', 'submit', 'advance', 'pass', 'repair', 'sync'].includes(action) ||
+        tracking !==
+          (action === 'claim'
+            ? 2
+            : ['submit', 'sync'].includes(action)
+              ? 4
+              : action === 'repair'
+                ? 6
+                : 5) ||
+        (entry.pr && Number(second) !== entry.pr) ||
+        (action === 'submit' &&
+          entry.state === 'planned' &&
+          (!entry.pr || tracked.plan.find((t) => t.issue === entry.issue)?.head !== head)) ||
+        (action === 'claim' && tracked.plan.find((t) => t.issue === entry.issue)?.pr !== 0) ||
+        (action === 'claim' && entry.state !== 'planned') ||
+        (action === 'submit' && !['working', 'planned'].includes(entry.state)) ||
+        (['advance', 'sync'].includes(action) && entry.state !== 'waiting') ||
+        (['advance', 'repair', 'pass', 'sync'].includes(action) &&
+          entry.submittedHead &&
+          entry.submittedHead !== head) ||
+        (action === 'claim' &&
+          tracked.serial &&
+          tracked.items.some((i) => i.state === 'working')) ||
+        (['advance', 'repair'].includes(action) && entry.repairs !== Number(round)) ||
+        (['pass', 'repair'].includes(action) && entry.state !== 'reviewing'))
+    )
+      throw new Error('Reconcile batch report before continuing');
+    function event(name: string, ...extra: string[]) {
+      if (entry) store.command([text(key), 'event', String(entry.issue), name, ...extra]);
+    }
+    function failure(reason: string) {
+      if (entry)
+        store.command([
+          text(key),
+          'set',
+          String(entry.issue),
+          entry.repairs >= 2 ? 'deferred' : 'failed',
+          String(entry.pr),
+          '-',
+          entry.tests,
+          reason === 'ci' ? 'fail' : entry.ci,
+          String(entry.repairs),
+          reason,
+        ]);
+    }
+    if (action === 'recover') {
+      if (args.length !== 2) throw new Error('Expected recover ID');
+      return store.recover(text(first), (issue) => fingerprint(active(issue).body));
+    }
+    if (action === 'parallel' || action === 'dispatch' || action === 'schedule') {
       if (args.length > 3 || args.includes('--record'))
         throw new Error('Read-only preview or dispatch');
-      const slots = executorSlots(second, adapters.environment ?? process.env);
+      const capacity = executorSlots(second, adapters.environment ?? process.env);
       if (action === 'parallel') {
-        const { issues, tasks, completed } = candidates(Number(first ?? 3));
-        return preview(issues, tasks, completed, slots);
+        const { issues, tasks, completed } = selection(Number(first ?? 3), capacity, true);
+        return preview(issues, tasks, completed, capacity);
       }
-      const report = reports(adapters.reportDirectory).command([text(first), 'json']);
+      const report = store.command([text(first), 'json']);
       if (typeof report === 'string' || report.endedAt) throw new Error('Expected active report');
-      const { issues, completed, tasks } = candidates(50);
+      const slots = report.serial ? 1 : capacity;
       const running = report.items.filter((row) => row.state === 'working');
+      if (running.length >= slots || !report.items.some((row) => row.state === 'planned')) {
+        if (action === 'schedule') store.observeBlocking(report, new Set());
+        return [];
+      }
+      const focus = new Set(
+        report.items
+          .filter((row) => ['working', 'planned'].includes(row.state))
+          .map((row) => row.issue),
+      );
+      const { issues, completed, tasks } = candidates(50, focus);
       const selectable = report.plan
         .flatMap((task) => {
           const state = report.items.find((row) => row.issue === task.issue)?.state;
@@ -779,11 +880,84 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
           return [{ ...task, head: task.head ?? '', running: state === 'working' }];
         })
         .sort((a, b) => Number(b.running) - Number(a.running));
-      if (running.length >= slots) return [];
-      const group = preview(issues, selectable, completed, slots).groups[0];
+      const { groups } = preview(issues, selectable, completed, slots);
+      const group = groups[0];
       if (running.some((row) => !group?.tasks.some((task) => task.issue === row.issue)))
         throw new Error('Reconcile conflicting active reservations');
+      if (action === 'schedule') {
+        const activeTasks = group?.tasks.slice(0, running.length) ?? [];
+        const blocked = groups
+          .flatMap((wave) => wave.tasks)
+          .filter((task) =>
+            activeTasks.some((worker) => conflict(worker.reservation, task.reservation)),
+          );
+        store.observeBlocking(report, new Set(blocked.map((task) => task.issue)));
+      }
       return group?.tasks.slice(running.length) ?? [];
+    }
+    if (action === 'retry') {
+      // The coordinator alone admits one bounded attempt after a fresh reservation check.
+      if (args.length !== 5) throw new Error('Expected retry ID I SLOTS SHA-or-dash');
+      const id = text(first);
+      const report = store.command([id]);
+      if (typeof report === 'string' || report.endedAt) throw new Error('Expected active report');
+      const issue = numberId(Number(second));
+      const row = report.items.find((i) => i.issue === issue);
+      const running = report.items.filter((i) => i.state === 'working' && i.issue !== issue);
+      const capacity = executorSlots(head, adapters.environment ?? process.env);
+      const slots = report.serial ? 1 : capacity;
+      if (
+        !row ||
+        row.state !== 'failed' ||
+        row.repairs >= 2 ||
+        !['ci', 'tests', 'review', 'conflict'].includes(row.reason)
+      )
+        throw new Error('Repair not authorized');
+      if (running.length >= slots) return 'busy';
+      const ids = [...running.map((i) => i.issue), issue];
+      const { issues, completed, tasks, prs } = candidates(50, new Set(ids));
+      const reservations = ids.map((n) => {
+        const task = report.plan.find((t) => t.issue === n);
+        const current = issues.find((i) => i.number === n);
+        if (
+          !task ||
+          !current ||
+          current.assigned ||
+          task.digest !== fingerprint(current.body) ||
+          dependencies(current.body).some((dep) => !completed.has(dep))
+        )
+          throw new Error('Reconcile repair reservation');
+        return { ...task, head: task.head ?? '' };
+      });
+      const live = tasks.find((t) => t.issue === issue);
+      const current = active(issue);
+      if (
+        fingerprint(current.body) !== report.plan.find((t) => t.issue === issue)?.digest ||
+        (row.pr
+          ? live?.pr !== row.pr || live.head !== round || live.action !== 'repair'
+          : round !== '-' ||
+            !current.labels.includes('agent:in-progress') ||
+            prs.some(
+              (pr) =>
+                pr.branch === 'codex/issue-' + issue ||
+                parseClosingIssueNumbers(pr.body).includes(issue),
+            ))
+      )
+        throw new Error('Reconcile repair target');
+      if (preview(issues, reservations, completed, slots).groups.length !== 1) return 'busy';
+      store.command([
+        id,
+        'set',
+        String(issue),
+        'working',
+        String(row.pr ?? '-'),
+        '-',
+        'unknown',
+        'unknown',
+        String(row.repairs + 1),
+        'unknown',
+      ]);
+      return { issue, repairs: row.repairs + 1 };
     }
     if (action === 'scope') {
       const issue = active(numberId(Number(first)));
@@ -809,7 +983,8 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     }
     // Only a live batch can remove reviewed work. Keep stdout reserved for the plan.
     if (action === 'plan' && second === '--record') {
-      if (args.length !== 3 || !first || !/^(?:[1-9]|[1-4][0-9]|50)$/u.test(first))
+      executorSlots(head, adapters.environment ?? process.env);
+      if (args.length > 4 || !first || !/^(?:[1-9]|[1-4][0-9]|50)$/u.test(first))
         throw new Error('Invalid batch size');
       const summary = transport.run(process.execPath, [
         'scripts/agent/worktree.mts',
@@ -836,7 +1011,10 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     }
     if (action === 'report') return reports(adapters.reportDirectory).command(args.slice(1));
     if (action === 'plan') {
-      const { issues, tasks } = candidates(Number(first ?? 3));
+      const { issues, tasks } = selection(
+        Number(first ?? 3),
+        executorSlots(head, adapters.environment ?? process.env),
+      );
       if (second !== '--record') return tasks;
       return reports(adapters.reportDirectory).start(
         tasks.map((task) => ({
@@ -862,8 +1040,15 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     const issue = active(id);
     if (action === 'claim') {
       const task = snapshot(50).find((entry) => entry.issue === id);
+      if (
+        entry &&
+        typeof tracked === 'object' &&
+        tracked.plan.find((t) => t.issue === id)?.digest !== fingerprint(issue.body)
+      )
+        throw new Error('Changed reservation');
       if (!task || task.pr) throw new Error('No claimable task');
       move(id, issue.labels, 'agent:in-progress');
+      event('start');
       return task;
     }
     if (action === 'defer' && !second) {
@@ -904,6 +1089,7 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     if (action === 'submit') {
       move(pr, labels, 'agent:review', ['agent:batch', ...risk]);
       move(id, issue.labels, 'agent:pr-open');
+      event('submitted', String(pr), head);
       return 'review';
     }
     if (!labels.includes('agent:batch')) throw new Error('Unmanaged PR');
@@ -922,6 +1108,11 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       }
       if (result.action === 'synced') {
         const fresh = api('pulls/' + pr);
+        if (entry) {
+          if (!result.head || record(fresh.head).sha !== result.head)
+            throw new Error('Head moved during sync');
+          event('submitted', String(pr), result.head);
+        }
         move(pr, names(fresh.labels), 'agent:review', [
           'agent:batch',
           ...issue.labels.filter((label) => label.startsWith('risk:')),
@@ -980,17 +1171,22 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
         action === 'defer' ? 'agent:deferred' : repairState(args[5] ?? 'changes', Number(round));
       move(pr, labels, state);
       if (state === 'agent:deferred') move(id, issue.labels, state);
+      failure('review');
       return state;
     }
     const checks = detail(pr);
     if (checks.head !== head) throw new Error('Head moved during review');
     if (action === 'status') return checks.status;
     if (action === 'advance') {
+      if (checks.status === 'review') event('review');
       if (checks.status === 'wait' || checks.status === 'review') return checks.status;
       if (checks.status === 'conflict' && checks.mergeState === 'BEHIND') return 'behind';
       const state = repairState(checks.status, Number(round));
       move(pr, labels, state);
       if (state === 'agent:deferred') move(id, issue.labels, state);
+      failure(
+        checks.status === 'failed' ? 'ci' : checks.status === 'conflict' ? 'conflict' : 'review',
+      );
       return state;
     }
     if (
@@ -1057,6 +1253,19 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     )
       throw new Error('Review invalidated');
     move(pr, names(fresh.labels), 'agent:queued');
+    if (entry)
+      store.command([
+        text(key),
+        'set',
+        String(id),
+        'queued',
+        String(pr),
+        text(head),
+        'pass',
+        'pass',
+        String(entry.repairs),
+        'unknown',
+      ]);
     return 'queued';
   }
   return execute;
@@ -1068,8 +1277,11 @@ if (import.meta.main) {
     const guarded =
       action === 'coordinator' ||
       action === 'claim' ||
+      action === 'recover' ||
+      action === 'retry' ||
+      action === 'schedule' ||
       (action === 'plan' && args.includes('--record')) ||
-      (action === 'report' && ['set', 'finish'].includes(args[2] ?? '')) ||
+      (action === 'report' && ['set', 'finish', 'event'].includes(args[2] ?? '')) ||
       ['submit', 'advance', 'repair', 'pass', 'defer', 'sync'].includes(action ?? '') ||
       (action === 'queue' && !mode);
     if (guarded) {

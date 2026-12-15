@@ -27,10 +27,11 @@ export function run(binary: string, args: string[]) {
   }).trim();
 }
 /** Read all pages or fail before making a selection. */
-export function pages(binary: string, endpoint: string) {
+export function pages(binary: string, endpoint: string, previewOnly = false) {
   const data: unknown = JSON.parse(
     run(binary, [
       'api',
+      ...(previewOnly ? ['--cache', '10s'] : []),
       '--paginate',
       '--slurp',
       'repos/{owner}/{repo}/' + endpoint + (endpoint.includes('?') ? '&' : '?') + 'per_page=100',
