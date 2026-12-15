@@ -132,15 +132,41 @@ fi
 BIN_LINK="$INSTALL_ROOT/bin/cospace-companion"
 
 if [ "$UNINSTALL" = true ]; then
-  if [ -x "$BIN_LINK" ]; then
-    if [ -n "$BROWSERS" ]; then
-      "$BIN_LINK" uninstall-host --browser "$BROWSERS" || true
-    else
-      "$BIN_LINK" uninstall-host || true
-    fi
-  else
-    echo 'No CoSpace Companion installation was found; browser registration was not changed.' >&2
+  if [ ! -d "$INSTALL_ROOT" ]; then
+    echo 'No CoSpace Companion installation was found; nothing to remove.'
+    exit 0
   fi
+  UNINSTALL_BIN=
+  if [ -x "$BIN_LINK" ]; then
+    UNINSTALL_BIN="$BIN_LINK"
+  else
+    for candidate in "$INSTALL_ROOT"/versions/*/cospace-companion; do
+      if [ -x "$candidate" ]; then
+        UNINSTALL_BIN="$candidate"
+      fi
+    done
+  fi
+  if [ -z "$UNINSTALL_BIN" ]; then
+    echo 'CoSpace Companion files remain, but the executable entry is missing; browser registrations were not changed.' >&2
+    echo "Inspect and restore $INSTALL_ROOT, or remove the browser registrations manually, then retry uninstall." >&2
+    exit 1
+  fi
+  if [ -n "$BROWSERS" ]; then
+    if "$UNINSTALL_BIN" uninstall-host --browser "$BROWSERS"; then UNINSTALL_STATUS=0; else UNINSTALL_STATUS=$?; fi
+  else
+    if "$UNINSTALL_BIN" uninstall-host; then UNINSTALL_STATUS=0; else UNINSTALL_STATUS=$?; fi
+  fi
+  if [ "$UNINSTALL_STATUS" -ne 0 ]; then
+    echo "CoSpace Companion was not fully removed; $INSTALL_ROOT was kept for retry." >&2
+    exit "$UNINSTALL_STATUS"
+  fi
+  case "$BROWSERS" in
+    ''|all) ;;
+    *)
+      echo "CoSpace Companion is kept at $INSTALL_ROOT because other browser registrations may still use it. Run this command without --browser to remove it completely."
+      exit 0
+      ;;
+  esac
   rm -rf "$INSTALL_ROOT"
   echo 'CoSpace Companion removed. Your documents stay in the browser extension.'
   exit 0

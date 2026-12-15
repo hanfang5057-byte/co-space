@@ -272,12 +272,112 @@ fn uninstall_host(args: &[String]) -> i32 {
         .unwrap_or_else(|| install::BROWSERS.to_vec());
     match install::uninstall(&browsers, &executable) {
         Ok(report) => {
-            if report.registered.is_empty() && report.manifests.is_empty() {
-                println!("No CoSpace-owned browser bridge registration was found.");
-            } else {
-                println!("Removed the CoSpace browser bridge registration. Browser data was not changed.");
+            for entry in &report.entries {
+                match entry.state {
+                    install::UninstallState::Removed => println!(
+                        "{} ({}): removed the CoSpace registration at {}.",
+                        entry.name,
+                        entry.browser,
+                        entry.manifest.display()
+                    ),
+                    install::UninstallState::Absent => println!(
+                        "{} ({}): no CoSpace-owned registration found.",
+                        entry.name, entry.browser
+                    ),
+                    install::UninstallState::Preserved => {
+                        println!(
+                            "{} ({}): kept the existing registration at {} because it is not provably CoSpace-owned.",
+                            entry.name,
+                            entry.browser,
+                            entry.manifest.display()
+                        );
+                        if let Some(detail) = entry.detail.as_deref() {
+                            println!("  {detail}.");
+                        }
+                        println!(
+                            "  Inspect or remove this registration manually, then run this command again."
+                        );
+                    }
+                    install::UninstallState::Failed => {
+                        eprintln!(
+                            "{} ({}): could not remove the CoSpace registration at {}; it was kept for retry.",
+                            entry.name,
+                            entry.browser,
+                            entry.manifest.display()
+                        );
+                        if let Some(detail) = entry.detail.as_deref() {
+                            eprintln!("  {detail}.");
+                        }
+                    }
+                    install::UninstallState::Shared => {
+                        println!(
+                            "{} ({}): kept the shared registration at {} for other browsers.",
+                            entry.name,
+                            entry.browser,
+                            entry.manifest.display()
+                        );
+                    }
+                }
             }
-            0
+            if let Some(shared) = &report.shared {
+                match shared.state {
+                    install::UninstallState::Removed => println!(
+                        "Removed the shared browser registration manifest at {}.",
+                        shared.path.display()
+                    ),
+                    install::UninstallState::Absent | install::UninstallState::Shared => {
+                        if shared.state == install::UninstallState::Shared {
+                            println!(
+                                "Kept the shared browser registration manifest at {} for: {}.",
+                                shared.path.display(),
+                                shared.retained_for.join(", ")
+                            );
+                        }
+                    }
+                    install::UninstallState::Preserved => {
+                        println!(
+                            "Kept the shared browser registration manifest at {} because it is not provably CoSpace-owned.",
+                            shared.path.display()
+                        );
+                        if let Some(detail) = shared.detail.as_deref() {
+                            println!("  {detail}.");
+                        }
+                        println!(
+                            "  Inspect or remove this registration manually, then run this command again."
+                        );
+                    }
+                    install::UninstallState::Failed => {
+                        eprintln!(
+                            "Could not remove the shared browser registration manifest at {}; it was kept for retry.",
+                            shared.path.display()
+                        );
+                        if let Some(detail) = shared.detail.as_deref() {
+                            eprintln!("  {detail}.");
+                        }
+                    }
+                }
+            }
+            if !report.remaining.is_empty() {
+                println!(
+                    "Still registered for unselected browsers: {}. Those registrations were left unchanged.",
+                    report.remaining.join(", ")
+                );
+            }
+            if report.clean() {
+                if report.complete() {
+                    println!("No CoSpace-owned browser bridge registration remains.");
+                } else {
+                    println!(
+                        "The selected browser registrations were handled; other registrations remain, so the Companion installation must be kept."
+                    );
+                }
+                0
+            } else {
+                eprintln!(
+                    "Some browser registrations were kept. Resolve the paths above, then run this command again."
+                );
+                1
+            }
         }
         Err(error) => {
             eprintln!("{error}");
