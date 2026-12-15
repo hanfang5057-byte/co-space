@@ -328,6 +328,7 @@ let environment: PreparedEnvironment | undefined;
 let browserRunning = false;
 let port: number | undefined;
 let mcp: McpClient | undefined;
+let mcpVersion: string | undefined;
 const sidebarServers: ReturnType<typeof createHttpServer>[] = [];
 const assertions: E2EAssertion[] = [];
 
@@ -418,6 +419,9 @@ async function ensureMcp(): Promise<McpClient> {
   });
   if (!(init.result as { capabilities?: unknown } | undefined)?.capabilities)
     throw new Error('initialize returned no capabilities');
+  const serverInfo = record(record(init.result)?.serverInfo);
+  if (typeof serverInfo?.version !== 'string') throw new Error('initialize returned no version');
+  mcpVersion = serverInfo.version;
   await client.notify('notifications/initialized');
   logOnce('mcp', 'MCP initialized');
   const expectedTools = [
@@ -437,6 +441,27 @@ async function ensureMcp(): Promise<McpClient> {
   if (JSON.stringify(tools) !== JSON.stringify(expectedTools))
     throw new Error('MCP tool catalog changed');
   return client;
+}
+
+function doctorRuntime(environment: NodeJS.ProcessEnv): {
+  report: Record<string, unknown>;
+  runtime: Record<string, unknown>;
+} {
+  const result = spawnSync(companion, ['doctor', '--json'], {
+    env: environment,
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+  if (result.error || result.status === null) throw new Error('doctor did not return a report');
+  let report: Record<string, unknown> | null;
+  try {
+    report = record(JSON.parse(result.stdout));
+  } catch {
+    throw new Error('doctor returned invalid JSON');
+  }
+  const runtime = record(report?.runtime);
+  if (!report || !runtime) throw new Error('doctor report is missing runtime state');
+  return { report, runtime };
 }
 
 function requireMcp(): McpClient {
@@ -569,6 +594,44 @@ async function runPopupScenario() {
         ? true
         : undefined,
     ),
+  );
+  await step('popup.doctor', () => {
+    if (typeof mcpVersion !== 'string') throw new Error('MCP version is unknown');
+    const environment = requireEnvironment().environment;
+    const { report, runtime } = doctorRuntime(environment);
+    if (
+      report.version !== mcpVersion ||
+      runtime.companionVersion !== mcpVersion ||
+      runtime.state !== 'connected' ||
+      runtime.connected !== true ||
+      runtime.extensionConnected !== true ||
+      runtime.errorCode != null ||
+      typeof runtime.updateState !== 'string'
+    )
+      throw new Error('doctor did not report the live host, extension and update state');
+    const text = spawnSync(companion, ['doctor'], {
+      env: environment,
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    if (
+      text.error ||
+      typeof text.stdout !== 'string' ||
+      !text.stdout.includes(
+        `Bridge: answering as ${mcpVersion}, protocol ${String(runtime.protocolVersion)}, update`,
+      ) ||
+      !text.stdout.includes('Extension: connected')
+    )
+      throw new Error('doctor text output did not report the live host and extension');
+  });
+  await step('popup.bridge_version', () =>
+    waitFor('popup to show the host version', 10_000, async () => {
+      if (typeof mcpVersion !== 'string') return undefined;
+      const title = String(
+        await tabText(popup, "document.querySelector('.status-pill')?.getAttribute('title') ?? ''"),
+      );
+      return title.includes(mcpVersion) ? true : undefined;
+    }),
   );
   await step('popup.click_document', async () => {
     const clicked = await tabText(
@@ -981,6 +1044,11 @@ async function runSuggestionsScenario() {
 async function runOfflineScenario() {
   const doc = await step('offline.create_document', () => createDocument('offline'));
   await step('offline.stop', () => stopBrowser());
+  await step('offline.doctor_host_offline', async () => {
+    const { runtime } = doctorRuntime(requireEnvironment().environment);
+    if (runtime.state !== 'host-offline' || runtime.connected !== false)
+      throw new Error('doctor did not report the missing host');
+  });
   await step('offline.preview_closed', async () => {
     const closed = await fetch(doc.preview, { signal: AbortSignal.timeout(2000) }).then(
       () => false,
@@ -1014,6 +1082,15 @@ async function runOfflineScenario() {
         : undefined;
     });
     reviewUrl(reconnected);
+  });
+  await step('offline.doctor_reconnected', async () => {
+    const { runtime } = doctorRuntime(requireEnvironment().environment);
+    if (
+      runtime.state !== 'connected' ||
+      runtime.connected !== true ||
+      runtime.extensionConnected !== true
+    )
+      throw new Error('doctor did not recover after the bridge reconnected');
   });
   logOnce('reconnect', 'reconnected and issued a fresh preview link');
 }
