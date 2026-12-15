@@ -1,6 +1,7 @@
 import {
   documentSummary,
   type ReviewKernel,
+  type ReviewStorage,
   type ReviewTree,
 } from '../../packages/review-core/index.ts';
 
@@ -9,8 +10,8 @@ import {
  * use. Production hosts wrap the same kernel (see the DSH local space); this
  * test seam keeps shell, ownership and HTTP concerns out of tool tests.
  */
-export function kernelToolService(kernel: ReviewKernel) {
-  return new Proxy({} as ReviewKernel & { getTreeSnapshot(): ReviewTree }, {
+export function kernelToolService<TStorage extends ReviewStorage>(kernel: ReviewKernel<TStorage>) {
+  return new Proxy({} as ReviewKernel<TStorage> & { getTreeSnapshot(): ReviewTree }, {
     get: (_target, property) => {
       if (property === 'getTreeSnapshot')
         return () => {
