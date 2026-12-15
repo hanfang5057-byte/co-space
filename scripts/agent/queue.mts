@@ -220,7 +220,10 @@ export interface MergeSnapshot {
  * prove is a blocker, including an unknown merge state, a stale receipt, a
  * superseded check, an unresolved discussion or a blocking label.
  */
-export function mergeReadiness(snapshot: MergeSnapshot): {
+export function mergeReadiness(
+  snapshot: MergeSnapshot,
+  nativeAdmission?: boolean,
+): {
   ready: boolean;
   blockers: MergeBlocker[];
 } {
@@ -269,15 +272,16 @@ export function mergeReadiness(snapshot: MergeSnapshot): {
     add('changes', 'A reviewer requested changes.');
   else if (snapshot.reviewDecision === 'REVIEW_REQUIRED')
     add('review-required', 'A required human review is still missing.');
-  if (
-    !snapshot.labels.includes('agent:awaiting-approval') &&
-    !snapshot.labels.includes('agent:merge-ready')
-  )
+  if (!(
+    nativeAdmission ??
+    (snapshot.labels.includes('agent:awaiting-approval') ||
+      snapshot.labels.includes('agent:merge-ready'))
+  ))
     add('queue', 'The pull request is not the delivery head; wait for the queue.');
   const checks = latestChecks(snapshot.checks);
   for (const name of REQUIRED_CHECKS) {
     const check = checks.find((entry) => entry.name === name);
-    if (!check || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(check.conclusion))
+    if (!check || check.conclusion !== 'SUCCESS')
       add(
         'checks',
         'Required check is not passing: ' + name + ' (' + (check?.conclusion ?? 'missing') + ').',

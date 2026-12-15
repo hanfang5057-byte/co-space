@@ -1,0 +1,81 @@
+name: Agent delivery
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/agent-delivery.yml'
+      - 'scripts/agent/delivery*.mts'
+  push:
+    branches: [dev]
+  pull_request_target:
+    branches: [dev]
+    types: [opened, synchronize, reopened, closed, edited, ready_for_review, converted_to_draft, labeled, unlabeled]
+  workflow_run:
+    workflows: [CI, Agent approval gate]
+    types: [completed]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [reconcile, claim, heartbeat, release, complete, defect, infrastructure]
+        default: reconcile
+      task:
+        type: string
+      attempt:
+        type: string
+      evidence:
+        type: string
+permissions: {}
+jobs:
+  preview:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - run: node --test test/agent-delivery.test.ts
+      - name: Preview current dev pull requests without writes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/agent/delivery-cli.mts preview
+  reconcile:
+    if: >-
+      github.event_name != 'pull_request' &&
+      vars.COSPACE_DELIVERY == 'native' &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+      issues: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: dev
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - name: Reconcile current GitHub evidence and worker leases
+        env:
+          COSPACE_DELIVERY: ${{ vars.COSPACE_DELIVERY }}
+          GH_TOKEN: ${{ github.token }}
+          DELIVERY_ACTION: ${{ inputs.action }}
+          DELIVERY_TASK: ${{ inputs.task }}
+          DELIVERY_ATTEMPT: ${{ inputs.attempt }}
+          DELIVERY_EVIDENCE: ${{ inputs.evidence }}
+        run: node scripts/agent/delivery-cli.mts apply

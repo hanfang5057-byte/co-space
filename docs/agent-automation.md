@@ -1,5 +1,7 @@
 # Manual issue batches
 
+For the opt-in GitHub-native delivery mode, follow [the delivery runbook](pr-delivery-design.md) before using queue commands. The serial delivery instructions below apply when COSPACE_DELIVERY is unset.
+
 Two independent sessions share GitHub issues and PRs. Run the [intake skill](../.agents/skills/cospace-issue/SKILL.md) to file issues. Start the [batch skill](../.agents/skills/cospace-batch/SKILL.md) in a separate session only when requested. The agent drives the loop using its existing tools. No daemon, polling schedule, additional model API key or GitHub App private key is required. Disable any old external auto-merge prompt before switching. Keep release credentials in Actions.
 
 Use one coordinator at a time per repository. Use the existing gh login for the intended repository. Check `npm run check:agent-labels` and provision missing labels once with `node scripts/agent/labels.mts --apply --missing-only`. No token belongs in a prompt or worktree.
