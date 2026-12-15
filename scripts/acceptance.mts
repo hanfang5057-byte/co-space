@@ -8,16 +8,17 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  statSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { validateScenarioReport, type E2EScenarioReport } from './lib/companion-e2e-report.mts';
 import { parsePageCommand, type AcceptancePageCommand } from './lib/acceptance-page.mts';
 import {
   capturePage,
@@ -39,7 +40,9 @@ import {
 const [action = '', pr = '', sha = '', run = '', ...rest] = process.argv.slice(2);
 const host = process.env.COSPACE_E2E_CHROME ?? '';
 const valid =
-  /^[1-9]\d{0,8}$/.test(pr) && /^[a-f0-9]{40}$/.test(sha) && /^[a-zA-Z0-9_-]{1,48}$/.test(run);
+  /^(?:0|[1-9]\d{0,8})$/.test(pr) &&
+  /^[a-f0-9]{40}$/.test(sha) &&
+  /^[a-zA-Z0-9_-]{1,48}$/.test(run);
 const identity = { pr: Number(pr), sha, run };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const key = hash(JSON.stringify(identity)).slice(0, 24);
@@ -88,6 +91,64 @@ function result(
       ...(valid && action === 'prepare' && status === 'passed'
         ? { directory: dir, ipc: file('home/.cospace-browser-bridge/run/bridge.sock') }
         : {}),
+    }),
+  );
+  if (status === 'failed' || status === 'blocked') process.exitCode = 1;
+}
+
+function readScenarioReport():
+  { ok: true; report?: E2EScenarioReport; raw: string } | { ok: false } {
+  const target = file('scenario.json');
+  if (!existsSync(target)) return { ok: true, raw: '' };
+  try {
+    if (!lstatSync(target).isFile()) return { ok: false };
+    const raw = readFileSync(target, 'utf8');
+    if (raw.length > 1_000_000) return { ok: false };
+    const report = validateScenarioReport(JSON.parse(raw) as unknown);
+    return report ? { ok: true, report, raw } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Report the lifecycle and any scenario assertions without exposing browser content. */
+function reportResult(port?: number) {
+  const scenarioResult = existsSync(dir) ? readScenarioReport() : { ok: true as const, raw: '' };
+  if (!scenarioResult.ok) return result('blocked', 'invalid_scenario');
+  const report = scenarioResult.report;
+  let status: 'passed' | 'failed' | 'blocked' = port ? 'passed' : 'failed';
+  let reason = port ? 'host_responded' : 'host_unavailable';
+  if (report?.status === 'failed') {
+    status = 'failed';
+    reason = 'scenario_failed';
+  } else if (report?.status === 'blocked') {
+    status = 'blocked';
+    reason = 'scenario_blocked';
+  }
+  const assertion = { name: reason, status };
+  const assertions = [...(report?.assertions ?? []), assertion];
+  const evidence = JSON.stringify({ ...identity, scenario, assertions });
+  const temp = file(randomUUID());
+  writeFileSync(temp, evidence, { flag: 'wx', mode: 0o600 });
+  renameSync(temp, file('lifecycle.json'));
+  const index: { name: string; sha256: string }[] = [
+    { name: 'lifecycle.json', sha256: hash(evidence) },
+  ];
+  if (report) {
+    index.push({ name: 'scenario.json', sha256: hash(scenarioResult.raw) });
+    index.push(...report.evidence);
+  }
+  console.log(
+    JSON.stringify({
+      ...identity,
+      platform: process.platform,
+      arch: process.arch,
+      scenario,
+      status,
+      reason,
+      assertions,
+      evidence: index,
+      ...(port ? { port } : {}),
     }),
   );
   if (status === 'failed' || status === 'blocked') process.exitCode = 1;
@@ -156,29 +217,6 @@ function extensionIdForInstance(): string | undefined {
     return /^[a-p]{32}$/.test(value) ? value : undefined;
   } catch {
     return undefined;
-  }
-}
-
-function extensionDirectory(): { path: string; id: string } | undefined {
-  const configured = process.env.COSPACE_E2E_EXTENSION ?? '';
-  if (!configured || !path.isAbsolute(configured)) return;
-  try {
-    const resolved = realpathSync(configured);
-    if (!statSync(resolved).isDirectory()) return;
-    const manifest = JSON.parse(
-      readFileSync(path.join(resolved, 'manifest.json'), 'utf8'),
-    ) as unknown;
-    if (
-      manifest === null ||
-      typeof manifest !== 'object' ||
-      !('key' in manifest) ||
-      typeof manifest.key !== 'string'
-    )
-      return;
-    const id = extensionIdFromKey(manifest.key);
-    return id ? { path: resolved, id } : undefined;
-  } catch {
-    return;
   }
 }
 
@@ -399,9 +437,17 @@ async function execute() {
     );
   if (
     !valid ||
-    !['prepare', 'start', 'inspect', 'report', 'cleanup', 'cleanup-dsh', 'dsh', 'page'].includes(
-      action,
-    )
+    ![
+      'prepare',
+      'start',
+      'stop',
+      'inspect',
+      'report',
+      'cleanup',
+      'cleanup-dsh',
+      'dsh',
+      'page',
+    ].includes(action)
   )
     return result('blocked', 'invalid_arguments');
   let pageCommand: AcceptancePageCommand | undefined;
@@ -477,7 +523,7 @@ async function execute() {
       await runPageAction(port, pageCommand!);
       return;
     }
-    if (action === 'cleanup') {
+    if (action === 'cleanup' || action === 'stop') {
       if (pids.length > 1) return result('blocked', 'ambiguous_owner');
       const pid = pids[0];
       if (pid && browsers().includes(pid)) process.kill(pid, 'SIGTERM');
@@ -490,6 +536,7 @@ async function execute() {
         for (let i = 0; i < 30 && browsers().length; i++) await delay(100);
       }
       if (browsers().length || (await probe())) return result('blocked', 'host_busy');
+      if (action === 'stop') return result('passed', pid ? 'stopped' : 'already_stopped');
       renameSync(dir, discard);
       rmSync(discard, { recursive: true, force: true });
       return result('passed', 'cleaned');
@@ -499,10 +546,39 @@ async function execute() {
       if (pids.length || (await probe())) return result('blocked', 'run_busy');
       if (!['home', 'profile', 'tmp', 'build'].every((name) => privateDirectory(file(name))))
         return result('blocked', 'unsafe_directory');
-      const extension = extensionDirectory();
-      if (process.env.COSPACE_E2E_EXTENSION && !extension)
-        return result('blocked', 'invalid_extension');
-      if (extension) privateWrite('extension-id', extension.id);
+      const extension: string[] = [];
+      let extensionId: string | undefined;
+      const extensionPath = process.env.COSPACE_E2E_EXTENSION;
+      if (extensionPath !== undefined) {
+        try {
+          if (!path.isAbsolute(extensionPath)) throw new Error('invalid_extension');
+          const resolved = realpathSync(extensionPath);
+          const manifestPath = path.join(resolved, 'manifest.json');
+          if (!statSync(resolved).isDirectory() || !statSync(manifestPath).isFile())
+            throw new Error('invalid_extension');
+          try {
+            const manifest: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'));
+            if (
+              manifest !== null &&
+              typeof manifest === 'object' &&
+              'key' in manifest &&
+              typeof manifest.key === 'string'
+            )
+              extensionId = extensionIdFromKey(manifest.key);
+          } catch {
+            /* An extension without a readable key is still valid for lifecycle tests. */
+          }
+          extension.push(
+            '--no-sandbox',
+            '--disable-gpu',
+            '--load-extension=' + resolved,
+            '--disable-extensions-except=' + resolved,
+          );
+        } catch {
+          return result('blocked', 'invalid_extension');
+        }
+      }
+      if (extensionId) privateWrite('extension-id', extensionId);
       else rmSync(file('extension-id'), { force: true });
       const child = spawn(
         host,
@@ -513,12 +589,7 @@ async function execute() {
           marker,
           '--remote-debugging-port=0',
           '--cospace-run=' + key,
-          ...(extension
-            ? [
-                `--load-extension=${extension.path}`,
-                `--disable-extensions-except=${extension.path}`,
-              ]
-            : []),
+          ...extension,
           ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
           'about:blank',
         ],
@@ -529,6 +600,7 @@ async function execute() {
           env: {
             PATH: process.env.PATH,
             HOME: file('home'),
+            CHROME_CONFIG_HOME: file('home/.config'),
             TMPDIR: file('tmp'),
             XDG_CONFIG_HOME: file('home/.config'),
             XDG_DATA_HOME: file('home/.local/share'),
@@ -550,6 +622,7 @@ async function execute() {
       }
       return result('failed', 'start_failed');
     }
+    if (action === 'report') return reportResult(pids.length === 1 ? await probe() : undefined);
     const port = pids.length === 1 ? await probe() : undefined;
     return port ? result('passed', 'host_responded', port) : result('failed', 'host_unavailable');
   } finally {

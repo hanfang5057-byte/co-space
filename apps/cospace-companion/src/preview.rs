@@ -123,6 +123,9 @@ impl Preview {
     }
 
     fn serve(&self, mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
+        // macOS accepted sockets can inherit the listener's nonblocking mode;
+        // restore blocking writes so large review assets are not truncated.
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         let Some(request) = request(&mut stream, self.port)? else {

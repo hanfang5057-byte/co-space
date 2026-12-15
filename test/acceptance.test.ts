@@ -54,6 +54,11 @@ server.listen(0,'127.0.0.1',()=>fs.writeFileSync(dir+'/DevToolsActivePort',serve
     const second = call('start', 'b');
     assert.notEqual(first.port, second.port);
     assert.equal(call('start', 'a', 1).reason, 'run_busy');
+    assert.equal(call('stop').reason, 'stopped');
+    assert.equal(call('inspect', 'a', 1).status, 'failed');
+    const restarted = call('start');
+    assert.equal(restarted.status, 'passed');
+    assert.equal(typeof restarted.port, 'number');
     assert.equal(call('cleanup').reason, 'cleaned');
     assert.equal(call('cleanup').reason, 'already_clean');
     assert.equal(call('inspect', 'b').port, second.port);
@@ -61,5 +66,27 @@ server.listen(0,'127.0.0.1',()=>fs.writeFileSync(dir+'/DevToolsActivePort',serve
     assert.equal(report.sha, sha);
     assert.equal(JSON.stringify(report).includes(root), false);
     assert.match(report.evidence[0].sha256, /^[0-9a-f]{64}$/);
+    writeFileSync(
+      path.join(b.directory, 'scenario.json'),
+      JSON.stringify({
+        version: 1,
+        scenario: 'all',
+        status: 'failed',
+        reason: 'assertion_failed',
+        assertions: [{ name: 'mcp.create_document', status: 'failed' }],
+        evidence: [{ name: 'assertion-1', sha256: 'b'.repeat(64) }],
+      }),
+    );
+    const scenario = call('report', 'b', 1);
+    assert.equal(scenario.status, 'failed');
+    assert.equal(scenario.reason, 'scenario_failed');
+    assert.deepEqual(scenario.assertions[0], {
+      name: 'mcp.create_document',
+      status: 'failed',
+    });
+    assert.ok(scenario.evidence.some((entry: { name: string }) => entry.name === 'scenario.json'));
+    assert.ok(scenario.evidence.some((entry: { name: string }) => entry.name === 'assertion-1'));
+    writeFileSync(path.join(b.directory, 'scenario.json'), '{}');
+    assert.equal(call('report', 'b', 1).reason, 'invalid_scenario');
   },
 );
