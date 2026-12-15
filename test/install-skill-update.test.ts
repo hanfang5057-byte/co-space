@@ -59,6 +59,8 @@ interface ShimOptions {
   failReplace?: boolean;
   /** Make `mv` fail when it would replace the install marker. */
   failMarker?: boolean;
+  /** Make the available SHA-256 tool fail only for the Skill file. */
+  failSkillHash?: boolean;
 }
 
 /** Build a download site with a fake Companion archive and the published skill. */
@@ -150,6 +152,25 @@ exec "${mv}" "$@"
 `,
     );
     await chmod(path.join(shim, 'mv'), 0o755);
+  }
+  if (shims.failSkillHash) {
+    const sha256sum = realTool('sha256sum');
+    const shasum = sha256sum ? '' : realTool('shasum');
+    const tool = sha256sum ? 'sha256sum' : 'shasum';
+    const real = sha256sum || shasum;
+    assert.ok(real, 'the skill-checksum failure test needs a SHA-256 tool');
+    await writeFile(
+      path.join(shim, tool),
+      `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    *SKILL.md*) exit 1 ;;
+  esac
+done
+exec "${real}" "$@"
+`,
+    );
+    await chmod(path.join(shim, tool), 0o755);
   }
 
   return { root, home, skillDir: path.join(home, '.workbuddy/skills/cospace-review') };
@@ -432,7 +453,7 @@ test('installer treats each Agent copy independently', { skip }, async () => {
 });
 
 test(
-  'installer stops replacing an outdated copy when the backup cannot be verified',
+  'installer reports a verified-backup failure, preserves both files and retries',
   { skip },
   async () => {
     const sandbox = await createSandbox(false, { failBackup: true });
@@ -442,12 +463,24 @@ test(
       const markerPath = path.join(sandbox.skillDir, '.cospace-install.json');
       const originalMarker = await readFile(markerPath, 'utf8');
       const result = await install(sandbox);
-      assert.equal(result.status, 0, result.stderr);
+      assert.notEqual(result.status, 0);
       assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), older);
       assert.equal(await readFile(markerPath, 'utf8'), originalMarker);
       assert.equal((await backups(sandbox)).length, 0);
       assert.match(result.stderr, /backup could not be verified/);
+      assert.match(result.stderr, /Companion binary and browser registration completed/);
+      assert.match(
+        result.stdout,
+        /CoSpace skill summary: installed=0, current=0, skipped=0, failed=1/,
+      );
       assert.doesNotMatch(result.stdout, /Installed the CoSpace skill/);
+
+      await rm(path.join(sandbox.root, 'shim/cp'), { force: true });
+      const retry = await install(sandbox);
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), desired);
+      assert.equal((await readMarker(sandbox)).sha256, digest(desired));
+      assert.equal((await backups(sandbox)).length, 1);
     } finally {
       await rm(sandbox.root, { recursive: true, force: true });
     }
@@ -455,7 +488,7 @@ test(
 );
 
 test(
-  'installer leaves the original in place when the replacement rename fails',
+  'installer reports a replacement failure, leaves the original and retries',
   { skip },
   async () => {
     const sandbox = await createSandbox(false, { failReplace: true });
@@ -465,14 +498,22 @@ test(
       const markerPath = path.join(sandbox.skillDir, '.cospace-install.json');
       const originalMarker = await readFile(markerPath, 'utf8');
       const result = await install(sandbox);
-      assert.equal(result.status, 0, result.stderr);
+      assert.notEqual(result.status, 0);
       assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), older);
       assert.equal(await readFile(markerPath, 'utf8'), originalMarker);
       assert.match(result.stderr, /replacement could not be written/);
+      assert.match(result.stdout, /failed=1/);
       assert.doesNotMatch(result.stdout, /Installed the CoSpace skill/);
       const kept = await backups(sandbox);
       assert.equal(kept.length, 1);
       assert.equal(await readFile(path.join(sandbox.skillDir, kept[0]!), 'utf8'), older);
+
+      await rm(path.join(sandbox.root, 'shim/mv'), { force: true });
+      const retry = await install(sandbox);
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), desired);
+      assert.equal((await readMarker(sandbox)).sha256, digest(desired));
+      assert.ok((await backups(sandbox)).length >= 1);
     } finally {
       await rm(sandbox.root, { recursive: true, force: true });
     }
@@ -480,24 +521,149 @@ test(
 );
 
 test(
-  'installer does not claim ownership when the marker cannot be recorded',
+  'installer restores the previous copy after marker failure and retries',
   { skip },
   async () => {
     const sandbox = await createSandbox(false, { failMarker: true });
     try {
       const older = '# an older CoSpace skill\n';
       await writeCopy(sandbox, older, digest(older));
+      const markerPath = path.join(sandbox.skillDir, '.cospace-install.json');
+      const originalMarker = await readFile(markerPath, 'utf8');
       const result = await install(sandbox);
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), desired);
-      assert.equal((await readMarker(sandbox)).sha256, digest(older));
-      assert.match(result.stderr, /could not record its install marker/);
+      assert.notEqual(result.status, 0);
+      assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), older);
+      assert.equal(await readFile(markerPath, 'utf8'), originalMarker);
+      assert.equal((await backups(sandbox)).length, 1);
+      assert.match(result.stderr, /Could not record the CoSpace skill install marker/);
+      assert.match(result.stderr, /Restored the previous CoSpace skill/);
+      assert.match(result.stdout, /failed=1/);
       assert.doesNotMatch(result.stdout, /Installed the CoSpace skill/);
 
-      const again = await install(sandbox);
-      assert.equal(again.status, 0, again.stderr);
+      await rm(path.join(sandbox.root, 'shim/mv'), { force: true });
+      const retry = await install(sandbox);
+      assert.equal(retry.status, 0, retry.stderr);
       assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), desired);
-      assert.equal((await readMarker(sandbox)).sha256, digest(older));
+      assert.equal((await readMarker(sandbox)).sha256, digest(desired));
+      assert.ok((await backups(sandbox)).length >= 1);
+    } finally {
+      await rm(sandbox.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'installer reports skill download and checksum failures without writing a skill, then retries',
+  { skip },
+  async () => {
+    const sandbox = await createSandbox();
+    try {
+      const versionDir = path.join(sandbox.root, 'site/downloads/browser-companion', VERSION);
+      const skillPath = path.join(versionDir, 'skills/cospace-review/SKILL.md');
+      const checksumPath = `${skillPath}.sha256`;
+      const published = await readFile(skillPath);
+      const publishedChecksum = await readFile(checksumPath);
+      const installed = path.join(sandbox.skillDir, 'SKILL.md');
+      const marker = path.join(sandbox.skillDir, '.cospace-install.json');
+
+      await rm(skillPath);
+      let result = await install(sandbox);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Could not download the CoSpace skill/);
+      assert.match(result.stderr, /Companion binary and browser registration completed/);
+      assert.match(
+        result.stdout,
+        /CoSpace skill summary: installed=0, current=0, skipped=0, failed=1/,
+      );
+      await assert.rejects(lstat(installed), { code: 'ENOENT' });
+      await assert.rejects(lstat(marker), { code: 'ENOENT' });
+
+      await writeFile(skillPath, published);
+      await writeFile(checksumPath, '');
+      result = await install(sandbox);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /checksum file is empty or invalid/);
+      await assert.rejects(lstat(installed), { code: 'ENOENT' });
+
+      await writeFile(checksumPath, `${'0'.repeat(64)}  SKILL.md\n`);
+      result = await install(sandbox);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /checksum does not match the downloaded file/);
+      await assert.rejects(lstat(installed), { code: 'ENOENT' });
+
+      await writeFile(checksumPath, publishedChecksum);
+      const retry = await install(sandbox);
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.equal(await readFile(installed, 'utf8'), desired);
+      assert.equal((await readMarker(sandbox)).sha256, digest(desired));
+    } finally {
+      await rm(sandbox.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test('installer reports skill checksum calculation failure and retries', { skip }, async () => {
+  const sandbox = await createSandbox(false, { failSkillHash: true });
+  try {
+    const installed = path.join(sandbox.skillDir, 'SKILL.md');
+    const result = await install(sandbox);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Could not calculate the CoSpace skill checksum/);
+    assert.match(result.stdout, /failed=1/);
+    await assert.rejects(lstat(installed), { code: 'ENOENT' });
+
+    await rm(path.join(sandbox.root, 'shim/sha256sum'), { force: true });
+    await rm(path.join(sandbox.root, 'shim/shasum'), { force: true });
+    const retry = await install(sandbox);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(await readFile(installed, 'utf8'), desired);
+    assert.equal((await readMarker(sandbox)).sha256, digest(desired));
+  } finally {
+    await rm(sandbox.root, { recursive: true, force: true });
+  }
+});
+
+test('installer reports that no supported assistant directory was found', { skip }, async () => {
+  const sandbox = await createSandbox();
+  try {
+    await rm(path.join(sandbox.home, '.workbuddy'), { recursive: true, force: true });
+    const result = await install(sandbox);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(
+      result.stderr,
+      /No supported assistant directory was found; the CoSpace skill was not installed/,
+    );
+    assert.match(
+      result.stdout,
+      /CoSpace skill summary: installed=0, current=0, skipped=0, failed=0/,
+    );
+    await assert.rejects(lstat(path.join(sandbox.skillDir, 'SKILL.md')), { code: 'ENOENT' });
+  } finally {
+    await rm(sandbox.root, { recursive: true, force: true });
+  }
+});
+
+test(
+  'installer removes an unowned fresh copy after marker failure and retries',
+  { skip },
+  async () => {
+    const sandbox = await createSandbox(false, { failMarker: true });
+    try {
+      const installed = path.join(sandbox.skillDir, 'SKILL.md');
+      const marker = path.join(sandbox.skillDir, '.cospace-install.json');
+      const result = await install(sandbox);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Could not record the CoSpace skill install marker/);
+      assert.match(result.stderr, /removed the unowned copy for retry/);
+      assert.match(result.stdout, /failed=1/);
+      await assert.rejects(lstat(installed), { code: 'ENOENT' });
+      await assert.rejects(lstat(marker), { code: 'ENOENT' });
+
+      await rm(path.join(sandbox.root, 'shim/mv'), { force: true });
+      const retry = await install(sandbox);
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.equal(await readFile(installed, 'utf8'), desired);
+      assert.equal((await readMarker(sandbox)).sha256, digest(desired));
     } finally {
       await rm(sandbox.root, { recursive: true, force: true });
     }
@@ -515,6 +681,9 @@ test('both installers record and respect the managed-copy marker', () => {
     assert.match(text, /install marker is missing or invalid/, relative);
     assert.match(text, /backup could not be verified/, relative);
     assert.match(text, /symbolic link/, relative);
+    assert.match(text, /CoSpace skill summary:/, relative);
+    assert.match(text, /No supported assistant directory was found/, relative);
+    assert.match(text, /browser registration was not completed/, relative);
   }
 });
 
