@@ -328,12 +328,18 @@ skill_path_unsafe() {
   done
 }
 
-# Print the recorded digest when the marker is valid, or fail without output.
+# Print the recorded digest when the marker is valid. Return 1 when it is absent
+# or malformed, and 2 when an existing marker could not be read.
 read_skill_marker() {
+  if [ ! -e "$1" ]; then
+    return 1
+  fi
   if [ ! -f "$1" ] || [ -L "$1" ]; then
     return 1
   fi
-  SKILL_MARKER_JSON=$(tr -d '[:space:]' < "$1" 2>/dev/null) || return 1
+  if ! SKILL_MARKER_JSON=$(tr -d '[:space:]' < "$1" 2>/dev/null); then
+    return 2
+  fi
   SKILL_MARKER_SHA=$(printf '%s\n' "$SKILL_MARKER_JSON" |
     sed -n 's/^{"schema":1,"sha256":"\([0-9a-f]\{64\}\)"}$/\1/p')
   [ -n "$SKILL_MARKER_SHA" ] || return 1
@@ -522,22 +528,35 @@ install_skill() {
       continue
     }
     if cmp -s "$SKILL_TEMP" "$INSTALLED"; then
-      if [ "$(read_skill_marker "$SKILL_MARKER" || true)" != "$ACTUAL_SKILL" ]; then
-        if write_skill_marker "$DESTINATION" "$ACTUAL_SKILL"; then
-          echo "  CoSpace skill is current for $AGENT_DIR"
-          SKILL_CURRENT_COUNT=$((SKILL_CURRENT_COUNT + 1))
-        else
-          echo "  CoSpace skill content is current for $AGENT_DIR, but the install marker could not be recorded." >&2
-          SKILL_FAILED=$((SKILL_FAILED + 1))
-        fi
-      else
+      marker_hash=
+      marker_status=0
+      marker_hash=$(read_skill_marker "$SKILL_MARKER") || marker_status=$?
+      if [ "$marker_status" -eq 2 ]; then
+        echo "  Could not read the existing CoSpace skill install marker for $AGENT_DIR; the existing skill and marker were left unchanged." >&2
+        SKILL_FAILED=$((SKILL_FAILED + 1))
+        continue
+      fi
+      if [ "$marker_status" -eq 0 ] && [ "$marker_hash" = "$ACTUAL_SKILL" ]; then
         echo "  CoSpace skill is current for $AGENT_DIR"
         SKILL_CURRENT_COUNT=$((SKILL_CURRENT_COUNT + 1))
+      elif write_skill_marker "$DESTINATION" "$ACTUAL_SKILL"; then
+        echo "  CoSpace skill is current for $AGENT_DIR"
+        SKILL_CURRENT_COUNT=$((SKILL_CURRENT_COUNT + 1))
+      else
+        echo "  CoSpace skill content is current for $AGENT_DIR, but the install marker could not be recorded." >&2
+        SKILL_FAILED=$((SKILL_FAILED + 1))
       fi
       continue
     fi
-    SKILL_MARKER_SHA=$(read_skill_marker "$SKILL_MARKER" || true)
-    if [ "$SKILL_MARKER_SHA" != "$EXISTING_SKILL" ]; then
+    marker_hash=
+    marker_status=0
+    marker_hash=$(read_skill_marker "$SKILL_MARKER") || marker_status=$?
+    if [ "$marker_status" -eq 2 ]; then
+      echo "  Could not read the existing CoSpace skill install marker for $AGENT_DIR; the existing skill and marker were left unchanged." >&2
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+      continue
+    fi
+    if [ "$marker_status" -ne 0 ] || [ "$marker_hash" != "$EXISTING_SKILL" ]; then
       echo "  Kept the existing CoSpace skill for $AGENT_DIR: it was edited or its install marker is missing or invalid; the existing skill was left unchanged." >&2
       SKILL_SKIPPED=$((SKILL_SKIPPED + 1))
       continue

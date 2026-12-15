@@ -220,11 +220,21 @@ function Test-SafeSkillPath {
   return $true
 }
 
-# Return the recorded digest only when the marker has the expected shape.
+# Return the recorded digest only when the marker exists and has the expected shape.
+# Set SkillMarkerReadFailed only when an existing marker could not be read; a
+# missing file or malformed JSON remains a protective skip or marker repair case.
 function Read-SkillMarkerDigest {
   param([string]$MarkerPath)
+  $script:SkillMarkerReadFailed = $false
+  if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf)) { return $null }
   try {
     $raw = Get-Content -LiteralPath $MarkerPath -Raw -ErrorAction Stop
+  }
+  catch {
+    $script:SkillMarkerReadFailed = $true
+    return $null
+  }
+  try {
     $marker = $raw | ConvertFrom-Json -ErrorAction Stop
     if ($null -eq $marker) { return $null }
     $schema = $marker.schema
@@ -282,6 +292,7 @@ $script:SkillSkipped = 0
 $script:SkillFailed = 0
 $script:SkillAgentsFound = 0
 $script:SkillSourceFailed = $false
+$script:SkillMarkerReadFailed = $false
 
 function Install-Skill {
   $skillUrl = "$downloadBase/$versionValue/skills/cospace-review/SKILL.md"
@@ -390,6 +401,11 @@ function Install-Skill {
       }
       if ($existingHash -eq $actual) {
         $recorded = Read-SkillMarkerDigest -MarkerPath $marker
+        if ($script:SkillMarkerReadFailed) {
+          Write-Warning "Could not read the existing CoSpace skill install marker for ${agentDir}; the existing skill and marker were left unchanged."
+          $script:SkillFailed += 1
+          continue
+        }
         if ($recorded -ne $actual) {
           try {
             Write-SkillMarker -Directory $destination -Digest $actual
@@ -408,6 +424,11 @@ function Install-Skill {
         continue
       }
       $recorded = Read-SkillMarkerDigest -MarkerPath $marker
+      if ($script:SkillMarkerReadFailed) {
+        Write-Warning "Could not read the existing CoSpace skill install marker for ${agentDir}; the existing skill and marker were left unchanged."
+        $script:SkillFailed += 1
+        continue
+      }
       if (-not $recorded -or $recorded -ne $existingHash) {
         Write-Warning "Kept the existing CoSpace skill for ${agentDir}: it was edited or its install marker is missing or invalid; the existing skill was left unchanged."
         $script:SkillSkipped += 1

@@ -644,6 +644,66 @@ test('installer reports that no supported assistant directory was found', { skip
 });
 
 test(
+  'installer treats an unreadable marker on update as a failure and preserves both files',
+  { skip },
+  async () => {
+    const sandbox = await createSandbox();
+    try {
+      const older = '# an older CoSpace skill\n';
+      await writeCopy(sandbox, older, digest(older));
+      const markerPath = path.join(sandbox.skillDir, '.cospace-install.json');
+      const originalMarker = await readFile(markerPath, 'utf8');
+      await chmod(markerPath, 0o000);
+      const result = await install(sandbox);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Could not read the existing CoSpace skill install marker/);
+      assert.match(result.stdout, /failed=1/);
+      assert.doesNotMatch(result.stdout, /Installed the CoSpace skill/);
+      assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), older);
+      assert.equal((await backups(sandbox)).length, 0);
+      await chmod(markerPath, 0o600);
+      assert.equal(await readFile(markerPath, 'utf8'), originalMarker);
+
+      const retry = await install(sandbox);
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), desired);
+      assert.equal((await readMarker(sandbox)).sha256, digest(desired));
+    } finally {
+      await chmod(path.join(sandbox.skillDir, '.cospace-install.json'), 0o600).catch(() => {});
+      await rm(sandbox.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'installer treats an unreadable marker on a current copy as a failure and retries',
+  { skip },
+  async () => {
+    const sandbox = await createSandbox();
+    try {
+      await writeCopy(sandbox, desired, digest(desired));
+      const markerPath = path.join(sandbox.skillDir, '.cospace-install.json');
+      const originalMarker = await readFile(markerPath, 'utf8');
+      await chmod(markerPath, 0o000);
+      const result = await install(sandbox);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Could not read the existing CoSpace skill install marker/);
+      assert.match(result.stdout, /failed=1/);
+      assert.equal(await readFile(path.join(sandbox.skillDir, 'SKILL.md'), 'utf8'), desired);
+      await chmod(markerPath, 0o600);
+      assert.equal(await readFile(markerPath, 'utf8'), originalMarker);
+
+      const retry = await install(sandbox);
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.equal((await readMarker(sandbox)).sha256, digest(desired));
+    } finally {
+      await chmod(path.join(sandbox.skillDir, '.cospace-install.json'), 0o600).catch(() => {});
+      await rm(sandbox.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   'installer removes an unowned fresh copy after marker failure and retries',
   { skip },
   async () => {
@@ -684,6 +744,7 @@ test('both installers record and respect the managed-copy marker', () => {
     assert.match(text, /CoSpace skill summary:/, relative);
     assert.match(text, /No supported assistant directory was found/, relative);
     assert.match(text, /browser registration was not completed/, relative);
+    assert.match(text, /Could not read the existing CoSpace skill install marker/, relative);
   }
 });
 
