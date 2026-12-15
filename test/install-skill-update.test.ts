@@ -2,7 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  readlink,
+  symlink,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +53,7 @@ interface Sandbox {
 }
 
 /** Build a download site with a fake Companion archive and the published skill. */
-async function createSandbox(): Promise<Sandbox> {
+async function createSandbox(failing = false): Promise<Sandbox> {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-install-'));
   const home = path.join(root, 'home');
   const tmp = path.join(root, 'tmp');
@@ -59,7 +71,10 @@ async function createSandbox(): Promise<Sandbox> {
   const versionDir = path.join(root, 'site/downloads/browser-companion', VERSION);
   await mkdir(versionDir, { recursive: true });
   const fakeBinary = path.join(bin, 'cospace-companion');
-  await writeFile(fakeBinary, '#!/bin/sh\nexit 0\n');
+  if (failing && process.env.COSPACE_TEST_BINARY)
+    await copyFile(process.env.COSPACE_TEST_BINARY, fakeBinary);
+  else if (failing) await writeFile(fakeBinary, '#!/bin/sh\nexit 1\n');
+  else await writeFile(fakeBinary, '#!/bin/sh\nexit 0\n');
   await chmod(fakeBinary, 0o755);
   const archive = path.join(versionDir, archiveName);
   const tar = spawnSync('tar', ['-czf', archive, '-C', bin, 'cospace-companion'], {
@@ -92,6 +107,7 @@ async function install(
       env: {
         ...process.env,
         HOME: sandbox.home,
+        XDG_CONFIG_HOME: path.join(sandbox.home, '.config'),
         XDG_DATA_HOME: path.join(sandbox.home, '.local/share'),
         COSPACE_SITE_BASE: `file://${path.join(sandbox.root, 'site')}`,
         PATH: `${path.join(sandbox.root, 'shim')}:${process.env.PATH ?? ''}`,
@@ -240,3 +256,52 @@ test('both installers record and respect the managed-copy marker', () => {
     assert.doesNotMatch(text, /Kept your edited skill/, relative);
   }
 });
+
+test(
+  'registration failure preserves the entry and version bytes on first install, upgrade and retry',
+  { skip },
+  async (t) => {
+    const sandbox = await createSandbox(true);
+    t.after(() => rm(sandbox.root, { recursive: true, force: true }));
+    const root = path.join(
+      sandbox.home,
+      process.platform === 'darwin' ? '.cospace-companion' : '.local/share/cospace-companion',
+    );
+    const file = path.join(
+      sandbox.home,
+      process.platform === 'darwin'
+        ? 'Library/Application Support/Google/Chrome'
+        : '.config/google-chrome',
+      'NativeMessagingHosts/com.cospace.review_bridge.json',
+    );
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, '{}');
+    const entry = path.join(root, 'bin/cospace-companion');
+    const target = path.join(root, 'versions', VERSION, 'cospace-companion');
+    for (const version of ['', '1.0.0', VERSION]) {
+      const old = path.join(root, 'versions', version, 'cospace-companion');
+      if (version) {
+        await mkdir(path.dirname(old), { recursive: true });
+        await mkdir(path.dirname(entry), { recursive: true });
+        await writeFile(old, 'previous', { mode: 0o700 });
+        await symlink(old, entry);
+      }
+      const result = await install(sandbox);
+      assert.notEqual(result.status, 0);
+      assert.doesNotMatch(result.stdout, /is installed at/);
+      if (version) {
+        assert.equal(await readlink(entry), old);
+        assert.equal(await readFile(old, 'utf8'), 'previous');
+        await rm(entry);
+      } else await assert.rejects(lstat(entry), { code: 'ENOENT' });
+      if (version !== VERSION) await assert.rejects(lstat(target), { code: 'ENOENT' });
+      assert.equal(await readFile(file, 'utf8'), '{}');
+      assert.match(result.stderr, /Skill not run/);
+    }
+    if (process.env.COSPACE_TEST_BINARY) {
+      await rm(file);
+      for (let i = 0; i < 2; i++) assert.equal((await install(sandbox)).status, 0);
+      assert.equal((await readFile(file, 'utf8')).split(EXTENSION_ID).length, 2);
+    }
+  },
+);

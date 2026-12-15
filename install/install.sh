@@ -182,14 +182,63 @@ if [ "$EXPECTED" != "$ACTUAL" ]; then
   fail "checksum mismatch for $ARCHIVE; the download was rejected"
 fi
 
-mkdir -p "$VERSION_ROOT"
-tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$VERSION_ROOT"
-chmod 755 "$TARGET_BIN"
-if [ ! -x "$TARGET_BIN" ]; then
-  fail 'the archive did not contain cospace-companion'
+mkdir "$TEMP_DIR/stage"
+tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/stage"
+STAGED="$TEMP_DIR/stage/cospace-companion"
+[ -f "$STAGED" ] && [ ! -L "$STAGED" ] || fail 'the archive did not contain cospace-companion'
+chmod 755 "$STAGED"
+mkdir -p "$VERSION_ROOT" "$INSTALL_ROOT/bin"
+[ ! -L "$TARGET_BIN" ] && [ ! -d "$TARGET_BIN" ] && [ ! -d "$BIN_LINK" ] ||
+  fail 'unsafe installation destination; Skill not run'
+# Keep the journal on the destination volume, including on failed recovery.
+JOURNAL=$(mktemp -d "$INSTALL_ROOT/.install.XXXXXX")
+restore_entry() {
+  if [ -e "$JOURNAL/$1" ] || [ -L "$JOURNAL/$1" ]; then
+    mv -f "$JOURNAL/$1" "$2"
+  else
+    rm -f "$2"
+  fi
+}
+rollback_install() {
+  status=$?
+  trap - EXIT HUP INT TERM
+  set +e
+  residual=
+  if [ "$changed_target" = yes ]; then
+    restore_entry target "$TARGET_BIN" || residual="$TARGET_BIN"
+  fi
+  if [ "$changed_entry" = yes ]; then
+    restore_entry entry "$BIN_LINK" || residual="$residual $BIN_LINK"
+  fi
+  if [ -n "$residual" ]; then
+    echo "Rollback incomplete: $residual; backups: $JOURNAL; Skill not run" >&2
+  else
+    echo "Binary and entry rolled back; Skill not run" >&2
+    rm -rf "$JOURNAL"
+  fi
+  rm -rf "$TEMP_DIR"
+  exit "$status"
+}
+changed_target=no
+changed_entry=no
+trap rollback_install EXIT
+trap 'exit 1' HUP INT TERM
+if [ -L "$BIN_LINK" ]; then
+  previous=$(readlink "$BIN_LINK")
+  ln -s "$previous" "$JOURNAL/entry"
+elif [ -e "$BIN_LINK" ]; then
+  fail 'refusing to replace an unmanaged entry'
 fi
-mkdir -p "$INSTALL_ROOT/bin"
-ln -sf "$TARGET_BIN" "$BIN_LINK"
+if [ -e "$TARGET_BIN" ]; then
+  [ -f "$TARGET_BIN" ] || fail 'invalid version entry'
+  cp -p "$TARGET_BIN" "$JOURNAL/target"
+fi
+cp -p "$STAGED" "$JOURNAL/new"
+ln -s "$TARGET_BIN" "$JOURNAL/link"
+mv -f "$JOURNAL/new" "$TARGET_BIN"
+changed_target=yes
+mv -f "$JOURNAL/link" "$BIN_LINK"
+changed_entry=yes
 
 set -- install-host
 if [ -n "$BROWSERS" ]; then
@@ -203,6 +252,9 @@ for EXTENSION_ID in $EXTENSION_IDS; do
 done
 echo
 "$BIN_LINK" "$@" || fail 'browser registration failed'
+trap 'rm -rf "$TEMP_DIR"' EXIT
+trap - HUP INT TERM
+rm -rf "$JOURNAL"
 
 # Record which bytes CoSpace installed, in the same marker format the Companion writes.
 write_skill_marker() {
