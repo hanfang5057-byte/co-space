@@ -20,3 +20,22 @@ cleanup 只回收匹配的浏览器和目录，正常退出超时后会再次核
 report 的 JSON 包含平台、场景、断言和脱敏证据索引。清理前将 lifecycle.json 与报告一起保存。
 passed 仅表示当前操作成功，failed 表示断言失败，blocked 表示缺少环境或资源占用，
 not_applicable 表示平台不适用。必跑场景只接受 passed。此入口不执行产品业务验收。
+
+## DSH 真实宿主
+
+在 macOS 把 `COSPACE_DSH_INSTALL` 指向已安装开发依赖、能运行
+`node --import tsx/esm apps/cli/src/bin.ts web --help` 的 DSH 源码根目录。
+在 CoSpace 仓库安装依赖后执行以下命令。验收取当前 HEAD 的 Git 归档，在私有目录中
+运行 `verify:dsh-package`，不会包含未提交的改动。
+
+```sh
+sha=$(git rev-parse HEAD)
+npm run -s acceptance -- dsh 184 "$sha" smoke-1
+```
+
+脚本只将构建的 adapters/dsh/dist 链接到临时 Web Profile。使用宿主提供的本地登录入口，
+通过认证路由创建、编辑和回读合成文档，关闭宿主后用同一 Profile 重启并再次回读。
+JSON 记录 SHA、宿主版本和各阶段断言，不记录登录链接、Cookie 或文档内容。
+缺少宿主、版本不符或同一运行正在执行会返回 blocked。正常退出自动回收。
+强制中断后用 `npm run -s acceptance -- cleanup-dsh 184 "$sha" smoke-1` 清理，
+若返回 host_busy，等待宿主退出后重试。为其他宿主场景选用不同的运行 ID。

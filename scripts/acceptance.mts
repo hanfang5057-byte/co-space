@@ -1,4 +1,5 @@
 /** Disposable Chromium lifecycle. Only the private run directory contains runtime details. */
+import { cleanDsh, dshAcceptance } from './dsh-acceptance.mts';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -32,12 +33,14 @@ const file = (name: string) => path.join(dir, name);
 const profile = file('profile');
 const marker = '--user-data-dir=' + profile;
 const owner = JSON.stringify(identity);
-const scenario = 'chromium-lifecycle';
+const scenario =
+  action === 'dsh' || action === 'cleanup-dsh' ? 'dsh-restart' : 'chromium-lifecycle';
 
 function result(
   status: 'passed' | 'failed' | 'blocked' | 'not_applicable',
   reason: string,
   port?: number,
+  host?: { hostVersion: string; checks: string[] },
 ) {
   const assertion = { name: reason, status };
   const evidence = JSON.stringify({ ...identity, scenario, assertion });
@@ -58,7 +61,8 @@ function result(
       scenario,
       status,
       reason,
-      assertions: [assertion],
+      ...(host ? { hostVersion: host.hostVersion } : {}),
+      assertions: [...(host?.checks ?? []).map((name) => ({ name, status: 'passed' })), assertion],
       evidence: index,
       ...(port ? { port } : {}),
       ...(valid && action === 'prepare' && status === 'passed'
@@ -142,7 +146,10 @@ async function execute() {
       available() ? 'passed' : 'blocked',
       available() ? 'host_available' : 'missing_chromium',
     );
-  if (!valid || !['prepare', 'start', 'inspect', 'report', 'cleanup'].includes(action))
+  if (
+    !valid ||
+    !['prepare', 'start', 'inspect', 'report', 'cleanup', 'cleanup-dsh', 'dsh'].includes(action)
+  )
     return result('blocked', 'invalid_arguments');
   if (!existsSync(base)) mkdirSync(base, { mode: 0o700, recursive: true });
   if (!privateDirectory(base)) return result('blocked', 'unsafe_root');
@@ -152,6 +159,20 @@ async function execute() {
       lock.exec('BEGIN IMMEDIATE');
     } catch {
       return result('blocked', 'run_busy');
+    }
+    if (action === 'cleanup-dsh') {
+      const state = cleanDsh(dir, sha);
+      if (state === 'host_busy' || state === 'owner_mismatch') return result('blocked', state);
+      return result('passed', state === 'absent' ? 'already_clean' : 'cleaned');
+    }
+    if (action === 'dsh') {
+      const outcome = await dshAcceptance(dir, sha);
+      return result(
+        outcome.status,
+        outcome.reason,
+        undefined,
+        outcome.status === 'blocked' ? undefined : outcome,
+      );
     }
     // Finish interrupted staging or disposal under the same per-run lock.
     const discard = dir + '.discard';
