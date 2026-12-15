@@ -1,4 +1,4 @@
-import { covered, fingerprint, fields, lease, preview } from './parallel.mts';
+import { executorSlots, covered, fingerprint, fields, lease, preview } from './parallel.mts';
 import { existsSync } from 'node:fs';
 import { reports } from './report.mts';
 import { execFileSync } from 'node:child_process';
@@ -126,6 +126,8 @@ function primaryCheckout() {
 }
 
 export interface BatchAdapters {
+  /** Host capacity and optional user ceiling for each scheduling decision. */
+  environment?: NodeJS.ProcessEnv;
   reportDirectory?: string;
   sync?: (issue: number, head: string, refresh: () => void) => SyncResult;
   readEvidence?: (
@@ -743,12 +745,14 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
   /** Commands never approve, enable auto-merge, merge, publish or close an issue. */
   function execute(args: string[]) {
     const [action = 'plan', first, second, head, round] = args;
-    if (action === 'parallel') {
-      if (args.length > 3 || args.includes('--record')) throw new Error('Read-only preview');
-      const { issues, tasks, completed } = candidates(Number(first ?? 3));
-      return preview(issues, tasks, completed, Number(second ?? 2));
-    }
-    if (action === 'dispatch') {
+    if (action === 'parallel' || action === 'dispatch') {
+      if (args.length > 3 || args.includes('--record'))
+        throw new Error('Read-only preview or dispatch');
+      const slots = executorSlots(second, adapters.environment ?? process.env);
+      if (action === 'parallel') {
+        const { issues, tasks, completed } = candidates(Number(first ?? 3));
+        return preview(issues, tasks, completed, slots);
+      }
       const report = reports(adapters.reportDirectory).command([text(first), 'json']);
       if (typeof report === 'string' || report.endedAt) throw new Error('Expected active report');
       const { issues, completed, tasks } = candidates(50);
@@ -775,10 +779,11 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
           return [{ ...task, head: task.head ?? '', running: state === 'working' }];
         })
         .sort((a, b) => Number(b.running) - Number(a.running));
-      const slots = Number(second ?? 1);
-      const group = preview(issues, selectable, completed, slots).groups[0];
       if (running.length >= slots) return [];
-      return group?.tasks.filter((task) => !running.some((row) => row.issue === task.issue)) ?? [];
+      const group = preview(issues, selectable, completed, slots).groups[0];
+      if (running.some((row) => !group?.tasks.some((task) => task.issue === row.issue)))
+        throw new Error('Reconcile conflicting active reservations');
+      return group?.tasks.slice(running.length) ?? [];
     }
     if (action === 'scope') {
       const issue = active(numberId(Number(first)));

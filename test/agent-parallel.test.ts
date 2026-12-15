@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { covered, fields, lease, preview } from '../scripts/agent/parallel.mts';
+import { executorSlots, covered, fields, lease, preview } from '../scripts/agent/parallel.mts';
 import { plan } from '../scripts/agent/queue.mts';
 import { batchClient, intake } from '../scripts/agent/batch.mts';
 import { reports } from '../scripts/agent/report.mts';
@@ -37,7 +37,8 @@ test('reservations skip overlaps, resources and unmet dependencies', () => {
   );
   assert.deepEqual(result.blocked[0]?.waiting, [1]);
   assert.equal(preview(items, tasks, new Set(), 1).groups.length, 4);
-  assert.throws(() => preview(items, tasks, new Set(), 3));
+  for (const invalid of [0, -1, 1.5, Infinity, NaN])
+    assert.throws(() => preview(items, tasks, new Set(), invalid));
   assert.equal(covered(items[0]?.body ?? '', ['a/b', 'outside']), false);
   assert.equal(covered(items[0]?.body ?? '', ['a/b']), true);
 });
@@ -116,15 +117,54 @@ test('isolated dispatch overlaps two workers, retains successful work and exclud
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test('live dispatch fills one spare slot, honors the frozen snapshot and never repeats finished rows', () => {
+test('host capacity and user ceiling both constrain explicit requests', () => {
+  assert.equal(executorSlots(undefined, {}), 1);
+  assert.equal(executorSlots(undefined, { COSPACE_MAX_PARALLEL: '5' }), 1);
+  assert.equal(executorSlots('4', {}), 4);
+  const env = { COSPACE_EXECUTOR_SLOTS: '5', COSPACE_MAX_PARALLEL: '3' };
+  assert.equal(executorSlots(undefined, env), 3);
+  assert.equal(executorSlots('9', env), 3);
+  assert.equal(executorSlots('1', env), 1);
+  assert.equal(executorSlots('9', { COSPACE_EXECUTOR_SLOTS: '3' }), 3);
+  for (const value of ['0', '-1', '1.5', '1e2', '', '9007199254740992']) {
+    assert.throws(() => executorSlots(value, {}));
+    assert.throws(() => executorSlots('2', { COSPACE_MAX_PARALLEL: value }));
+    assert.throws(() => executorSlots('2', { COSPACE_EXECUTOR_SLOTS: value }));
+  }
+});
+test('larger groups check paths and resources against later members and preserve skipped order', () => {
+  const rows = [
+    candidate(1, 'a'),
+    candidate(2, 'b/**'),
+    candidate(3, 'b/x'),
+    candidate(4, 'c', ['host']),
+    candidate(5, 'd', ['host']),
+    candidate(6, 'e'),
+    { ...candidate(7, 'f'), body: '' },
+  ];
+  const result = preview(rows, plan(rows, [], new Set(), 0, 50), new Set(), 5);
+  assert.deepEqual(
+    result.groups.map((group) => group.tasks.map((task) => task.issue)),
+    [[1, 2, 4, 6], [3, 5], [7]],
+  );
+  assert.deepEqual(
+    result.groups[0]?.skipped.map((row) => row.reason),
+    ['path', 'resource', 'unknown'],
+  );
+});
+test('dispatch adapts to capacity, releases CI slots and reconciles active reservations', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dispatch-'));
   try {
-    const rows = items.slice(0, 4).map((item) => ({
+    const rows = [...items.slice(0, 4), candidate(6, 'e'), candidate(7, 'f')].map((item) => ({
       ...item,
       labels: [{ name: 'agent:ready' }],
       assignees: [],
       updated_at: new Date().toISOString(),
     }));
+    const environment: NodeJS.ProcessEnv = {
+      COSPACE_EXECUTOR_SLOTS: '4',
+      COSPACE_MAX_PARALLEL: '3',
+    };
     let writes = 0;
     const client = batchClient(
       {
@@ -134,26 +174,40 @@ test('live dispatch fills one spare slot, honors the frozen snapshot and never r
           return '';
         },
       },
-      { reportDirectory: dir },
+      { reportDirectory: dir, environment },
     );
-    client(['parallel', '4']);
+    const projection = client(['parallel', '6']);
+    assert.ok(projection && typeof projection === 'object' && 'groups' in projection);
+    assert.deepEqual(
+      projection.groups[0]?.tasks.map((task) => task.issue),
+      [1, 4, 6],
+    );
     assert.equal(writes, 0);
-    const report = client(['plan', '4', '--record']);
+    const report = client(['plan', '6', '--record']);
     assert.ok(report && typeof report === 'object' && 'id' in report);
     const id = String(report.id);
-    const ids = () => {
-      const result = client(['dispatch', id, '2']);
+    const ids = (...args: string[]) => {
+      const result = client(['dispatch', id, ...args]);
       assert.ok(Array.isArray(result));
       return result.map((row: unknown) => {
         assert.ok(row && typeof row === 'object' && 'issue' in row);
         return row.issue;
       });
     };
-    assert.deepEqual(ids(), [1, 4]);
+    assert.deepEqual(ids(), [1, 4, 6]);
+    assert.deepEqual(ids('2'), [1, 4]);
     client(['report', id, 'set', '1', 'working', '-', '-', 'unknown', 'unknown', '0', 'unknown']);
-    assert.deepEqual(ids(), [4]);
+    assert.deepEqual(ids(), [4, 6]);
     client(['report', id, 'set', '4', 'working', '-', '-', 'unknown', 'unknown', '0', 'unknown']);
+    assert.deepEqual(ids(), [6]);
+    environment.COSPACE_EXECUTOR_SLOTS = '1';
     assert.deepEqual(ids(), []);
+    environment.COSPACE_EXECUTOR_SLOTS = '4';
+    client(['report', id, 'set', '6', 'working', '-', '-', 'pass', 'unknown', '0', 'unknown']);
+    assert.deepEqual(ids(), []);
+    client(['report', id, 'set', '6', 'waiting', '66', '-', 'pass', 'waiting', '0', 'unknown']);
+    assert.deepEqual(ids(), [7]);
+    environment.COSPACE_MAX_PARALLEL = '2';
     client(['report', id, 'set', '1', 'failed', '-', '-', 'fail', 'unknown', '1', 'tests']);
     assert.deepEqual(ids(), [2]);
     const second = rows[1];
@@ -164,6 +218,16 @@ test('live dispatch fills one spare slot, honors the frozen snapshot and never r
     assert.ok(fourth);
     fourth.body += ' changed';
     assert.throws(ids, /Reconcile/u);
+    fourth.body = items[3]?.body ?? '';
+    environment.COSPACE_MAX_PARALLEL = '4';
+    client(['report', id, 'set', '2', 'working', '-', '-', 'unknown', 'unknown', '0', 'unknown']);
+    second.body = items[1]?.body ?? '';
+    client(['report', id, 'set', '3', 'working', '-', '-', 'unknown', 'unknown', '0', 'unknown']);
+    assert.deepEqual(ids(), [7]);
+    environment.COSPACE_EXECUTOR_SLOTS = '5';
+    environment.COSPACE_MAX_PARALLEL = '5';
+    client(['report', id, 'set', '1', 'working', '-', '-', 'unknown', 'unknown', '1', 'unknown']);
+    assert.throws(ids, /conflicting active reservations/u);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
