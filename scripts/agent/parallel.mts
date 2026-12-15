@@ -79,9 +79,26 @@ export function covered(body: string, files: string[]) {
   );
 }
 type Task = ReturnType<typeof plan>[number];
-/** Greedily fill one spare slot without displacing the first eligible issue. */
+/** The coordinator reports total authorized executor capacity, including active workers. */
+export function executorSlots(requested: string | undefined, env: NodeJS.ProcessEnv) {
+  function count(value: string) {
+    if (!/^[1-9]\d*$/u.test(value) || !Number.isSafeInteger(Number(value)))
+      throw new Error('Expected a positive integer slot count');
+    return Number(value);
+  }
+  const host = env.COSPACE_EXECUTOR_SLOTS;
+  const cap = env.COSPACE_MAX_PARALLEL;
+  const capacity = count(host ?? requested ?? '1');
+  return Math.min(
+    capacity,
+    requested === undefined ? capacity : count(requested),
+    cap === undefined ? capacity : count(cap),
+  );
+}
+
+/** Preserve planner order and check each candidate against every reserved slot. */
 export function preview(items: Item[], tasks: Task[], completed: Set<number>, slots: number) {
-  if (slots !== 1 && slots !== 2) throw new Error('Expected one or two slots');
+  if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('Invalid slot count');
   const describe = (item: Item) => ({
     issue: item.number,
     waiting: dependencies(item.body).filter((id) => !completed.has(id)),
@@ -97,26 +114,32 @@ export function preview(items: Item[], tasks: Task[], completed: Set<number>, sl
     const first = pending.shift();
     if (!first) break;
     const skipped = [];
-    let index = -1;
-    if (slots === 2) {
-      for (const [i, next] of pending.entries()) {
-        const reason = conflict(first.reservation ?? undefined, next.reservation ?? undefined);
-        if (!reason) {
-          index = i;
-          break;
-        }
+    const selected = [first];
+    for (let i = 0; i < pending.length && selected.length < slots;) {
+      const next = pending[i];
+      if (!next) break;
+      let reason = '';
+      for (const member of selected) {
+        reason = conflict(member.reservation ?? undefined, next.reservation ?? undefined);
+        if (reason) break;
+      }
+      if (reason) {
         skipped.push({ issue: next.issue, reason });
+        i++;
+      } else {
+        selected.push(next);
+        pending.splice(i, 1);
       }
     }
     groups.push({
-      tasks: [first, ...(index < 0 ? [] : pending.splice(index, 1))],
+      tasks: selected,
       skipped,
       reason:
         slots === 1
           ? 'serial'
           : !first.reservation
             ? 'unknown'
-            : index < 0
+            : selected.length === 1
               ? 'no compatible peer'
               : 'independent',
     });
