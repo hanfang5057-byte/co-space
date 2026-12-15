@@ -18,8 +18,16 @@ import {
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { validateScenarioReport, type E2EScenarioReport } from './lib/companion-e2e-report.mts';
-import { parsePageCommand, type AcceptancePageCommand } from './lib/acceptance-page.mts';
+import {
+  E2E_SCENARIOS,
+  validateScenarioReport,
+  type E2EScenarioReport,
+} from './lib/companion-e2e-report.mts';
+import {
+  PAGE_OPERATIONS,
+  parsePageCommand,
+  type AcceptancePageCommand,
+} from './lib/acceptance-page.mts';
 import {
   capturePage,
   clickPage,
@@ -53,11 +61,13 @@ const profile = file('profile');
 const marker = '--user-data-dir=' + profile;
 const owner = JSON.stringify(identity);
 const scenario =
-  action === 'page'
-    ? 'exploration'
-    : action === 'dsh' || action === 'cleanup-dsh'
-      ? 'dsh-restart'
-      : 'chromium-lifecycle';
+  action === 'catalog'
+    ? 'catalog'
+    : action === 'page'
+      ? 'exploration'
+      : action === 'dsh' || action === 'cleanup-dsh'
+        ? 'dsh-restart'
+        : 'chromium-lifecycle';
 
 function result(
   status: 'passed' | 'failed' | 'blocked' | 'not_applicable',
@@ -429,7 +439,32 @@ async function probe() {
   }
 }
 
+function printCatalog() {
+  console.log(
+    JSON.stringify({
+      platform: process.platform,
+      arch: process.arch,
+      scenario: 'catalog',
+      status: 'passed',
+      reason: 'catalog',
+      hosts: [
+        {
+          id: 'browser-extension',
+          standard: [...E2E_SCENARIOS],
+          exploratory: [...PAGE_OPERATIONS],
+        },
+        {
+          id: 'dsh',
+          standard: ['dsh'],
+          exploratory: [],
+        },
+      ],
+    }),
+  );
+}
+
 async function execute() {
+  if (action === 'catalog') return printCatalog();
   if (action === 'doctor')
     return result(
       available() ? 'passed' : 'blocked',

@@ -27,6 +27,15 @@ test(
       call('cleanup', 'b');
       rmSync(root, { recursive: true, force: true });
     });
+    const catalog = call('catalog');
+    assert.equal(catalog.status, 'passed');
+    assert.deepEqual(
+      catalog.hosts.map((host: { id: string }) => host.id),
+      ['browser-extension', 'dsh'],
+    );
+    assert.ok(catalog.hosts[0].standard.includes('popup'));
+    assert.ok(catalog.hosts[0].exploratory.includes('screenshot'));
+    assert.equal(catalog.hosts[1].standard[0], 'dsh');
     assert.equal(call('doctor', 'a', 1).reason, 'missing_chromium');
     assert.equal(call('prepare', 'a', 1).status, 'blocked');
     writeFileSync(

@@ -33,7 +33,11 @@ queued pull requests by dependency (unmet dependencies wait), priority and then
 the stable pull number. The choice and its reason are recorded as a pull
 request comment for each head stage.
 
-For an independent read-only review before human merge, invoke [cospace-pr-acceptance](../.agents/skills/cospace-pr-acceptance/SKILL.md). It defaults to the merge-ready queue targeting dev and also accepts explicit PR numbers.
+For an independent review before human merge, invoke [cospace-pr-acceptance](../.agents/skills/cospace-pr-acceptance/SKILL.md). It defaults to the merge-ready queue targeting dev and also accepts explicit PR numbers. GitHub remains read-only: the skill never posts, labels, approves, merges or pushes. It may run controlled local acceptance in disposable directories and must clean up.
+
+Run `node scripts/agent/impact.mts --json` at the pinned head to get an `acceptance` plan of candidate host lanes, standard scenarios and whether exploratory browser work applies. `npm run -s acceptance -- catalog` lists the canonical browser scenarios, exploratory page operations and the DSH lane. Documentation-only changes and changes with no real-host path may be marked not applicable; product paths that have no configured lane are flagged for manual verification. For a bug fix, replay the relevant behavior on the baseline and the PR with separate run IDs.
+
+The skill may use at most three independent workers when the host supports subagents. Workers sharing a browser profile, native-host registration, shared desktop or DSH host are serialized; without parallel capability the coordinator runs the queue serially. A failed or blocked PR does not stop the others. Every acceptance result is pinned to its PR and head SHA. A changed head, missing required host or missing environment blocks a merge recommendation until the evidence is rerun or recorded as uncovered. The coordinator aggregates results by PR and SHA, compares cross-PR conflicts and order, reports cleanup, and returns only an advisory human recommendation.
 
 ## Worker loop
 
@@ -114,7 +118,6 @@ After merge, Actions queues the linked issue. The promotion job verifies the act
 Before claiming, run `node scripts/agent/doctor.mts`. Add `--json` for structured checks. Both formats exit nonzero for blockers. The queue probe checks eligibility without claiming or saving the batch selection. An empty queue is healthy. Use the normal plan command to choose the batch.
 
 Add `--companion` for Rust work, `--dsh` for installed-host seam tests or `--install` for installation tests. These flags make the corresponding optional checks required. On macOS, use a canonical temporary directory for the test process, for example `TMPDIR="$(realpath "$TMPDIR")" npm run check`.
-
 
 ## Adaptive executor capacity
 

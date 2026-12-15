@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { prChecks } from '../check-pr-scope.mts';
 import { scopeNames } from '../check-scope.mts';
+import { E2E_SCENARIOS } from '../lib/companion-e2e-report.mts';
 
 /** Collect each layer separately so later edits cannot mask earlier paths. */
 export function inspectChanges(cwd: string, base?: string) {
@@ -65,6 +66,116 @@ const rules: [RegExp, string[], string[]][] = [
   [/^test\/dsh-/u, ['dsh'], []],
 ];
 
+export type AcceptanceHost = 'browser-extension' | 'dsh';
+
+export interface AcceptanceHostPlan {
+  host: AcceptanceHost;
+  standard: string[];
+  exploratory: boolean;
+  reasons: string[];
+}
+
+export interface AcceptancePlan {
+  status: 'not_applicable' | 'planned' | 'unknown';
+  hosts: AcceptanceHostPlan[];
+  reasons: string[];
+}
+
+const browserHostModules = [
+  'browser-extension',
+  'companion',
+  'review-ui',
+  'review-core',
+  'storage',
+  'transport-http',
+  'transport-mcp',
+  'migration',
+] as const;
+
+const dshHostModules = [
+  'dsh',
+  'review-ui',
+  'review-core',
+  'storage',
+  'transport-http',
+  'transport-mcp',
+  'migration',
+  'sending',
+] as const;
+
+function reviewToolingPath(file: string): boolean {
+  const parts = file.split('/');
+  return (
+    file.endsWith('.md') ||
+    file.startsWith('docs/') ||
+    file.startsWith('.agents/') ||
+    file.startsWith('.github/') ||
+    file.startsWith('scripts/') ||
+    file.startsWith('test/') ||
+    parts.includes('test') ||
+    parts.includes('scripts') ||
+    /^(?:package(?:-lock)?\.json|tsconfig\.json|knip\.(?:json|jsonc|ts)|(?:\.[a-z]+rc)(?:\.[a-z]+)?)$/u.test(
+      file,
+    )
+  );
+}
+
+/** Suggest real-host lanes from changed modules, leaving issue-specific selection to the reviewer. */
+export function acceptancePlan(
+  files: string[],
+  modules: readonly string[],
+  ci: ReturnType<typeof prChecks>,
+): AcceptancePlan {
+  const browserReasons = browserHostModules
+    .filter((module) => modules.includes(module))
+    .map((module) => `affected module: ${module}`);
+  if (ci.extension) browserReasons.push('CI packaged extension scope');
+  const dshReasons = dshHostModules
+    .filter((module) => modules.includes(module))
+    .map((module) => `affected module: ${module}`);
+  if (ci.sending) dshReasons.push('CI sending scope');
+  if (
+    files.some(
+      (file) =>
+        file.startsWith('packages/locales/extension/') || file.endsWith('chrome-message-map.json'),
+    )
+  )
+    browserReasons.push('extension locale catalog');
+  if (files.some((file) => file.startsWith('packages/locales/review/'))) {
+    browserReasons.push('review locale catalog');
+    dshReasons.push('review locale catalog');
+  }
+  const hosts: AcceptanceHostPlan[] = [];
+  if (browserReasons.length)
+    hosts.push({
+      host: 'browser-extension',
+      standard: [...E2E_SCENARIOS],
+      exploratory: true,
+      reasons: browserReasons,
+    });
+  if (dshReasons.length)
+    hosts.push({
+      host: 'dsh',
+      standard: ['dsh'],
+      exploratory: false,
+      reasons: dshReasons,
+    });
+  const unknownPath = files.some((file) => !reviewToolingPath(file));
+  return {
+    status: hosts.length ? 'planned' : unknownPath ? 'unknown' : 'not_applicable',
+    hosts,
+    reasons: hosts.length
+      ? hosts.map((host) => `${host.host}: ` + host.reasons.join('; '))
+      : files.length
+        ? [
+            unknownPath
+              ? 'no configured real-host lane for these changed paths'
+              : 'no real-host path in the diff',
+          ]
+        : ['clean tree'],
+  };
+}
+
 /** Explain local recommendations while preserving all CI path decisions. */
 export function recommend(files: string[], start = 'HEAD') {
   if (start !== 'HEAD' && !/^[a-f0-9]{40,64}$/u.test(start)) throw new Error('invalid-base');
@@ -107,12 +218,14 @@ export function recommend(files: string[], start = 'HEAD') {
       }
     }
   }
+  const ci = prChecks(files);
   return {
     status: !files.length ? 'clean' : unknown.length ? 'unknown' : 'mapped',
     files,
     unknown,
-    ci: prChecks(files),
+    ci,
     modules: [...modules],
+    acceptance: acceptancePlan(files, [...modules], ci),
     commands: [...commands].map(([command, reasons]) => ({ command, reasons: [...reasons] })),
   };
 }

@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { inspectChanges, recommend } from '../scripts/agent/impact.mts';
 import { scopeNames } from '../scripts/check-scope.mts';
 import { prChecks } from '../scripts/check-pr-scope.mts';
+import { E2E_SCENARIOS } from '../scripts/lib/companion-e2e-report.mts';
 
 test('local checks preserve CI decisions and avoid unrelated builds', () => {
   for (const [file, expected] of [
@@ -92,4 +93,50 @@ test('committed rename, staged deletion, edits and literal untracked paths survi
   assert.deepEqual(JSON.parse(invalid.stdout), { status: 'invalid-base' });
   assert.equal(git('status', '--porcelain'), before);
   assert.equal(existsSync(join(cwd, 'marker')), false);
+});
+
+test('acceptance recommendations separate docs, browser, DSH and unknown changes', () => {
+  const docs = recommend(['docs/guide.md', '.agents/skills/example/SKILL.md']);
+  assert.equal(docs.acceptance.status, 'not_applicable');
+  assert.deepEqual(docs.acceptance.hosts, []);
+  assert.deepEqual(docs.acceptance.reasons, ['no real-host path in the diff']);
+
+  const tooling = recommend(['scripts/agent/impact.mts', 'test/agent-impact.test.ts']);
+  assert.equal(tooling.acceptance.status, 'not_applicable');
+
+  const browser = recommend(['apps/browser-extension/background.ts']);
+  assert.equal(browser.acceptance.status, 'planned');
+  assert.deepEqual(
+    browser.acceptance.hosts.map((host) => host.host),
+    ['browser-extension'],
+  );
+  assert.deepEqual(browser.acceptance.hosts[0]?.standard, [...E2E_SCENARIOS]);
+  assert.equal(browser.acceptance.hosts[0]?.exploratory, true);
+
+  const dsh = recommend(['adapters/dsh/index.ts']);
+  assert.deepEqual(
+    dsh.acceptance.hosts.map((host) => host.host),
+    ['dsh'],
+  );
+  assert.deepEqual(dsh.acceptance.hosts[0]?.standard, ['dsh']);
+  assert.equal(dsh.acceptance.hosts[0]?.exploratory, false);
+
+  const shared = recommend(['packages/review-core/src/kernel.ts']);
+  assert.deepEqual(
+    shared.acceptance.hosts.map((host) => host.host),
+    ['browser-extension', 'dsh'],
+  );
+
+  const locale = recommend(['packages/locales/review/en.json']);
+  assert.deepEqual(
+    locale.acceptance.hosts.map((host) => host.host),
+    ['browser-extension', 'dsh'],
+  );
+
+  const site = recommend(['apps/site/Site.tsx']);
+  assert.equal(site.acceptance.status, 'unknown');
+  assert.deepEqual(site.acceptance.hosts, []);
+
+  const unknown = recommend(['unmapped.xyz']);
+  assert.equal(unknown.acceptance.status, 'unknown');
 });
