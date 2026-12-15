@@ -1988,6 +1988,22 @@
     "name": "extension_popup_settings_copyPrompt",
     "placeholders": []
   },
+  "extension.popup.settings.copyInstallPrompt": {
+    "name": "extension_popup_settings_copyInstallPrompt",
+    "placeholders": []
+  },
+  "extension.popup.settings.firstRunTitle": {
+    "name": "extension_popup_settings_firstRunTitle",
+    "placeholders": []
+  },
+  "extension.popup.settings.firstRunDescription": {
+    "name": "extension_popup_settings_firstRunDescription",
+    "placeholders": []
+  },
+  "extension.popup.settings.firstRunHint": {
+    "name": "extension_popup_settings_firstRunHint",
+    "placeholders": []
+  },
   "extension.popup.settings.copyUpdatePrompt": {
     "name": "extension_popup_settings_copyUpdatePrompt",
     "placeholders": []
