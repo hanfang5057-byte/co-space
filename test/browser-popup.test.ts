@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { evaluatePage, extensionIdFromKey, pageTargets } from '../scripts/lib/cdp-page.mts';
 import { chromeBinary, withBrowserPage, until, type BrowserPage } from './support/browser.ts';
 
+const root = path.resolve(import.meta.dirname, '..');
+const extensionChrome =
+  process.env.COSPACE_E2E_CHROME ||
+  (chromeBinary && /chromium|chrome for testing/i.test(chromeBinary) ? chromeBinary : undefined);
 const TEST_EXTENSION_ID = 'a'.repeat(32);
 const TEST_EXECUTABLE = '/test/bin/cospace-companion';
 const PROMPT_KEYS = {
@@ -15,6 +23,7 @@ async function expectedPrompt(
   language: 'en' | 'zh',
   kind: keyof typeof PROMPT_KEYS,
   agent: string | null = null,
+  extensionId = TEST_EXTENSION_ID,
 ): Promise<string> {
   const catalog = JSON.parse(
     await readFile(`packages/locales/extension/${language}.json`, 'utf8'),
@@ -22,7 +31,7 @@ async function expectedPrompt(
   const prompt = catalog[PROMPT_KEYS[kind]];
   if (typeof prompt !== 'string') throw new Error(`missing ${PROMPT_KEYS[kind]} in ${language}`);
   return prompt
-    .replaceAll('{extensionId}', TEST_EXTENSION_ID)
+    .replaceAll('{extensionId}', extensionId)
     .replaceAll('<executable>', TEST_EXECUTABLE)
     .replaceAll('<你的名字>', agent ?? '<你的名字>')
     .replaceAll('<your-name>', agent ?? '<your-name>');
@@ -33,11 +42,12 @@ function assertPromptContract(
   kind: keyof typeof PROMPT_KEYS,
   text: string,
   agent: string | null = null,
+  extensionId = TEST_EXTENSION_ID,
 ): void {
   const lower = text.toLowerCase();
   assert.ok(text.includes('mcpServers'), `${language} ${kind} must explain the MCP handoff`);
   assert.ok(
-    text.includes(`--extension-id ${TEST_EXTENSION_ID}`),
+    text.includes(`--extension-id ${extensionId}`),
     `${language} ${kind} must carry the real extension id`,
   );
   assert.ok(text.includes('--agent'), `${language} ${kind} must include the Agent label argument`);
@@ -61,6 +71,27 @@ function assertPromptContract(
       assert.ok(text.includes(fragment), `zh ${kind} is missing ${fragment}`);
   }
   if (kind === 'configure') {
+    if (language === 'en') {
+      assert.ok(
+        lower.includes('register the browser bridge'),
+        'en configure prompt must say install-host registers the browser bridge',
+      );
+      assert.equal(
+        lower.includes('prints only'),
+        false,
+        'en configure prompt must not claim install-host only prints',
+      );
+    } else {
+      assert.ok(
+        text.includes('注册浏览器桥接'),
+        'zh configure prompt must say install-host registers the browser bridge',
+      );
+      assert.equal(
+        text.includes('只打印'),
+        false,
+        'zh configure prompt must not claim install-host only prints',
+      );
+    }
     assert.ok(
       text.includes(`--agent ${agent ?? (language === 'en' ? '<your-name>' : '<你的名字>')}`),
       `${language} configure prompt must carry the requested Agent label`,
@@ -70,7 +101,7 @@ function assertPromptContract(
     assert.ok(text.includes('install.sh'), `${language} ${kind} must include install.sh`);
     assert.ok(text.includes('install.ps1'), `${language} ${kind} must include install.ps1`);
     assert.ok(
-      text.includes(`-ExtensionId '${TEST_EXTENSION_ID}'`),
+      text.includes(`-ExtensionId '${extensionId}'`),
       `${language} ${kind} must include the PowerShell extension id`,
     );
   }
@@ -256,6 +287,50 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
     };
     require('./apps/browser-extension/popup-entry.tsx');
   `;
+}
+
+/** Allow the private extension page to read back the clipboard it just wrote. */
+async function grantClipboardRead(port: number, origin: string): Promise<() => void> {
+  const version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as {
+    webSocketDebuggerUrl?: unknown;
+  };
+  if (
+    typeof version.webSocketDebuggerUrl !== 'string' ||
+    !version.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:')
+  )
+    throw new Error('The browser debugger endpoint is unavailable');
+  const socket = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => resolve(), { once: true });
+    socket.addEventListener('error', reject, { once: true });
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const id = 1;
+      const handle = (event: MessageEvent) => {
+        const message = JSON.parse(event.data) as { id?: unknown; error?: unknown };
+        if (message.id !== id) return;
+        socket.removeEventListener('message', handle);
+        if (message.error) reject(new Error('Could not grant clipboard permission'));
+        else resolve();
+      };
+      socket.addEventListener('message', handle);
+      socket.send(
+        JSON.stringify({
+          id,
+          method: 'Browser.grantPermissions',
+          params: {
+            origin,
+            permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
+          },
+        }),
+      );
+    });
+  } catch (error) {
+    socket.close();
+    throw error;
+  }
+  return () => socket.close();
 }
 
 async function expectView(page: BrowserPage, required: string[], forbidden: string[]) {
@@ -745,3 +820,99 @@ for (const language of ['en', 'zh'] as const)
       });
     },
   );
+
+test(
+  'packaged extension popup copies the complete install prompt with its real extension id',
+  {
+    skip: extensionChrome
+      ? false
+      : 'Set COSPACE_E2E_CHROME to Chrome for Testing or Chromium to load the packaged extension',
+    timeout: 180_000,
+  },
+  async () => {
+    if (!extensionChrome) throw new Error('A Chromium executable is unavailable');
+    const build = spawnSync(
+      process.platform === 'win32' ? 'npm.cmd' : 'npm',
+      ['run', 'build:browser-extension'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 120_000,
+      },
+    );
+    assert.ifError(build.error);
+    assert.equal(build.status, 0, build.stdout + build.stderr);
+    const extensionDirectory = path.join(root, 'apps/browser-extension/dist/unpacked');
+    const manifest = JSON.parse(
+      await readFile(path.join(extensionDirectory, 'manifest.json'), 'utf8'),
+    ) as { key?: unknown };
+    if (typeof manifest.key !== 'string')
+      throw new Error('The built manifest has no development key');
+    const extensionId = extensionIdFromKey(manifest.key);
+    if (!extensionId) throw new Error('The built manifest key did not produce an extension id');
+    const popupUrl = `chrome-extension://${extensionId}/popup.html`;
+    const profile = await mkdtemp(path.join(os.tmpdir(), 'cospace-packaged-popup-'));
+    let chrome: ReturnType<typeof spawn> | undefined;
+    let closeClipboard: (() => void) | undefined;
+    try {
+      chrome = spawn(
+        extensionChrome,
+        [
+          '--headless',
+          '--no-sandbox',
+          '--disable-gpu',
+          '--disable-dev-shm-usage',
+          '--remote-debugging-port=0',
+          `--user-data-dir=${profile}`,
+          `--load-extension=${extensionDirectory}`,
+          popupUrl,
+        ],
+        { stdio: 'ignore' },
+      );
+      const port = await until(
+        async () =>
+          (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0],
+        'Chrome did not start',
+        400,
+      );
+      closeClipboard = await grantClipboardRead(Number(port), `chrome-extension://${extensionId}`);
+      const target = await until(
+        async () =>
+          (await pageTargets(Number(port))).find((candidate) => candidate.url === popupUrl),
+        'The packaged popup did not open',
+      );
+      if (!target) throw new Error('The packaged popup did not open');
+      const evaluate = (expression: string) =>
+        evaluatePage({ debuggerUrl: target.webSocketDebuggerUrl }, expression);
+      await until(
+        async () =>
+          (await evaluate(`String(Boolean(document.querySelector('.status-pill')))`)) === 'true',
+        'The packaged popup did not render',
+      );
+      assert.equal(await evaluate('location.origin'), `chrome-extension://${extensionId}`);
+      const language = await evaluate('document.documentElement.lang');
+      const locale = language.startsWith('zh') ? 'zh' : language === 'en' ? 'en' : undefined;
+      if (!locale) throw new Error(`Unexpected packaged popup language: ${language}`);
+      await evaluate('document.querySelector(".status-pill").click(); "clicked"');
+      await until(
+        async () =>
+          (await evaluate(`String(Boolean(document.querySelector('.copy-prompt-button')))`)) ===
+          'true',
+        'The packaged install prompt did not open',
+      );
+      const expected = await expectedPrompt(locale, 'install', null, extensionId);
+      await evaluate('document.querySelector(".copy-prompt-button").click(); "clicked"');
+      const copied = await until(async () => {
+        const text = await evaluate('navigator.clipboard.readText()');
+        return text === expected ? text : undefined;
+      }, 'The packaged popup did not copy the complete install prompt');
+      assert.equal(copied, expected);
+      assertPromptContract(locale, 'install', copied, null, extensionId);
+    } finally {
+      closeClipboard?.();
+      chrome?.kill('SIGKILL');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  },
+);

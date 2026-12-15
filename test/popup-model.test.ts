@@ -147,6 +147,22 @@ test('install, update and configure prompts keep the full MCP handoff in both la
         );
       if (kind === 'configure') {
         assert.ok(text.includes('install-host'), `${language} ${kind} must print the config`);
+        assert.ok(
+          text
+            .toLowerCase()
+            .includes(language === 'en' ? 'register the browser bridge' : '注册浏览器桥接'),
+          `${language} ${kind} must say install-host registers the browser bridge`,
+        );
+        assert.equal(
+          text.toLowerCase().includes('prints only'),
+          false,
+          `${language} ${kind} must not claim install-host only prints`,
+        );
+        assert.equal(
+          text.includes('只打印'),
+          false,
+          `${language} ${kind} must not claim install-host only prints`,
+        );
       } else {
         assert.ok(text.includes('install.sh'), `${language} ${kind} must include install.sh`);
         assert.ok(text.includes('install.ps1'), `${language} ${kind} must include install.ps1`);
