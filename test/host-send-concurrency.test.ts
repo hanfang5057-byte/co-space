@@ -44,11 +44,14 @@ test('two concurrent sends of one operation prompt the host once', async () => {
   try {
     const kernel = new ReviewKernel(storage);
     const { docId, commentId } = await fixture(kernel);
-    let prompts = 0;
+    const prompts: Array<{
+      sessionId: string;
+      content: Array<{ type: string; text: string }>;
+    }> = [];
     const api = createHostApi({
       kernel,
-      prompt: async () => {
-        prompts += 1;
+      prompt: async (request) => {
+        prompts.push(request);
         return { accepted: true };
       },
     });
@@ -61,9 +64,13 @@ test('two concurrent sends of one operation prompt the host once', async () => {
         operationId: 'send-concurrent',
       });
     const [first, second] = await Promise.all([send(), send()]);
-    assert.equal(prompts, 1);
     assert.equal(first.status, 'sent');
     assert.equal(second.status, 'sent');
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0]?.sessionId, 'session');
+    const promptText = prompts[0]?.content[0]?.text ?? '';
+    assert.ok(promptText.includes(`space:${encodeURIComponent(docId)}`));
+    assert.ok(promptText.includes(commentId));
     const document = await kernel.readDocument(docId);
     assert.equal(document?.comments[0]?.status, 'sent');
     // Prepare and finish are the only writes: the second call replays instead of

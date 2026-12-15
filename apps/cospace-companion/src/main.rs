@@ -8,6 +8,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use cospace_companion::doctor::RuntimeStatus;
 use cospace_companion::mcp::skills::SKILL_MARKDOWN;
 use cospace_companion::version::{BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED};
 use cospace_companion::{diagnostics, doctor, host, install, mcp, version};
@@ -272,12 +273,112 @@ fn uninstall_host(args: &[String]) -> i32 {
         .unwrap_or_else(|| install::BROWSERS.to_vec());
     match install::uninstall(&browsers, &executable) {
         Ok(report) => {
-            if report.registered.is_empty() && report.manifests.is_empty() {
-                println!("No CoSpace-owned browser bridge registration was found.");
-            } else {
-                println!("Removed the CoSpace browser bridge registration. Browser data was not changed.");
+            for entry in &report.entries {
+                match entry.state {
+                    install::UninstallState::Removed => println!(
+                        "{} ({}): removed the CoSpace registration at {}.",
+                        entry.name,
+                        entry.browser,
+                        entry.manifest.display()
+                    ),
+                    install::UninstallState::Absent => println!(
+                        "{} ({}): no CoSpace-owned registration found.",
+                        entry.name, entry.browser
+                    ),
+                    install::UninstallState::Preserved => {
+                        println!(
+                            "{} ({}): kept the existing registration at {} because it is not provably CoSpace-owned.",
+                            entry.name,
+                            entry.browser,
+                            entry.manifest.display()
+                        );
+                        if let Some(detail) = entry.detail.as_deref() {
+                            println!("  {detail}.");
+                        }
+                        println!(
+                            "  Inspect or remove this registration manually, then run this command again."
+                        );
+                    }
+                    install::UninstallState::Failed => {
+                        eprintln!(
+                            "{} ({}): could not remove the CoSpace registration at {}; it was kept for retry.",
+                            entry.name,
+                            entry.browser,
+                            entry.manifest.display()
+                        );
+                        if let Some(detail) = entry.detail.as_deref() {
+                            eprintln!("  {detail}.");
+                        }
+                    }
+                    install::UninstallState::Shared => {
+                        println!(
+                            "{} ({}): kept the shared registration at {} for other browsers.",
+                            entry.name,
+                            entry.browser,
+                            entry.manifest.display()
+                        );
+                    }
+                }
             }
-            0
+            if let Some(shared) = &report.shared {
+                match shared.state {
+                    install::UninstallState::Removed => println!(
+                        "Removed the shared browser registration manifest at {}.",
+                        shared.path.display()
+                    ),
+                    install::UninstallState::Absent | install::UninstallState::Shared => {
+                        if shared.state == install::UninstallState::Shared {
+                            println!(
+                                "Kept the shared browser registration manifest at {} for: {}.",
+                                shared.path.display(),
+                                shared.retained_for.join(", ")
+                            );
+                        }
+                    }
+                    install::UninstallState::Preserved => {
+                        println!(
+                            "Kept the shared browser registration manifest at {} because it is not provably CoSpace-owned.",
+                            shared.path.display()
+                        );
+                        if let Some(detail) = shared.detail.as_deref() {
+                            println!("  {detail}.");
+                        }
+                        println!(
+                            "  Inspect or remove this registration manually, then run this command again."
+                        );
+                    }
+                    install::UninstallState::Failed => {
+                        eprintln!(
+                            "Could not remove the shared browser registration manifest at {}; it was kept for retry.",
+                            shared.path.display()
+                        );
+                        if let Some(detail) = shared.detail.as_deref() {
+                            eprintln!("  {detail}.");
+                        }
+                    }
+                }
+            }
+            if !report.remaining.is_empty() {
+                println!(
+                    "Still registered for unselected browsers: {}. Those registrations were left unchanged.",
+                    report.remaining.join(", ")
+                );
+            }
+            if report.clean() {
+                if report.complete() {
+                    println!("No CoSpace-owned browser bridge registration remains.");
+                } else {
+                    println!(
+                        "The selected browser registrations were handled; other registrations remain, so the Companion installation must be kept."
+                    );
+                }
+                0
+            } else {
+                eprintln!(
+                    "Some browser registrations were kept. Resolve the paths above, then run this command again."
+                );
+                1
+            }
         }
         Err(error) => {
             eprintln!("{error}");
@@ -295,8 +396,12 @@ fn doctor_command(args: &[String]) -> i32 {
         println!("Platform: {} {}", report.platform, report.architecture);
         println!("Executable: {}", report.executable);
         println!("Bridge endpoint: {}", report.bridge_endpoint);
-        match &report.runtime {
-            runtime if runtime.connected => {
+        match report.runtime.status {
+            RuntimeStatus::Connected
+            | RuntimeStatus::ExtensionOffline
+            | RuntimeStatus::ExtensionProtocolMismatch
+            | RuntimeStatus::ExtensionError => {
+                let runtime = &report.runtime;
                 let version = runtime.companion_version.as_deref().unwrap_or("unknown");
                 let protocol = runtime
                     .protocol_version
@@ -305,10 +410,44 @@ fn doctor_command(args: &[String]) -> i32 {
                     "Bridge: answering as {version}, protocol {protocol}, update {}",
                     runtime.update_state.as_deref().unwrap_or("unknown")
                 );
+                match runtime.status {
+                    RuntimeStatus::Connected => {
+                        let mut details = Vec::new();
+                        if let Some(version) = &runtime.extension_version {
+                            details.push(format!("version {version}"));
+                        }
+                        if let Some(protocol) = runtime.extension_protocol_version {
+                            details.push(format!("protocol {protocol}"));
+                        }
+                        if details.is_empty() {
+                            println!("Extension: connected");
+                        } else {
+                            println!("Extension: connected ({})", details.join(", "));
+                        }
+                    }
+                    RuntimeStatus::ExtensionOffline => println!("Extension: not connected"),
+                    RuntimeStatus::ExtensionProtocolMismatch | RuntimeStatus::ExtensionError => {
+                        println!(
+                            "Extension: handshake failed ({})",
+                            runtime.extension_error_code.as_deref().unwrap_or("unknown")
+                        );
+                    }
+                    _ => {}
+                }
             }
-            runtime => println!(
-                "Bridge: not answering ({})",
-                runtime.error_code.as_deref().unwrap_or("unknown")
+            RuntimeStatus::HostOffline => println!("Bridge: not answering (host offline)"),
+            RuntimeStatus::Timeout => println!("Bridge: not answering (timed out)"),
+            RuntimeStatus::ProtocolMismatch => println!(
+                "Bridge: host protocol incompatible ({})",
+                report.runtime.error_code.as_deref().unwrap_or("unknown")
+            ),
+            RuntimeStatus::HostError => println!(
+                "Bridge: host answered with an error ({})",
+                report.runtime.error_code.as_deref().unwrap_or("unknown")
+            ),
+            RuntimeStatus::InvalidResponse => println!(
+                "Bridge: invalid diagnostic reply ({})",
+                report.runtime.error_code.as_deref().unwrap_or("unknown")
             ),
         }
         for browser in &report.browsers {

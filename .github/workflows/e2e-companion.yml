@@ -2,6 +2,9 @@ name: End-to-end Companion
 
 on:
   workflow_call:
+    outputs:
+      archive:
+        value: ${{ jobs.e2e.outputs.archive }}
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * *'
@@ -12,6 +15,8 @@ permissions:
 jobs:
   e2e:
     name: Extension + Companion round trip
+    outputs:
+      archive: ${{ steps.acceptance.outputs.archive }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -29,5 +34,13 @@ jobs:
           unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
           node scripts/verify-extension-package.mts "$package_dir" --store
       - uses: ./.github/actions/companion-round-trip
+        id: acceptance
         env:
           COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: accepted-extension
+          path: apps/browser-extension/dist/cospace-browser-extension.zip
+          if-no-files-found: error
+          retention-days: 1

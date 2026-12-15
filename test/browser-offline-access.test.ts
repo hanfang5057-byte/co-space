@@ -285,6 +285,15 @@ test('local operations remain available offline and on old hosts, but confirmed 
   assert.equal(sessions[0]?.agent, 'claude-code');
   assert.equal(sessions[0]?.companionVersion, '1.0.0');
 
+  activeDisconnect?.();
+  const disconnected = await send({ type: 'sessions' });
+  assert.equal(disconnected.ok, true);
+  assert.equal(
+    (disconnected.result as { sessions: unknown[] }).sessions.length,
+    0,
+    'a native bridge disconnect must drop its live session list',
+  );
+
   activeNativeMessage?.({ kind: 'lifecycle', event: 'restarting' });
   await assertIconColor('#cc8a12');
   assert.equal(typeof sessionValues.companionUpdateReconnectAfter, 'number');
@@ -364,7 +373,21 @@ test('local operations remain available offline and on old hosts, but confirmed 
         });
         assert.equal(received.ok, true, JSON.stringify(received));
       }
-      const restored = await send({ type: 'backup-import-finish', token: importToken });
+      const manifest = exported.result.manifest;
+      assert.ok(isRecordPayload(manifest));
+      const rejected = await send({
+        type: 'backup-import-finish',
+        token: importToken,
+        manifestText: JSON.stringify({ ...manifest, sha256: '0'.repeat(64) }),
+      });
+      assert.equal(rejected.code, 'BACKUP_INTEGRITY');
+      const absent = await send({ type: 'review-api', method: 'readDocument', args: { docId } });
+      assert.equal(absent.result, null);
+      const restored = await send({
+        type: 'backup-import-finish',
+        token: importToken,
+        manifestText: JSON.stringify(manifest),
+      });
       assert.equal(restored.ok, true, JSON.stringify(restored));
       const document = await send({ type: 'review-api', method: 'readDocument', args: { docId } });
       assert.ok(document.ok && isRecordPayload(document.result), JSON.stringify(document));

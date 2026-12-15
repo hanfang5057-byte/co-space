@@ -31,8 +31,8 @@ use crate::json::{as_object, compact};
 use crate::paths;
 use crate::version::COMPANION_VERSION;
 use protocol::{
-    ping_response, runtime_status_from, start_response, status_response, valid_request_id,
-    RUNTIME_STATUS_METHOD,
+    bridge_ping_response, ping_response, runtime_status_from, start_response, status_response,
+    valid_request_id, RUNTIME_STATUS_METHOD,
 };
 #[cfg(windows)]
 use socket::pipe_is_live;
@@ -59,6 +59,9 @@ struct Pending {
 /// Shared host state between the browser reader and client connections.
 struct State {
     native_ready: bool,
+    extension_version: Option<String>,
+    extension_protocol: Option<u32>,
+    extension_error: Option<String>,
     preview_ready: bool,
     preview: Option<Arc<crate::preview::Preview>>,
     pending: HashMap<String, Pending>,
@@ -196,6 +199,9 @@ pub fn serve(extension_origin: &str) -> i32 {
     let preview = crate::preview::Preview::start(crate::bridge::Bridge::for_profile(&profile)).ok();
     let state: Shared = Arc::new(Mutex::new(State {
         native_ready: false,
+        extension_version: None,
+        extension_protocol: None,
+        extension_error: None,
         preview_ready: false,
         preview: preview.clone(),
         pending: HashMap::new(),
@@ -538,6 +544,26 @@ fn serve_client(
                         &mut writer,
                         &json!({ "id": id, "result": { "accepted": true } }),
                     );
+                }
+                Err(error) => write_line(
+                    &mut writer,
+                    &json!({ "id": id, "error": error.public_envelope() }),
+                ),
+            }
+            continue;
+        }
+        // These are host-local control requests. They never cross into the
+        // extension's kernel dispatcher, so the kernel envelope rules below do
+        // not apply to them. Kernel methods are still forwarded unchanged.
+        if method == "ping" || method == "status" {
+            let outcome = if method == "ping" {
+                bridge_ping_response(&state, map.get("args"))
+            } else {
+                service_from(&state).and_then(|service| status_response(map.get("args"), &service))
+            };
+            match outcome {
+                Ok(result) => {
+                    write_line(&mut writer, &json!({ "id": id, "result": result }));
                 }
                 Err(error) => write_line(
                     &mut writer,

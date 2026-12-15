@@ -10,6 +10,7 @@ import {
   safeFaultDomain,
   type DiagnosticRecord,
 } from '../packages/diagnostics/src/index.ts';
+import { createServices, SpaceService } from './support/node-services.ts';
 
 test('version skew and profile identity stay a closed, path-free vocabulary', () => {
   const records: DiagnosticRecord[] = [];
@@ -161,7 +162,7 @@ test('HTTP diagnostic correlation accepts UUIDs only and excludes request payloa
   const peer = { identity: 'admitted' };
   const handler = createHttpHandler(
     {
-      async dispatch(method: string, args: unknown, actualPeer: unknown) {
+      async dispatch(_method: string, _args: unknown, actualPeer: unknown) {
         assert.equal(actualPeer, peer);
         throw Object.assign(new Error('secret document /private token'), {
           code: 'VERSION_CONFLICT',
@@ -244,8 +245,7 @@ test('expected stale decisions are recorded as rejected outcomes, not request fa
   assert.equal(records[0]!.faultDomain, 'core');
 });
 
-test('database migration failures are logged while expected core rejections preserve rollback', async (t) => {
-  const { SpaceService } = await import('../packages/storage-sqlite/src/space-service.ts');
+test('database migration is logged while expected core rejections preserve rollback', async (t) => {
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diagnostics-db-'));
   const records: DiagnosticRecord[] = [];
   const log = createDiagnostics({
@@ -254,13 +254,18 @@ test('database migration failures are logged while expected core rejections pres
     component: 'database',
     runtimeId: randomUUID(),
   });
-  const space = new SpaceService(home, { diagnostics: log });
+  // Historical data construction: a legacy profile is opened by the current
+  // storage so the migration event and its rollback behavior are exercised.
+  const legacy = new SpaceService(home);
+  legacy.createDocument({ id: 'doc', content: 'private document', operationId: 'legacy-seed' });
+  legacy.close();
+  const services = createServices(home, { diagnostics: log });
+  const { space } = services;
   t.after(async () => {
-    space.close();
+    services.close();
     await rm(home, { recursive: true, force: true });
   });
   assert.ok(records.some((r) => r.event === 'database.migration.complete'));
-  space.createDocument({ id: 'doc', content: 'private document', operationId: 'create-op' });
   assert.throws(
     () =>
       space.updateContent({
@@ -271,30 +276,32 @@ test('database migration failures are logged while expected core rejections pres
       }),
     { code: 'VERSION_CONFLICT' },
   );
-  assert.equal(space.readDocument('doc').content, 'private document');
+  assert.equal(space.readDocument('doc')!.content, 'private document');
   assert.ok(
     !records.some(
       (r) => r.event === 'database.transaction.failure' && r.errorCode === 'VERSION_CONFLICT',
     ),
   );
-  assert.doesNotMatch(JSON.stringify(records), /private|create-op|edit-op/);
+  assert.doesNotMatch(JSON.stringify(records), /private|edit-op/);
 });
 
 test('a throwing diagnostic consumer cannot change database behavior', async (t) => {
-  const { SpaceService } = await import('../packages/storage-sqlite/src/space-service.ts');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diagnostics-throw-'));
-  const space = new SpaceService(home, {
+  const services = createServices(home, {
     diagnostics() {
       throw new Error('sink failure');
     },
   });
   t.after(async () => {
-    space.close();
+    services.close();
     await rm(home, { recursive: true, force: true });
   });
 
-  space.createDocument({ id: 'doc', content: '# hello', operationId: 'create-op' });
-  assert.equal(space.readDocument('doc').content, '# hello');
+  const document = services.space.createDocument({
+    content: '# hello',
+    operationId: 'create-op',
+  });
+  assert.equal(services.space.readDocument(document.id)!.content, '# hello');
 });
 
 test('hostile error getters and fields cannot escape diagnostics sanitization', () => {

@@ -1,3 +1,4 @@
+import { releaseAcceptance } from './lib/release-acceptance.mts';
 import { spawnSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import path from 'node:path';
@@ -50,7 +51,7 @@ const scopes: Record<string, string[]> = {
   site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
   tooling: [
     rootTests(
-      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle}',
+      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,check-knip}',
     ),
   ],
 };
@@ -116,6 +117,7 @@ async function checkNode(
   const covered = new Map<string, { covered: number; total: number }>();
   const failures: string[][] = [];
   const nestingByFile = new Map<string, string[]>();
+  const executed = new Set<string>();
   let matched = false;
   let success = false;
   let incomplete = 0;
@@ -135,6 +137,7 @@ async function checkNode(
         } else if (event.type === 'test:pass') {
           if (!event.data.skip && !event.data.todo && !fileEvent) {
             const fullName = [...parents.slice(0, data.nesting), data.name].join(' ');
+            executed.add(file);
             matched ||= fullName === name;
           }
         } else {
@@ -171,6 +174,10 @@ async function checkNode(
   for (const args of failures) reportReproduction('case', args);
   if (requireAll && incomplete > 0) {
     console.error(`Required module has ${incomplete} skipped or TODO tests.`);
+    return 1;
+  }
+  if (requireAll && files.some((file) => !executed.has(file))) {
+    console.error('Required test file produced no runnable cases.');
     return 1;
   }
   if (success && name !== undefined && !matched) {
@@ -224,7 +231,9 @@ export const scopeNames = [...Object.keys(scopes), 'companion'];
 if (import.meta.main) {
   const [mode, selected, name, ...extra] = process.argv.slice(2);
   try {
-    if (mode === 'coverage' && selected === undefined) {
+    if (mode === 'release' && selected && name && !extra.length) {
+      process.exitCode = releaseAcceptance(selected, name);
+    } else if (mode === 'coverage' && selected === undefined) {
       process.exitCode = await checkNode(
         globSync(scopes.node ?? [])
           .map(normalize)
@@ -246,6 +255,23 @@ if (import.meta.main) {
         measureCoverage: selected === 'node' && process.env.COSPACE_CHECK_COVERAGE === '1',
         requireAll: selected === 'migration' || selected === 'sending',
       });
+      if (selected === 'sending' || selected === 'migration') {
+        const expected =
+          selected === 'sending'
+            ? ['host-send-concurrency', 'space-review-send']
+            : [
+                'kernel-state-autoupgrade',
+                'review-kernel-state-migration',
+                'sqlite-schema-migration',
+                'profile-backup',
+              ];
+        if (
+          expected.some((base) => !files.some((file) => file.startsWith('test/' + base + '.test.')))
+        ) {
+          console.error('Missing required test file.');
+          process.exitCode = 1;
+        }
+      }
       if (process.exitCode !== 0) reportReproduction('scope', [selected]);
     } else if (mode === 'case' && selected && extra.length === 0 && name !== '') {
       if (selected === 'companion') {

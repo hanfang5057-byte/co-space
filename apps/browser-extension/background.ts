@@ -266,7 +266,9 @@ function connectHost() {
     for (const waiter of pending.values()) waiter.reject(new Error('Native bridge disconnected'));
     pending.clear();
     setToolbarStatus(bridgeInUse || Date.now() < updateReconnectAfter ? 'attention' : 'offline');
+    mcpRuntimeStatuses.clear();
     void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });
+    void broadcast({ type: 'sessions-changed', sessions: [] });
     if (!bridgeInUse) scheduleBridgeReconnect();
   });
   return port;
@@ -554,7 +556,9 @@ async function ensureBridgeConnected(): Promise<unknown> {
         code === 'BRIDGE_PROTOCOL_MISMATCH' ||
         code === 'SERVICE_DRAINING';
       setToolbarStatus(needsAttention ? 'attention' : 'offline');
+      mcpRuntimeStatuses.clear();
       void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });
+      void broadcast({ type: 'sessions-changed', sessions: [] });
       if (!bridgeInUse) scheduleBridgeReconnect();
       throw error;
     })

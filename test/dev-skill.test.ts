@@ -1,7 +1,19 @@
+import { spawnSync } from 'node:child_process';
+import { copyFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
@@ -15,6 +27,13 @@ import type { SkillSyncResult } from '../scripts/dev-skill.mts';
 
 const desired = cospaceReviewSkill();
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
+/**
+ * Real path of the OS temp root: macOS `os.tmpdir()` is `/var/...`, and `/var` is a
+ * symlink to `/private/var`. The skill installer deliberately rejects any symlink in
+ * the path, so fixtures must start from the resolved root while the symlink cases
+ * below keep asserting that protection.
+ */
+const tempRoot = await realpath(os.tmpdir());
 
 interface InstalledCopy {
   home: string;
@@ -34,7 +53,7 @@ async function withInstalledCopy(
   options: { marker?: string | null } = {},
   run: (copy: InstalledCopy) => Promise<void>,
 ): Promise<void> {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+  const home = await mkdtemp(path.join(tempRoot, 'cospace-dev-skill-'));
   try {
     const directory = skillDirectoryForAgent('workbuddy', home);
     await mkdir(directory, { recursive: true });
@@ -85,7 +104,7 @@ test('reports drift without writing when apply is false', async () => {
   });
 });
 
-test('replaces a copy edited after install and keeps its previous text', async () => {
+test('leaves a copy edited after install alone and reports it', async () => {
   await withInstalledCopy(
     'my own wording\n',
     { marker: digest('the original text\n') },
@@ -93,24 +112,51 @@ test('replaces a copy edited after install and keeps its previous text', async (
       const results = await sync(copy.home, true);
       assert.deepEqual(
         results.map((result) => [result.state, result.outcome]),
-        [['modified', 'replaced']],
+        [['modified', 'left-alone']],
       );
-      assert.equal(await readFile(copy.skillFile, 'utf8'), desired);
-      const kept = await backups(copy.directory);
-      assert.equal(kept.length, 1);
-      assert.equal(await readFile(path.join(copy.directory, kept[0]!), 'utf8'), 'my own wording\n');
+      assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+      assert.equal((await backups(copy.directory)).length, 0);
+      const marker = JSON.parse(await readFile(copy.markerFile, 'utf8')) as { sha256: string };
+      assert.equal(marker.sha256, digest('the original text\n'));
+      const again = await sync(copy.home, true);
+      assert.deepEqual(
+        again.map((result) => [result.state, result.outcome]),
+        [['modified', 'left-alone']],
+      );
+      assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
     },
   );
 });
 
-test('reports an edited copy as pending replacement when apply is false', async () => {
+test('leaves an edited copy without a marker alone, even when apply is false', async () => {
   await withInstalledCopy('my own wording\n', { marker: null }, async (copy) => {
     const results = await sync(copy.home, false);
     assert.deepEqual(
       results.map((result) => [result.state, result.outcome]),
-      [['modified', 'would-update']],
+      [['modified', 'left-alone']],
     );
     assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+    const applied = await sync(copy.home, true);
+    assert.deepEqual(
+      applied.map((result) => [result.state, result.outcome]),
+      [['modified', 'left-alone']],
+    );
+    assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+    await assert.rejects(stat(copy.markerFile));
+  });
+});
+
+test('leaves a copy with a corrupt marker alone', async () => {
+  await withInstalledCopy('my own wording\n', { marker: null }, async (copy) => {
+    await writeFile(copy.markerFile, '{"schema":1,"sha256":\n');
+    const results = await sync(copy.home, true);
+    assert.deepEqual(
+      results.map((result) => [result.state, result.outcome]),
+      [['modified', 'left-alone']],
+    );
+    assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+    assert.equal(await readFile(copy.markerFile, 'utf8'), '{"schema":1,"sha256":\n');
+    assert.equal((await backups(copy.directory)).length, 0);
   });
 });
 
@@ -126,22 +172,25 @@ test('adopts a marker-less copy that already matches', async () => {
   });
 });
 
-test('leaves a symlinked Agent directory alone', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+test('leaves a symlinked Agent directory alone without touching its target', async () => {
+  const home = await mkdtemp(path.join(tempRoot, 'cospace-dev-skill-'));
   try {
-    await symlink(path.join(home, 'elsewhere'), path.join(home, '.workbuddy'));
+    const elsewhere = path.join(home, 'elsewhere');
+    await mkdir(elsewhere);
+    await symlink(elsewhere, path.join(home, '.workbuddy'));
     const results = await sync(home, true);
     assert.deepEqual(
       results.map((result) => [result.state, result.outcome]),
       [['unsafe', 'left-alone']],
     );
+    assert.deepEqual(await readdir(elsewhere), []);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
 test('never creates an install that is not there', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-skill-'));
+  const home = await mkdtemp(path.join(tempRoot, 'cospace-dev-skill-'));
   try {
     const results = await sync(home, true);
     assert.deepEqual(
@@ -219,3 +268,71 @@ test('dev:skill rejects unusable arguments', () => {
   assert.equal(parseDevSkillOptions(['--agent', 'workbuddy', '--agent', 'cursor']).kind, 'error');
   assert.equal(parseDevSkillOptions(['--watch']).kind, 'error');
 });
+
+test(
+  'development isolates the browser, MCP and Skill and guards explicit restoration',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const home = await mkdtemp('/tmp/dev-test-');
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const script = path.join(home, 'scripts/configure-workbuddy-browser-mcp.mts');
+    const binary = path.join(home, 'apps/cospace-companion/target/release/cospace-companion');
+    const config = path.join(home, '.workbuddy/mcp.json');
+    const skill = path.join(skillDirectoryForAgent('workbuddy', home), 'SKILL.md');
+    const host = path.join(
+      home,
+      process.platform === 'darwin'
+        ? 'Library/Application Support/Google/Chrome'
+        : '.config/google-chrome',
+      'NativeMessagingHosts/com.cospace.review_bridge.json',
+    );
+    for (const file of [script, binary, config, skill, host])
+      await mkdir(path.dirname(file), { recursive: true });
+    await copyFile('scripts/configure-workbuddy-browser-mcp.mts', script);
+    await symlink(path.resolve('packages'), path.join(home, 'packages'));
+    await symlink(
+      path.resolve('apps/browser-extension'),
+      path.join(home, 'apps/browser-extension'),
+    );
+    const initial = '{"mcpServers":{"cospace":{"args":["custom"]}}}';
+    await writeFile(config, initial);
+    await writeFile(host, 'managed');
+    await writeFile(skill, 'edited');
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [script, ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') },
+      });
+    assert.notEqual(run().status, 0);
+    await symlink(process.execPath, binary);
+    for (let i = 0; i < 2; i++) {
+      const result = run();
+      assert.equal(result.status, 0, result.stderr);
+      const dir = result.stdout.trim();
+      assert.match(dir, /^\/tmp\/cospace-dev-[a-zA-Z0-9]+$/);
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      assert.equal(
+        await readFile(path.join(dir, '.workbuddy/skills/cospace-review/SKILL.md'), 'utf8'),
+        desired,
+      );
+      for (const relative of [
+        '.workbuddy/mcp.json',
+        'chrome/NativeMessagingHosts/com.cospace.review_bridge.json',
+      ])
+        assert.ok(
+          (await readFile(path.join(dir, relative), 'utf8')).includes(path.join(dir, 'companion')),
+        );
+      assert.equal(await readFile(config, 'utf8'), initial);
+    }
+    assert.equal(run('--workbuddy').status, 0);
+    assert.notEqual(run('--workbuddy').status, 0);
+    assert.equal(run('--restore').status, 0);
+    assert.equal(await readFile(config, 'utf8'), initial);
+    assert.equal(run('--workbuddy').status, 0);
+    await writeFile(config, 'user edit');
+    assert.notEqual(run('--restore').status, 0);
+    assert.equal(await readFile(config, 'utf8'), 'user edit');
+    assert.equal(await readFile(host, 'utf8'), 'managed');
+    assert.equal(await readFile(skill, 'utf8'), 'edited');
+  },
+);

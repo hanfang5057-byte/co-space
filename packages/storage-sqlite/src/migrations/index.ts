@@ -87,7 +87,7 @@ function validateSuggestionIds(value: string, details: Record<string, unknown>):
     fail('DATA_MIGRATION_INVALID', 'Comment suggestion IDs are invalid', details);
 }
 
-function verifySource(db: DatabaseSync, sourceVersion: string, snapshot: MigrationSnapshot): void {
+function verifySource(sourceVersion: string, snapshot: MigrationSnapshot): void {
   const documents = new Set(snapshot.review_documents.map((row) => row.id));
   const comments = new Map(snapshot.space_comments.map((row) => [row.id, row.doc_id]));
   const sends = new Set(snapshot.space_comment_sends.map((row) => row.id));
@@ -653,7 +653,7 @@ function migrateReviewSchema(
       }
     const snapshot = snapshotTables(db);
     if (version === 'markdown-text-v1' || version === 'markdown-text-v2') {
-      verifySource(db, version, snapshot);
+      verifySource(version, snapshot);
       migrateLegacyProcessing(snapshot);
     }
     for (const name of [

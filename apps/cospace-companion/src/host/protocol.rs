@@ -6,6 +6,7 @@
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::error::ReviewError;
 use crate::ids::is_bridge_request_id;
 use crate::json::as_object;
 use crate::paths;
@@ -46,6 +47,82 @@ pub(super) struct RuntimeStatus {
     pub(super) instance_id: String,
     pub(super) companion_version: String,
     pub(super) agent: Option<String>,
+}
+
+struct PingProtocol {
+    negotiated: u32,
+}
+
+/// Read and negotiate the protocol range from one control request.
+fn ping_protocol(payload: &Map<String, Value>) -> Result<PingProtocol, ReviewError> {
+    let version = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+    };
+    let range = version("minSupportedProtocolVersion")
+        .zip(version("maxSupportedProtocolVersion"))
+        .filter(|(min, max)| max >= min)
+        .or_else(|| version("protocolVersion").map(|value| (value, value)))
+        .ok_or_else(|| {
+            ReviewError::new(
+                "BRIDGE_PROTOCOL_MISMATCH",
+                "Update the CoSpace browser component shown in popup settings.",
+            )
+        })?;
+    let negotiated = negotiate_bridge_protocol(range.0, range.1).map_err(|code| {
+        ReviewError::new(
+            code,
+            "Update the CoSpace browser component shown in popup settings.",
+        )
+    })?;
+    Ok(PingProtocol { negotiated })
+}
+
+/// Answer a diagnostic ping from a local bridge client.
+///
+/// The host owns this reply: it must not be forwarded to the extension, whose
+/// kernel dispatcher only accepts the versioned kernel envelope. Unlike the
+/// extension handshake, this diagnostic does not mark the extension ready or
+/// change the update schedule. It reports what the host already knows.
+pub(super) fn bridge_ping_response(
+    state: &Shared,
+    payload: Option<&Value>,
+) -> Result<Value, ReviewError> {
+    let payload = payload
+        .and_then(as_object)
+        .ok_or_else(|| ReviewError::new("INVALID_INPUT", "Invalid ping request."))?;
+    let protocol = ping_protocol(payload)?;
+    let guard = state
+        .lock()
+        .map_err(|_| ReviewError::new("INTERNAL_ERROR", "The bridge state is unavailable."))?;
+    let mut result = Map::new();
+    result.insert("companionVersion".into(), json!(COMPANION_VERSION));
+    result.insert("protocolVersion".into(), json!(BRIDGE_PROTOCOL_VERSION));
+    result.insert(
+        "negotiatedProtocolVersion".into(),
+        json!(protocol.negotiated),
+    );
+    result.insert(
+        "minSupportedProtocolVersion".into(),
+        json!(BRIDGE_PROTOCOL_MIN_SUPPORTED),
+    );
+    result.insert(
+        "maxSupportedProtocolVersion".into(),
+        json!(BRIDGE_PROTOCOL_MAX_SUPPORTED),
+    );
+    result.insert("extensionConnected".into(), json!(guard.native_ready));
+    if let Some(version) = &guard.extension_version {
+        result.insert("extensionVersion".into(), json!(version));
+    }
+    if let Some(protocol_version) = guard.extension_protocol {
+        result.insert("extensionProtocolVersion".into(), json!(protocol_version));
+    }
+    if let Some(error) = &guard.extension_error {
+        result.insert("extensionErrorCode".into(), json!(error));
+    }
+    Ok(Value::Object(result))
 }
 
 pub(super) fn status_response(
@@ -97,36 +174,28 @@ pub(super) fn ping_response(
     let payload = payload
         .and_then(as_object)
         .ok_or_else(|| crate::error::ReviewError::new("INVALID_INPUT", "Invalid ping request."))?;
-    let range = payload
-        .get("minSupportedProtocolVersion")
-        .and_then(Value::as_u64)
-        .zip(
-            payload
-                .get("maxSupportedProtocolVersion")
-                .and_then(Value::as_u64),
-        )
-        .filter(|(min, max)| max >= min)
-        .map(|(min, max)| (min as u32, max as u32))
-        .or_else(|| {
-            payload
-                .get("protocolVersion")
-                .and_then(Value::as_u64)
-                .map(|version| (version as u32, version as u32))
-        })
-        .ok_or_else(|| {
-            crate::error::ReviewError::new(
-                "BRIDGE_PROTOCOL_MISMATCH",
-                "Update the CoSpace browser component shown in popup settings.",
-            )
-        })?;
-    let negotiated = negotiate_bridge_protocol(range.0, range.1).map_err(|code| {
-        crate::error::ReviewError::new(
-            code,
-            "Update the CoSpace browser component shown in popup settings.",
-        )
-    })?;
+    let protocol = match ping_protocol(payload) {
+        Ok(protocol) => protocol,
+        Err(error) => {
+            if let Ok(mut guard) = state.lock() {
+                guard.native_ready = false;
+                guard.extension_version = None;
+                guard.extension_protocol = None;
+                guard.extension_error = Some(error.code.clone());
+            }
+            return Err(error);
+        }
+    };
+    let extension_version = payload
+        .get("extensionVersion")
+        .and_then(Value::as_str)
+        .filter(|version| stable_version(version))
+        .map(str::to_string);
     if let Ok(mut guard) = state.lock() {
         guard.native_ready = true;
+        guard.extension_version = extension_version;
+        guard.extension_protocol = Some(protocol.negotiated);
+        guard.extension_error = None;
     }
     #[cfg(unix)]
     confirm_after_handshake();
@@ -136,7 +205,10 @@ pub(super) fn ping_response(
     let mut result = Map::new();
     result.insert("companionVersion".into(), json!(COMPANION_VERSION));
     result.insert("protocolVersion".into(), json!(BRIDGE_PROTOCOL_VERSION));
-    result.insert("negotiatedProtocolVersion".into(), json!(negotiated));
+    result.insert(
+        "negotiatedProtocolVersion".into(),
+        json!(protocol.negotiated),
+    );
     result.insert(
         "minSupportedProtocolVersion".into(),
         json!(BRIDGE_PROTOCOL_MIN_SUPPORTED),

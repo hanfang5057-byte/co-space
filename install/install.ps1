@@ -22,6 +22,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+
+trap {
+  if ($Uninstall) {
+    [Console]::Error.WriteLine("CoSpace uninstall failed: $($_.Exception.Message)")
+  }
+  else {
+    [Console]::Error.WriteLine("CoSpace install failed: $($_.Exception.Message)")
+    [Console]::Error.WriteLine('Companion binary and browser registration were not completed; Skill not run.')
+    [Console]::Error.WriteLine('Fix the cause and rerun this installer.')
+  }
+  exit 1
+}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $siteBase = $env:COSPACE_SITE_BASE
@@ -38,18 +50,42 @@ $installRoot = Join-Path $env:LOCALAPPDATA 'CoSpace\companion'
 $binPath = Join-Path $installRoot 'bin\cospace-companion.exe'
 
 if ($Uninstall) {
+  if (-not (Test-Path -LiteralPath $installRoot -PathType Container)) {
+    Write-Output 'No CoSpace Companion installation was found; nothing to remove.'
+    exit 0
+  }
+  $uninstallBinary = $null
   if (Test-Path -LiteralPath $binPath -PathType Leaf) {
-    if ($Browser) {
-      & $binPath uninstall-host --browser $Browser
-    } else {
-      & $binPath uninstall-host
-    }
+    $uninstallBinary = $binPath
   } else {
-    Write-Warning 'No CoSpace Companion installation was found; browser registration was not changed.'
+    $versions = Join-Path $installRoot 'versions'
+    if (Test-Path -LiteralPath $versions -PathType Container) {
+      $uninstallBinary = Get-ChildItem -LiteralPath $versions -Directory |
+        Sort-Object Name -Descending |
+        ForEach-Object { Join-Path $_.FullName 'cospace-companion.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+    }
   }
-  if (Test-Path -LiteralPath $installRoot) {
-    Remove-Item -LiteralPath $installRoot -Recurse -Force
+  if (-not $uninstallBinary) {
+    Write-Error 'CoSpace Companion files remain, but the executable entry is missing; browser registrations were not changed. Inspect and restore the installation, or remove the browser registrations manually, then retry uninstall.' -ErrorAction Continue
+    exit 1
   }
+  if ($Browser) {
+    & $uninstallBinary uninstall-host --browser $Browser
+  } else {
+    & $uninstallBinary uninstall-host
+  }
+  $uninstallStatus = $LASTEXITCODE
+  if ($uninstallStatus -ne 0) {
+    Write-Error "CoSpace Companion was not fully removed; $installRoot was kept for retry." -ErrorAction Continue
+    exit $uninstallStatus
+  }
+  if ($Browser -and $Browser -ne 'all') {
+    Write-Output "CoSpace Companion is kept at $installRoot because other browser registrations may still use it. Run this script without -Browser to remove it completely."
+    exit 0
+  }
+  Remove-Item -LiteralPath $installRoot -Recurse -Force
   Write-Output 'CoSpace Companion removed. Your documents stay in the browser extension.'
   exit 0
 }
@@ -95,28 +131,121 @@ try {
   if ($expected -ne $actual) {
     throw "Checksum mismatch for $archive; the download was rejected."
   }
-  New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
-  Expand-Archive -LiteralPath $zip -DestinationPath $versionRoot -Force
-  $targetBin = Join-Path $versionRoot 'cospace-companion.exe'
-  if (-not (Test-Path -LiteralPath $targetBin -PathType Leaf)) {
+  $stage = Join-Path $temp 'stage'
+  Expand-Archive -LiteralPath $zip -DestinationPath $stage
+  $candidate = Join-Path $stage 'cospace-companion.exe'
+  if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
     throw 'The archive did not contain cospace-companion.exe.'
   }
-  $binDir = Join-Path $installRoot 'bin'
-  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-  Copy-Item -LiteralPath $targetBin -Destination $binPath -Force
-}
-finally {
+  New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
+  $targetBin = Join-Path $versionRoot 'cospace-companion.exe'
+  New-Item -ItemType Directory -Path (Split-Path $binPath) -Force | Out-Null
+  $journal = Join-Path $installRoot ('.install-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $journal | Out-Null
+  $changes = @()
+  $residual = @()
+  try {
+    foreach ($destination in @($targetBin, $binPath)) {
+      $next = Join-Path $journal 'next.exe'
+      $backup = Join-Path $journal ("previous-" + $changes.Count)
+      Copy-Item -LiteralPath $candidate -Destination $next
+      if (Test-Path -LiteralPath $destination) {
+        [IO.File]::Replace($next, $destination, $backup)
+      } else {
+        [IO.File]::Move($next, $destination)
+      }
+      $changes = @(@{ Path = $destination; Backup = $backup }) + $changes
+    }
+    $hostArgs = @('install-host')
+    if ($Browser) { $hostArgs += @('--browser', $Browser) }
+    foreach ($id in $ExtensionId) { $hostArgs += @('--extension-id', $id) }
+    if ($Agent) { $hostArgs += @('--agent', $Agent) }
+    Write-Output ''
+    & $binPath @hostArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Browser registration failed.' }
+  } catch {
+    $failure = $_
+    foreach ($change in $changes) {
+      try {
+        if (Test-Path -LiteralPath $change.Backup) {
+          [IO.File]::Replace($change.Backup, $change.Path, $null)
+        } else {
+          [IO.File]::Delete($change.Path)
+        }
+      } catch { $residual += $change.Path }
+    }
+    if ($residual.Count) { throw "Rollback incomplete: $residual; backups: $journal; browser registration was not completed; Skill not run" }
+    throw "$failure Binary and entry rolled back; browser registration was not completed; Skill not run"
+  } finally {
+    if (-not $residual.Count) { Remove-Item -LiteralPath $journal -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+} finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-$hostArgs = @('install-host')
-if ($Browser) { $hostArgs += @('--browser', $Browser) }
-foreach ($id in $ExtensionId) { $hostArgs += @('--extension-id', $id) }
-if ($Agent) { $hostArgs += @('--agent', $Agent) }
-Write-Output ''
-& $binPath @hostArgs
-if ($LASTEXITCODE -ne 0) {
-  throw 'Browser registration failed.'
+# Return $true when a path below the user profile has no symbolic link and its type fits.
+function Test-SafeSkillPath {
+  param([string]$LiteralPath, [ValidateSet('Directory', 'File')][string]$Kind)
+  $profileRoot = $env:USERPROFILE.TrimEnd([char]'\')
+  $prefix = $profileRoot + '\'
+  if (-not $LiteralPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    return $false
+  }
+  $relative = $LiteralPath.Substring($prefix.Length)
+  $parts = @($relative -split '[\\/]' | Where-Object { $_ })
+  if (-not $parts.Count) { return $false }
+  $current = $profileRoot
+  for ($index = 0; $index -lt $parts.Count; $index += 1) {
+    $current = Join-Path $current $parts[$index]
+    $item = $null
+    try {
+      $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+    }
+    catch {
+      $item = $null
+    }
+    if ($null -eq $item) { continue }
+    if ($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { return $false }
+    $last = $index -eq ($parts.Count - 1)
+    if (-not $last) {
+      if (-not $item.PSIsContainer) { return $false }
+    }
+    elseif ($Kind -eq 'Directory') {
+      if (-not $item.PSIsContainer) { return $false }
+    }
+    elseif ($item.PSIsContainer) {
+      return $false
+    }
+  }
+  return $true
+}
+
+# Return the recorded digest only when the marker exists and has the expected shape.
+# Set SkillMarkerReadFailed only when an existing marker could not be read; a
+# missing file or malformed JSON remains a protective skip or marker repair case.
+function Read-SkillMarkerDigest {
+  param([string]$MarkerPath)
+  $script:SkillMarkerReadFailed = $false
+  if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf)) { return $null }
+  try {
+    $raw = Get-Content -LiteralPath $MarkerPath -Raw -ErrorAction Stop
+  }
+  catch {
+    $script:SkillMarkerReadFailed = $true
+    return $null
+  }
+  try {
+    $marker = $raw | ConvertFrom-Json -ErrorAction Stop
+    if ($null -eq $marker) { return $null }
+    $schema = $marker.schema
+    $sha = [string]$marker.sha256
+    if ($null -eq $schema -or [string]$schema -ne '1') { return $null }
+    if ($sha -notmatch '^[a-f0-9]{64}$') { return $null }
+    return $sha
+  }
+  catch {
+    return $null
+  }
 }
 
 # Record which bytes CoSpace installed, in the same marker format the Companion writes.
@@ -128,50 +257,236 @@ function Write-SkillMarker {
     Set-Content -LiteralPath $temp -NoNewline -Encoding ascii `
       -Value "{`n  `"schema`": 1,`n  `"sha256`": `"$Digest`"`n}`n"
     Move-Item -LiteralPath $temp -Destination $marker -Force
+    if ((Read-SkillMarkerDigest -MarkerPath $marker) -ne $Digest) {
+      throw "The install marker in $Directory could not be verified."
+    }
   }
   finally {
     Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
   }
 }
 
+# Write a skill through a temporary file beside it, then rename it into place.
+function Write-SkillFile {
+  param([string]$Source, [string]$Destination, [string]$Digest)
+  $temp = Join-Path (Split-Path -Parent $Destination) ('.SKILL.md.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+  try {
+    Copy-Item -LiteralPath $Source -Destination $temp -ErrorAction Stop
+    if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Digest) {
+      throw 'The skill copy did not match the published digest.'
+    }
+    Move-Item -LiteralPath $temp -Destination $Destination -Force -ErrorAction Stop
+    return $true
+  }
+  catch {
+    return $false
+  }
+  finally {
+    Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+  }
+}
+
+$script:SkillInstalled = 0
+$script:SkillCurrent = 0
+$script:SkillSkipped = 0
+$script:SkillFailed = 0
+$script:SkillAgentsFound = 0
+$script:SkillSourceFailed = $false
+$script:SkillMarkerReadFailed = $false
+
 function Install-Skill {
   $skillUrl = "$downloadBase/$versionValue/skills/cospace-review/SKILL.md"
   $skillTemp = Join-Path ([IO.Path]::GetTempPath()) ('cospace-skill-' + [Guid]::NewGuid().ToString('N'))
   try {
-    Get-File $skillUrl $skillTemp
-    Get-File "$skillUrl.sha256" "$skillTemp.sha256"
-    $expected = ((Get-Content -LiteralPath "$skillTemp.sha256" -TotalCount 1) -split '\s+')[0].ToLowerInvariant()
-    $actual = (Get-FileHash -LiteralPath $skillTemp -Algorithm SHA256).Hash.ToLowerInvariant()
-    if (-not $expected -or $expected -ne $actual) {
-      Write-Warning 'Skipped the CoSpace skill: checksum mismatch.'
+    try {
+      Get-File $skillUrl $skillTemp
+      Get-File "$skillUrl.sha256" "$skillTemp.sha256"
+    }
+    catch {
+      Write-Warning 'Could not download the CoSpace skill; the skill was not installed.'
+      $script:SkillSourceFailed = $true
+      $script:SkillFailed += 1
+      return
+    }
+    try {
+      $expected = ((Get-Content -LiteralPath "$skillTemp.sha256" -TotalCount 1) -split '\s+')[0].ToLowerInvariant()
+      $actual = (Get-FileHash -LiteralPath $skillTemp -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    catch {
+      Write-Warning 'Could not calculate the CoSpace skill checksum; the skill was not installed.'
+      $script:SkillSourceFailed = $true
+      $script:SkillFailed += 1
+      return
+    }
+    if (-not $expected -or $expected -notmatch '^[a-f0-9]{64}$') {
+      Write-Warning 'The CoSpace skill checksum file is empty or invalid; the skill was not installed.'
+      $script:SkillSourceFailed = $true
+      $script:SkillFailed += 1
+      return
+    }
+    if ($expected -ne $actual) {
+      Write-Warning 'The CoSpace skill checksum does not match the downloaded file; the skill was not installed.'
+      $script:SkillSourceFailed = $true
+      $script:SkillFailed += 1
       return
     }
     foreach ($agentDir in @('.claude', '.cursor', '.agents', '.workbuddy', '.gemini', '.copilot', '.codeium', '.config\opencode')) {
       $base = Join-Path $env:USERPROFILE $agentDir
       if (-not (Test-Path -LiteralPath $base -PathType Container)) { continue }
+      $script:SkillAgentsFound += 1
+      if (-not (Test-SafeSkillPath -LiteralPath $base -Kind Directory)) {
+        Write-Warning "Skipped the CoSpace skill for ${agentDir}: the path contains a symbolic link or is not a directory."
+        $script:SkillSkipped += 1
+        continue
+      }
       $destination = Join-Path $base 'skills\cospace-review'
-      New-Item -ItemType Directory -Path $destination -Force | Out-Null
       $existing = Join-Path $destination 'SKILL.md'
-      if (Test-Path -LiteralPath $existing -PathType Leaf) {
-        $existingHash = (Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($existingHash -eq $actual) {
-          try { Write-SkillMarker -Directory $destination -Digest $existingHash }
-          catch { Write-Warning "Could not record the CoSpace skill marker in $destination" }
-          Write-Output "  CoSpace skill is current for $agentDir"
+      $marker = Join-Path $destination '.cospace-install.json'
+      if (-not (Test-SafeSkillPath -LiteralPath $destination -Kind Directory)) {
+        Write-Warning "Skipped the CoSpace skill for ${agentDir}: the path contains a symbolic link or is not a directory."
+        $script:SkillSkipped += 1
+        continue
+      }
+      if (-not (Test-SafeSkillPath -LiteralPath $existing -Kind File)) {
+        Write-Warning "Skipped the CoSpace skill for ${agentDir}: the skill file is a symbolic link or not a regular file."
+        $script:SkillSkipped += 1
+        continue
+      }
+      if (-not (Test-SafeSkillPath -LiteralPath $marker -Kind File)) {
+        Write-Warning "Skipped the CoSpace skill for ${agentDir}: the install marker is a symbolic link or not a regular file."
+        $script:SkillSkipped += 1
+        continue
+      }
+      if (-not (Test-Path -LiteralPath $destination -PathType Container)) {
+        try {
+          New-Item -ItemType Directory -Path $destination -Force -ErrorAction Stop | Out-Null
+        }
+        catch {
+          Write-Warning "Could not create the CoSpace skill directory for ${agentDir}."
+          $script:SkillFailed += 1
           continue
         }
-        # CoSpace owns this file and a stale skill changes what the Agent does, so it is
-        # replaced; the previous text stays beside it and is never deleted.
-        $stamp = Get-Date -Format 'yyyyMMddTHHmmss'
-        $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 8)
-        $backup = Join-Path $destination ".SKILL.md.cospace-bak.$stamp.$suffix"
-        Copy-Item -LiteralPath $existing -Destination $backup -Force
-        Write-Output "  Kept the previous skill at $backup"
       }
-      Copy-Item -LiteralPath $skillTemp -Destination $existing -Force
-      try { Write-SkillMarker -Directory $destination -Digest $actual }
-      catch { Write-Warning "Could not record the CoSpace skill marker in $destination" }
-      Write-Output "  Installed the CoSpace skill for $agentDir"
+      if (-not (Test-Path -LiteralPath $existing -PathType Leaf)) {
+        if (Test-Path -LiteralPath $marker -PathType Leaf) {
+          Write-Warning "Kept the existing CoSpace skill for ${agentDir}: its install marker is present but SKILL.md is missing; the existing skill was left unchanged."
+          $script:SkillSkipped += 1
+          continue
+        }
+        if (-not (Write-SkillFile -Source $skillTemp -Destination $existing -Digest $actual)) {
+          Write-Warning "Could not install the CoSpace skill for ${agentDir}: the file could not be written."
+          $script:SkillFailed += 1
+          continue
+        }
+        try {
+          Write-SkillMarker -Directory $destination -Digest $actual
+          Write-Output "  Installed the CoSpace skill for $agentDir"
+          $script:SkillInstalled += 1
+        }
+        catch {
+          Write-Warning "Could not record the CoSpace skill install marker in $destination; removed the unowned copy for retry."
+          Remove-Item -LiteralPath $existing -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+          $script:SkillFailed += 1
+        }
+        continue
+      }
+      try {
+        $existingHash = (Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash.ToLowerInvariant()
+      }
+      catch {
+        Write-Warning "Could not read the existing CoSpace skill for ${agentDir}; the existing skill was left unchanged."
+        $script:SkillFailed += 1
+        continue
+      }
+      if ($existingHash -eq $actual) {
+        $recorded = Read-SkillMarkerDigest -MarkerPath $marker
+        if ($script:SkillMarkerReadFailed) {
+          Write-Warning "Could not read the existing CoSpace skill install marker for ${agentDir}; the existing skill and marker were left unchanged."
+          $script:SkillFailed += 1
+          continue
+        }
+        if ($recorded -ne $actual) {
+          try {
+            Write-SkillMarker -Directory $destination -Digest $actual
+            Write-Output "  CoSpace skill is current for $agentDir"
+            $script:SkillCurrent += 1
+          }
+          catch {
+            Write-Warning "CoSpace skill content is current for ${agentDir}, but the install marker could not be recorded."
+            $script:SkillFailed += 1
+          }
+        }
+        else {
+          Write-Output "  CoSpace skill is current for $agentDir"
+          $script:SkillCurrent += 1
+        }
+        continue
+      }
+      $recorded = Read-SkillMarkerDigest -MarkerPath $marker
+      if ($script:SkillMarkerReadFailed) {
+        Write-Warning "Could not read the existing CoSpace skill install marker for ${agentDir}; the existing skill and marker were left unchanged."
+        $script:SkillFailed += 1
+        continue
+      }
+      if (-not $recorded -or $recorded -ne $existingHash) {
+        Write-Warning "Kept the existing CoSpace skill for ${agentDir}: it was edited or its install marker is missing or invalid; the existing skill was left unchanged."
+        $script:SkillSkipped += 1
+        continue
+      }
+      try {
+        $markerBytes = [IO.File]::ReadAllBytes($marker)
+      }
+      catch {
+        Write-Warning "Could not save the existing CoSpace skill marker for ${agentDir}; the existing skill was left unchanged."
+        $script:SkillFailed += 1
+        continue
+      }
+      $stamp = Get-Date -Format 'yyyyMMddTHHmmss'
+      $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+      $backup = Join-Path $destination ".SKILL.md.cospace-bak.$stamp.$suffix"
+      try {
+        Copy-Item -LiteralPath $existing -Destination $backup -ErrorAction Stop
+        if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash.ToLowerInvariant() -ne $existingHash) {
+          throw 'The skill backup did not match the existing file.'
+        }
+      }
+      catch {
+        Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+        Write-Warning "Kept the existing CoSpace skill for ${agentDir}: a backup could not be verified; the existing skill was left unchanged."
+        $script:SkillFailed += 1
+        continue
+      }
+      Write-Output "  Kept the previous skill at $backup"
+      if (-not (Write-SkillFile -Source $skillTemp -Destination $existing -Digest $actual)) {
+        Write-Warning "Kept the existing CoSpace skill for ${agentDir}: the replacement could not be written; the existing skill was left unchanged."
+        $script:SkillFailed += 1
+        continue
+      }
+      try {
+        Write-SkillMarker -Directory $destination -Digest $actual
+        Write-Output "  Installed the CoSpace skill for $agentDir"
+        $script:SkillInstalled += 1
+      }
+      catch {
+        Write-Warning "Could not record the CoSpace skill install marker in $destination; restoring the previous skill."
+        $restoreFailed = $false
+        try {
+          [IO.File]::WriteAllBytes($marker, $markerBytes)
+        }
+        catch {
+          Write-Warning "Could not restore the previous CoSpace skill marker for ${agentDir}."
+          $restoreFailed = $true
+        }
+        if (-not (Write-SkillFile -Source $backup -Destination $existing -Digest $existingHash)) {
+          Write-Warning "Could not restore the previous CoSpace skill for ${agentDir}; the backup remains at $backup."
+          $restoreFailed = $true
+        }
+        if (-not $restoreFailed) {
+          Write-Warning "Restored the previous CoSpace skill for ${agentDir}; rerun after fixing the marker write."
+        }
+        $script:SkillFailed += 1
+      }
     }
   }
   finally {
@@ -179,10 +494,20 @@ function Install-Skill {
     Remove-Item -LiteralPath "$skillTemp.sha256" -Force -ErrorAction SilentlyContinue
   }
 }
-
 Write-Output ''
 Write-Output "Companion $versionValue is installed at $binPath"
-Install-Skill
+$skillStatus = 0
+try { Install-Skill } catch { Write-Warning 'The CoSpace skill installation stopped with an unexpected error.'; $script:SkillFailed += 1; $skillStatus = 1 }
+Write-Output "CoSpace skill summary: installed=$($script:SkillInstalled), current=$($script:SkillCurrent), skipped=$($script:SkillSkipped), failed=$($script:SkillFailed)"
+if (-not $script:SkillSourceFailed -and $script:SkillAgentsFound -eq 0) {
+  Write-Warning 'No supported assistant directory was found; the CoSpace skill was not installed.'
+}
+if ($script:SkillSourceFailed -or $script:SkillFailed -gt 0 -or $skillStatus -ne 0) {
+  [Console]::Error.WriteLine('Companion binary and browser registration completed, but the CoSpace skill installation was incomplete.')
+  [Console]::Error.WriteLine('Fix the reported Skill problems and rerun this installer to retry the Skill; the binary and browser registration are already complete.')
+  exit 1
+}
+Write-Output 'Companion binary and browser registration completed.'
 Write-Output ''
 Write-Output @'
 Next steps:
@@ -190,6 +515,6 @@ Next steps:
   2. Restart the assistant.
   3. Open the CoSpace popup and confirm the bridge is connected.
 
-Repair later with: install.ps1 -ExtensionId <id>
+Rebuild a managed registration: & "$env:LOCALAPPDATA\CoSpace\companion\bin\cospace-companion.exe" install-host --extension-id <id>
 Troubleshoot with: & "$env:LOCALAPPDATA\CoSpace\companion\bin\cospace-companion.exe" doctor
 '@

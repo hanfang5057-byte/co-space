@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { assess } from '../scripts/lib/release-acceptance.mts';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -61,4 +62,107 @@ it('needs chromium', { skip: 'Chromium executable missing' }, () => {});`,
   const required = execute('scope', 'sending');
   assert.equal(required.status, 1, required.output);
   assert.match(required.output, /Required module has 1 skipped or TODO tests/);
+});
+
+test('release evidence requires a complete run of exactly the selected product', () => {
+  const output = [
+    'host_relays_mcp_requests_to_the_browser_and_back',
+    'rust_companion_matches_the_reference_wire_contract',
+    'registering_another_browser_preserves_existing_origins',
+  ]
+    .map((name) => 'test ' + name + ' ... ok')
+    .join('\n');
+  const hash = 'b'.repeat(64);
+  assert.ok(assess('companion', output, 0, hash).passed);
+  for (const sample of [
+    '',
+    output.split('\n').slice(1).join('\n'),
+    output.replace('... ok', '... ignored'),
+    output + '\n' + output,
+  ]) {
+    assert.ok(!assess('companion', sample, 0, hash).passed);
+  }
+  for (const code of [null, 1, 124, 130])
+    assert.ok(!assess('companion', output, code, hash).passed);
+  assert.ok(!assess('companion', output, 0, '').passed);
+  assert.ok(!assess('extension', output, 0, hash).passed);
+});
+
+test('release CLI fails closed for absent hosts, missing files, empty and skipped seams', (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'release-check-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    COSPACE_DSH_INSTALL: cwd,
+    COSPACE_E2E_CHROME: path.join(cwd, 'absent'),
+    GITHUB_STEP_SUMMARY: '',
+    GITHUB_OUTPUT: '',
+  };
+  delete env.NODE_TEST_CONTEXT;
+  const run = (product: string) =>
+    spawnSync(process.execPath, [checker, 'release', product, 'artifact'], {
+      cwd,
+      env,
+      encoding: 'utf8',
+    });
+  assert.notEqual(run('dsh').status, 0);
+  writeFileSync(path.join(cwd, 'artifact'), 'candidate');
+  for (const product of ['dsh', 'extension']) {
+    const check = run(product);
+    assert.equal(check.status, 1);
+    assert.match(check.stdout, /missing_dsh|missing_chromium/);
+  }
+  mkdirSync(path.join(cwd, 'scripts'));
+  mkdirSync(path.join(cwd, 'test'));
+  writeFileSync(path.join(cwd, 'scripts/build-client.mts'), '');
+  writeFileSync(
+    path.join(cwd, 'package.json'),
+    '{"type":"module","name":"@deepseek-ai/dsh-root","version":"1.0.0"}',
+  );
+  const file = path.join(cwd, 'test/dsh-seams.test.ts');
+  const source = readFileSync('test/dsh-seams.test.ts', 'utf8');
+  const tests = [...source.matchAll(/^test\('([^']+)'/gm)].map(
+    (m) => 'test(' + JSON.stringify(m[1]) + ',()=>{});',
+  );
+  assert.equal(tests.length, 6);
+  const header = "import test from 'node:test';\n";
+  for (const sample of [
+    '',
+    tests.slice(1).join('\n'),
+    tests.join('\n').replace('test(', 'test.skip('),
+    tests.join('\n').replace('test(', 'test.todo('),
+  ]) {
+    writeFileSync(file, header + sample);
+    assert.equal(run('dsh').status, 1);
+  }
+  writeFileSync(file, header + tests.join('\n'));
+  const valid = run('dsh');
+  assert.equal(valid.status, 0, valid.stdout + valid.stderr);
+  assert.match(valid.stdout, /"completed":6/);
+});
+
+test('product publishers bind required checks to their own artifacts', () => {
+  const workflow = (name: string) => readFileSync('.github/workflows/' + name + '.yml', 'utf8');
+  const dsh = workflow('publish-dsh');
+  assert.match(
+    dsh,
+    /id: seams\s+if: steps.registry.outputs.publish == 'true'[\s\S]+release dsh[\s\S]+steps.seams.outputs.artifact[\s\S]+npm publish/,
+  );
+  assert.doesNotMatch(dsh, /release extension/);
+  assert.match(
+    workflow('publish-browser-extension'),
+    /needs: acceptance[\s\S]+accepted-extension[\s\S]+needs.acceptance.outputs.archive[\s\S]+sha256sum/,
+  );
+  assert.match(
+    workflow('e2e-companion'),
+    /steps.acceptance.outputs.archive[\s\S]+accepted-extension/,
+  );
+  assert.match(
+    workflow('build-companion'),
+    /steps.native.outputs.artifact[\s\S]+cat accepted.sha256[\s\S]+build-companion-assets/,
+  );
+  assert.match(
+    workflow('build-companion'),
+    /if: matrix.target == 'x86_64-unknown-linux-gnu'\s+timeout-minutes: 20\s+run: node scripts\/check-scope.mts release companion[\s\S]+upload-artifact/,
+  );
 });

@@ -1,5 +1,3 @@
-import { IDBFactory } from 'fake-indexeddb';
-
 const DB_NAME = 'cospace-review-prototype';
 const STORES = ['documents', 'folders', 'meta', 'operations', 'placements'] as const;
 

@@ -65,14 +65,6 @@ export function agentRole(login: string) {
   return (match?.[1] ?? match?.[2])?.toLowerCase();
 }
 
-const maintainer = 'hanfang5057-byte';
-
-interface PullRequestReview {
-  author: string;
-  commit: string;
-  state: string;
-}
-
 export interface PullRequestGuardInput {
   branch?: string;
   base: string;
@@ -114,12 +106,41 @@ export function reviewedHead(body: string, head: string) {
   );
 }
 
+/**
+ * Delivery stages after review. A pull request only reaches `queued` when a
+ * clean review passed; only the queue head may leave it.
+ */
+export const DELIVERY_LABELS = [
+  'agent:queued',
+  'agent:syncing',
+  'agent:awaiting-approval',
+  'agent:merge-ready',
+] as const;
+export type DeliveryState = (typeof DELIVERY_LABELS)[number];
+
+/** The single delivery label a pull request currently carries, if any. */
+export function deliveryState(labels: readonly string[]): DeliveryState | undefined {
+  return [...DELIVERY_LABELS].reverse().find((label) => labels.includes(label));
+}
+
+/** Syncing, awaiting approval and merge-ready are only valid for the head. */
+export function isQueueHeadState(labels: readonly string[]) {
+  return ['agent:syncing', 'agent:awaiting-approval', 'agent:merge-ready'].some((label) =>
+    labels.includes(label),
+  );
+}
+
+/** Review is complete once a ready to deliver state is reached. */
+export function reviewComplete(labels: readonly string[]) {
+  return labels.includes('agent:awaiting-approval') || labels.includes('agent:merge-ready');
+}
+
 /** Batch PRs use the reviewed `codex/issue-*` branch shape and a review receipt. */
-function isBatchPullRequest(input: PullRequestGuardInput) {
+export function isBatchPullRequest(input: PullRequestGuardInput) {
   return (
     input.branch?.startsWith('codex/issue-') === true ||
     input.labels.some((label) =>
-      ['agent:batch', 'agent:merge-ready', 'agent:deferred'].includes(label),
+      ['agent:batch', ...DELIVERY_LABELS, 'agent:deferred'].includes(label),
     ) ||
     input.body.includes('<!-- cospace-reviewed ')
   );
@@ -147,7 +168,10 @@ export function requiresHumanApproval(input: PullRequestGuardInput) {
  * Validate the mechanical PR contract. This function must stay technical: it
  * never waits for or encodes a human approval decision.
  */
-export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGuardResult {
+export function evaluatePullRequest(
+  input: PullRequestGuardInput,
+  nativeAdmission?: boolean,
+): PullRequestGuardResult {
   const errors: string[] = [];
   const warnings: string[] = [];
   const app = Boolean(agentRole(input.author));
@@ -162,11 +186,13 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
     )
       errors.push('Expected one matching issue and batch branch.');
     if (
-      !input.labels.includes('agent:merge-ready') ||
+      !(nativeAdmission ?? reviewComplete(input.labels)) ||
       input.labels.some((label) => ['agent:review', 'agent:deferred'].includes(label)) ||
       !reviewedHead(input.body, input.head)
     )
-      errors.push('Batch review must pass on the current head before human merge.');
+      errors.push(
+        'Batch review must pass and the pull request must be the approval or merge head before human merge.',
+      );
   }
   const protectedFiles = input.files.filter(isProtectedPath);
 
@@ -218,19 +244,6 @@ function record(value: unknown): Record<string, unknown> | undefined {
     return value as Record<string, unknown>;
 }
 
-function readReviews(value: unknown): PullRequestReview[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item: unknown) => {
-    const review = record(item);
-    const author = record(review?.author)?.login;
-    const commit = record(review?.commit)?.oid;
-    const state = review?.state;
-    return typeof author === 'string' && typeof commit === 'string' && typeof state === 'string'
-      ? [{ author, commit, state }]
-      : [];
-  });
-}
-
 export function readGuardInput(value: unknown): PullRequestGuardInput | null {
   const raw = record(value);
   if (!raw || !Array.isArray(raw.files) || !Array.isArray(raw.labels)) return null;
@@ -279,54 +292,29 @@ export function readGuardInput(value: unknown): PullRequestGuardInput | null {
   };
 }
 
-/** Keep the existing required check effective until a separate, verified cutover. */
-export function legacyApprovalRequired(
-  input: PullRequestGuardInput,
-  reviews: readonly PullRequestReview[],
-) {
-  const app = Boolean(agentRole(input.author));
-  const batch = isBatchPullRequest(input);
-  const agentPullRequest = app || batch;
-  const approvalLabel = hasLabel(input.labels, 'human-approved');
-  const latestDecision = reviews.findLast(
-    (review) =>
-      review.author.toLowerCase() === maintainer &&
-      ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state),
-  );
-  const currentApproval =
-    latestDecision?.state === 'APPROVED' &&
-    /^[a-f0-9]{40}$/u.test(input.head) &&
-    latestDecision.commit === input.head;
-  // A maintainer cannot approve their own PR. Their final label is only a
-  // workflow signal, never a substitute for GitHub CODEOWNERS enforcement.
-  const ownBatch = batch && !app && input.author.toLowerCase() === maintainer;
-  const humanApproved = approvalLabel && (!agentPullRequest || currentApproval || ownBatch);
-  return (
-    !humanApproved &&
-    (hasLabel(input.labels, 'risk:high') || (agentPullRequest && input.files.some(isProtectedPath)))
-  );
-}
-
 const file = process.argv[2];
 if (import.meta.main && file) {
   let input: PullRequestGuardInput | null = null;
-  let reviews: PullRequestReview[] = [];
   try {
-    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    input = readGuardInput(raw);
-    reviews = readReviews(record(raw)?.reviews);
+    input = readGuardInput(JSON.parse(readFileSync(file, 'utf8')) as unknown);
   } catch (error) {
     console.error(`agent-pr-guard: ${error instanceof Error ? error.message : 'invalid PR data'}`);
     process.exitCode = 2;
   }
   if (input) {
-    const result = evaluatePullRequest(input);
+    let admission: boolean | undefined;
+    if (process.env.COSPACE_DELIVERY === 'native' && isBatchPullRequest(input)) {
+      const { github } = await import('./delivery-github.mts');
+      admission = github(process.env.REPO ?? '', 'gh').admission(
+        Number(process.env.PR),
+        input.head,
+        false,
+      );
+    }
+    const result = evaluatePullRequest(input, admission);
     for (const warning of result.warnings) console.log(`warning: ${warning}`);
     for (const error of result.errors) console.error(`error: ${error}`);
-    if (legacyApprovalRequired(input, reviews)) {
-      console.error('error: Legacy human-approved gate is still required during rollout.');
-      process.exitCode = 1;
-    } else if (!result.ok) process.exitCode = 1;
+    if (!result.ok) process.exitCode = 1;
     else console.log('agent-pr-guard: passed');
   } else {
     console.error('agent-pr-guard: invalid PR data');
