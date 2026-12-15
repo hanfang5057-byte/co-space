@@ -256,4 +256,8 @@ test('release CI uses one blocking runner and keeps platform checks separate', (
   assert.match(platformWorkflow, /workflow_dispatch:/);
   assert.match(platformWorkflow, /windows-latest/);
   assert.match(platformWorkflow, /macos-latest/);
+  // Every platform leg is blocking: a failing platform must fail the workflow.
+  assert.match(platformWorkflow, /ubuntu-latest/);
+  assert.doesNotMatch(platformWorkflow, /continue-on-error|advisory/);
+  assert.match(platformWorkflow, /node-version: 22\.22\.2/);
 });
