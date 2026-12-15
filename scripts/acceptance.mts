@@ -9,21 +9,37 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { parsePageCommand, type AcceptancePageCommand } from './lib/acceptance-page.mts';
+import {
+  capturePage,
+  clickPage,
+  evaluatePage,
+  extensionIdFromKey,
+  listTargets,
+  openTarget,
+  pageKind,
+  pageTargets,
+  readPageState,
+  SYNTHETIC_PAGE,
+  typePage,
+  waitForPage,
+  type BrowserTarget,
+  type PageKind,
+} from './lib/cdp-page.mts';
 
-const [action = '', pr = '', sha = '', run = '', extra] = process.argv.slice(2);
+const [action = '', pr = '', sha = '', run = '', ...rest] = process.argv.slice(2);
 const host = process.env.COSPACE_E2E_CHROME ?? '';
 const valid =
-  /^[1-9]\d{0,8}$/.test(pr) &&
-  /^[a-f0-9]{40}$/.test(sha) &&
-  /^[a-zA-Z0-9_-]{1,48}$/.test(run) &&
-  extra === undefined;
+  /^[1-9]\d{0,8}$/.test(pr) && /^[a-f0-9]{40}$/.test(sha) && /^[a-zA-Z0-9_-]{1,48}$/.test(run);
 const identity = { pr: Number(pr), sha, run };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const key = hash(JSON.stringify(identity)).slice(0, 24);
@@ -34,7 +50,11 @@ const profile = file('profile');
 const marker = '--user-data-dir=' + profile;
 const owner = JSON.stringify(identity);
 const scenario =
-  action === 'dsh' || action === 'cleanup-dsh' ? 'dsh-restart' : 'chromium-lifecycle';
+  action === 'page'
+    ? 'exploration'
+    : action === 'dsh' || action === 'cleanup-dsh'
+      ? 'dsh-restart'
+      : 'chromium-lifecycle';
 
 function result(
   status: 'passed' | 'failed' | 'blocked' | 'not_applicable',
@@ -71,6 +91,237 @@ function result(
     }),
   );
   if (status === 'failed' || status === 'blocked') process.exitCode = 1;
+}
+
+function pageResult(
+  status: 'passed' | 'failed' | 'blocked',
+  reason: string,
+  operation: string,
+  extra: Record<string, unknown> = {},
+  evidence: { name: string; sha256: string }[] = [],
+) {
+  const assertion = { name: 'page.' + operation, status };
+  console.log(
+    JSON.stringify({
+      ...identity,
+      platform: process.platform,
+      arch: process.arch,
+      scenario: 'exploration',
+      operation,
+      status,
+      reason,
+      assertions: [assertion],
+      evidence,
+      ...extra,
+    }),
+  );
+  if (status === 'failed' || status === 'blocked') process.exitCode = 1;
+}
+
+function privateWrite(name: string, data: string) {
+  const temp = file(randomUUID());
+  writeFileSync(temp, data, { flag: 'wx', mode: 0o600 });
+  renameSync(temp, file(name));
+}
+
+function rememberedTargets(): string[] {
+  const target = file('located.json');
+  try {
+    if (!existsSync(target) || !lstatSync(target).isFile()) return [];
+    const value: unknown = JSON.parse(readFileSync(target, 'utf8'));
+    if (!Array.isArray(value)) return [];
+    return value
+      .filter(
+        (item): item is string => typeof item === 'string' && /^[A-Fa-f0-9]{8,64}$/.test(item),
+      )
+      .slice(0, 100);
+  } catch {
+    return [];
+  }
+}
+
+function rememberTargets(ids: string[]) {
+  try {
+    const known = rememberedTargets();
+    const next = [...new Set([...known, ...ids])].slice(-100);
+    privateWrite('located.json', JSON.stringify(next));
+  } catch {
+    /* The browser interaction still reports its own bounded result. */
+  }
+}
+
+function extensionIdForInstance(): string | undefined {
+  try {
+    const value = readFileSync(file('extension-id'), 'utf8').trim();
+    return /^[a-p]{32}$/.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extensionDirectory(): { path: string; id: string } | undefined {
+  const configured = process.env.COSPACE_E2E_EXTENSION ?? '';
+  if (!configured || !path.isAbsolute(configured)) return;
+  try {
+    const resolved = realpathSync(configured);
+    if (!statSync(resolved).isDirectory()) return;
+    const manifest = JSON.parse(
+      readFileSync(path.join(resolved, 'manifest.json'), 'utf8'),
+    ) as unknown;
+    if (
+      manifest === null ||
+      typeof manifest !== 'object' ||
+      !('key' in manifest) ||
+      typeof manifest.key !== 'string'
+    )
+      return;
+    const id = extensionIdFromKey(manifest.key);
+    return id ? { path: resolved, id } : undefined;
+  } catch {
+    return;
+  }
+}
+
+async function targetInInstance(
+  port: number,
+  id: string,
+): Promise<{ target?: BrowserTarget; missing?: 'target_missing' | 'instance_mismatch' }> {
+  const targets = await listTargets(port);
+  const target = targets.find(
+    (item) => item.id === id && item.type === 'page' && item.webSocketDebuggerUrl,
+  );
+  if (target) {
+    rememberTargets([id]);
+    return { target };
+  }
+  return { missing: rememberedTargets().includes(id) ? 'target_missing' : 'instance_mismatch' };
+}
+
+function boundedErrorReason(error: unknown): string {
+  return error instanceof Error && error.message.includes('timed out')
+    ? 'timeout'
+    : 'inspection_failed';
+}
+
+async function runPageAction(port: number, command: AcceptancePageCommand) {
+  try {
+    if (command.op === 'open') {
+      if (command.kind === 'synthetic') {
+        const target = await openTarget(port, 'about:blank');
+        const body = SYNTHETIC_PAGE.match(/<body>([\s\S]*)<\/body>/)?.[1] ?? '';
+        await evaluatePage(
+          { debuggerUrl: target.webSocketDebuggerUrl },
+          `(() => {
+            document.title = 'CoSpace synthetic acceptance';
+            document.body.innerHTML = ${JSON.stringify(body)};
+            const button = document.getElementById('apply');
+            button?.addEventListener('click', () => {
+              const input = document.getElementById('name');
+              const status = document.getElementById('status');
+              if (input instanceof HTMLInputElement && status)
+                status.textContent = 'Submitted: ' + input.value;
+            });
+            return 'ok';
+          })()`,
+        );
+        rememberTargets([target.id]);
+        return pageResult('passed', 'opened', 'open', { targetId: target.id, kind: command.kind });
+      }
+      const extensionId = extensionIdForInstance();
+      if (!extensionId) return pageResult('failed', 'extension_unavailable', 'open');
+      const address =
+        command.kind === 'popup'
+          ? `chrome-extension://${extensionId}/popup.html`
+          : `chrome-extension://${extensionId}/review.html?id=synthetic-acceptance`;
+      const target = await openTarget(port, address);
+      rememberTargets([target.id]);
+      return pageResult('passed', 'opened', 'open', { targetId: target.id, kind: command.kind });
+    }
+    if (command.op === 'locate') {
+      const targets = (await pageTargets(port)).filter(
+        (target) => pageKind(target.url) === command.kind,
+      );
+      rememberTargets(targets.map((target) => target.id));
+      if (!targets.length) return pageResult('failed', 'target_missing', 'locate');
+      return pageResult('passed', 'located', 'locate', {
+        targets: targets.slice(0, 20).map((target) => ({
+          id: target.id,
+          kind: command.kind as PageKind,
+        })),
+      });
+    }
+    const found = await targetInInstance(port, command.target);
+    if (!found.target) return pageResult('failed', found.missing ?? 'target_missing', command.op);
+    const { target } = found;
+    if (command.op === 'state') {
+      const state = await readPageState(target.webSocketDebuggerUrl);
+      return pageResult('passed', 'read', command.op, {
+        targetId: command.target,
+        state,
+      });
+    }
+    if (command.op === 'click') {
+      const value = await clickPage(target.webSocketDebuggerUrl, command.selector);
+      return value.ok
+        ? pageResult('passed', 'clicked', command.op, { targetId: command.target })
+        : pageResult('failed', value.reason ?? 'element_not_found', command.op, {
+            targetId: command.target,
+          });
+    }
+    if (command.op === 'type') {
+      const value = await typePage(target.webSocketDebuggerUrl, command.selector, command.text);
+      return value.ok
+        ? pageResult('passed', 'typed', command.op, {
+            targetId: command.target,
+            length: command.text.length,
+          })
+        : pageResult('failed', value.reason ?? 'element_not_editable', command.op, {
+            targetId: command.target,
+          });
+    }
+    if (command.op === 'wait') {
+      const value = await waitForPage(
+        port,
+        target,
+        {
+          ...(command.selector ? { selector: command.selector } : {}),
+          ...(command.text ? { text: command.text } : {}),
+        },
+        command.timeoutMs,
+        'target_missing',
+      );
+      return value.ok
+        ? pageResult('passed', 'matched', command.op, { targetId: command.target })
+        : pageResult('failed', value.reason ?? 'timeout', command.op, {
+            targetId: command.target,
+          });
+    }
+    const bytes = await capturePage(target.webSocketDebuggerUrl);
+    const name = `screenshot-${command.name}.png`;
+    const evidence = [{ name, sha256: createHash('sha256').update(bytes).digest('hex') }];
+    writeFileSync(file(name), bytes, { mode: 0o600 });
+    return pageResult(
+      'passed',
+      'captured',
+      command.op,
+      {
+        targetId: command.target,
+        screenshot: { name, sha256: evidence[0]!.sha256, bytes: bytes.length },
+      },
+      evidence,
+    );
+  } catch (error) {
+    let reason = boundedErrorReason(error);
+    if (command.op !== 'open' && command.op !== 'locate') {
+      try {
+        const found = await targetInInstance(port, command.target);
+        if (!found.target) reason = found.missing ?? 'target_missing';
+      } catch {
+        reason = 'host_unavailable';
+      }
+    }
+    return pageResult('failed', reason, command.op);
+  }
 }
 
 function available() {
@@ -148,9 +399,24 @@ async function execute() {
     );
   if (
     !valid ||
-    !['prepare', 'start', 'inspect', 'report', 'cleanup', 'cleanup-dsh', 'dsh'].includes(action)
+    !['prepare', 'start', 'inspect', 'report', 'cleanup', 'cleanup-dsh', 'dsh', 'page'].includes(
+      action,
+    )
   )
     return result('blocked', 'invalid_arguments');
+  let pageCommand: AcceptancePageCommand | undefined;
+  if (action === 'page') {
+    const payload = rest.join(' ');
+    if (!payload || payload.length > 4096) return result('blocked', 'invalid_arguments');
+    try {
+      pageCommand = parsePageCommand(JSON.parse(payload) as unknown);
+    } catch {
+      return result('blocked', 'invalid_arguments');
+    }
+    if (!pageCommand) return result('blocked', 'invalid_arguments');
+  } else if (rest.length) {
+    return result('blocked', 'invalid_arguments');
+  }
   if (!existsSync(base)) mkdirSync(base, { mode: 0o700, recursive: true });
   if (!privateDirectory(base)) return result('blocked', 'unsafe_root');
   const lock = new DatabaseSync(path.join(base, key + '.sqlite'));
@@ -205,6 +471,12 @@ async function execute() {
       return result('blocked', 'owner_mismatch');
     if (action === 'prepare') return result('passed', 'prepared');
     const pids = browsers();
+    if (action === 'page') {
+      const port = pids.length === 1 ? await probe() : undefined;
+      if (!port) return result('failed', 'host_unavailable');
+      await runPageAction(port, pageCommand!);
+      return;
+    }
     if (action === 'cleanup') {
       if (pids.length > 1) return result('blocked', 'ambiguous_owner');
       const pid = pids[0];
@@ -227,6 +499,11 @@ async function execute() {
       if (pids.length || (await probe())) return result('blocked', 'run_busy');
       if (!['home', 'profile', 'tmp', 'build'].every((name) => privateDirectory(file(name))))
         return result('blocked', 'unsafe_directory');
+      const extension = extensionDirectory();
+      if (process.env.COSPACE_E2E_EXTENSION && !extension)
+        return result('blocked', 'invalid_extension');
+      if (extension) privateWrite('extension-id', extension.id);
+      else rmSync(file('extension-id'), { force: true });
       const child = spawn(
         host,
         [
@@ -236,6 +513,13 @@ async function execute() {
           marker,
           '--remote-debugging-port=0',
           '--cospace-run=' + key,
+          ...(extension
+            ? [
+                `--load-extension=${extension.path}`,
+                `--disable-extensions-except=${extension.path}`,
+              ]
+            : []),
+          ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
           'about:blank',
         ],
         {
