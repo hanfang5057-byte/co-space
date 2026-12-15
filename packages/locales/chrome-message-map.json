@@ -1848,28 +1848,12 @@
     "name": "extension_popup_bridge_unreachable",
     "placeholders": []
   },
-  "extension.popup.bridge.needsUpdate": {
-    "name": "extension_popup_bridge_needsUpdate",
-    "placeholders": []
-  },
-  "extension.popup.bridge.offline": {
-    "name": "extension_popup_bridge_offline",
-    "placeholders": []
-  },
   "extension.popup.bridge.retry": {
     "name": "extension_popup_bridge_retry",
     "placeholders": []
   },
-  "extension.popup.bridge.retryLabel": {
-    "name": "extension_popup_bridge_retryLabel",
-    "placeholders": []
-  },
   "extension.popup.recent.title": {
     "name": "extension_popup_recent_title",
-    "placeholders": []
-  },
-  "extension.popup.recent.eyebrow": {
-    "name": "extension_popup_recent_eyebrow",
     "placeholders": []
   },
   "extension.popup.recent.countOne": {
@@ -1928,10 +1912,6 @@
       "count"
     ]
   },
-  "extension.popup.recent.noPending": {
-    "name": "extension_popup_recent_noPending",
-    "placeholders": []
-  },
   "extension.popup.workspace.open": {
     "name": "extension_popup_workspace_open",
     "placeholders": []
@@ -1948,44 +1928,8 @@
     "name": "extension_popup_settings_back",
     "placeholders": []
   },
-  "extension.popup.settings.connectAgent": {
-    "name": "extension_popup_settings_connectAgent",
-    "placeholders": []
-  },
-  "extension.popup.settings.connectAgentLabel": {
-    "name": "extension_popup_settings_connectAgentLabel",
-    "placeholders": []
-  },
-  "extension.popup.settings.updateAssistant": {
-    "name": "extension_popup_settings_updateAssistant",
-    "placeholders": []
-  },
-  "extension.popup.settings.setupAssistant": {
-    "name": "extension_popup_settings_setupAssistant",
-    "placeholders": []
-  },
-  "extension.popup.settings.promptTitle": {
-    "name": "extension_popup_settings_promptTitle",
-    "placeholders": []
-  },
-  "extension.popup.settings.promptDescription": {
-    "name": "extension_popup_settings_promptDescription",
-    "placeholders": []
-  },
-  "extension.popup.settings.updatePromptTitle": {
-    "name": "extension_popup_settings_updatePromptTitle",
-    "placeholders": []
-  },
   "extension.popup.settings.updatePromptDescription": {
     "name": "extension_popup_settings_updatePromptDescription",
-    "placeholders": []
-  },
-  "extension.popup.settings.promptLabel": {
-    "name": "extension_popup_settings_promptLabel",
-    "placeholders": []
-  },
-  "extension.popup.settings.copyPrompt": {
-    "name": "extension_popup_settings_copyPrompt",
     "placeholders": []
   },
   "extension.popup.settings.copyInstallPrompt": {
@@ -2006,10 +1950,6 @@
   },
   "extension.popup.settings.copyUpdatePrompt": {
     "name": "extension_popup_settings_copyUpdatePrompt",
-    "placeholders": []
-  },
-  "extension.popup.settings.promptContents": {
-    "name": "extension_popup_settings_promptContents",
     "placeholders": []
   },
   "extension.popup.copy.promptCopied": {
@@ -2066,26 +2006,6 @@
   },
   "extension.popup.conflict.privacy": {
     "name": "extension_popup_conflict_privacy",
-    "placeholders": []
-  },
-  "extension.popup.assistant.title": {
-    "name": "extension_popup_assistant_title",
-    "placeholders": []
-  },
-  "extension.popup.assistant.connect": {
-    "name": "extension_popup_assistant_connect",
-    "placeholders": []
-  },
-  "extension.popup.assistant.update": {
-    "name": "extension_popup_assistant_update",
-    "placeholders": []
-  },
-  "extension.popup.assistant.restart": {
-    "name": "extension_popup_assistant_restart",
-    "placeholders": []
-  },
-  "extension.popup.assistant.updating": {
-    "name": "extension_popup_assistant_updating",
     "placeholders": []
   },
   "extension.popup.update.title": {
@@ -2170,10 +2090,6 @@
     "name": "extension_popup_module_connector",
     "placeholders": []
   },
-  "extension.popup.module.assistant": {
-    "name": "extension_popup_module_assistant",
-    "placeholders": []
-  },
   "extension.popup.chip.connected": {
     "name": "extension_popup_chip_connected",
     "placeholders": []
@@ -2184,18 +2100,6 @@
   },
   "extension.popup.chip.online": {
     "name": "extension_popup_chip_online",
-    "placeholders": []
-  },
-  "extension.popup.chip.pending": {
-    "name": "extension_popup_chip_pending",
-    "placeholders": []
-  },
-  "extension.popup.chip.restart": {
-    "name": "extension_popup_chip_restart",
-    "placeholders": []
-  },
-  "extension.popup.chip.reconnecting": {
-    "name": "extension_popup_chip_reconnecting",
     "placeholders": []
   },
   "extension.popup.chip.updating": {
@@ -2214,46 +2118,14 @@
     "name": "extension_popup_chip_incompatible",
     "placeholders": []
   },
-  "extension.popup.hint.restart": {
-    "name": "extension_popup_hint_restart",
-    "placeholders": [
-      "count"
-    ]
-  },
   "extension.popup.settings.connection": {
     "name": "extension_popup_settings_connection",
-    "placeholders": []
-  },
-  "extension.popup.settings.sessions": {
-    "name": "extension_popup_settings_sessions",
     "placeholders": []
   },
   "extension.popup.settings.connectorMeta": {
     "name": "extension_popup_settings_connectorMeta",
     "placeholders": [
       "version"
-    ]
-  },
-  "extension.popup.settings.assistantMeta": {
-    "name": "extension_popup_settings_assistantMeta",
-    "placeholders": [
-      "count",
-      "stale"
-    ]
-  },
-  "extension.popup.settings.assistantMetaNone": {
-    "name": "extension_popup_settings_assistantMetaNone",
-    "placeholders": []
-  },
-  "extension.popup.settings.unknownAgent": {
-    "name": "extension_popup_settings_unknownAgent",
-    "placeholders": []
-  },
-  "extension.popup.settings.sessionMeta": {
-    "name": "extension_popup_settings_sessionMeta",
-    "placeholders": [
-      "version",
-      "age"
     ]
   },
   "extension.popup.settings.secondsAgo": {
@@ -2285,18 +2157,6 @@
     "placeholders": [
       "extensionId"
     ]
-  },
-  "extension.popup.settings.configurePromptTitle": {
-    "name": "extension_popup_settings_configurePromptTitle",
-    "placeholders": []
-  },
-  "extension.popup.settings.configurePromptDescription": {
-    "name": "extension_popup_settings_configurePromptDescription",
-    "placeholders": []
-  },
-  "extension.popup.settings.copyConfigurePrompt": {
-    "name": "extension_popup_settings_copyConfigurePrompt",
-    "placeholders": []
   },
   "extension.popup.copy.configurePromptCopied": {
     "name": "extension_popup_copy_configurePromptCopied",
