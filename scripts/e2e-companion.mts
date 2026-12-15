@@ -239,7 +239,7 @@ interface CallResult {
 function callResult(response: Record<string, unknown>): CallResult {
   const result = response.result as
     { isError?: boolean; content?: { text?: string }[]; structuredContent?: unknown } | undefined;
-  if (!result) throw new Error(`MCP call failed: ${JSON.stringify(response.error ?? response)}`);
+  if (!result) throw new Error('MCP call failed');
   return {
     isError: result.isError === true,
     text: result.content?.map((part) => part.text ?? '').join('') ?? '',
@@ -585,7 +585,7 @@ async function createDocument(scenario: E2EScenario): Promise<DocumentTarget> {
       arguments: { text: content },
     }),
   );
-  if (created.isError) throw new Error(`create failed: ${created.text}`);
+  if (created.isError) throw new Error('create failed');
   reviewUrl(created);
   const parsed = record(JSON.parse(created.text));
   if (typeof parsed?.id !== 'string') throw new Error('create returned no document id');
@@ -596,7 +596,7 @@ async function createDocument(scenario: E2EScenario): Promise<DocumentTarget> {
     }),
   );
   if (read.isError || !read.text.includes('hello from the end-to-end check'))
-    throw new Error(`read did not return the document: ${read.text}`);
+    throw new Error('read did not return the document');
   const preview = reviewUrl(read);
   logOnce('readback', 'read the document back through the bridge');
   return { id: parsed.id, marker, content, preview };
@@ -1106,7 +1106,7 @@ async function runOfflineScenario() {
       }),
     );
     if (!offline.isError || !offline.text.includes('EXTENSION_OFFLINE'))
-      throw new Error(`offline call did not report EXTENSION_OFFLINE: ${offline.text}`);
+      throw new Error('offline call did not report EXTENSION_OFFLINE');
   });
   logOnce('offline', 'offline call reported EXTENSION_OFFLINE');
   await step('offline.reconnect', async () => {
