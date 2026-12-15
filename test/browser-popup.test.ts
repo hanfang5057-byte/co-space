@@ -61,6 +61,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
       window.failCopy = next;
     };
     window.broadcastPings = false;
+    window.broadcastPingFailures = false;
     window.deferSessions = false;
     window.pendingSessions = [];
     window.resolveSessions = () => {
@@ -101,6 +102,9 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
             if (window.broadcastPings && result.ok)
               for (const listener of listeners)
                 listener({ type: 'bridge-state', connected: true, inUse: false });
+            if (window.broadcastPingFailures && !result.ok)
+              for (const listener of listeners)
+                listener({ type: 'bridge-state', connected: false, inUse: false });
             return result;
           }
           case 'review-api':
@@ -418,6 +422,21 @@ for (const language of ['en', 'zh'] as const)
           typeof copied === 'string' && copied.includes('a'.repeat(32)),
           'expected the update prompt to carry the extension id',
         );
+
+        await run('window.broadcastPingFailures = true; change("incompatible")');
+        await run('new Promise((resolve) => setTimeout(resolve, 20))');
+        assert.equal(
+          await run('!!document.querySelector(".settings-prompt-title")'),
+          true,
+          'a disconnect broadcast from the probe itself must not hide the update prompt',
+        );
+        assert.equal(
+          await run(
+            'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.status.incompatible")',
+          ),
+          true,
+        );
+        await run('window.broadcastPingFailures = false');
       });
     },
   );

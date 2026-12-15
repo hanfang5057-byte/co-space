@@ -275,6 +275,7 @@ function PopupApp() {
 
   async function checkBridge() {
     const attempt = ++bridgeCheck.current;
+    const stateEpoch = sessionEpoch.current;
     setBridgeState('checking');
     setBridgeDetail(t('popup.bridge.checking'));
     setHostVersion(null);
@@ -285,6 +286,10 @@ function PopupApp() {
       if (response.ok === true && isRecord(response.result)) {
         const version = compatibleCompanionVersion(response.result);
         if (version !== null) {
+          // A disconnect broadcast can be the one produced by this very ping
+          // failing. The error branches below must still report that probe's
+          // result; only a success from before the disconnect is stale.
+          if (stateEpoch !== sessionEpoch.current) return;
           setHostVersion(version);
           setConflict(false);
           setBridgeState('online');
@@ -390,7 +395,6 @@ function PopupApp() {
         raw.connected === false &&
         raw.inUse !== true
       ) {
-        bridgeCheck.current += 1;
         sessionEpoch.current += 1;
         setSessions([]);
         setHostVersion(null);
