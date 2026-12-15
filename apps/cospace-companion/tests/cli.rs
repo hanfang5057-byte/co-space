@@ -59,6 +59,35 @@ fn registering_another_browser_preserves_existing_origins() {
         .status
         .success());
     let path = chrome.join("NativeMessagingHosts/com.cospace.review_bridge.json");
+    let before = std::fs::read(&path).expect("original Chrome bytes");
+    let fault = edge.join("NativeMessagingHosts/com.cospace.review_bridge.json.tmp");
+    std::fs::create_dir(&fault).expect("block second staging write");
+    let failed = run(
+        &home,
+        &[
+            "install-host",
+            "--browser",
+            "chrome,edge",
+            "--extension-id",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("restored"));
+    assert_eq!(std::fs::read(&path).expect("restored Chrome"), before);
+    std::fs::remove_dir(fault).expect("clear fault");
+    assert!(run(
+        &home,
+        &[
+            "install-host",
+            "--browser",
+            "chrome,edge",
+            "--extension-id",
+            second
+        ]
+    )
+    .status
+    .success());
     let foreign = br#"{"name":"com.cospace.review_bridge","type":"stdio","path":"/external"}"#;
     std::fs::write(&path, foreign).expect("seed external host");
     let args = [
