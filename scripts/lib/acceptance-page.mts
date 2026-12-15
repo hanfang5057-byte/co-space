@@ -1,5 +1,15 @@
 /** Validation for the exploratory acceptance page command payload. */
 
+export const PAGE_OPERATIONS = [
+  'open',
+  'locate',
+  'state',
+  'click',
+  'type',
+  'wait',
+  'screenshot',
+] as const;
+
 export type AcceptancePageCommand =
   | { op: 'open'; kind: 'popup' | 'review' | 'synthetic' }
   | { op: 'locate'; kind: 'popup' | 'review' }
