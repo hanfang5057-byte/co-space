@@ -21,11 +21,8 @@
   },
   "files": [
     "dist/",
-    "installer/",
     "native-host-config.ts",
     "native-host-sea-main.cjs",
-    "skill-agents.ts",
-    "skill-lifecycle.ts",
     "README.md",
     "LICENSE"
   ],

@@ -25,7 +25,19 @@ const COMMAND = /dsh plugin add dsh-plugin-space(?:@<version>|@[0-9A-Za-z.\-]+)?
 const FLOATING = /^dsh plugin add dsh-plugin-space@(?:rc|latest|next|beta|stable)$/;
 /** Process documentation may name the shape of the command without pinning a release. */
 const GENERIC = /^dsh plugin add dsh-plugin-space@<version>$/;
-export const SURFACES = ['adapters/dsh/README.md'];
+/**
+ * Every checked-in surface that tells a user which version to install.
+ *
+ * The site literal is only the offline fallback — `scripts/build-site.mts`
+ * replaces it with npm latest — but leaving it stale still makes `--offline`
+ * builds and local previews advertise an old release, so it is synced here too.
+ */
+export const SURFACES = [
+  'adapters/dsh/README.md',
+  'README.md',
+  'README.en.md',
+  'apps/site/Site.tsx',
+];
 
 /** The command every install surface must advertise for one release. */
 export const commandFor = (version: string): string => `dsh plugin add dsh-plugin-space@${version}`;

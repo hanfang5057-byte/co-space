@@ -112,6 +112,32 @@ export const stored = (doc: ReviewDocument): StoredDocument => {
   return { ...rest, body: content, version, revision: doc.revision ?? 0 };
 };
 
+/** Capture a document before a tree mutator can change it in place. */
+export function documentWriteSnapshot(document: ReviewDocument) {
+  // Keep the body as a string reference. Only the nested review data needs
+  // serialization to detect in-place changes independently of the mutator.
+  const { comments, suggestions, ...fields } = document;
+  return { ...fields, review: JSON.stringify([comments, suggestions]) };
+}
+
+/** Compare the stored values, including the derived defaults for old rows. */
+export function documentNeedsWrite(
+  document: ReviewDocument,
+  prior: ReturnType<typeof documentWriteSnapshot>,
+): boolean {
+  return (
+    document.title !== prior.title ||
+    document.content !== prior.content ||
+    document.version !== prior.version ||
+    (document.revision ?? 0) !== (prior.revision ?? 0) ||
+    (document.parentId ?? null) !== (prior.parentId ?? null) ||
+    (document.sortOrder ?? 0) !== (prior.sortOrder ?? 0) ||
+    document.createdAt !== prior.createdAt ||
+    document.updatedAt !== prior.updatedAt ||
+    JSON.stringify([document.comments, document.suggestions]) !== prior.review
+  );
+}
+
 /** Normalize a stored folder row, or `null` when its shape is unusable. */
 export const canonicalFolder = (value: unknown): FolderNode | null => {
   if (!isRecord(value)) return null;

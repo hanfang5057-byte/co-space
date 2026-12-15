@@ -180,6 +180,26 @@ test('the unattended release promotes a verified dev snapshot and routes changed
   );
   assert.match(extensionPublisher, /workflow_dispatch/);
   assert.doesNotMatch(extensionPublisher, /^\s{2}push:/m);
+  assert.match(extensionPublisher, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/);
+  assert.match(extensionPublisher, /needs: acceptance/);
+  assert.doesNotMatch(extensionPublisher, /smoke:browser-companion|agent-co-space/);
+  const companionAcceptance = readFileSync(
+    path.join(root, '.github/workflows/e2e-companion.yml'),
+    'utf8',
+  );
+  assert.match(companionAcceptance, /workflow_call:/);
+  assert.match(companionAcceptance, /uses: \.\/\.github\/actions\/companion-round-trip/);
+  assert.match(companionAcceptance, /verify-extension-package\.mts.*--store/);
+  assert.match(companionAcceptance, /COSPACE_E2E_EXTENSION:.*\/extension-package/);
+  const roundTrip = readFileSync(
+    path.join(root, '.github/actions/companion-round-trip/action.yml'),
+    'utf8',
+  );
+  assert.match(
+    roundTrip,
+    /cargo build --locked --manifest-path apps\/cospace-companion\/Cargo\.toml/,
+  );
+  assert.match(roundTrip, /check-scope\.mts release extension/);
   // The Node MCP Companion is no longer an npm product: the Rust binary ships as
   // GitHub Release assets, so the marker must not route a publication and the
   // Trusted Publishing workflow must stay gone.
@@ -196,7 +216,12 @@ test('one-command installers install the Rust Companion without a Node runtime',
     assert.match(installer, /downloads\/browser-companion/);
     assert.match(installer, /latest\.txt/);
     assert.match(installer, /\.sha256/);
-    assert.match(installer, /install-host/);
+    assert.match(
+      installer,
+      /^Rebuild a managed registration: .*" install-host --extension-id <id>$/m,
+    );
+    assert.match(installer, /^Troubleshoot with: .*" doctor$/m);
+    assert.doesNotMatch(installer, /repair-host/);
     assert.match(installer, /--extension-id/);
     // The retired Node installer must not come back through this path.
     assert.doesNotMatch(installer, /cospace-agent-space/);

@@ -1,14 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../packages/transport-mcp/server.ts';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
-import { CollaborationStore } from '../packages/storage-sqlite/src/collaboration-store.ts';
 import { TOOL_NAMES } from '../packages/agent-contract/src/index.ts';
+import { createHarness } from './support/storage.ts';
+import { kernelToolService } from './support/kernel-service.ts';
+import { SqliteReviewStorage } from '../packages/storage-sqlite/src/review-storage.ts';
 
 function parseResult(result: unknown): Record<string, unknown> {
   assert.ok(
@@ -71,20 +69,13 @@ function fieldErrorCode(value: Record<string, unknown>): string {
 
 for (const target of ['direct']) {
   test(`${target}: scoped reading, batch replay, and feedback`, async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-capabilities-'));
-    let service: SpaceService | undefined,
-      collaboration: CollaborationStore | undefined,
-      server: ReturnType<typeof createMcpServer> | undefined,
-      client: Client | undefined;
+    const { harness, dispose } = createHarness('SQLite');
+    let server: ReturnType<typeof createMcpServer> | undefined, client: Client | undefined;
     try {
-      const home = path.join(root, 'data');
-      if (target === 'direct') {
-        service = new SpaceService(home);
-        collaboration = new CollaborationStore(home);
-      }
+      const service = kernelToolService(harness.kernel);
       client = new Client({ name: 'capabilities-test', version: '1' });
       {
-        server = createMcpServer(service!, collaboration, { reviewUrl: 'http://127.0.0.1:1234/' });
+        server = createMcpServer(service, null, { reviewUrl: 'http://127.0.0.1:1234/' });
         const [a, b] = InMemoryTransport.createLinkedPair();
         await Promise.all([server.connect(a), client.connect(b)]);
       }
@@ -102,14 +93,14 @@ for (const target of ['direct']) {
         operationId: 'create',
       });
       const docId = fieldString(created, 'reference');
-      const rootTree = service!.getTreeSnapshot();
-      const project = service!.createFolder({
+      const rootTree = service.getTreeSnapshot();
+      const project = service.createFolder({
         name: '项目',
         baseTreeRevision: rootTree.treeRevision,
         operationId: 'folder-project',
       });
-      const projectTree = service!.getTreeSnapshot();
-      const weekly = service!.createFolder({
+      const projectTree = service.getTreeSnapshot();
+      const weekly = service.createFolder({
         name: '周报',
         parentId: project.id,
         baseTreeRevision: projectTree.treeRevision,
@@ -143,9 +134,9 @@ for (const target of ['direct']) {
         ),
         'FOLDER_NOT_FOUND',
       );
-      service!.createFolder({
+      service.createFolder({
         name: '项目',
-        baseTreeRevision: service!.getTreeSnapshot().treeRevision,
+        baseTreeRevision: service.getTreeSnapshot().treeRevision,
         operationId: 'folder-duplicate',
       });
       assert.equal(
@@ -201,14 +192,13 @@ for (const target of ['direct']) {
         ),
         'INVALID_CURSOR',
       );
-      const userService = new SpaceService(home);
-      const comment = userService.createComment({
+      const comment = service.createComment({
         docId: fieldString(created, 'id'),
         quote: 'hello',
         body: 'Clarify',
         anchor: { from, to: from + 5, version: 0 },
+        operationId: 'create-comment',
       });
-      userService.close();
       const comments = await invoke('space_comment_list', { docId, commentIds: [comment.id] });
       assert.equal(fieldString(recordAt(fieldArray(comments, 'items'), 0), 'id'), comment.id);
       const overlapping = {
@@ -257,7 +247,10 @@ for (const target of ['direct']) {
         }),
         [true, true],
       );
-      assert.equal(fieldString(fieldRecord(batch, 'comment'), 'status'), 'processed');
+      assert.equal(
+        (await service.readReviewDocument(fieldString(created, 'id')))?.comments[0]?.status,
+        'processed',
+      );
       const replay = await invoke('space_suggest_batch', input);
       const batchResults = fieldArray(batch, 'results');
       const replayResults = fieldArray(replay, 'results');
@@ -300,14 +293,12 @@ for (const target of ['direct']) {
         new URL(fieldString(one, 'reviewUrl')).searchParams.get('document'),
         fieldString(created, 'id'),
       );
-      const human = new SpaceService(home);
-      human.decide({
+      service.decide({
         docId: fieldString(created, 'id'),
         suggestionId: fieldString(fieldRecord(recordAt(batchResults, 0), 'suggestion'), 'id'),
         decision: 'accept',
         operationId: 'accept',
       });
-      human.close();
       assert.equal(
         fieldErrorCode(
           await invoke('space_document_read', { id: docId, version: 0, from, to: from + 5 }),
@@ -330,43 +321,37 @@ for (const target of ['direct']) {
     } finally {
       await client?.close();
       await server?.close();
-      if (target === 'direct') {
-        service?.close();
-        collaboration?.close();
-      }
-      await rm(root, { recursive: true, force: true });
+      harness.close();
+      dispose();
     }
   });
 }
 
 test('comment link failure rolls back the suggestion and a retry commits both', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-link-failure-'));
-  const service = new SpaceService(root);
-  const actualComplete = service.repository.comments.completeProcessingInTransaction.bind(
-    service.repository.comments,
-  );
-  let failOnce = true;
-  service.repository.comments.completeProcessingInTransaction = (input) => {
-    if (failOnce) {
-      failOnce = false;
-      throw new Error('simulated transaction failure');
-    }
-    return actualComplete(input);
-  };
-  const document = service.createDocument({ id: 'd', content: '# Hello', operationId: 'create' });
-  const comment = service.createComment({
+  const { harness, dispose } = createHarness('SQLite');
+  const storage = harness.storage;
+  assert.ok(storage instanceof SqliteReviewStorage);
+  const service = kernelToolService(harness.kernel);
+  const document = harness.kernel.createDocument({ content: '# Hello', operationId: 'create' });
+  const comment = harness.kernel.createComment({
     docId: document.id,
     quote: 'Hello',
     body: 'Change',
     anchor: { from: 2, to: 7, version: 0 },
+    operationId: 'create-comment',
   });
+  // Fail the first write inside SQLite so the transaction must roll back the
+  // document update and the recorded operation together.
+  storage.db.exec(
+    "CREATE TEMP TRIGGER reject_document_update BEFORE UPDATE OF payload ON review_kernel_documents BEGIN SELECT RAISE(ABORT, 'simulated transaction failure'); END;",
+  );
   const server = createMcpServer(service);
   const client = new Client({ name: 'failure-test', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   try {
     await Promise.all([server.connect(a), client.connect(b)]);
     const args = {
-      docId: 'd',
+      docId: document.id,
       baseVersion: 0,
       from: 2,
       to: 7,
@@ -378,22 +363,24 @@ test('comment link failure rolls back the suggestion and a retry commits both', 
     const invoke = async () => client!.callTool({ name: 'space_suggest', arguments: args });
     const first = await invoke();
     assert.equal(first.isError, true);
-    assert.equal(service.listSuggestions('d').suggestions.length, 0);
-    assert.equal(service.listComments('d')[0]!.status, 'pending');
+    assert.equal((await service.listSuggestions(document.id))?.suggestions.length, 0);
+    assert.equal((await service.readReviewDocument(document.id))?.comments[0]?.status, 'pending');
+    storage.db.exec('DROP TRIGGER reject_document_update');
     const replay = await invoke();
     assert.equal(replay.isError, undefined);
     const committed = parseResult(replay);
     const committedSuggestion = fieldRecord(committed, 'suggestion');
-    const committedComment = fieldRecord(committed, 'comment');
     const committedSuggestionId = fieldString(committedSuggestion, 'id');
     assert.ok(committedSuggestionId);
-    assert.equal(fieldString(committedComment, 'status'), 'processed');
-    assert.deepEqual(committedComment.suggestionIds, [committedSuggestionId]);
-    assert.equal(service.listSuggestions('d').suggestions.length, 1);
+    assert.equal((await service.readReviewDocument(document.id))?.comments[0]?.status, 'processed');
+    assert.deepEqual((await service.readReviewDocument(document.id))?.comments[0]?.suggestionIds, [
+      committedSuggestionId,
+    ]);
+    assert.equal((await service.listSuggestions(document.id))?.suggestions.length, 1);
   } finally {
     await client.close();
     await server.close();
-    service.close();
-    await rm(root, { recursive: true, force: true });
+    harness.close();
+    dispose();
   }
 });

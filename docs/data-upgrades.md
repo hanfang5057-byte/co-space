@@ -11,9 +11,9 @@ deliberate.
 
 | Question | Mechanism | Runs | Entry point |
 | --- | --- | --- | --- |
-| The rows changed shape (added a column, a table, a key) | Schema migration | Automatically, on open of the normalized store | `packages/storage-sqlite/src/migrations/index.ts` |
-| The data is organized differently (normalized tables → aggregate state) | Representation conversion | Automatically, on open | `packages/storage-sqlite/src/kernel-migration.ts` |
-| The data lives somewhere else (another home or another product) | Relocation / import | Only when a person asks | `scripts/migrate-data.mts` |
+| The rows changed shape (added a column, a table, a key) | Schema migration | Automatically, on open of the normalized store | [SQLite schema migration](../packages/storage-sqlite/src/migrations/index.ts) |
+| The data is organized differently (normalized tables or aggregate state → per-record storage) | Representation conversion | Automatically, on open | [SQLite representation conversion](../packages/storage-sqlite/src/kernel-migration.ts) |
+| The data lives somewhere else (another home or another product) | Relocation / import | Only when a person asks | [Offline data import](../scripts/migrate-data.mts) |
 
 The rule that decides between "automatic" and "manual":
 
@@ -30,9 +30,10 @@ writer, the reader and the CLI all use:
 { "layout": 5, "representation": "normalized", "documents": 3, "needsConversion": true }
 ```
 
-The two axes are independent: a profile can carry the current `layout` and still
-hold normalized rows. A layout version is therefore never a proxy for whether
-the aggregate state exists.
+The two axes are independent: a profile can carry the current normalized
+`layout` and still require a representation conversion. `kernel` identifies
+the current per-record storage, and `aggregate` identifies the previous kernel
+snapshot.
 
 `npm run migrate:review-kernel-state -- --home <absolute path> --plan` prints the
 coordinate without taking the profile lock and without writing anything.
@@ -43,21 +44,23 @@ coordinate without taking the profile lock and without writing anything.
    format is only acceptable when the conversion itself failed.
 2. **Back up first.** Copy with `VACUUM INTO`, verify `integrity_check` and the
    row counts, keep the copy beside the database.
-3. **Only add.** The conversion writes `review_kernel_state` and
-   `review_kernel_operations`; every source row stays readable.
+3. **Only add.** The conversion installs version 2 of the kernel storage
+   layout, with separate rows for documents, directory nodes, and instructions.
+   It preserves the operation ledger when converting an aggregate profile
+   and leaves historical source rows readable.
 4. **Fail closed.** Validate before the first write. A failure leaves the
    profile untouched and repeats the same error next time.
 5. **Idempotent.** Re-running is a no-op; a second open must not create a second
    backup.
-6. **Never report success for work nobody reads.** Importing normalized rows
-   into a profile that holds the aggregate state is refused, not merged.
+6. **Import only into layouts the import can update.** Normalized row imports
+   require a normalized or empty target.
 7. **An offline recovery path, if offered, must exist in the shipped package.**
    A command that only works in this repository is not a recovery path.
 
 ## Adding a format change
 
 1. Bump the version on the axis that changed (`DATA_LAYOUT_VERSION` for rows,
-   `storageVersion` on the aggregate state for its organization).
+   the version in `review_kernel_layout` for the kernel storage organization).
 2. Put the conversion in `storage-sqlite`. It runs where the data lives, so it
    must not depend on adapters, hosts or the retired services.
 3. Keep it additive and retry-safe, with a verified backup.
@@ -69,9 +72,8 @@ coordinate without taking the profile lock and without writing anything.
 
 ## What CI enforces
 
-- `node --test test/*.test.ts` — opening each stored representation yields the
-  current one; a legacy profile keeps its documents and its backup; invalid rows
-  abort before any write.
+- `npm run check` includes the [upgrade regression tests](../test/kernel-state-autoupgrade.test.ts)
+  for each supported representation, backup retention, and rollback.
 - `npm run verify:dsh-package` — the packaged `index.js` still contains the
   conversion and no longer contains the retired review services.
 - `npm run verify:architecture` — adapters and apps do not reach into storage
@@ -79,19 +81,17 @@ coordinate without taking the profile lock and without writing anything.
 
 ## Decisions
 
-**The coordinate is derived, not stored.** The two axes keep recording
-themselves where they belong (`cospace_data_layout` for rows, the aggregate
-payload's `storageVersion` for organization), and `readDataState` derives the
-answer from the tables themselves. A cached marker would be a second source of
-truth that can disagree with the data it describes — and a stale "already
-upgraded" marker is worse than no marker, because it turns a required
-conversion into a silent skip. Do not add one; if a query needs to be cheaper,
-cache it in memory for the life of a connection.
+**The coordinate comes from the stored layout.** `readDataState` reads
+`cospace_data_layout` for the historic normalized schema and inspects the
+kernel layout tables for the active format. The format version and newly
+installed records commit together. If a query needs to be cheaper, cache it in
+memory for the life of a connection.
 
-**No step registry yet.** There is one live conversion, so `readDataState` plus
-a direct call is smaller and clearer than a planner. Introduce a registry when a
-second axis actually needs runtime conversion — and only then, with two real
-steps to shape it.
+**Convert directly from the source format.** For earlier normalized schemas,
+the converter first normalizes a disposable copy of the verified backup.
+Both supported source formats then write the same per-record layout. Single
+document edits use the document's primary key and save its replay result in
+the same transaction.
 
 ## Browser profile backup
 
@@ -102,19 +102,27 @@ filter must never shrink it. Three consequences:
 - **Restore keeps unreadable rows** and reports `preserved`. Structural damage
   (a folder cycle, a missing parent folder, a document pointing at a missing
   folder) still rejects the file, because it cannot be repaired row by row.
-- **Writes fail closed while such a row exists.** A directory write replaces the
-  whole document set, so rewriting a partial tree would silently delete what
-  this build could not parse. The transaction aborts with `UNSUPPORTED_SCHEMA`
-  and reports row counts only.
+- **Directory writes fail closed while such a row exists.** Directory rules
+  need a complete view, including all children of a folder. The transaction
+  aborts with `UNSUPPORTED_SCHEMA` and reports row counts only.
 - **Repair is explicit.** The backup dialog offers "Remove unreadable records"
   only after a successful export in the same session; it deletes just those rows
   and bumps the tree revision. Nothing prunes them automatically.
 
-Export estimates the archive with a cursor before serializing it, so an
-oversized profile fails with `RESULT_TOO_LARGE` plus `estimatedBytes` instead of
-allocating the whole archive twice. A profile above the single-file ceiling can
-still leave through parts: `exportBackupChunks` slices one JSON document into
-ordered text parts and a manifest with per-part digests, and
-`restoreBackupParts` joins them in order before running the same validation and
-single-transaction restore. A missing or reordered part therefore fails as
-invalid input instead of importing half a profile.
+Single-file export estimates the archive size before serialization. A larger
+profile can be exported as ordered UTF-8 parts with a manifest recording sizes
+and digests. Restore joins the parts and validates the resulting archive before
+writing it in one transaction. See the [backup regression tests](../test/profile-backup.test.ts)
+and the [file round-trip test](../test/browser-offline-access.test.ts).
+
+## Operation history on document deletion
+
+Both backends expire identifiable document operations in the transaction that
+deletes the document. The operation ID stays reserved, and replays return
+`OPERATION_EXPIRED`. The deletion itself retains its replay result. IndexedDB
+also drops any saved request text from the expired record.
+
+SQLite reads both scoped results and older result shapes. IndexedDB can use the
+stored request to identify rows that lack a document ID. Older records that
+contain no recoverable association, historical backups, and the original tables
+retained by the SQLite representation conversion are outside this cleanup.

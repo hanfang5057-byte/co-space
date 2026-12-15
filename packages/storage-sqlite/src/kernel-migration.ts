@@ -1,21 +1,21 @@
 /**
- * One-time conversion from the normalized review tables to the kernel state.
+ * One-time conversion from historic review layouts to per-record storage.
  *
  * The conversion runs on open (`review-storage.ts`) so a profile written by an
  * older release never becomes a dead end, and the offline CLI wraps the same
  * function. It reads the legacy rows directly instead of importing the legacy
  * services: those belong to the previous runtime, and keeping them out of the
- * plugin keeps the shipped bundle on the aggregate-only path.
+ * plugin keeps the shipped bundle on the current storage path.
  *
  * Safety contract, unchanged from the offline script it replaces:
  * - the database is copied, verified and retained before anything is written;
- * - only `review_kernel_state` / `review_kernel_operations` are added; every
- *   source row stays readable for recovery;
- * - a profile that already carries state is left alone, so re-running is a no-op;
+ * - the current storage tables are installed atomically and source rows are retained;
+ * - a profile that already uses the current layout is left alone;
  * - invalid legacy rows abort before the write, never during it.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -35,10 +35,14 @@ import type {
 } from '@cospace/review-core';
 import {
   initializeReviewKernelState,
+  legacyTables,
   type KernelState,
   type LegacyOperation,
 } from './kernel-state.ts';
 import { readDataState } from './data-state.ts';
+import { DATA_LAYOUT_VERSION } from './data-layout.ts';
+import { isKernelState, readPayload } from './kernel-records.ts';
+import { migrateDatabase, REVIEW_SCHEMA } from './migrations/index.ts';
 
 /** Outcome of a migration attempt; `backup` is the retained pre-conversion copy. */
 export interface KernelMigrationResult {
@@ -104,12 +108,10 @@ function backupDatabase(databasePath: string): string {
     if (check.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok')
       fail('DATA_MIGRATION_INVALID', 'SQLite backup integrity validation failed');
     for (const table of [
-      'review_documents',
-      'review_suggestions',
-      'review_operations',
-      'space_comments',
-      'space_comment_sends',
-      'collaboration_instructions',
+      ...legacyTables,
+      'space_tree_meta',
+      'review_kernel_state',
+      'review_kernel_operations',
     ]) {
       if (!hasTable(check, table)) continue;
       const sourceCount = new DatabaseSync(databasePath, { readOnly: true });
@@ -419,40 +421,44 @@ export function upgradeLegacyDatabase(databasePath: string): KernelMigrationResu
   if (current.representation === 'kernel')
     return { status: 'already-migrated', documents: current.documents, backup: null };
   const backup = backupDatabase(databasePath);
-  const source = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
+  const source = new DatabaseSync(backup, { readOnly: true, timeout: 5000 });
   let state: KernelState;
-  let operations: LegacyOperation[];
+  let operations: LegacyOperation[] = [];
   try {
-    state = captureLegacyState(source);
-    operations = readOperations(source);
+    const schema = hasTable(source, 'space_meta')
+      ? source.prepare("SELECT value FROM space_meta WHERE key='schema'").get()?.value
+      : null;
+    if (current.representation === 'aggregate') {
+      // Its operation ledger is already in the current format. Keeping it
+      // in place preserves both historical fingerprints and expiry records.
+      const row = source.prepare('SELECT payload FROM review_kernel_state WHERE id=1').get();
+      state = readPayload(row?.payload, isKernelState);
+    } else if (schema === REVIEW_SCHEMA && current.layout === DATA_LAYOUT_VERSION) {
+      state = captureLegacyState(source);
+      operations = readOperations(source);
+    } else {
+      // Normalize a disposable copy so failed validation leaves both the
+      // user's original tables and the verified backup in their original format.
+      const staging = mkdtempSync(path.join(tmpdir(), 'cospace-kernel-migration-'));
+      try {
+        const stagedPath = path.join(staging, 'review.sqlite');
+        copyFileSync(backup, stagedPath);
+        const staged = new DatabaseSync(stagedPath, { timeout: 5000 });
+        try {
+          migrateDatabase(staged, null);
+          state = captureLegacyState(staged);
+          operations = readOperations(staged);
+        } finally {
+          staged.close();
+        }
+      } finally {
+        rmSync(staging, { recursive: true, force: true });
+      }
+    }
   } finally {
     source.close();
   }
   initializeReviewKernelState(databasePath, state, operations);
-  const check = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
-  try {
-    const payload = check.prepare('SELECT payload FROM review_kernel_state WHERE id=1').get() as
-      { payload: string } | undefined;
-    const persisted = payload
-      ? (JSON.parse(payload.payload) as {
-          documents: unknown[];
-          nodes: unknown[];
-          treeRevision: number;
-        })
-      : null;
-    if (
-      !persisted ||
-      persisted.documents.length !== state.documents.length ||
-      persisted.nodes.length !== state.nodes.length ||
-      persisted.treeRevision !== state.treeRevision
-    )
-      fail(
-        'DATA_MIGRATION_INVALID',
-        'Migrated state validation does not match the source snapshot',
-      );
-  } finally {
-    check.close();
-  }
   return {
     status: 'migrated',
     documents: state.documents.length,

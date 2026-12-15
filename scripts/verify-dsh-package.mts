@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
 import { TOOL_NAMES } from '../packages/agent-contract/src/index.ts';
+import { clientCssProblems } from './lib/client-css.mts';
 import { inspectTarball } from './verify-tarball.mts';
 import type { DshContext } from '../adapters/dsh/index.ts';
 
@@ -34,6 +35,14 @@ for (const file of [
 ]) {
   await access(path.join(packageRoot, file));
 }
+// The client appends this stylesheet inside a plugin-scoped `<style>`, so an
+// empty or wrong one ships a panel with no styles and no error anywhere else.
+const clientBundlePath = path.join(packageRoot, 'client.js');
+const clientCssFindings = clientCssProblems(await readFile(clientBundlePath, 'utf8'));
+assert.ok(
+  clientCssFindings.length === 0,
+  `${path.relative(root, clientBundlePath)}: ${clientCssFindings.join('; ')}`,
+);
 // The published plugin must be able to upgrade a profile an earlier release
 // wrote. Losing that code silently is how a data-layout change turns into a
 // workspace that only offers "retry", so assert it on the artifact itself.

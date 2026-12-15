@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
@@ -9,9 +9,9 @@ import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const npmCommand = process.env.npm_execpath
-  ? [process.execPath, process.env.npm_execpath]
-  : [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
+// Use npm itself: this test drives `npx --prefer-online`, and a package-manager
+// wrapper in `npm_execpath` (pnpm/yarn) does not implement that flag.
+const npmCommand = [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
 interface NpmOptions {
   cwd?: string;
   encoding?: 'utf8';
@@ -53,10 +53,17 @@ test('npx --prefer-online refreshes cached latest metadata and runs the newly pu
       `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(version)} + "\\n");\n`,
     );
     await chmod(entry, 0o755);
-    const packed = runNpmSync(['pack', directory, '--silent', '--pack-destination', root], {
+    // Read the artifact from its destination instead of parsing CLI output:
+    // npm versions differ in whether they print the tarball name, a report or
+    // warnings to stdout, and CI runners add their own notices.
+    const destination = path.join(root, `packed-${version}`);
+    await mkdir(destination, { recursive: true });
+    runNpmSync(['pack', directory, '--silent', '--pack-destination', destination], {
       encoding: 'utf8',
-    }).trim();
-    const tarball = await readFile(path.join(root, packed));
+    });
+    const [filename] = (await readdir(destination)).filter((file) => file.endsWith('.tgz'));
+    if (!filename) throw new Error('npm pack wrote no tarball');
+    const tarball = await readFile(path.join(destination, filename));
     packages.set(version, { tarball, shasum: createHash('sha1').update(tarball).digest('hex') });
   }
 

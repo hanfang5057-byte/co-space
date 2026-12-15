@@ -459,3 +459,22 @@ export function scrollSourceRange(
   container.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
   return true;
 }
+
+export function scrollToSourceOffset(
+  surface: HTMLElement | null,
+  offset: number,
+  markdownSource: string,
+): boolean {
+  if (!surface) return false;
+  if (scrollSourceRange(surface, offset, offset, markdownSource)) return true;
+  const wrap = surface.closest('.space-paper-wrap');
+  if (!wrap) return false;
+  const ratio = markdownSource.length
+    ? Math.max(0, Math.min(1, offset / markdownSource.length))
+    : 0;
+  wrap.scrollTo({
+    top: Math.max(0, surface.offsetTop + surface.offsetHeight * ratio - wrap.clientHeight * 0.3),
+    behavior: 'auto',
+  });
+  return true;
+}

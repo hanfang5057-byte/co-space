@@ -41,8 +41,10 @@ const SURFACES = Object.freeze([
   'apps/browser-extension/STORE_LISTING.md',
   'apps/cospace-companion/README.md',
   'apps/site/index.html',
+  'apps/site/en.html',
   'apps/site/privacy.html',
   'apps/site/Site.tsx',
+  'apps/site/copy.tsx',
   'packages/locales/extension/en.json',
   'packages/locales/extension/zh.json',
   'packages/locales/review/en.json',
@@ -224,10 +226,18 @@ async function collectStoreName(): Promise<Finding[]> {
 async function collectPluginVersion(): Promise<Finding[]> {
   const candidate = await readVersionField('release/npm-version.json');
   const published = await readMarketVersions('dsh-plugin-space');
+  const latestPublished = published.at(-1);
   const found: Finding[] = [];
   const pattern = /dsh-plugin-space@(\d+\.\d+\.\d+)/g;
   for (const file of SURFACES) {
-    const versions = file === 'adapters/dsh/README.md' ? [candidate] : published;
+    // The package README ships with the release that is being prepared, so it
+    // may name the release intent before npm publishes it. Public surfaces may
+    // name either that intent or the latest published version, but not an older
+    // published version: that is the drift this check exists to catch.
+    const versions =
+      file === 'adapters/dsh/README.md'
+        ? [candidate]
+        : [candidate, ...(latestPublished === undefined ? [] : [latestPublished])];
     const lines = (await fileText(file)).split('\n');
     for (const [index, line] of lines.entries()) {
       for (const match of line.matchAll(pattern)) {
@@ -237,7 +247,7 @@ async function collectPluginVersion(): Promise<Finding[]> {
           file,
           line: index + 1,
           text: clip(line),
-          expected: `dsh-plugin-space@${versions.at(-1)}`,
+          expected: `dsh-plugin-space@${candidate} or @${latestPublished ?? candidate}`,
         });
       }
     }

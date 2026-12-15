@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from 'jsonc-parser';
 import { parse as parseToml } from 'smol-toml';
-import { type SkillAgent } from '../skill-agents.ts';
+import { type SkillAgent } from '../../../packages/skill-install/src/index.ts';
 
 interface AgentConfigTarget {
   file: string;

@@ -190,6 +190,6 @@ Next steps:
   2. Restart the assistant.
   3. Open the CoSpace popup and confirm the bridge is connected.
 
-Repair later with: install.ps1 -ExtensionId <id>
+Rebuild a managed registration: & "$env:LOCALAPPDATA\CoSpace\companion\bin\cospace-companion.exe" install-host --extension-id <id>
 Troubleshoot with: & "$env:LOCALAPPDATA\CoSpace\companion\bin\cospace-companion.exe" doctor
 '@

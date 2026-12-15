@@ -2,14 +2,33 @@
 
 Describe the user-visible behavior and why it is needed.
 
-## Checks
+## Linked issue
 
-- [ ] `npm run build:dsh`
+Closes #<!-- issue number; use a standalone closing line for batch PRs -->
+
+## Scope and risk
+
+- What this PR changes:
+- What it intentionally does not change:
+- Risk: low / normal / high
+- Rollback:
+
+## Verification
+
+List the exact commands and results. Do not paste credentials or private document text.
+
 - [ ] `npm run check`
+- [ ] `npm run build:dsh` when DSH output changes
+- [ ] Item-specific tests:
 
 ## Host verification
 
 State which DSH version and host (Desktop / Web) you verified. List anything that was not verified end to end.
+
+## Protected paths
+
+- [ ] I checked the changed files against [CODEOWNERS](./CODEOWNERS) and the [PR Guard](../scripts/agent/pr-guard.mts).
+- [ ] For protected or `risk:high` changes, the `Check human approval` gate passed for the current head.
 
 ## Screenshots
 

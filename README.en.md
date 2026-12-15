@@ -6,18 +6,20 @@ English | [中文](README.md)
 
 CoSpace is an AI document collaboration workspace. Your AI assistant can read documents you select, create new documents, or propose versioned edits to specific passages. Existing documents change only when you accept a suggestion. Conflicting edits are rejected to protect your work.
 
-[![CoSpace document review](assets/preview.png)](assets/preview.png)
+[![The CoSpace browser workbench marks each AI edit inline, with a card to accept or reject it](assets/extension-workbench-en.png)](assets/extension-workbench-en.png)
 
-_Review suggested edits from your AI assistant locally and decide which to keep._
+_Review suggested edits from your AI assistant in the browser workbench and decide which to keep._
 
 ## Get started
 
-CoSpace has two product entry points. Check the [website](https://cospace.hakov.cn/) for current availability and installation instructions:
+CoSpace has two product entry points. Check the [website](https://cospace.hakov.cn/en/) ([中文](https://cospace.hakov.cn/)) for current availability and installation instructions:
 
 | Entry point       | Use case                                                                                  | Installation and status                                                                                                                                                                                                                                                                                                         |
 | ----------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DSH plugin        | Reference documents in DSH conversations, then decide whether to keep each suggested edit | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; requires DSH `0.2.3-alpha.2` or later (verified on `0.2.3-alpha.2`–`0.3.0-alpha.1`; later releases load as well). Install the stable release with `dsh plugin add dsh-plugin-space@0.3.2` (`0.2.5` supports only `0.2.3-alpha.3`). |
+| DSH plugin        | Reference documents in DSH conversations, then decide whether to keep each suggested edit | MCP tools, authenticated HTTP/SSE, and its SQLite profile run inside the DSH plugin process; requires DSH `0.2.3-alpha.2` or later (verified on `0.2.3-alpha.2`–`0.3.0-rc.1`; later releases load as well). Install the stable release with `dsh plugin add dsh-plugin-space@0.3.4` (`0.2.5` supports only `0.2.3-alpha.3`). |
 | Browser extension | Manage documents locally and decide which suggested edits to keep                         | Uses an independent IndexedDB profile, separate from DSH data. First use: copy the setup instruction from the extension popup and hand it to your assistant, which installs a single-file local connector (no Node.js).                                                                                                         |
+
+Upgrading from a plugin release below 0.3.x: a 0.3.x host rejects a plugin whose `engines.dsh` does not accept the host version, and a profile pinned to `^0.1.9` never resolves to 0.3.x. The confirmable symptom is `dsh: skipping profile bundle "dsh-plugin-space": …` in the startup output, with the CoSpace panel missing or blank. Reinstall the current release into that profile with `dsh plugin --profile <profile> add dsh-plugin-space@0.3.4`.
 
 To discover the DSH plugin in a market, add [dsh.so](https://www.dsh.so/) (`https://cdn.dsh.so/market/index.json`) — broad coverage with install verification. This project also publishes [its own index](https://cospace.hakov.cn/market/index.json), refreshed on every release, which you can add alongside it for the newest version and metadata; both sources coexist and search merges them.
 

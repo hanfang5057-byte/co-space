@@ -6,8 +6,8 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { createMcpServer } from '../../packages/transport-mcp/server.ts';
 import { packKernelArguments } from '../../packages/transport-mcp/kernel-bridge.ts';
-import { syncManagedSkill } from '../agent-co-space/skill-lifecycle.ts';
-import { SKILL_AGENTS, skillDirectoryForAgent } from '../agent-co-space/skill-agents.ts';
+import { syncManagedSkill } from '../../packages/skill-install/src/index.ts';
+import { SKILL_AGENTS, skillDirectoryForAgent } from '../../packages/skill-install/src/index.ts';
 import { AGENT_CO_SPACE_VERSION } from '../agent-co-space/version.ts';
 import { createId } from '@cospace/id';
 import {

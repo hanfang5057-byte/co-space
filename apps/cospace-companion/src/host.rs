@@ -7,6 +7,9 @@
 //! the only decision maker.
 #![deny(missing_docs)]
 
+mod protocol;
+mod socket;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,9 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use fs2::FileExt;
 use interprocess::local_socket::prelude::*;
-use interprocess::local_socket::ListenerOptions;
 use interprocess::TryClone;
-use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::framing::{
@@ -26,11 +27,18 @@ use crate::framing::{
 };
 use crate::ids::is_bridge_request_id;
 use crate::json::{as_object, compact};
+
 use crate::paths;
-use crate::version::{
-    negotiate_bridge_protocol, BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED,
-    BRIDGE_PROTOCOL_VERSION, COMPANION_VERSION,
+use crate::version::COMPANION_VERSION;
+use protocol::{
+    ping_response, runtime_status_from, start_response, status_response, valid_request_id,
+    RUNTIME_STATUS_METHOD,
 };
+#[cfg(windows)]
+use socket::pipe_is_live;
+#[cfg(unix)]
+use socket::socket_is_live;
+use socket::{cleanup, create_listener, report_bridge_in_use, valid_origin};
 
 /// Largest Native Messaging frame accepted from the browser.
 const MAX_NATIVE_MESSAGE: usize = 1024 * 1024;
@@ -86,67 +94,6 @@ impl State {
 
 type Shared = Arc<Mutex<State>>;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StartRequest {
-    extension_protocol: ProtocolRange,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProtocolRange {
-    min: u32,
-    max: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StatusRequest {
-    #[serde(default)]
-    force: bool,
-}
-
-fn status_response(
-    payload: Option<&Value>,
-    service: &crate::update::UpdateService,
-) -> Result<Value, crate::error::ReviewError> {
-    let request: StatusRequest = serde_json::from_value(payload.cloned().unwrap_or(Value::Null))
-        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid status request."))?;
-    let root = paths::install_root().ok_or_else(|| {
-        crate::error::ReviewError::new("IO_ERROR", "The update state is unavailable.")
-    })?;
-    let operation = crate::update::read_update_state(&root.join("update"))?;
-    let reconnecting = operation
-        .as_ref()
-        .is_some_and(|state| state.phase == crate::update::UpdatePhase::Reconnecting);
-    let update_check = if reconnecting {
-        service.status()
-    } else {
-        service.check(request.force)
-    };
-    let capabilities = if service.can_apply() {
-        vec!["status", "check", "start"]
-    } else if service.can_check() {
-        vec!["status", "check"]
-    } else {
-        vec!["status"]
-    };
-    Ok(json!({
-        "currentVersion": COMPANION_VERSION,
-        "capabilities": capabilities,
-        "check": update_check,
-        "operation": operation,
-    }))
-}
-
-fn valid_request_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
 fn service_from(state: &Shared) -> Result<crate::update::UpdateService, crate::error::ReviewError> {
     state
         .lock()
@@ -154,88 +101,6 @@ fn service_from(state: &Shared) -> Result<crate::update::UpdateService, crate::e
         .map_err(|_| {
             crate::error::ReviewError::new("UNAVAILABLE", "The update service is unavailable.")
         })
-}
-
-fn ping_response(
-    state: &Shared,
-    origin: &str,
-    payload: Option<&Value>,
-) -> Result<Value, crate::error::ReviewError> {
-    let payload = payload
-        .and_then(as_object)
-        .ok_or_else(|| crate::error::ReviewError::new("INVALID_INPUT", "Invalid ping request."))?;
-    let range = payload
-        .get("minSupportedProtocolVersion")
-        .and_then(Value::as_u64)
-        .zip(
-            payload
-                .get("maxSupportedProtocolVersion")
-                .and_then(Value::as_u64),
-        )
-        .filter(|(min, max)| max >= min)
-        .map(|(min, max)| (min as u32, max as u32))
-        .or_else(|| {
-            payload
-                .get("protocolVersion")
-                .and_then(Value::as_u64)
-                .map(|version| (version as u32, version as u32))
-        })
-        .ok_or_else(|| {
-            crate::error::ReviewError::new(
-                "BRIDGE_PROTOCOL_MISMATCH",
-                "Update the CoSpace browser component shown in popup settings.",
-            )
-        })?;
-    let negotiated = negotiate_bridge_protocol(range.0, range.1).map_err(|code| {
-        crate::error::ReviewError::new(
-            code,
-            "Update the CoSpace browser component shown in popup settings.",
-        )
-    })?;
-    if let Ok(mut guard) = state.lock() {
-        guard.native_ready = true;
-    }
-    #[cfg(unix)]
-    confirm_after_handshake();
-    if let Ok(guard) = state.lock() {
-        let _ = guard.update_service.start_periodic();
-    }
-    let mut result = Map::new();
-    result.insert("companionVersion".into(), json!(COMPANION_VERSION));
-    result.insert("protocolVersion".into(), json!(BRIDGE_PROTOCOL_VERSION));
-    result.insert("negotiatedProtocolVersion".into(), json!(negotiated));
-    result.insert(
-        "minSupportedProtocolVersion".into(),
-        json!(BRIDGE_PROTOCOL_MIN_SUPPORTED),
-    );
-    result.insert(
-        "maxSupportedProtocolVersion".into(),
-        json!(BRIDGE_PROTOCOL_MAX_SUPPORTED),
-    );
-    result.insert("extensionOrigin".into(), json!(origin));
-    result.insert("exclusiveAccess".into(), json!(true));
-    result.insert("profile".into(), json!(paths::profile_name()));
-    if let Some(version) = payload.get("extensionVersion").and_then(Value::as_str) {
-        result.insert("extensionVersion".into(), json!(version));
-    }
-    Ok(Value::Object(result))
-}
-
-fn start_response(
-    service: &crate::update::UpdateService,
-    payload: Option<&Value>,
-) -> Result<Value, crate::error::ReviewError> {
-    let request: StartRequest = serde_json::from_value(payload.cloned().unwrap_or(Value::Null))
-        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid start request."))?;
-    let range = request.extension_protocol;
-    if range.max < range.min {
-        return Err(crate::error::ReviewError::new(
-            "INVALID_INPUT",
-            "Invalid start request.",
-        ));
-    }
-    let operation = service.start_update(range.min, range.max)?;
-    Ok(json!({ "operationId": operation.operation_id, "state": operation.phase }))
 }
 
 /// Run the Native Messaging Host for one extension origin.
@@ -411,82 +276,6 @@ pub fn serve(extension_origin: &str) -> i32 {
     result
 }
 
-fn report_bridge_in_use() {
-    let output = Arc::new(Mutex::new(std::io::stdout()));
-    write_native(
-        &output,
-        &json!({ "kind": "lifecycle", "event": "bridge-in-use" }),
-    );
-}
-
-#[cfg(windows)]
-fn pipe_is_live(profile: &str) -> bool {
-    use interprocess::local_socket::{ConnectOptions, GenericNamespaced};
-    use interprocess::ConnectWaitMode;
-    use std::time::Duration;
-    let name = paths::bridge_pipe_name(profile);
-    let Ok(name) = name.to_ns_name::<GenericNamespaced>() else {
-        return false;
-    };
-    ConnectOptions::new()
-        .name(name)
-        .wait_mode(ConnectWaitMode::Timeout(Duration::from_millis(250)))
-        .connect_sync()
-        .is_ok()
-}
-
-fn cleanup(profile: &str) {
-    #[cfg(unix)]
-    if let Some(path) = paths::bridge_socket_path(profile) {
-        let _ = std::fs::remove_file(path);
-    }
-    #[cfg(windows)]
-    {
-        let _ = profile;
-    }
-}
-
-fn valid_origin(origin: &str) -> bool {
-    let Some(rest) = origin.strip_prefix("chrome-extension://") else {
-        return false;
-    };
-    let Some(id) = rest.strip_suffix('/') else {
-        return false;
-    };
-    id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
-}
-
-#[cfg(unix)]
-fn create_listener(profile: &str) -> std::io::Result<interprocess::local_socket::Listener> {
-    use interprocess::local_socket::GenericFilePath;
-    let path = paths::bridge_socket_path(profile)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home"))?;
-    let name = path.as_path().to_fs_name::<GenericFilePath>()?;
-    ListenerOptions::new().name(name).create_sync()
-}
-
-#[cfg(windows)]
-fn create_listener(profile: &str) -> std::io::Result<interprocess::local_socket::Listener> {
-    use interprocess::local_socket::GenericNamespaced;
-    let name = paths::bridge_pipe_name(profile).to_ns_name::<GenericNamespaced>()?;
-    ListenerOptions::new().name(name).create_sync()
-}
-
-#[cfg(unix)]
-fn socket_is_live(path: &std::path::Path) -> bool {
-    use interprocess::local_socket::{ConnectOptions, GenericFilePath};
-    use interprocess::ConnectWaitMode;
-    use std::time::Duration;
-    let Ok(name) = path.to_fs_name::<GenericFilePath>() else {
-        return false;
-    };
-    ConnectOptions::new()
-        .name(name)
-        .wait_mode(ConnectWaitMode::Timeout(Duration::from_millis(250)))
-        .connect_sync()
-        .is_ok()
-}
-
 /// Read length-prefixed Native Messaging frames until the browser closes stdin.
 fn read_browser_frames(state: &Shared, output: &Arc<Mutex<std::io::Stdout>>, origin: &str) -> i32 {
     let mut stdin = std::io::stdin();
@@ -656,7 +445,7 @@ fn confirm_after_handshake() {
     let _ = crate::update::write_update_state(&root.join("update"), &state);
 }
 
-fn write_native(output: &Arc<Mutex<std::io::Stdout>>, message: &Value) {
+pub(super) fn write_native(output: &Arc<Mutex<std::io::Stdout>>, message: &Value) {
     let body = compact(message);
     let body = body.as_bytes();
     if body.len() > MAX_NATIVE_MESSAGE {
@@ -673,59 +462,6 @@ fn write_native(output: &Arc<Mutex<std::io::Stdout>>, message: &Value) {
 
 // Serve one MCP client connection until it closes: one request at a time, and
 // every pending reply owned by this client is dropped on disconnect.
-
-/// Bridge method an MCP session uses to announce itself.
-const RUNTIME_STATUS_METHOD: &str = "runtime.status";
-
-struct RuntimeStatus {
-    instance_id: String,
-    companion_version: String,
-    agent: Option<String>,
-}
-
-/// Validate one session announcement before it reaches the extension.
-fn runtime_status_from(args: Option<&Value>) -> Result<RuntimeStatus, crate::error::ReviewError> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct RuntimeStatusArgs {
-        instance_id: String,
-        companion_version: String,
-        #[serde(default)]
-        agent: Option<String>,
-        #[serde(default)]
-        running: bool,
-    }
-    let parsed: RuntimeStatusArgs = serde_json::from_value(args.cloned().unwrap_or(Value::Null))
-        .map_err(|_| crate::error::ReviewError::new("INVALID_INPUT", "Invalid runtime status."))?;
-    if !is_bridge_request_id(&parsed.instance_id)
-        || !parsed.running
-        || !stable_version(&parsed.companion_version)
-    {
-        return Err(crate::error::ReviewError::new(
-            "INVALID_INPUT",
-            "Invalid runtime status.",
-        ));
-    }
-    Ok(RuntimeStatus {
-        instance_id: parsed.instance_id,
-        companion_version: parsed.companion_version,
-        agent: parsed.agent.filter(|label| valid_agent_label(label)),
-    })
-}
-
-/// Stable `major.minor.patch`, digits only.
-fn stable_version(value: &str) -> bool {
-    let parts: Vec<&str> = value.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|part| {
-            !part.is_empty() && part.len() <= 6 && part.bytes().all(|byte| byte.is_ascii_digit())
-        })
-}
-
-/// Lowercase label a session may declare for itself.
-fn valid_agent_label(value: &str) -> bool {
-    crate::label::valid(value)
-}
 
 fn serve_client(
     connection: interprocess::local_socket::Stream,
@@ -960,6 +696,7 @@ fn write_line(writer: &mut Option<interprocess::local_socket::Stream>, message: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::version::negotiate_bridge_protocol;
 
     #[test]
     fn only_chrome_extension_origins_are_accepted() {

@@ -1,4 +1,5 @@
-import { dispatchReviewApi } from '@cospace/review-core';
+import { dispatchReviewApi } from './review-api.ts';
+export { dispatchReviewApi } from './review-api.ts';
 import { assertReviewHostMethod } from '@cospace/adapter-contract';
 import { commentProcessingPrompt } from '@cospace/adapter-contract/prompts';
 import { createId } from '@cospace/id';

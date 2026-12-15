@@ -13,16 +13,13 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../packages/transport-mcp/server.ts';
 import { createToolSpecs } from '../packages/transport-mcp/handlers.ts';
 import { toToolDefinition } from '../adapters/dsh/server/native-tools.ts';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
-import { CollaborationStore } from '../packages/storage-sqlite/src/collaboration-store.ts';
+import { createHarness } from './support/storage.ts';
+import { kernelToolService } from './support/kernel-service.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -45,11 +42,10 @@ function mcpPayload(result: unknown): Record<string, unknown> {
 }
 
 test('native DSH tools and the MCP facade return identical payloads', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-host-parity-'));
-  const service = new SpaceService(home);
-  const collaboration = new CollaborationStore(home);
-  const specs = createToolSpecs(service, collaboration);
-  const server = createMcpServer(service, collaboration);
+  const { harness, dispose } = createHarness('SQLite');
+  const service = kernelToolService(harness.kernel);
+  const specs = createToolSpecs(service, null);
+  const server = createMcpServer(service, null);
   const client = new Client({ name: 'host-parity', version: '1' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -127,6 +123,7 @@ test('native DSH tools and the MCP facade return identical payloads', async () =
   } finally {
     await client.close().catch(() => {});
     await server.close().catch(() => {});
-    await rm(home, { recursive: true, force: true });
+    harness.close();
+    dispose();
   }
 });

@@ -70,8 +70,8 @@ Development builds with no trust variables compile without an update key and
 report update checking as unavailable. Configure both trust variables together
 when testing a signed development build. Signed manifests currently expire after
 180 days, so maintainers must publish fresh signed metadata with a higher
-sequence before expiry. Signing infrastructure and update installation are
-still under development and should not yet be advertised as available.
+sequence before expiry. The popup uses the installed Host's advertised update
+capabilities to show the actions available on that installation.
 
 ## Commands
 

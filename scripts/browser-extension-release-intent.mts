@@ -4,17 +4,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions } from './compare-semver.mts';
 import {
-  BRIDGE_PROTOCOL_MAX_SUPPORTED,
-  BRIDGE_PROTOCOL_MIN_SUPPORTED,
-  BRIDGE_PROTOCOL_VERSION,
-} from '../apps/agent-co-space/native-host-config.ts';
+  COMPANION_VERSION_SOURCE,
+  readCompanionBridgeProtocol,
+} from './lib/companion-bridge-protocol.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const markerPath = 'release/browser-extension-version.json';
 const versionModulePath = 'apps/browser-extension/version.ts';
 const manifestPath = 'apps/browser-extension/manifest.json';
 const packagePath = 'apps/browser-extension/package.json';
-const companionPackagePath = 'apps/agent-co-space/package.json';
 const read = (relative: string): Promise<string> => readFile(path.join(root, relative), 'utf8');
 type Edit = [relative: string, contents: string];
 
@@ -39,14 +37,7 @@ function replaceOnce(text: string, before: string, after: string, file: string):
 async function plan(version: string): Promise<Edit[]> {
   const manifest = await read(manifestPath);
   const packageJson = await read(packagePath);
-  const companionPackageJson = await read(companionPackagePath);
-  const companionName = JSON.parse(companionPackageJson).name;
-  if (
-    typeof companionName !== 'string' ||
-    !/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/.test(companionName)
-  ) {
-    throw new Error(`${companionPackagePath}: expected a valid npm package name`);
-  }
+  const protocol = await readCompanionBridgeProtocol();
   return [
     [
       manifestPath,
@@ -68,7 +59,7 @@ async function plan(version: string): Promise<Edit[]> {
     ],
     [
       versionModulePath,
-      `// Generated from ${markerPath}, ${companionPackagePath}, and apps/agent-co-space/native-host-config.ts.\nexport const BROWSER_EXTENSION_VERSION = '${version}';\nexport const MCP_COMPANION_PACKAGE_NAME = '${companionName}';\nexport const BRIDGE_PROTOCOL_VERSION = ${BRIDGE_PROTOCOL_VERSION};\nexport const BRIDGE_PROTOCOL_MIN_SUPPORTED = ${BRIDGE_PROTOCOL_MIN_SUPPORTED};\nexport const BRIDGE_PROTOCOL_MAX_SUPPORTED = ${BRIDGE_PROTOCOL_MAX_SUPPORTED};\n`,
+      `// Generated from ${markerPath} and ${COMPANION_VERSION_SOURCE}.\nexport const BROWSER_EXTENSION_VERSION = '${version}';\nexport const BRIDGE_PROTOCOL_VERSION = ${protocol.version};\nexport const BRIDGE_PROTOCOL_MIN_SUPPORTED = ${protocol.min};\nexport const BRIDGE_PROTOCOL_MAX_SUPPORTED = ${protocol.max};\n`,
     ],
   ];
 }

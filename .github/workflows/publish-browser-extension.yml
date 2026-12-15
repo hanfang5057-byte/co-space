@@ -30,10 +30,14 @@ jobs:
       - id: marker
         shell: bash
         run: echo "present=$([ -f release/browser-extension-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-  publish:
-    name: Build and publish browser extension release
+  acceptance:
+    name: Verify extension with Rust Companion
     needs: preflight
     if: needs.preflight.outputs.present == 'true'
+    uses: ./.github/workflows/e2e-companion.yml
+  publish:
+    name: Build and publish browser extension release
+    needs: acceptance
     runs-on: ubuntu-latest
     environment: chrome-web-store
     permissions:
@@ -64,10 +68,14 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run check:browser-extension-version
-      - run: npm run build:browser-extension
-      - run: npm run smoke:browser-companion
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: accepted-extension
+          path: apps/browser-extension/dist
       - name: Prepare and verify extension asset
         id: release
+        env:
+          ACCEPTED_SHA: ${{ needs.acceptance.outputs.archive }}
         shell: bash
         run: |
           version="$(node -p "require('./release/browser-extension-version.json').version")"
@@ -77,6 +85,7 @@ jobs:
             echo "::error::The extension archive is missing or empty: $archive"
             exit 1
           fi
+          test -n "$ACCEPTED_SHA" && test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$ACCEPTED_SHA" || exit 1
           unzip -t "$archive"
           package_dir="$RUNNER_TEMP/extension-package"
           rm -rf "$package_dir"

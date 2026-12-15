@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "00000000-0000-4000-8000-000000000001",
+  "startedAt": "2026-01-01T00:00:00.000Z",
+  "endedAt": "2026-01-01T00:30:00.000Z",
+  "plan": [
+    {"issue": 1, "pr": 0, "head": "", "priority": 1, "action": "claim"},
+    {"issue": 2, "pr": 0, "head": "", "priority": 2, "action": "resume"}
+  ],
+  "items": [
+    {"issue": 1, "pr": 3, "state": "ready", "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tests": "pass", "ci": "pass", "firstCI": "fail", "repairs": 1, "reason": "unknown"},
+    {"issue": 2, "pr": null, "state": "deferred", "reviewedHead": null, "tests": "unknown", "ci": "unknown", "firstCI": "unknown", "repairs": 0, "reason": "access"}
+  ]
+}

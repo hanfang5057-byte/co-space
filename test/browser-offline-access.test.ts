@@ -1,7 +1,12 @@
 import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
 import { strict as assert } from 'node:assert';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { IndexedDbReviewStorage } from '../packages/storage-indexeddb/index.ts';
 
 interface RequestEnvelope {
   ok: boolean;
@@ -291,4 +296,79 @@ test('local operations remain available offline and on old hosts, but confirmed 
   await import(workerModule.href);
   assert.equal((await send({ type: 'companion-status', force: false })).code, 'SERVICE_DRAINING');
   assert.equal(connections, beforeRestart, 'worker restart respects the saved reconnect window');
+
+  await context.test(
+    'backup files preserve Unicode through worker export and restore',
+    async (t) => {
+      const directory = await mkdtemp(path.join(tmpdir(), 'cospace-backup-files-'));
+      t.after(() => rm(directory, { recursive: true, force: true }));
+      const originalFactory = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+      t.after(() => {
+        if (originalFactory) Object.defineProperty(globalThis, 'indexedDB', originalFactory);
+      });
+      const exportChunks = IndexedDbReviewStorage.prototype.exportBackupChunks;
+      t.mock.method(
+        IndexedDbReviewStorage.prototype,
+        'exportBackupChunks',
+        function (this: IndexedDbReviewStorage) {
+          return exportChunks.call(this, 31);
+        },
+      );
+      const openProfile = async (profile: string) => {
+        Object.defineProperty(globalThis, 'indexedDB', {
+          value: new IDBFactory(),
+          configurable: true,
+        });
+        workerModule.searchParams.set('profile', profile);
+        await import(workerModule.href);
+      };
+
+      mode = 'missing';
+      delete sessionValues.companionUpdateReconnectAfter;
+      await openProfile('backup-source');
+      const content = '# 备份\n\n' + '😀🚀𠮷\uFEFF'.repeat(25);
+      const created = await send({
+        type: 'review-api',
+        method: 'createDocument',
+        args: { content, baseTreeRevision: 0, operationId: crypto.randomUUID() },
+      });
+      assert.equal(created.ok, true, JSON.stringify(created));
+      assert.ok(isRecordPayload(created.result) && typeof created.result.id === 'string');
+      const docId = created.result.id;
+      const exported = await send({ type: 'backup-export-plan' });
+      assert.equal(exported.ok, true);
+      assert.ok(isRecordPayload(exported.result));
+      const { token, parts } = exported.result;
+      assert.ok(typeof token === 'string' && typeof parts === 'number' && parts > 1);
+      for (let index = 0; index < parts; index += 1) {
+        const part = await send({ type: 'backup-export-part', token, index });
+        assert.ok(part.ok && typeof part.result === 'string');
+        const bytes = await new Blob([part.result]).arrayBuffer();
+        assert.ok(bytes.byteLength <= 31);
+        await writeFile(path.join(directory, String(index)), new Uint8Array(bytes));
+      }
+
+      await openProfile('backup-target');
+      const started = await send({ type: 'backup-import-begin' });
+      assert.ok(started.ok && isRecordPayload(started.result));
+      const importToken = started.result.token;
+      assert.equal(typeof importToken, 'string');
+      for (let index = 0; index < parts; index += 1) {
+        const bytes = await readFile(path.join(directory, String(index)));
+        const text = await new Blob([new Uint8Array(bytes)]).text();
+        const received = await send({
+          type: 'backup-import-part',
+          token: importToken,
+          index,
+          text,
+        });
+        assert.equal(received.ok, true, JSON.stringify(received));
+      }
+      const restored = await send({ type: 'backup-import-finish', token: importToken });
+      assert.equal(restored.ok, true, JSON.stringify(restored));
+      const document = await send({ type: 'review-api', method: 'readDocument', args: { docId } });
+      assert.ok(document.ok && isRecordPayload(document.result), JSON.stringify(document));
+      assert.equal(document.result.content, content);
+    },
+  );
 });

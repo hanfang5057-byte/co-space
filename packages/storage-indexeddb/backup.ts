@@ -4,12 +4,20 @@ import { canonical, canonicalFolder, isNonNegativeInteger, isRecord } from './re
 
 export const BACKUP_FORMAT = 'cospace-browser-backup';
 export const BACKUP_FORMAT_VERSION = 1;
+/**
+ * Logical profile version recorded in a backup.
+ *
+ * Placements are derived state, so adding the internal store does not change
+ * the file format: older backups with this version stay restorable and a new
+ * backup stays readable by a build that has no placements store.
+ */
+export const BACKUP_DATABASE_VERSION = 3;
 export const BACKUP_STORES = ['documents', 'folders', 'meta', 'operations'] as const;
 /** One profile backup must stay below this many UTF-8 bytes. */
 export const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
 /** A chunked export may exceed the single-file limit, up to this size. */
 export const MAX_CHUNKED_BACKUP_BYTES = 256 * 1024 * 1024;
-/** Default size of one exported part, before character/byte conversion. */
+/** Maximum UTF-8 bytes in one exported part by default. */
 export const BACKUP_PART_BYTES = 4 * 1024 * 1024;
 /** Estimated JSON scaffolding per store: keys, brackets and separators. */
 export const BACKUP_STORE_OVERHEAD = 64;
@@ -193,11 +201,10 @@ export function inspectTreeStores(rawDocuments: unknown, rawFolders: unknown): T
 }
 
 /**
- * Refuse to rewrite a tree while any stored row cannot be accounted for.
+ * Refuse to mutate a tree while any stored row cannot be accounted for.
  *
- * A directory write replaces the whole document/folder set, so proceeding with a
- * partial view would silently delete the rows this build cannot parse. The
- * counts let the interface offer a backup and an explicit repair.
+ * Directory rules need a complete view, including all children of a folder.
+ * The counts let the interface offer a backup and an explicit repair.
  */
 export function assertTreeIntegrity(snapshot: TreeSnapshot): void {
   if (snapshot.invalidDocuments === 0 && snapshot.invalidFolders === 0) return;

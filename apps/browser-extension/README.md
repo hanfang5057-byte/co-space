@@ -4,7 +4,7 @@ CoSpace is an AI document collaboration workspace: your AI assistant suggests ed
 
 The Chromium Manifest V3 extension owns its review data in IndexedDB and reuses
 the shared `packages/review-ui` surface. It connects to the standalone
-`agent-co-space` MCP Companion through Native Messaging. It is
+[Rust Companion](../cospace-companion/README.md) through Native Messaging. It is
 independent from DSH.
 
 ## Current scope
@@ -31,6 +31,9 @@ platforms without that capability continue to show the manual setup guidance.
   `SpaceApp` and styles.
 - IndexedDB stores documents, comments, suggestions, decisions and operation
   results; the extension service worker is the only writer.
+- `chrome.storage` holds only two status records and is never synced:
+  `local` keeps the last assistant connection (timestamp and reported name),
+  `session` keeps the update reconnect window while the Companion restarts.
 - The AI assistant reaches the extension through the Native Messaging host and a
   per-user Unix socket. The host runs only while the extension connects.
 - The extension has no host permissions and does not read the current page; it
@@ -49,12 +52,12 @@ https://cospace.hakov.cn/privacy/browser-extension/.
 
 ## Try it (Chromium, developer mode)
 
-1. Run `npm run build:browser-extension` and `npm run build:browser-companion`.
+1. Run `npm run build:browser-extension` and `npm run build:companion`.
 2. Load `apps/browser-extension/dist/unpacked` as an unpacked extension and copy its extension ID.
 3. From the repository root, run
-   `node apps/agent-co-space/bin/cospace-agent-space.ts setup --agent <agent> --extension-id <extension-id>`
-   to exercise the unified setup flow with the current build. This development
-   command uses the Node runtime already running the CLI.
+   `apps/cospace-companion/target/release/cospace-companion install-host --agent <agent> --extension-id <extension-id>`.
+   Use `cospace-companion.exe` on Windows. Merge the printed MCP entry into the
+   assistant's configuration.
 4. The extension opens the bridge automatically after installation. The popup
    shows bridge availability and provides a retry control.
 5. Restart the AI assistant and connect the bridge from extension settings.
@@ -67,10 +70,10 @@ development build keeps the manifest key for a stable local extension ID; the
 upload archive removes that key because the Chrome Web Store rejects it. The ZIP
 uses normalized timestamps so the same source produces the same archive bytes
 on release reruns.
-Merging a version change to `main` creates an extension-specific GitHub Release
-with the extension ZIP and its SHA-256 sidecar through
-`.github/workflows/publish-browser-extension.yml`. The MCP Companion has its
-own npm version and publishing workflow.
+Run `.github/workflows/publish-browser-extension.yml` from `main` to publish.
+Its acceptance job runs the extension and Rust Companion together in Chrome for
+Testing. After acceptance, the workflow verifies the store ZIP and publishes
+the ZIP and its SHA-256 sidecar in an extension-specific GitHub Release.
 
 The extension workflow submits updates to an existing Chrome Web Store listing
 using the Chrome Web Store API v2. Create the listing and complete its first
@@ -96,11 +99,10 @@ version with `npm run version:browser-extension -- <version>`; this initializes
 the marker and synchronizes the extension manifest, private package metadata
 and generated runtime module. Later, run `npm run bump:browser-extension` to
 advance its patch version, or use the version command to set it explicitly.
-Check it with `npm run check:browser-extension-version`. Merging the marker to
-`main` enables the automated GitHub Release and Chrome Web Store submission.
-The Companion has a separate marker at `release/agent-co-space-version.json`
-and a separate npm workflow. Extension releases do not publish or version-bump
-the Companion. Edge Add-ons submissions are not configured.
+Check it with `npm run check:browser-extension-version`. The marker on `main`
+enables the manual publishing workflow. The Companion has a separate version
+marker at `release/agent-co-space-version.json` and ships as GitHub Release
+binaries through `build-companion.yml`. The workflow submits to Chrome Web Store.
 
 ### Upgrade compatibility
 
@@ -116,9 +118,10 @@ When the ranges do not overlap, popup settings identify the component to
 update. `UPDATE_EXTENSION` means the installed extension is too old;
 `UPDATE_COMPANION` means the locally installed MCP Companion / Native Host is
 too old. Re-run the install command shown in popup settings to refresh the
-Host. The Companion package includes the generated CoSpace skill and refreshes
-unchanged, CoSpace-managed installations for supported Agents when MCP starts;
-restart the Agent to load the new skill. Keep the old protocol in the Companion's
+Host and the CoSpace skill. Restart the Agent after updating the Companion.
+The extension's generated range comes from the Rust Host's
+`apps/cospace-companion/src/version.rs`. After changing that range, run
+`npm run sync:browser-extension-version`. Keep the old protocol in the Companion's
 supported range for at least one release after introducing a breaking
 protocol, so users can update either side first. Remove a protocol only in a
 later release after the compatibility window.
@@ -129,35 +132,34 @@ Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,
 kernel, IndexedDB storage, MCP sources and Rust Companion, then rebuilds the
 unpacked extension at `apps/browser-extension/dist/unpacked`, the packaged ZIP
-and the Rust Companion at `apps/cospace-companion/target/release`. It creates or updates only the `cospace-browser-test` entry
-in `~/.workbuddy/mcp.json`, preserving other MCP entries and backing up an
-existing config before changing it. It also installs or refreshes the Chrome
-Native Messaging Host for this debug build (Chrome on Linux/macOS; the shipped
-Rust installer registers every installed Chromium browser on all platforms). The development extension ID is stable because its
-public key is included in the manifest, so you can run the script before
-loading the extension. After the first build, load
-`apps/browser-extension/dist/unpacked` in Chrome. Restart the Workbuddy MCP
-server after a build and click Reload for CoSpace at `chrome://extensions/`;
-the watcher updates both the unpacked directory and ZIP, while Chrome still
-requires the reload click to load changed extension code. The extension
-reconnects to the Native Messaging Host automatically after reload or update;
-refresh the review tab to load changed review UI code. The production
-Chrome Web Store listing keeps its separately assigned extension ID.
+and the Rust Companion at `apps/cospace-companion/target/release`.
 
-Popup settings provide the Companion install prompt for normal use. That prompt
-installs the Rust Companion from the CoSpace site as a single binary, with no
-Node.js or npm; the developer command rebuilds the Rust binary from this checkout
-for local iteration. A build without `COSPACE_UPDATE_KEY_ID` and
-`COSPACE_UPDATE_PUBLIC_KEY_HEX` cannot check signed updates.
-If the managed Host needs manual recovery, use the stable development ID shown
-in popup settings:
+On macOS or Linux the first build prints a private development HOME. Use
+Chrome for Testing with that HOME and a separate user data directory.
+Replace the two values below with the printed directory and browser executable.
 
 ```sh
-cargo run --release --manifest-path apps/cospace-companion/Cargo.toml -- install-host --extension-id <extension-id>
+DEV_HOME=/tmp/cospace-dev-XXXXXX
+CHROME=/path/to/chrome
+HOME="$DEV_HOME" "$CHROME" --user-data-dir="$DEV_HOME/chrome" --load-extension="$PWD/apps/browser-extension/dist/unpacked"
 ```
 
-The watcher does not edit browser data. It reports build failures but does not
-attach to Chrome DevTools or collect browser logs.
+The Host and test MCP launcher share an isolated IPC endpoint. The test
+config and Skill live under `$DEV_HOME/.workbuddy`. Reload the extension
+and restart the test MCP after rebuilding. The watcher never stops other
+Hosts or edits personal registrations, MCP settings or Skills. If isolation
+fails, stop and fix the error. Windows automatic setup is unavailable.
+
+To connect a real WorkBuddy client, close it and run
+`node scripts/configure-workbuddy-browser-mcp.mts --workbuddy` after building.
+Launch the browser with the **new** printed HOME. This adds only
+`cospace-browser-test` to an existing mcpServers object and refuses a name collision.
+Close WorkBuddy before running
+`node scripts/configure-workbuddy-browser-mcp.mts --restore`.
+If either file changed, reconcile manually using
+`~/.workbuddy/mcp.json.cospace-debug/original`. Keep the private directory
+until both clients have stopped and restoration is complete, then remove
+only that run's printed directory.
 
 ### Trace a runtime failure
 
@@ -173,7 +175,7 @@ attach to Chrome DevTools or collect browser logs.
    failures. Reload the extension after rebuilding, then reopen the worker
    inspector if Chrome stopped the worker.
 3. **Native Messaging setup:** open popup settings and retry the bridge check.
-   On Linux/macOS, run `node apps/agent-co-space/bin/cospace-agent-space.ts doctor`
+   Run `cospace-companion doctor` with the installed binary
    to check that the per-user registration and installed runtime exist. `doctor`
    does not prove Chrome connected or that the MCP client is using the same OS
    user; verify the popup bridge status as well. Expand **Errors** on the
@@ -198,8 +200,8 @@ page only and clears when that page closes.
 {
   "mcpServers": {
     "cospace-browser": {
-      "command": "npx",
-      "args": ["--prefer-online", "-y", "agent-co-space", "mcp"]
+      "command": "/absolute/path/to/cospace-companion",
+      "args": ["mcp"]
     }
   }
 }
@@ -214,8 +216,7 @@ Release installs use the Rust Companion
 platform, no Node.js runtime, and per-user registration for every installed
 Chrome, Edge, Brave and Chromium on macOS, Linux and Windows. Run
 `cospace-companion uninstall-host` to remove the CoSpace registration without
-touching browser review data. The legacy Node.js installer is kept only as the
-behavioural reference the Rust build is tested against.
+touching browser review data.
 
 Removing the extension or clearing Chrome site data removes its IndexedDB
 review data. Export a full backup from the workbench's **数据备份** action before removing

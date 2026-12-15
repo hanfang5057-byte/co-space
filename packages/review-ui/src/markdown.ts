@@ -1,6 +1,15 @@
 import MarkdownIt from 'markdown-it';
 import type { Env, MarkdownItOptions, Token } from 'markdown-it';
-import type { Suggestion } from '@cospace/review-core';
+import type {
+  ListItem,
+  MarkdownSuggestion,
+  ProjectionEdit,
+  ReviewProjection,
+} from './markdown-projection.ts';
+import { annotateTokens, requiredAt, spaceMeta } from './markdown-source.ts';
+import type { SourceRange, SpaceMeta, SpaceToken, TextRun } from './markdown-source.ts';
+import { createReviewProjection, replacementStructure } from './markdown-projection.ts';
+
 export {
   capturePreviewSelection,
   rangeRects,
@@ -9,72 +18,6 @@ export {
   sourceRangeToDom,
 } from './markdown-dom.ts';
 
-interface SourceRange {
-  from: number;
-  to: number;
-}
-type TextRun = SourceRange & { text: string };
-interface ListItem {
-  text: string;
-  level: number;
-  ordered: boolean;
-  children: ListItem[];
-}
-type ReplacementStructure =
-  { kind: 'list'; items: ListItem[] } | { kind: 'table'; rows: string[][] };
-type MarkdownSuggestion = Pick<
-  Suggestion,
-  'id' | 'status' | 'from' | 'to' | 'expected' | 'replacement' | 'order'
->;
-type SpaceToken = Token & {
-  meta:
-    | (Record<string, unknown> & {
-        spaceSrc?: SourceRange;
-        spaceRuns?: TextRun[];
-        spaceLines?: TextRun[];
-        spaceBlockRange?: SourceRange;
-        spaceBeforeHtml?: string;
-        spaceAfterHtml?: string;
-        spaceAfterCodeHtml?: string;
-        spaceAutolink?: boolean;
-        spaceLinkOpen?: number;
-        spaceTaskChecked?: boolean;
-      })
-    | null;
-  children: Token[] | null;
-};
-interface SpaceMeta {
-  spaceSrc?: SourceRange;
-  spaceRuns?: TextRun[];
-  spaceLines?: TextRun[];
-  spaceBlockRange?: SourceRange;
-  spaceBeforeHtml?: string;
-  spaceAfterHtml?: string;
-  spaceAfterCodeHtml?: string;
-  spaceAutolink?: boolean;
-  spaceLinkOpen?: number;
-  spaceTaskChecked?: boolean;
-}
-const spaceMeta = (token: Token): SpaceMeta => (token.meta ?? {}) as SpaceMeta;
-type ProjectionEdit = MarkdownSuggestion & {
-  previewFrom: number;
-  previewTo: number;
-  previewReplacement?: string;
-  projectedKind?: 'ordered-list-item' | 'table-row';
-  displayText?: string;
-  tableRows?: string[][];
-};
-interface ReviewProjection {
-  source: string;
-  edits: ProjectionEdit[];
-  sourceRange(from: number, to: number): SourceRange | null;
-}
-interface ProjectionChunk {
-  kind: 'source';
-  projectedFrom: number;
-  projectedTo: number;
-  sourceFrom: number;
-}
 type MarkdownRenderEnv = Env & {
   suggestions?: MarkdownSuggestion[];
   sourceOffset?: number;
@@ -82,6 +25,7 @@ type MarkdownRenderEnv = Env & {
   deletedEdits?: Set<string>;
   insertedEdits?: Set<string>;
 };
+
 type ProjectionRenderEnv = MarkdownRenderEnv & {
   projection: ReviewProjection;
   deletedEdits: Set<string>;
@@ -89,6 +33,7 @@ type ProjectionRenderEnv = MarkdownRenderEnv & {
 };
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false });
+
 const deletedMarkdown = new MarkdownIt({ html: false, linkify: false, breaks: false });
 
 /** Preserve Milkdown's serialized line breaks without enabling arbitrary HTML. */
@@ -111,6 +56,7 @@ function allowSafeBreaks(parser: InstanceType<typeof MarkdownIt>) {
 }
 
 allowSafeBreaks(markdown);
+
 allowSafeBreaks(deletedMarkdown);
 
 markdown.core.ruler.after('inline', 'space_task_list', (state) => {
@@ -132,14 +78,11 @@ markdown.core.ruler.after('inline', 'space_task_list', (state) => {
     token.children?.unshift(checkbox);
   }
 });
-function requiredAt<T>(items: ArrayLike<T>, index: number): T {
-  const item = items[index];
-  if (item === undefined) throw new RangeError(`Expected an item at index ${index}.`);
-  return item;
-}
 
 deletedMarkdown.renderer.rules.link_open = () => '';
+
 deletedMarkdown.renderer.rules.link_close = () => '';
+
 deletedMarkdown.renderer.rules.image = (tokens: Token[], index: number) =>
   escapeHtml(requiredAt(tokens, index).content);
 
@@ -150,343 +93,22 @@ markdown.renderer.rules.space_task_checkbox = (tokens: Token[], index: number) =
 
 const clamp = (value: number, minimum: number, maximum: number) =>
   Math.max(minimum, Math.min(maximum, value));
+
 const htmlEscapes: Record<string, string> = {
   '&': '&amp;',
   '<': '&lt;',
   '>': '&gt;',
   '"': '&quot;',
 };
+
 const escapeHtml = (value: unknown) =>
   String(value).replace(/[&<>"]/g, (character) => htmlEscapes[character] ?? character);
+
 const inlineMarkdown = (value: string) =>
   markdown.renderInline(String(value)).replace(/\n/g, '<br>');
+
 const insertedText = (item: MarkdownSuggestion, mode: 'markdown' | 'code' = 'markdown') =>
   `<ins class="space-suggestion-insert" data-suggestion-id="${escapeHtml(item.id)}">${mode === 'code' ? escapeHtml(item.replacement) : inlineMarkdown(item.replacement)}</ins>`;
-
-/**
- * Match one rendered text token back onto the Markdown source.
- *
- * Markdown-it normalises entities and backslash escapes in text tokens, so the
- * rendered string is not always byte-identical to the source. Walk both strings
- * and return runs whose rendered text maps to an exact source range. Plain runs
- * stay merged so a DOM text offset inside a run maps 1:1 to a source offset;
- * entity/escape runs carry their whole source construct.
- * @param {string} source - complete Markdown source.
- * @param {number} start - source offset to begin searching from.
- * @param {string} rendered - decoded text emitted by markdown-it.
- * @returns {{runs: Array<{text: string, from: number, to: number}>, end: number}|null}
- */
-function matchText(
-  source: string,
-  start: number,
-  rendered: string,
-): { runs: TextRun[]; end: number } | null {
-  if (!rendered) return { runs: [], end: start };
-  let cursor = start;
-  let index = 0;
-  let plain: TextRun | null = null;
-  const runs: TextRun[] = [];
-  const pushPlain = (character: string, from: number, to: number) => {
-    if (plain && plain.to === from) {
-      plain.text += character;
-      plain.to = to;
-    } else {
-      plain = { text: character, from, to };
-      runs.push(plain);
-    }
-  };
-  while (index < rendered.length) {
-    const character = rendered[index];
-    if (character === undefined) return null;
-    if (source[cursor] === '&') {
-      const semi = source.indexOf(';', cursor + 1);
-      if (semi > cursor && semi - cursor <= 32) {
-        const decoded = markdown.utils.unescapeAll(source.slice(cursor, semi + 1));
-        if (
-          decoded &&
-          decoded !== source.slice(cursor, semi + 1) &&
-          rendered.startsWith(decoded, index)
-        ) {
-          runs.push({ text: decoded, from: cursor, to: semi + 1 });
-          plain = null;
-          cursor = semi + 1;
-          index += decoded.length;
-          continue;
-        }
-      }
-    }
-    if (
-      source[cursor] === '\\' &&
-      cursor + 1 < source.length &&
-      source.charAt(cursor + 1) === character
-    ) {
-      runs.push({ text: character, from: cursor, to: cursor + 2 });
-      plain = null;
-      cursor += 2;
-      index += 1;
-      continue;
-    }
-    if (source.charAt(cursor) === character) {
-      pushPlain(character, cursor, cursor + 1);
-      cursor += 1;
-      index += 1;
-      continue;
-    }
-    return null;
-  }
-  return { runs, end: cursor };
-}
-
-/** Skip inline syntax only when the rendered text maps exactly to source. */
-function findTextMatch(source: string, start: number, rendered: string) {
-  const direct = matchText(source, start, rendered);
-  if (direct) return direct;
-  for (let position = start + 1; position < source.length; position += 1) {
-    if (
-      source[position] !== rendered.charAt(0) &&
-      source[position] !== '&' &&
-      source[position] !== '\\'
-    )
-      continue;
-    const matched = matchText(source, position, rendered);
-    if (matched) return matched;
-  }
-  return null;
-}
-
-function findMatchingMarkdownBracket(source: string, openIndex: number): number {
-  let depth = 0;
-  let codeTicks = 0;
-  for (let index = openIndex; index < source.length; index += 1) {
-    if (source[index] === '\\') {
-      index += 1;
-      continue;
-    }
-    if (source[index] === '`') {
-      let end = index;
-      while (source[end + 1] === '`') end += 1;
-      const run = end - index + 1;
-      if (!codeTicks) codeTicks = run;
-      else if (codeTicks === run) codeTicks = 0;
-      index = end;
-      continue;
-    }
-    if (codeTicks) continue;
-    if (source[index] === '[') depth += 1;
-    if (source[index] === ']' && --depth === 0) return index;
-  }
-  return -1;
-}
-
-function findMatchingMarkdownParen(source: string, openIndex: number): number {
-  let depth = 0;
-  let codeTicks = 0;
-  for (let index = openIndex; index < source.length; index += 1) {
-    if (source[index] === '\\') {
-      index += 1;
-      continue;
-    }
-    if (source[index] === '`') {
-      let end = index;
-      while (source[end + 1] === '`') end += 1;
-      const run = end - index + 1;
-      if (!codeTicks) codeTicks = run;
-      else if (codeTicks === run) codeTicks = 0;
-      index = end;
-      continue;
-    }
-    if (codeTicks) continue;
-    if (source[index] === '(') depth += 1;
-    if (source[index] === ')' && --depth === 0) return index;
-  }
-  return -1;
-}
-
-function lineStartOffsets(source: string): number[] {
-  const starts = [0];
-  for (let index = 0; index < source.length; index += 1)
-    if (source[index] === '\n') starts.push(index + 1);
-  return starts;
-}
-
-function fenceSource(token: Token, source: string, starts: number[]): SourceRange | null {
-  if (!token.map) return null;
-  const lineStart = starts[token.map[0]];
-  if (lineStart === undefined || !Number.isInteger(lineStart)) return null;
-  const firstBreak = source.indexOf('\n', lineStart);
-  if (firstBreak < 0) return null;
-  const codeStart = firstBreak + 1;
-  if (source.slice(codeStart, codeStart + token.content.length) === token.content)
-    return { from: codeStart, to: codeStart + token.content.length };
-  const at = source.indexOf(token.content, lineStart);
-  return at < 0 ? null : { from: at, to: at + token.content.length };
-}
-
-function codeBlockLines(token: Token, source: string, starts: number[]): TextRun[] | null {
-  if (!token.map) return null;
-  const parts = token.content.match(/[^\n]*\n|[^\n]+$/g);
-  if (!parts) return null;
-  const lines = [];
-  for (let index = 0; index < parts.length; index += 1) {
-    const lineStart = starts[token.map[0] + index];
-    if (lineStart === undefined || !Number.isInteger(lineStart)) return null;
-    const lineEnd = source.indexOf('\n', lineStart);
-    const sourceLine = source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd);
-    const part = parts[index];
-    if (part === undefined) return null;
-    const body = part.endsWith('\n') ? part.slice(0, -1) : part;
-    if (!body) {
-      if (lineEnd < 0) return null;
-      lines.push({ from: lineStart, to: lineStart + 1, text: '\n' });
-      continue;
-    }
-    const at = sourceLine.indexOf(body);
-    if (at < 0) return null;
-    const from = lineStart + at;
-    const to = from + part.length;
-    if (source.slice(from, to) !== part) return null;
-    lines.push({ from, to, text: part });
-  }
-  return lines;
-}
-
-function annotateInline(token: SpaceToken, source: string, cursor: number): number {
-  let position = cursor;
-  const children = (token.children || []) as SpaceToken[];
-  const links: SpaceToken[] = [];
-  for (const child of children) {
-    switch (child.type) {
-      case 'text': {
-        const matched = findTextMatch(source, position, child.content);
-        if (matched) {
-          if (matched.runs.length) child.meta = { ...(child.meta || {}), spaceRuns: matched.runs };
-          position = matched.end;
-        }
-        break;
-      }
-      case 'code_inline': {
-        const marker = child.markup || '`';
-        const open = source.indexOf(marker, position);
-        if (open < 0) break;
-        const from = open + marker.length;
-        const to = from + child.content.length;
-        if (source.slice(from, to) === child.content) {
-          child.meta = { ...(child.meta || {}), spaceSrc: { from, to } };
-          position = to;
-          if (source.slice(position, position + marker.length) === marker)
-            position += marker.length;
-        } else {
-          const at = source.indexOf(child.content, open + marker.length);
-          if (at >= 0) {
-            child.meta = {
-              ...(child.meta || {}),
-              spaceSrc: { from: at, to: at + child.content.length },
-            };
-            position = at + child.content.length;
-          }
-        }
-        break;
-      }
-      case 'image': {
-        const open = source.indexOf('![', position);
-        if (open < 0) break;
-        const labelClose = findMatchingMarkdownBracket(source, open + 1);
-        const destinationOpen =
-          labelClose >= 0 && source[labelClose + 1] === '(' ? labelClose + 1 : -1;
-        const referenceOpen =
-          labelClose >= 0 && source[labelClose + 1] === '[' ? labelClose + 1 : -1;
-        const referenceClose =
-          referenceOpen >= 0 ? findMatchingMarkdownBracket(source, referenceOpen) : -1;
-        const close =
-          destinationOpen >= 0
-            ? findMatchingMarkdownParen(source, destinationOpen)
-            : referenceClose >= 0
-              ? referenceClose
-              : labelClose;
-        if (close >= 0) position = close + 1;
-        break;
-      }
-      case 'link_open': {
-        const autolink = child.markup === 'autolink';
-        const open = source.indexOf(autolink ? '<' : '[', position);
-        child.meta = { ...(child.meta || {}), spaceAutolink: autolink, spaceLinkOpen: open };
-        links.push(child);
-        break;
-      }
-      case 'link_close': {
-        const opening = links.pop();
-        const autolink = opening?.meta?.spaceAutolink;
-        if (autolink) {
-          if (source[position] === '>') position += 1;
-          break;
-        }
-        const open = opening?.meta?.spaceLinkOpen ?? -1;
-        const close = open >= 0 ? findMatchingMarkdownBracket(source, open) : -1;
-        if (close < 0) break;
-        if (source[close + 1] === '(') {
-          const end = findMatchingMarkdownParen(source, close + 1);
-          position = end >= 0 ? end + 1 : close + 1;
-        } else if (source[close + 1] === '[') {
-          const end = findMatchingMarkdownBracket(source, close + 1);
-          position = end >= 0 ? end + 1 : close + 1;
-        } else {
-          position = close + 1;
-        }
-        break;
-      }
-      case 'softbreak':
-      case 'hardbreak': {
-        const end = source.indexOf('\n', position);
-        if (end >= 0) position = end + 1;
-        break;
-      }
-      case 'html_inline':
-        position += child.content.length;
-        break;
-      default:
-        break;
-    }
-  }
-  return position;
-}
-
-function annotateTokens(tokens: SpaceToken[], source: string): void {
-  const starts = lineStartOffsets(source);
-  let cursor = 0;
-  for (const token of tokens) {
-    if (token.map) {
-      token.meta = {
-        ...(token.meta || {}),
-        spaceBlockRange: {
-          from: requiredAt(starts, token.map[0]),
-          to: starts[token.map[1]] ?? source.length,
-        },
-      };
-    }
-    if (token.type === 'inline') {
-      if (token.map) {
-        const lineStart = starts[token.map[0]];
-        if (lineStart !== undefined && Number.isInteger(lineStart))
-          cursor = Math.max(cursor, lineStart);
-      }
-      cursor = annotateInline(token, source, cursor);
-    } else if (token.type === 'fence') {
-      const range = fenceSource(token, source, starts);
-      if (range) {
-        token.meta = { ...(token.meta || {}), spaceSrc: range };
-        cursor = Math.max(cursor, range.to);
-        const closing = source.indexOf('\n', range.to);
-        if (closing >= 0) cursor = Math.max(cursor, closing + 1);
-      }
-    } else if (token.type === 'code_block') {
-      const lines = codeBlockLines(token, source, starts);
-      if (lines?.length) {
-        token.meta = { ...(token.meta || {}), spaceLines: lines };
-        cursor = Math.max(cursor, requiredAt(lines, lines.length - 1).to);
-      }
-    }
-  }
-}
 
 markdown.renderer.rules.text = (
   tokens: Token[],
@@ -530,6 +152,7 @@ const blockOpenTypes = [
   'th_open',
   'td_open',
 ];
+
 const blockCloseTypes = [
   'blockquote_close',
   'bullet_list_close',
@@ -670,179 +293,6 @@ function joinEmptyOrderedListWithFollowingBlock(tokens: Token[]) {
       index = emptyItemClose + 3;
     } else index = closeIndex + 1;
   }
-}
-
-/** Apply pending replacements to a preview copy and retain a source map. */
-function createReviewProjection(
-  source: string,
-  suggestions: MarkdownSuggestion[],
-): ReviewProjection {
-  const edits = suggestions
-    .filter(
-      (item) =>
-        item.status === 'pending' &&
-        Number.isInteger(item.from) &&
-        Number.isInteger(item.to) &&
-        item.from >= 0 &&
-        item.from <= item.to &&
-        item.to <= source.length &&
-        source.slice(item.from, item.to) === item.expected,
-    )
-    .toSorted(
-      (left, right) =>
-        left.from - right.from || left.to - right.to || (left.order || 0) - (right.order || 0),
-    );
-  const chunks: ProjectionChunk[] = [];
-  const projectedEdits: ProjectionEdit[] = [];
-  let sourceCursor = 0;
-  let projectedCursor = 0;
-  let projectedSource = '';
-  for (const item of edits) {
-    if (item.from < sourceCursor) continue;
-    if (item.from > sourceCursor) {
-      const text = source.slice(sourceCursor, item.from);
-      chunks.push({
-        kind: 'source',
-        projectedFrom: projectedCursor,
-        projectedTo: projectedCursor + text.length,
-        sourceFrom: sourceCursor,
-      });
-      projectedSource += text;
-      projectedCursor += text.length;
-    }
-    const previewFrom = projectedCursor;
-    const rawReplacement = item.replacement || '';
-    const lineStart = source.lastIndexOf('\n', Math.max(0, item.from - 1)) + 1;
-    const listItemPrefix = source
-      .slice(lineStart, item.from)
-      .match(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+$/);
-    const repeatedListMarker = rawReplacement.match(/^(?:[-+*]|\d+[.)])[ \t]+/);
-    const replacement =
-      listItemPrefix && repeatedListMarker
-        ? rawReplacement.slice(repeatedListMarker[0].length)
-        : rawReplacement;
-    // If the source already ends with an empty ordered-list marker, the model
-    // may include that marker again in its insertion. Keep the existing marker
-    // as the list structure and project only the new item text; duplicating it
-    // creates an empty numbered item followed by a second item on the next line.
-    const emptyOrderedMarker = !item.expected?.trim()
-      ? source.slice(0, item.from).match(/(?:^|\n)[ \t]*(\d+[.)])[ \t]*(?:\r?\n[ \t]*)*$/)
-      : null;
-    const repeatedOrderedMarker = emptyOrderedMarker
-      ? replacement.match(/^(\d+[.)])[ \t]*\r?\n/)
-      : null;
-    const replacementAfterMarker =
-      repeatedOrderedMarker &&
-      emptyOrderedMarker &&
-      repeatedOrderedMarker[1] === emptyOrderedMarker[1]
-        ? replacement.slice(repeatedOrderedMarker[0].length)
-        : replacement;
-    const joinsEmptyOrderedMarker = Boolean(
-      emptyOrderedMarker &&
-      (!repeatedOrderedMarker || repeatedOrderedMarker[1] === emptyOrderedMarker[1]) &&
-      replacementStructure(replacementAfterMarker)?.kind !== 'list',
-    );
-    // A model may format the proposed text as a new paragraph with leading
-    // blank lines. Once attached to the existing empty list item, those line
-    // breaks are separators rather than content and would otherwise leave an
-    // empty `5.` line above the suggestion.
-    const previewReplacement = joinsEmptyOrderedMarker
-      ? replacementAfterMarker.replace(/^(?:[ \t]*\r?\n)+/, '')
-      : replacementAfterMarker;
-    const beginsWithOrderedMarker =
-      item.expected === '' && /^(\d+[.)])[ \t]*\r?\n/.test(previewReplacement);
-    const inlineOrderedReplacement = beginsWithOrderedMarker
-      ? previewReplacement.replace(/^(\d+[.)])[ \t]*\r?\n/, '$1 ')
-      : previewReplacement;
-    if (emptyOrderedMarker && item.from === item.to) {
-      // Keep the source's empty ordered-list item as the structural anchor.
-      // Splicing suggested Markdown after `5.` makes markdown-it emit a second
-      // list item (or a paragraph outside the list); render the proposal inside
-      // the existing item after parsing instead.
-      const displayText = replacementAfterMarker
-        .replace(/^\s*(?:\d+[.)]|[-+*])(?:[ \t]+|\r?\n)/, '')
-        .trim();
-      projectedEdits.push({
-        ...item,
-        previewFrom,
-        previewTo: previewFrom,
-        projectedKind: 'ordered-list-item',
-        displayText,
-      });
-      sourceCursor = item.to;
-      continue;
-    }
-    if (joinsEmptyOrderedMarker) {
-      // A bare `5.\n` is parsed as an empty list item followed by a paragraph.
-      // Put the projected insertion after the marker on the same Markdown line
-      // so ProseMirror renders it as the content of item 5.
-      const projectedMarker = projectedSource.match(/([ \t]*)(\d+[.)])[ \t]*(?:\r?\n[ \t]*)*$/);
-      if (projectedMarker) {
-        projectedSource =
-          projectedSource.slice(0, -projectedMarker[0].length) +
-          `${projectedMarker[1]}${projectedMarker[2]} `;
-        projectedCursor +=
-          `${projectedMarker[1]}${projectedMarker[2]} `.length - projectedMarker[0].length;
-      }
-    }
-    const structure = replacementStructure(previewReplacement);
-    if (item.from === item.to && structure?.kind === 'table') {
-      // Keep the source projection valid Markdown. The row is added as a real
-      // table row token after parsing, instead of splicing raw pipe syntax into
-      // the neighboring paragraph or heading.
-      projectedEdits.push({
-        ...item,
-        previewFrom,
-        previewTo: previewFrom,
-        projectedKind: 'table-row',
-        tableRows: structure.rows,
-      });
-      sourceCursor = item.to;
-      continue;
-    }
-    projectedSource += inlineOrderedReplacement;
-    projectedCursor += inlineOrderedReplacement.length;
-    const previewTo = projectedCursor;
-    const joinsNextBlock =
-      joinsEmptyOrderedMarker &&
-      item.to < source.length &&
-      !previewReplacement.endsWith('\n') &&
-      !source.slice(item.to).startsWith('\n');
-    if (joinsNextBlock) {
-      projectedSource += '\n';
-      projectedCursor += 1;
-    }
-    projectedEdits.push({
-      ...item,
-      previewFrom,
-      previewTo,
-      previewReplacement: inlineOrderedReplacement,
-    });
-    sourceCursor = item.to;
-  }
-  if (sourceCursor < source.length) {
-    const text = source.slice(sourceCursor);
-    chunks.push({
-      kind: 'source',
-      projectedFrom: projectedCursor,
-      projectedTo: projectedCursor + text.length,
-      sourceFrom: sourceCursor,
-    });
-    projectedSource += text;
-  }
-  return {
-    source: projectedSource,
-    edits: projectedEdits,
-    sourceRange(from, to) {
-      const chunk = chunks.find((item) => from >= item.projectedFrom && to <= item.projectedTo);
-      return chunk
-        ? {
-            from: chunk.sourceFrom + from - chunk.projectedFrom,
-            to: chunk.sourceFrom + to - chunk.projectedFrom,
-          }
-        : null;
-    },
-  };
 }
 
 function projectedDeletion(edit: MarkdownSuggestion, mode: 'code' | 'markdown'): string {
@@ -1009,7 +459,7 @@ function attachInsertedTableRows(
 
 function renderDeletedMarkdownBlock(edit: MarkdownSuggestion): string {
   const tokens = markdown.parse(edit.expected, {});
-  annotateTokens(tokens, edit.expected);
+  annotateTokens(tokens, edit.expected, markdown.utils.unescapeAll);
   const deletion = { ...edit, from: 0, to: edit.expected.length, replacement: '' };
   return markdown.renderer.render(tokens, markdown.options, {
     suggestions: [deletion],
@@ -1330,6 +780,7 @@ function hasSuggestionInRange(
 
 markdown.renderer.rules.table_open = (tokens, index) =>
   `<div class="milkdown-table-block space-table-wrap"><table>\n${requiredAt(tokens, index).meta?.spaceAfterHtml || ''}`;
+
 markdown.renderer.rules.table_close = (tokens, index) =>
   (requiredAt(tokens, index).meta?.spaceAfterHtml || '') + '</table></div>\n';
 
@@ -1346,7 +797,7 @@ export function renderMarkdown(source: string, suggestions: MarkdownSuggestion[]
   if (active.some((item) => item.status === 'conflicted')) {
     const tokens = markdown.parse(source, {});
     joinEmptyOrderedListWithFollowingBlock(tokens);
-    annotateTokens(tokens, source);
+    annotateTokens(tokens, source, markdown.utils.unescapeAll);
     placeUnmappedSuggestions(tokens, source, active);
     return markdown.renderer.render(tokens, markdown.options, { suggestions: active });
   }
@@ -1354,13 +805,13 @@ export function renderMarkdown(source: string, suggestions: MarkdownSuggestion[]
   if (projection.edits.length !== active.length) {
     const tokens = markdown.parse(source, {});
     joinEmptyOrderedListWithFollowingBlock(tokens);
-    annotateTokens(tokens, source);
+    annotateTokens(tokens, source, markdown.utils.unescapeAll);
     placeUnmappedSuggestions(tokens, source, active);
     return markdown.renderer.render(tokens, markdown.options, { suggestions: active });
   }
   const tokens = markdown.parse(projection.source, {});
   joinEmptyOrderedListWithFollowingBlock(tokens);
-  annotateTokens(tokens, projection.source);
+  annotateTokens(tokens, projection.source, markdown.utils.unescapeAll);
   placeProjectionFallbacks(tokens, projection);
   const env: ProjectionRenderEnv = {
     projection,
@@ -1382,30 +833,6 @@ export function renderMarkdown(source: string, suggestions: MarkdownSuggestion[]
 
 const suggestionId = (item: MarkdownSuggestion) => escapeHtml(item.id);
 
-function listItemsForInsertion(replacement: string): ListItem[] | null {
-  const lines = replacement.split(/\r?\n/).map((line) => line.replace(/^(?:\s*>\s*)+/, ''));
-  const roots: ListItem[] = [],
-    stack: ListItem[] = [];
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const match = line.match(/^(\s*)([-+*]|\d+[.)])\s+(.+)$/);
-    if (match) {
-      const item: ListItem = {
-        text: match[3]!,
-        level: match[1]!.replace(/\t/g, '  ').length,
-        ordered: /^\d/.test(match[2]!),
-        children: [],
-      };
-      while (stack.length && stack.at(-1)!.level >= item.level) stack.pop();
-      if (stack.length) stack.at(-1)!.children.push(item);
-      else roots.push(item);
-      stack.push(item);
-    } else if (stack.length) stack.at(-1)!.text += `\n${line.trim()}`;
-    else return null;
-  }
-  return roots.length ? roots : null;
-}
-
 function renderListItems(
   items: ListItem[],
   suggestionId: string,
@@ -1422,51 +849,6 @@ function renderListItems(
     return `<li class="space-suggestion-insert-block"><ins class="space-suggestion-insert" ${anchor}>${inlineMarkdown(item.text)}</ins>${nested}</li>`;
   };
   return items.map(render).join('');
-}
-
-function splitTableRow(line: string): string[] | null {
-  const value = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-  const cells: string[] = [];
-  let cell = '',
-    escaped = false,
-    codeTicks = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const character = value[index];
-    if (character === '`' && !escaped) {
-      let end = index;
-      while (value[end + 1] === '`') end += 1;
-      const run = end - index + 1;
-      codeTicks = codeTicks === 0 ? run : codeTicks === run ? 0 : codeTicks;
-      cell += value.slice(index, end + 1);
-      index = end;
-      continue;
-    }
-    if (character === '|' && !escaped && codeTicks === 0) {
-      cells.push(cell.trim());
-      cell = '';
-      continue;
-    }
-    cell += character;
-    if (character === '\\' && !escaped) escaped = true;
-    else escaped = false;
-  }
-  cells.push(cell.trim());
-  return cells.length > 1 ? cells : null;
-}
-
-function tableRowsForInsertion(replacement: string): string[][] | null {
-  const lines = replacement.split(/\r?\n/).filter((line) => line.trim());
-  if (!lines.length || lines.some((line) => !line.trim().startsWith('|'))) return null;
-  const rows = lines.map(splitTableRow);
-  return rows.every((row): row is string[] => Boolean(row && row.length > 1)) ? rows : null;
-}
-
-function replacementStructure(text: string): ReplacementStructure | null {
-  const list = listItemsForInsertion(text);
-  if (list?.length) return { kind: 'list', items: list };
-  const rows = tableRowsForInsertion(text);
-  if (rows?.length) return { kind: 'table', rows };
-  return null;
 }
 
 function sourceTextForDisplay(text: string): string {
