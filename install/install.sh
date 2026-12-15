@@ -282,20 +282,118 @@ trap 'rm -rf "$TEMP_DIR"' EXIT
 trap - HUP INT TERM
 rm -rf "$JOURNAL"
 
+# Return success when a path under $HOME contains a symbolic link or the wrong type.
+# $1 is the absolute path, $2 is `dir` or `file`.
+skill_path_unsafe() {
+  SKILL_PATH=$1
+  SKILL_KIND=$2
+  case "$SKILL_PATH" in
+    "$HOME"/*) ;;
+    *) return 0 ;;
+  esac
+  SKILL_REL=${SKILL_PATH#"$HOME"/}
+  SKILL_CURRENT=$HOME
+  while :; do
+    case "$SKILL_REL" in
+      */*) SKILL_PART=${SKILL_REL%%/*}; SKILL_REL=${SKILL_REL#*/}; SKILL_FINAL=0 ;;
+      *) SKILL_PART=$SKILL_REL; SKILL_REL=; SKILL_FINAL=1 ;;
+    esac
+    SKILL_CURRENT="$SKILL_CURRENT/$SKILL_PART"
+    if [ -L "$SKILL_CURRENT" ]; then
+      return 0
+    fi
+    if [ "$SKILL_FINAL" -eq 0 ]; then
+      if [ -e "$SKILL_CURRENT" ] && [ ! -d "$SKILL_CURRENT" ]; then
+        return 0
+      fi
+      continue
+    fi
+    if [ "$SKILL_KIND" = 'dir' ]; then
+      if [ -e "$SKILL_CURRENT" ] && [ ! -d "$SKILL_CURRENT" ]; then
+        return 0
+      fi
+    elif [ -e "$SKILL_CURRENT" ] && [ ! -f "$SKILL_CURRENT" ]; then
+      return 0
+    fi
+    return 1
+  done
+}
+
+# Print the recorded digest when the marker is valid, or fail without output.
+read_skill_marker() {
+  if [ ! -f "$1" ] || [ -L "$1" ]; then
+    return 1
+  fi
+  SKILL_MARKER_JSON=$(tr -d '[:space:]' < "$1" 2>/dev/null) || return 1
+  SKILL_MARKER_SHA=$(printf '%s\n' "$SKILL_MARKER_JSON" |
+    sed -n 's/^{"schema":1,"sha256":"\([0-9a-f]\{64\}\)"}$/\1/p')
+  [ -n "$SKILL_MARKER_SHA" ] || return 1
+  printf '%s\n' "$SKILL_MARKER_SHA"
+}
+
 # Record which bytes CoSpace installed, in the same marker format the Companion writes.
 write_skill_marker() {
   # $1 destination directory, $2 lowercase SHA-256 of the installed SKILL.md.
-  SKILL_MARKER="$1/.cospace-install.json"
-  SKILL_MARKER_TEMP="$1/.cospace-install.json.$$"
-  printf '{\n  "schema": 1,\n  "sha256": "%s"\n}\n' "$2" > "$SKILL_MARKER_TEMP" || {
+  SKILL_MARKER_PATH="$1/.cospace-install.json"
+  SKILL_MARKER_TEMP=$(mktemp "$1/.cospace-install.json.XXXXXX") || return 1
+  if ! printf '{\n  "schema": 1,\n  "sha256": "%s"\n}\n' "$2" > "$SKILL_MARKER_TEMP"; then
     rm -f "$SKILL_MARKER_TEMP"
     return 1
-  }
-  chmod 600 "$SKILL_MARKER_TEMP"
-  mv "$SKILL_MARKER_TEMP" "$SKILL_MARKER" || {
+  fi
+  if ! chmod 600 "$SKILL_MARKER_TEMP"; then
     rm -f "$SKILL_MARKER_TEMP"
     return 1
-  }
+  fi
+  if ! mv "$SKILL_MARKER_TEMP" "$SKILL_MARKER_PATH"; then
+    rm -f "$SKILL_MARKER_TEMP"
+    return 1
+  fi
+  if [ "$(read_skill_marker "$SKILL_MARKER_PATH" || true)" != "$2" ]; then
+    return 1
+  fi
+}
+
+# Keep a byte-identical copy of the skill before it is replaced. Prints its path.
+backup_skill_file() {
+  SKILL_BACKUP_PATH="$1/.SKILL.md.cospace-bak.$(date +%Y%m%dT%H%M%S).$$"
+  if [ -e "$SKILL_BACKUP_PATH" ] || [ -L "$SKILL_BACKUP_PATH" ]; then
+    return 1
+  fi
+  if ! cp "$2" "$SKILL_BACKUP_PATH"; then
+    rm -f "$SKILL_BACKUP_PATH"
+    return 1
+  fi
+  if ! cmp -s "$2" "$SKILL_BACKUP_PATH"; then
+    rm -f "$SKILL_BACKUP_PATH"
+    return 1
+  fi
+  if ! chmod 600 "$SKILL_BACKUP_PATH"; then
+    rm -f "$SKILL_BACKUP_PATH"
+    return 1
+  fi
+  printf '%s\n' "$SKILL_BACKUP_PATH"
+}
+
+# Write a skill through a temporary file beside it, then rename it into place.
+write_skill_file() {
+  # $1 source file, $2 destination, $3 expected lowercase SHA-256.
+  SKILL_WRITE_TEMP=$(mktemp "$(dirname "$2")/.SKILL.md.XXXXXX") || return 1
+  if ! cp "$1" "$SKILL_WRITE_TEMP"; then
+    rm -f "$SKILL_WRITE_TEMP"
+    return 1
+  fi
+  if [ "$(sha256_of "$SKILL_WRITE_TEMP")" != "$3" ]; then
+    rm -f "$SKILL_WRITE_TEMP"
+    return 1
+  fi
+  if ! chmod 600 "$SKILL_WRITE_TEMP"; then
+    rm -f "$SKILL_WRITE_TEMP"
+    return 1
+  fi
+  if ! mv "$SKILL_WRITE_TEMP" "$2"; then
+    rm -f "$SKILL_WRITE_TEMP"
+    return 1
+  fi
 }
 
 install_skill() {
@@ -316,30 +414,70 @@ install_skill() {
       continue
     fi
     DESTINATION="$BASE/skills/cospace-review"
-    mkdir -p "$DESTINATION"
     INSTALLED="$DESTINATION/SKILL.md"
-    if [ -f "$INSTALLED" ] && cmp -s "$SKILL_TEMP" "$INSTALLED"; then
+    SKILL_MARKER="$DESTINATION/.cospace-install.json"
+    if skill_path_unsafe "$DESTINATION" dir; then
+      echo "  Skipped the CoSpace skill for $AGENT_DIR: the path contains a symbolic link or is not a directory." >&2
+      continue
+    fi
+    if skill_path_unsafe "$INSTALLED" file; then
+      echo "  Skipped the CoSpace skill for $AGENT_DIR: the skill file is a symbolic link or not a regular file." >&2
+      continue
+    fi
+    if skill_path_unsafe "$SKILL_MARKER" file; then
+      echo "  Skipped the CoSpace skill for $AGENT_DIR: the install marker is a symbolic link or not a regular file." >&2
+      continue
+    fi
+    if ! mkdir -p "$DESTINATION"; then
+      echo "  Could not create $DESTINATION for the CoSpace skill." >&2
+      continue
+    fi
+    if [ ! -f "$INSTALLED" ]; then
+      if [ -e "$SKILL_MARKER" ]; then
+        echo "  Kept the existing CoSpace skill for $AGENT_DIR: its install marker is present but SKILL.md is missing; the existing skill was left unchanged." >&2
+        continue
+      fi
+      if ! write_skill_file "$SKILL_TEMP" "$INSTALLED" "$ACTUAL_SKILL"; then
+        echo "  Could not install the CoSpace skill for $AGENT_DIR: the file could not be written." >&2
+        continue
+      fi
       write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
         echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
+      echo "  Installed the CoSpace skill for $AGENT_DIR"
+      continue
+    fi
+    EXISTING_SKILL=$(sha256_of "$INSTALLED") || {
+      echo "  Could not read the existing CoSpace skill in $DESTINATION." >&2
+      continue
+    }
+    if cmp -s "$SKILL_TEMP" "$INSTALLED"; then
+      if [ "$(read_skill_marker "$SKILL_MARKER" || true)" != "$ACTUAL_SKILL" ]; then
+        write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
+          echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
+      fi
       echo "  CoSpace skill is current for $AGENT_DIR"
       continue
     fi
-    if [ -f "$INSTALLED" ]; then
-      # CoSpace owns this file and a stale skill changes what the Agent does, so it is
-      # replaced; the previous text stays beside it and is never deleted.
-      KEPT="$DESTINATION/.SKILL.md.cospace-bak.$(date +%Y%m%dT%H%M%S).$$"
-      if cp "$INSTALLED" "$KEPT" && chmod 600 "$KEPT"; then
-        echo "  Kept the previous skill at $KEPT" >&2
-      else
-        rm -f "$KEPT"
-        echo "  Could not keep a copy of $INSTALLED" >&2
-      fi
+    SKILL_MARKER_SHA=$(read_skill_marker "$SKILL_MARKER" || true)
+    if [ "$SKILL_MARKER_SHA" != "$EXISTING_SKILL" ]; then
+      echo "  Kept the existing CoSpace skill for $AGENT_DIR: it was edited or its install marker is missing or invalid; the existing skill was left unchanged." >&2
+      continue
     fi
-    cp "$SKILL_TEMP" "$INSTALLED"
-    chmod 600 "$INSTALLED"
-    write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
-      echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
-    echo "  Installed the CoSpace skill for $AGENT_DIR"
+    if SKILL_BACKUP=$(backup_skill_file "$DESTINATION" "$INSTALLED"); then
+      echo "  Kept the previous skill at $SKILL_BACKUP" >&2
+    else
+      echo "  Kept the existing CoSpace skill for $AGENT_DIR: a backup could not be verified; the existing skill was left unchanged." >&2
+      continue
+    fi
+    if ! write_skill_file "$SKILL_TEMP" "$INSTALLED" "$ACTUAL_SKILL"; then
+      echo "  Kept the existing CoSpace skill for $AGENT_DIR: the replacement could not be written; the existing skill was left unchanged." >&2
+      continue
+    fi
+    if write_skill_marker "$DESTINATION" "$ACTUAL_SKILL"; then
+      echo "  Installed the CoSpace skill for $AGENT_DIR"
+    else
+      echo "  Installed the CoSpace skill for $AGENT_DIR, but could not record its install marker." >&2
+    fi
   done
 }
 

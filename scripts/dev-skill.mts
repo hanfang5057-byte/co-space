@@ -4,8 +4,9 @@
  * The skill text is generated from `packages/agent-contract`; the Companion and the
  * installers only deliver it, and nothing in the dev loop used to rewrite an installed
  * copy. This command refreshes every installed copy, because a stale skill changes what
- * the Agent does: an edited copy is replaced too and its previous text is kept beside
- * `SKILL.md`. It never creates an install that was not there.
+ * the Agent does. Only copies whose install marker still matches the file on disk are
+ * refreshed; edited, markerless, corrupt-marker, missing and unsafe copies are left
+ * alone. It never creates an install that was not there.
  *
  * Usage:
  *   node scripts/dev-skill.mts                    # update outdated copies, report the rest
@@ -38,7 +39,7 @@ export interface SkillTarget {
 }
 
 /** What a sync did, or would do, for one target. */
-export type SkillSyncOutcome = 'current' | 'updated' | 'replaced' | 'would-update' | 'left-alone';
+export type SkillSyncOutcome = 'current' | 'updated' | 'would-update' | 'left-alone';
 
 /** One target and the outcome of syncing it. */
 export interface SkillSyncResult extends SkillTarget {
@@ -118,12 +119,7 @@ export async function syncInstalledSkills(
         results.push({ ...target, outcome: 'updated' });
         break;
       case 'modified':
-        if (!options.apply) {
-          results.push({ ...target, outcome: 'would-update' });
-          break;
-        }
-        await installSkill(target.directory, desired, { replaceModified: true });
-        results.push({ ...target, outcome: 'replaced' });
+        results.push({ ...target, outcome: 'left-alone' });
         break;
       default:
         results.push({ ...target, outcome: 'left-alone' });
@@ -136,8 +132,7 @@ export async function syncInstalledSkills(
 /**
  * Apply pending refreshes and return the Agents whose installed copy changed.
  *
- * Both dev watchers call this after a build; a copy that is already current, missing
- * or unsafe is not reported.
+ * The DSH dev watcher calls this after a build; only content updates are reported.
  */
 export async function refreshInstalledSkills(
   desired: string,
@@ -147,9 +142,7 @@ export async function refreshInstalledSkills(
     apply: true,
     homeDirectory: options.homeDirectory,
   });
-  return results
-    .filter((result) => result.outcome === 'updated' || result.outcome === 'replaced')
-    .map((result) => result.agent);
+  return results.filter((result) => result.outcome === 'updated').map((result) => result.agent);
 }
 
 /** Parse the command line; every other convention stays npm's. */
@@ -212,14 +205,12 @@ function describe(result: SkillSyncResult): string {
       return 'up to date';
     case 'updated':
       return 'updated';
-    case 'replaced':
-      return 'replaced (previous text kept beside SKILL.md)';
     case 'would-update':
-      return result.state === 'modified'
-        ? 'edited copy will be replaced (run without --check)'
-        : 'outdated (run without --check to update)';
+      return 'outdated (run without --check to update)';
     case 'left-alone':
-      return `left alone (${result.state})`;
+      return result.state === 'modified'
+        ? 'left alone (edited, markerless or invalid marker)'
+        : `left alone (${result.state})`;
   }
 }
 

@@ -104,7 +104,7 @@ test('reports drift without writing when apply is false', async () => {
   });
 });
 
-test('replaces a copy edited after install and keeps its previous text', async () => {
+test('leaves a copy edited after install alone and reports it', async () => {
   await withInstalledCopy(
     'my own wording\n',
     { marker: digest('the original text\n') },
@@ -112,24 +112,51 @@ test('replaces a copy edited after install and keeps its previous text', async (
       const results = await sync(copy.home, true);
       assert.deepEqual(
         results.map((result) => [result.state, result.outcome]),
-        [['modified', 'replaced']],
+        [['modified', 'left-alone']],
       );
-      assert.equal(await readFile(copy.skillFile, 'utf8'), desired);
-      const kept = await backups(copy.directory);
-      assert.equal(kept.length, 1);
-      assert.equal(await readFile(path.join(copy.directory, kept[0]!), 'utf8'), 'my own wording\n');
+      assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+      assert.equal((await backups(copy.directory)).length, 0);
+      const marker = JSON.parse(await readFile(copy.markerFile, 'utf8')) as { sha256: string };
+      assert.equal(marker.sha256, digest('the original text\n'));
+      const again = await sync(copy.home, true);
+      assert.deepEqual(
+        again.map((result) => [result.state, result.outcome]),
+        [['modified', 'left-alone']],
+      );
+      assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
     },
   );
 });
 
-test('reports an edited copy as pending replacement when apply is false', async () => {
+test('leaves an edited copy without a marker alone, even when apply is false', async () => {
   await withInstalledCopy('my own wording\n', { marker: null }, async (copy) => {
     const results = await sync(copy.home, false);
     assert.deepEqual(
       results.map((result) => [result.state, result.outcome]),
-      [['modified', 'would-update']],
+      [['modified', 'left-alone']],
     );
     assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+    const applied = await sync(copy.home, true);
+    assert.deepEqual(
+      applied.map((result) => [result.state, result.outcome]),
+      [['modified', 'left-alone']],
+    );
+    assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+    await assert.rejects(stat(copy.markerFile));
+  });
+});
+
+test('leaves a copy with a corrupt marker alone', async () => {
+  await withInstalledCopy('my own wording\n', { marker: null }, async (copy) => {
+    await writeFile(copy.markerFile, '{"schema":1,"sha256":\n');
+    const results = await sync(copy.home, true);
+    assert.deepEqual(
+      results.map((result) => [result.state, result.outcome]),
+      [['modified', 'left-alone']],
+    );
+    assert.equal(await readFile(copy.skillFile, 'utf8'), 'my own wording\n');
+    assert.equal(await readFile(copy.markerFile, 'utf8'), '{"schema":1,"sha256":\n');
+    assert.equal((await backups(copy.directory)).length, 0);
   });
 });
 

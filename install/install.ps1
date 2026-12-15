@@ -171,6 +171,61 @@ try {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# Return $true when a path below the user profile has no symbolic link and its type fits.
+function Test-SafeSkillPath {
+  param([string]$LiteralPath, [ValidateSet('Directory', 'File')][string]$Kind)
+  $profileRoot = $env:USERPROFILE.TrimEnd([char]'\')
+  $prefix = $profileRoot + '\'
+  if (-not $LiteralPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    return $false
+  }
+  $relative = $LiteralPath.Substring($prefix.Length)
+  $parts = @($relative -split '[\\/]' | Where-Object { $_ })
+  if (-not $parts.Count) { return $false }
+  $current = $profileRoot
+  for ($index = 0; $index -lt $parts.Count; $index += 1) {
+    $current = Join-Path $current $parts[$index]
+    $item = $null
+    try {
+      $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+    }
+    catch {
+      $item = $null
+    }
+    if ($null -eq $item) { continue }
+    if ($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { return $false }
+    $last = $index -eq ($parts.Count - 1)
+    if (-not $last) {
+      if (-not $item.PSIsContainer) { return $false }
+    }
+    elseif ($Kind -eq 'Directory') {
+      if (-not $item.PSIsContainer) { return $false }
+    }
+    elseif ($item.PSIsContainer) {
+      return $false
+    }
+  }
+  return $true
+}
+
+# Return the recorded digest only when the marker has the expected shape.
+function Read-SkillMarkerDigest {
+  param([string]$MarkerPath)
+  try {
+    $raw = Get-Content -LiteralPath $MarkerPath -Raw -ErrorAction Stop
+    $marker = $raw | ConvertFrom-Json -ErrorAction Stop
+    if ($null -eq $marker) { return $null }
+    $schema = $marker.schema
+    $sha = [string]$marker.sha256
+    if ($null -eq $schema -or [string]$schema -ne '1') { return $null }
+    if ($sha -notmatch '^[a-f0-9]{64}$') { return $null }
+    return $sha
+  }
+  catch {
+    return $null
+  }
+}
+
 # Record which bytes CoSpace installed, in the same marker format the Companion writes.
 function Write-SkillMarker {
   param([string]$Directory, [string]$Digest)
@@ -180,6 +235,29 @@ function Write-SkillMarker {
     Set-Content -LiteralPath $temp -NoNewline -Encoding ascii `
       -Value "{`n  `"schema`": 1,`n  `"sha256`": `"$Digest`"`n}`n"
     Move-Item -LiteralPath $temp -Destination $marker -Force
+    if ((Read-SkillMarkerDigest -MarkerPath $marker) -ne $Digest) {
+      throw "The install marker in $Directory could not be verified."
+    }
+  }
+  finally {
+    Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+  }
+}
+
+# Write a skill through a temporary file beside it, then rename it into place.
+function Write-SkillFile {
+  param([string]$Source, [string]$Destination, [string]$Digest)
+  $temp = Join-Path (Split-Path -Parent $Destination) ('.SKILL.md.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+  try {
+    Copy-Item -LiteralPath $Source -Destination $temp -ErrorAction Stop
+    if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Digest) {
+      throw 'The skill copy did not match the published digest.'
+    }
+    Move-Item -LiteralPath $temp -Destination $Destination -Force -ErrorAction Stop
+    return $true
+  }
+  catch {
+    return $false
   }
   finally {
     Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
@@ -201,29 +279,95 @@ function Install-Skill {
     foreach ($agentDir in @('.claude', '.cursor', '.agents', '.workbuddy', '.gemini', '.copilot', '.codeium', '.config\opencode')) {
       $base = Join-Path $env:USERPROFILE $agentDir
       if (-not (Test-Path -LiteralPath $base -PathType Container)) { continue }
+      if (-not (Test-SafeSkillPath -LiteralPath $base -Kind Directory)) {
+        Write-Warning "Skipped the CoSpace skill for ${agentDir}: the path contains a symbolic link or is not a directory."
+        continue
+      }
       $destination = Join-Path $base 'skills\cospace-review'
-      New-Item -ItemType Directory -Path $destination -Force | Out-Null
       $existing = Join-Path $destination 'SKILL.md'
-      if (Test-Path -LiteralPath $existing -PathType Leaf) {
-        $existingHash = (Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($existingHash -eq $actual) {
-          try { Write-SkillMarker -Directory $destination -Digest $existingHash }
-          catch { Write-Warning "Could not record the CoSpace skill marker in $destination" }
-          Write-Output "  CoSpace skill is current for $agentDir"
+      $marker = Join-Path $destination '.cospace-install.json'
+      if (-not (Test-SafeSkillPath -LiteralPath $destination -Kind Directory)) {
+        Write-Warning "Skipped the CoSpace skill for ${agentDir}: the path contains a symbolic link or is not a directory."
+        continue
+      }
+      if (-not (Test-SafeSkillPath -LiteralPath $existing -Kind File)) {
+        Write-Warning "Skipped the CoSpace skill for ${agentDir}: the skill file is a symbolic link or not a regular file."
+        continue
+      }
+      if (-not (Test-SafeSkillPath -LiteralPath $marker -Kind File)) {
+        Write-Warning "Skipped the CoSpace skill for ${agentDir}: the install marker is a symbolic link or not a regular file."
+        continue
+      }
+      if (-not (Test-Path -LiteralPath $destination -PathType Container)) {
+        try {
+          New-Item -ItemType Directory -Path $destination -Force -ErrorAction Stop | Out-Null
+        }
+        catch {
+          Write-Warning "Could not create the CoSpace skill directory for ${agentDir}."
           continue
         }
-        # CoSpace owns this file and a stale skill changes what the Agent does, so it is
-        # replaced; the previous text stays beside it and is never deleted.
-        $stamp = Get-Date -Format 'yyyyMMddTHHmmss'
-        $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 8)
-        $backup = Join-Path $destination ".SKILL.md.cospace-bak.$stamp.$suffix"
-        Copy-Item -LiteralPath $existing -Destination $backup -Force
-        Write-Output "  Kept the previous skill at $backup"
       }
-      Copy-Item -LiteralPath $skillTemp -Destination $existing -Force
-      try { Write-SkillMarker -Directory $destination -Digest $actual }
-      catch { Write-Warning "Could not record the CoSpace skill marker in $destination" }
-      Write-Output "  Installed the CoSpace skill for $agentDir"
+      if (-not (Test-Path -LiteralPath $existing -PathType Leaf)) {
+        if (Test-Path -LiteralPath $marker -PathType Leaf) {
+          Write-Warning "Kept the existing CoSpace skill for ${agentDir}: its install marker is present but SKILL.md is missing; the existing skill was left unchanged."
+          continue
+        }
+        if (-not (Write-SkillFile -Source $skillTemp -Destination $existing -Digest $actual)) {
+          Write-Warning "Could not install the CoSpace skill for ${agentDir}: the file could not be written."
+          continue
+        }
+        try { Write-SkillMarker -Directory $destination -Digest $actual }
+        catch { Write-Warning "Could not record the CoSpace skill marker in $destination" }
+        Write-Output "  Installed the CoSpace skill for $agentDir"
+        continue
+      }
+      try {
+        $existingHash = (Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash.ToLowerInvariant()
+      }
+      catch {
+        Write-Warning "Could not read the existing CoSpace skill for ${agentDir}; the existing skill was left unchanged."
+        continue
+      }
+      if ($existingHash -eq $actual) {
+        $recorded = Read-SkillMarkerDigest -MarkerPath $marker
+        if ($recorded -ne $actual) {
+          try { Write-SkillMarker -Directory $destination -Digest $actual }
+          catch { Write-Warning "Could not record the CoSpace skill marker in $destination" }
+        }
+        Write-Output "  CoSpace skill is current for $agentDir"
+        continue
+      }
+      $recorded = Read-SkillMarkerDigest -MarkerPath $marker
+      if (-not $recorded -or $recorded -ne $existingHash) {
+        Write-Warning "Kept the existing CoSpace skill for ${agentDir}: it was edited or its install marker is missing or invalid; the existing skill was left unchanged."
+        continue
+      }
+      $stamp = Get-Date -Format 'yyyyMMddTHHmmss'
+      $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+      $backup = Join-Path $destination ".SKILL.md.cospace-bak.$stamp.$suffix"
+      try {
+        Copy-Item -LiteralPath $existing -Destination $backup -ErrorAction Stop
+        if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash.ToLowerInvariant() -ne $existingHash) {
+          throw 'The skill backup did not match the existing file.'
+        }
+      }
+      catch {
+        Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+        Write-Warning "Kept the existing CoSpace skill for ${agentDir}: a backup could not be verified; the existing skill was left unchanged."
+        continue
+      }
+      Write-Output "  Kept the previous skill at $backup"
+      if (-not (Write-SkillFile -Source $skillTemp -Destination $existing -Digest $actual)) {
+        Write-Warning "Kept the existing CoSpace skill for ${agentDir}: the replacement could not be written; the existing skill was left unchanged."
+        continue
+      }
+      try {
+        Write-SkillMarker -Directory $destination -Digest $actual
+        Write-Output "  Installed the CoSpace skill for $agentDir"
+      }
+      catch {
+        Write-Warning "Installed the CoSpace skill for $agentDir, but could not record its install marker."
+      }
     }
   }
   finally {

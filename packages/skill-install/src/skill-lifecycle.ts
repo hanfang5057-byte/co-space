@@ -17,12 +17,19 @@ export interface InstallSkillOptions {
    * Replace a managed copy edited after install instead of refusing.
    *
    * A stale skill changes what the Agent does, so product updates may overwrite it;
-   * the replaced text is kept beside the new `SKILL.md` and is never deleted.
+   * a verified backup of the replaced text is kept beside the new `SKILL.md` and is
+   * never deleted.
    */
   replaceModified?: boolean;
 }
 
-/** Inspect the skill at one explicit Agent skill directory. */
+/**
+ * Inspect the skill at one explicit Agent skill directory.
+ *
+ * A marker proves ownership only while its digest matches `SKILL.md`. A copy whose
+ * text already matches the desired skill can gain a correct marker, but different
+ * text with a missing or invalid marker stays `modified` and is preserved by default.
+ */
 export async function inspectSkillInstall(
   directory: string,
   desiredSkill: string,
@@ -38,9 +45,10 @@ export async function inspectSkillInstall(
   ]);
   const marker = parseMarker(markerBytes);
   if (!skill && !markerBytes) return 'missing';
-  if (skill && !markerBytes && skill.toString('utf8') === desiredSkill) return 'unmanaged';
+  if (skill && skill.toString('utf8') === desiredSkill)
+    return marker && digest(skill) === marker.sha256 ? 'current' : 'unmanaged';
   if (!skill || !marker || digest(skill) !== marker.sha256) return 'modified';
-  return skill.toString('utf8') === desiredSkill ? 'current' : 'outdated';
+  return 'outdated';
 }
 
 /** Install or update a managed skill; edited copies need {@link InstallSkillOptions.replaceModified}. */
@@ -80,7 +88,7 @@ export async function installSkill(
     return 'current';
   }
   const replaced = state === 'modified';
-  if (replaced && beforeSkill) await backupSkill(directory, beforeSkill, skillMode);
+  if (beforeSkill) await backupSkill(directory, beforeSkill, skillMode);
   await atomicWrite(skillPath, desiredSkill, skillMode);
   try {
     await atomicWrite(markerPath, markerContent, markerMode);
@@ -176,11 +184,13 @@ async function ensureSafeFile(file: string): Promise<boolean> {
 async function backupSkill(directory: string, content: Buffer, mode: number): Promise<void> {
   const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-');
   const suffix = randomBytes(3).toString('hex');
-  await atomicWrite(
-    path.join(directory, `.SKILL.md.cospace-bak.${stamp}.${suffix}`),
-    content,
-    mode,
-  );
+  const backup = path.join(directory, `.SKILL.md.cospace-bak.${stamp}.${suffix}`);
+  await atomicWrite(backup, content, mode);
+  const saved = await readFile(backup);
+  if (!saved.equals(content)) {
+    await unlink(backup).catch(() => {});
+    throw new Error('Could not verify the skill backup; the existing skill was left unchanged.');
+  }
 }
 
 async function readOptional(file: string): Promise<Buffer | null> {
