@@ -86,22 +86,43 @@ const browserHostModules = [
   'companion',
   'review-ui',
   'review-core',
-  'storage',
   'transport-http',
   'transport-mcp',
-  'migration',
 ] as const;
 
 const dshHostModules = [
   'dsh',
   'review-ui',
   'review-core',
-  'storage',
   'transport-http',
   'transport-mcp',
-  'migration',
   'sending',
 ] as const;
+
+/**
+ * The storage backends and profile ownership serve one host each: IndexedDB
+ * backs the extension and SQLite backs the DSH profile. They stay out of the
+ * shared module lists so a backend-only change never schedules the other
+ * host's lane.
+ */
+const browserHostPaths: [RegExp, string][] = [
+  [/^packages\/storage-indexeddb\//u, 'browser IndexedDB storage'],
+];
+const dshHostPaths: [RegExp, string][] = [
+  [/^packages\/storage-sqlite\//u, 'SQLite profile storage'],
+  [/^packages\/profile\//u, 'DSH profile data'],
+  [/^scripts\/migrate-/u, 'profile data migration'],
+];
+
+function pathReasons(files: string[], rules: readonly [RegExp, string][]): string[] {
+  return [
+    ...new Set(
+      files.flatMap((file) =>
+        rules.filter(([pattern]) => pattern.test(file)).map(([, reason]) => reason),
+      ),
+    ),
+  ];
+}
 
 function reviewToolingPath(file: string): boolean {
   const parts = file.split('/');
@@ -126,13 +147,19 @@ export function acceptancePlan(
   modules: readonly string[],
   ci: ReturnType<typeof prChecks>,
 ): AcceptancePlan {
-  const browserReasons = browserHostModules
-    .filter((module) => modules.includes(module))
-    .map((module) => `affected module: ${module}`);
+  const browserReasons = [
+    ...browserHostModules
+      .filter((module) => modules.includes(module))
+      .map((module) => `affected module: ${module}`),
+    ...pathReasons(files, browserHostPaths),
+  ];
   if (ci.extension) browserReasons.push('CI packaged extension scope');
-  const dshReasons = dshHostModules
-    .filter((module) => modules.includes(module))
-    .map((module) => `affected module: ${module}`);
+  const dshReasons = [
+    ...dshHostModules
+      .filter((module) => modules.includes(module))
+      .map((module) => `affected module: ${module}`),
+    ...pathReasons(files, dshHostPaths),
+  ];
   if (ci.sending) dshReasons.push('CI sending scope');
   if (
     files.some(

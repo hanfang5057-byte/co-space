@@ -133,6 +133,29 @@ test('acceptance recommendations separate docs, browser, DSH and unknown changes
     ['browser-extension', 'dsh'],
   );
 
+  // Each storage backend and the profile package serve one host only.
+  const sqlite = recommend(['packages/storage-sqlite/index.ts']);
+  assert.deepEqual(
+    sqlite.acceptance.hosts.map((host) => host.host),
+    ['dsh'],
+  );
+  const indexeddb = recommend(['packages/storage-indexeddb/index.ts']);
+  assert.deepEqual(
+    indexeddb.acceptance.hosts.map((host) => host.host),
+    ['browser-extension'],
+  );
+  const profile = recommend(['packages/profile/index.ts']);
+  assert.ok(
+    profile.acceptance.hosts.some(
+      (host) => host.host === 'dsh' && host.reasons.includes('DSH profile data'),
+    ),
+  );
+  const migration = recommend(['scripts/migrate-data.mts']);
+  assert.deepEqual(
+    migration.acceptance.hosts.map((host) => host.host),
+    ['dsh'],
+  );
+
   const site = recommend(['apps/site/Site.tsx']);
   assert.equal(site.acceptance.status, 'unknown');
   assert.deepEqual(site.acceptance.hosts, []);

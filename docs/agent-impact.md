@@ -1,6 +1,8 @@
 # Local verification recommendations
 
-Run `node scripts/agent/impact.mts` from the repository root. Add `--json` for the file list, CI flags, modules and reasons per command. The default compares HEAD to its merge base with origin/dev. Use `--base HEAD` for local edits only or `--base <commit>` for an explicit starting point. Each comparison includes staged, unstaged and untracked paths.
+Run `node scripts/agent/impact.mts` from the repository root. Add `--json` for the file list, CI flags, modules, the `acceptance` plan and reasons per command. The default compares HEAD to its merge base with origin/dev. Use `--base HEAD` for local edits only or `--base <commit>` for an explicit starting point. Each comparison includes staged, unstaged and untracked paths.
+
+The `acceptance` plan names the candidate real hosts, their standard scenarios and whether exploratory browser work applies. Each storage backend and the profile package map to the one host that uses them, so a backend-only change never schedules the other host's lane. Its status is `not_applicable` for documentation and tooling paths, `planned` when a host lane applies and `unknown` for product paths without a configured lane. It is advisory: the reviewer still selects the assertions from the issue.
 
 A clean tree returns `clean`. Unmapped files return `unknown` with a full check recommendation. Invalid revisions return `invalid-base` and exit 2. Treat paths and reasons as data. The tool runs no recommended commands. Full checks and CI still apply.
 
