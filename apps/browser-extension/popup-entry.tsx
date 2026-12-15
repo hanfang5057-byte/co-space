@@ -465,13 +465,6 @@ function PopupApp() {
   // Detection cannot see every client (remote hosts, in-process plugins), so the
   // remembered session decides whether this machine has ever been configured.
   const phase = assistantPhase({ sessions, lastSession, now: Date.now() });
-  const setupComplete =
-    bridge === 'online' &&
-    phase !== 'unconfigured' &&
-    !versionMismatch &&
-    !versionBehind &&
-    !restartNeeded &&
-    !updateRequired;
   const promptKind: PromptKind = resolvePromptKind({
     updateRequired,
     connectorOnline: bridge === 'online',
@@ -798,52 +791,25 @@ function PopupApp() {
                     {updateActionError || copyStatus}
                   </p>
                 </>
-              ) : setupComplete ? null : (
+              ) : updateRequired ? (
                 <>
-                  <h2 className="settings-prompt-title">
-                    {t(
-                      promptKind === 'update'
-                        ? 'popup.settings.updatePromptTitle'
-                        : promptKind === 'configure'
-                          ? 'popup.settings.configurePromptTitle'
-                          : 'popup.settings.promptTitle',
-                    )}
-                  </h2>
+                  <h2 className="settings-prompt-title">{t('popup.update.title')}</h2>
                   <p className="settings-prompt-description">
-                    {t(
-                      promptKind === 'update'
-                        ? 'popup.settings.updatePromptDescription'
-                        : promptKind === 'configure'
-                          ? 'popup.settings.configurePromptDescription'
-                          : 'popup.settings.promptDescription',
-                    )}
+                    {t('popup.settings.updatePromptDescription')}
                   </p>
-                  <textarea
-                    className="agent-prompt"
-                    aria-label={t('popup.settings.promptLabel')}
-                    readOnly
-                    spellCheck={false}
-                    value={agentPrompt(promptKind)}
-                  />
                   <button
                     className="copy-prompt-button"
                     type="button"
                     onClick={() => void copySetupPrompt()}
                   >
                     <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
-                    {t(
-                      promptKind === 'update'
-                        ? 'popup.settings.copyUpdatePrompt'
-                        : promptKind === 'configure'
-                          ? 'popup.settings.copyConfigurePrompt'
-                          : 'popup.settings.copyPrompt',
-                    )}
+                    {t('popup.settings.copyUpdatePrompt')}
                   </button>
                   <p className="action-status" role="status" aria-live="polite">
-                    {copyStatus || t('popup.settings.promptContents')}
+                    {copyStatus}
                   </p>
                 </>
-              )}
+              ) : null}
             </>
           )}
         </section>
