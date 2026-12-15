@@ -177,3 +177,28 @@ test('infrastructure reports stop after three failures without creating repairs'
     false,
   );
 });
+
+import { observeStable, SnapshotChanged } from '../scripts/agent/delivery-github.mts';
+test('a label edit during observation retries once without accepting an unstable snapshot', () => {
+  let reads = 0;
+  const result = observeStable(() => {
+    if (++reads === 1) throw new SnapshotChanged();
+    return current;
+  });
+  assert.equal(result, current);
+  assert.equal(reads, 2);
+  assert.throws(
+    () =>
+      observeStable(() => {
+        throw new SnapshotChanged();
+      }),
+    SnapshotChanged,
+  );
+  assert.throws(
+    () =>
+      observeStable(() => {
+        throw Error('invalid evidence');
+      }),
+    /invalid evidence/,
+  );
+});

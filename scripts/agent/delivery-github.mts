@@ -5,6 +5,19 @@ import { dependencies, APPROVAL_CHECK } from './queue.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 import { classifyJobs, sha, type Observation } from './delivery.mts';
 
+/** The PR or its target changed between the two GitHub reads. */
+export class SnapshotChanged extends Error {}
+
+/** Retry one full observation after concurrent metadata changes. */
+export function observeStable(read: () => Observation): Observation {
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof SnapshotChanged)) throw error;
+    return read();
+  }
+}
+
 function rows(input: unknown) {
   if (!Array.isArray(input)) throw Error('Incomplete API list');
   return input.map(record);
@@ -32,6 +45,9 @@ export function github(repo: string, binary: string) {
       .map((p) => numberId(p.number));
   }
   function observe(pr: number): Observation {
+    return observeStable(() => readSnapshot(pr));
+  }
+  function readSnapshot(pr: number): Observation {
     const path = 'pulls/' + numberId(pr);
     const p = api(path);
     const base = sha(api('commits/dev').sha);
@@ -158,7 +174,7 @@ export function github(repo: string, binary: string) {
       after.draft !== p.draft ||
       names(after.labels).join() !== names(p.labels).join()
     )
-      throw Error('PR changed during observation');
+      throw new SnapshotChanged('PR changed during observation');
     return {
       pr,
       base,
