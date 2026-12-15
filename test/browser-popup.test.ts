@@ -3,6 +3,79 @@ import { test } from 'node:test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromeBinary, withBrowserPage, until, type BrowserPage } from './support/browser.ts';
 
+const TEST_EXTENSION_ID = 'a'.repeat(32);
+const TEST_EXECUTABLE = '/test/bin/cospace-companion';
+const PROMPT_KEYS = {
+  install: 'popup.prompt.text',
+  update: 'popup.prompt.updateText',
+  configure: 'popup.prompt.configureText',
+} as const;
+
+async function expectedPrompt(
+  language: 'en' | 'zh',
+  kind: keyof typeof PROMPT_KEYS,
+  agent: string | null = null,
+): Promise<string> {
+  const catalog = JSON.parse(
+    await readFile(`packages/locales/extension/${language}.json`, 'utf8'),
+  ) as Record<string, string>;
+  const prompt = catalog[PROMPT_KEYS[kind]];
+  if (typeof prompt !== 'string') throw new Error(`missing ${PROMPT_KEYS[kind]} in ${language}`);
+  return prompt
+    .replaceAll('{extensionId}', TEST_EXTENSION_ID)
+    .replaceAll('<executable>', TEST_EXECUTABLE)
+    .replaceAll('<你的名字>', agent ?? '<你的名字>')
+    .replaceAll('<your-name>', agent ?? '<your-name>');
+}
+
+function assertPromptContract(
+  language: 'en' | 'zh',
+  kind: keyof typeof PROMPT_KEYS,
+  text: string,
+  agent: string | null = null,
+): void {
+  const lower = text.toLowerCase();
+  assert.ok(text.includes('mcpServers'), `${language} ${kind} must explain the MCP handoff`);
+  assert.ok(
+    text.includes(`--extension-id ${TEST_EXTENSION_ID}`),
+    `${language} ${kind} must carry the real extension id`,
+  );
+  assert.ok(text.includes('--agent'), `${language} ${kind} must include the Agent label argument`);
+  if (language === 'en') {
+    for (const fragment of [
+      'does not modify an existing mcp.json',
+      'keeping other servers',
+      'restart the assistant',
+      'confirm the assistant chip is online',
+      'still unconfigured',
+    ])
+      assert.ok(lower.includes(fragment), `en ${kind} is missing ${fragment}`);
+  } else {
+    for (const fragment of [
+      '不会修改现有的 mcp.json',
+      '保留其他服务器',
+      '重启助手',
+      '确认「AI 助手」显示在线',
+      '仍未配置',
+    ])
+      assert.ok(text.includes(fragment), `zh ${kind} is missing ${fragment}`);
+  }
+  if (kind === 'configure') {
+    assert.ok(
+      text.includes(`--agent ${agent ?? (language === 'en' ? '<your-name>' : '<你的名字>')}`),
+      `${language} configure prompt must carry the requested Agent label`,
+    );
+    assert.ok(text.includes('install-host'), `${language} configure prompt must register the host`);
+  } else {
+    assert.ok(text.includes('install.sh'), `${language} ${kind} must include install.sh`);
+    assert.ok(text.includes('install.ps1'), `${language} ${kind} must include install.ps1`);
+    assert.ok(
+      text.includes(`-ExtensionId '${TEST_EXTENSION_ID}'`),
+      `${language} ${kind} must include the PowerShell extension id`,
+    );
+  }
+}
+
 async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
   const css = await Promise.all(
     ['popup-tokens', 'ui'].map((name) =>
@@ -140,6 +213,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
             return mode === 'unknown' || mode === 'fresh'
               ? undefined
               : ok({
+                  executable: ${JSON.stringify(TEST_EXECUTABLE)},
                   agents: ['codex', 'workbuddy'].map((id, i) => ({
                     id,
                     installed: true,
@@ -418,10 +492,13 @@ for (const language of ['en', 'zh'] as const)
         await run('document.querySelector(".copy-prompt-button").click()');
         await wait('!!window.copied');
         const copied = await run('window.copied');
-        assert.ok(
-          typeof copied === 'string' && copied.includes('a'.repeat(32)),
-          'expected the update prompt to carry the extension id',
+        if (typeof copied !== 'string') throw new Error('expected copied update prompt');
+        assert.equal(
+          copied,
+          await expectedPrompt(language, 'update'),
+          'the update prompt must be copied in full',
         );
+        assertPromptContract(language, 'update', copied);
 
         await run('window.broadcastPingFailures = true; change("incompatible")');
         await run('new Promise((resolve) => setTimeout(resolve, 20))');
@@ -468,8 +545,13 @@ for (const language of ['en', 'zh'] as const)
         await run('document.querySelector(".copy-prompt-button").click()');
         await wait('!!window.copied');
         const copied = await run('window.copied');
-        if (typeof copied !== 'string') throw new Error('expected copied text');
-        assert.ok(copied.includes('a'.repeat(32)) && copied.includes('--extension-id'), copied);
+        if (typeof copied !== 'string') throw new Error('expected copied install prompt');
+        assert.equal(
+          copied,
+          await expectedPrompt(language, 'install'),
+          'the install prompt must be copied in full',
+        );
+        assertPromptContract(language, 'install', copied);
         assert.equal(
           await run(
             'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.promptCopied")',
@@ -558,26 +640,27 @@ for (const language of ['en', 'zh'] as const)
         await run('document.querySelectorAll(".agent-copy")[0].click()');
         await wait('!!window.copied');
         const agentText = await run('window.copied');
-        assert.ok(
-          typeof agentText === 'string' &&
-            agentText.includes('--agent codex') &&
-            agentText.includes('install-host') &&
-            !agentText.includes('install.sh'),
-          'an online connector must use the configure prompt for a labelled Agent',
+        if (typeof agentText !== 'string') throw new Error('expected copied configure prompt');
+        assert.equal(
+          agentText,
+          await expectedPrompt(language, 'configure', 'codex'),
+          'an online connector must copy the configure prompt for a labelled Agent',
         );
+        assertPromptContract(language, 'configure', agentText, 'codex');
+        assert.equal(agentText.includes('install.sh'), false);
 
         await run('window.copied = undefined; document.querySelector(".agent-other").click()');
         await wait('!!window.copied');
         const genericText = await run('window.copied');
-        assert.ok(
-          typeof genericText === 'string' &&
-            genericText.includes('install-host') &&
-            !genericText.includes('install.sh') &&
-            (genericText.includes('--agent <your-name>') ||
-              genericText.includes('--agent <你的名字>')) &&
-            !genericText.includes('--agent other'),
-          'the generic online prompt must keep the Agent placeholder and not install again',
+        if (typeof genericText !== 'string') throw new Error('expected copied generic prompt');
+        assert.equal(
+          genericText,
+          await expectedPrompt(language, 'configure'),
+          'the generic online prompt must keep the Agent placeholder',
         );
+        assertPromptContract(language, 'configure', genericText);
+        assert.equal(genericText.includes('install.sh'), false);
+        assert.equal(genericText.includes('--agent other'), false);
 
         const start = Number(await run('window.copyCalls.length'));
         await run(

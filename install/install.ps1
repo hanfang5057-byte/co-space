@@ -381,6 +381,7 @@ Write-Output "Companion $versionValue is installed at $binPath"
 Install-Skill
 Write-Output ''
 Write-Output @'
+The MCP configuration printed above is not installed automatically; the assistant's MCP entry is still unconfigured, and this installer does not modify an existing mcp.json.
 Next steps:
   1. Merge the MCP configuration printed above into your assistant, keeping other servers.
   2. Restart the assistant.

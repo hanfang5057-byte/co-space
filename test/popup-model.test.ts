@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
   activeAgentCount,
@@ -98,4 +99,73 @@ test('the summary counts the same rows when a live session conflicts with the in
     { id: 'cursor', state: 'unconfigured', companionVersion: null },
   ]);
   assert.deepEqual(agentSummary(rows), { total: 2, active: 1, unconfigured: 1 });
+});
+
+test('install, update and configure prompts keep the full MCP handoff in both languages', async () => {
+  const requiredFragments = {
+    en: [
+      'mcpServers',
+      'does not modify an existing mcp.json',
+      'keeping other servers',
+      'restart the assistant',
+      'confirm the assistant chip is online',
+      'still unconfigured',
+    ],
+    zh: [
+      'mcpServers',
+      '不会修改现有的 mcp.json',
+      '保留其他服务器',
+      '重启助手',
+      '确认「AI 助手」显示在线',
+      '仍未配置',
+    ],
+  } as const;
+  for (const language of ['en', 'zh'] as const) {
+    const catalog = JSON.parse(
+      await readFile(`packages/locales/extension/${language}.json`, 'utf8'),
+    ) as Record<string, string>;
+    const texts = {
+      install: catalog['popup.prompt.text'] ?? '',
+      update: catalog['popup.prompt.updateText'] ?? '',
+      configure: catalog['popup.prompt.configureText'] ?? '',
+    };
+    for (const [kind, text] of Object.entries(texts)) {
+      assert.ok(text, `${language} ${kind} prompt must exist`);
+      assert.ok(
+        text.includes('{extensionId}'),
+        `${language} ${kind} must resolve the extension id`,
+      );
+      assert.ok(
+        text.includes('--extension-id {extensionId}'),
+        `${language} ${kind} must include flags`,
+      );
+      assert.ok(text.includes('--agent'), `${language} ${kind} must include the Agent flag`);
+      for (const fragment of requiredFragments[language])
+        assert.ok(
+          text.toLowerCase().includes(fragment.toLowerCase()),
+          `${language} ${kind} is missing ${fragment}`,
+        );
+      if (kind === 'configure') {
+        assert.ok(text.includes('install-host'), `${language} ${kind} must print the config`);
+      } else {
+        assert.ok(text.includes('install.sh'), `${language} ${kind} must include install.sh`);
+        assert.ok(text.includes('install.ps1'), `${language} ${kind} must include install.ps1`);
+        assert.ok(text.includes(`-ExtensionId '{extensionId}'`));
+      }
+    }
+    const update = texts.update;
+    assert.ok(update.includes('upgrade') || update.includes('升级'));
+    assert.ok(texts.configure.includes('cospace-companion doctor'));
+    assert.equal(texts.install.includes('install-host'), false);
+    assert.equal(texts.update.includes('install-host'), false);
+  }
+  for (const installer of ['install/install.sh', 'install/install.ps1']) {
+    const script = await readFile(installer, 'utf8');
+    assert.match(
+      script,
+      /does not modify an existing mcp\.json/,
+      `${installer} must say it leaves existing MCP config alone`,
+    );
+    assert.match(script, /Next steps:/, `${installer} must print the manual next steps`);
+  }
 });
