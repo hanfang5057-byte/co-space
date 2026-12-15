@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { inspectChanges, recommend } from '../scripts/agent/impact.mts';
 import { scopeNames } from '../scripts/check-scope.mts';
 import { prChecks } from '../scripts/check-pr-scope.mts';
+import { E2E_SCENARIOS } from '../scripts/lib/companion-e2e-report.mts';
 
 test('local checks preserve CI decisions and avoid unrelated builds', () => {
   for (const [file, expected] of [
@@ -92,6 +93,93 @@ test('committed rename, staged deletion, edits and literal untracked paths survi
   assert.deepEqual(JSON.parse(invalid.stdout), { status: 'invalid-base' });
   assert.equal(git('status', '--porcelain'), before);
   assert.equal(existsSync(join(cwd, 'marker')), false);
+});
+
+test('acceptance recommendations separate docs, browser, DSH and unknown changes', () => {
+  const docs = recommend(['docs/guide.md', '.agents/skills/example/SKILL.md']);
+  assert.equal(docs.acceptance.status, 'not_applicable');
+  assert.deepEqual(docs.acceptance.hosts, []);
+  assert.deepEqual(docs.acceptance.reasons, ['no real-host path in the diff']);
+
+  const tooling = recommend(['scripts/agent/impact.mts', 'test/agent-impact.test.ts']);
+  assert.equal(tooling.acceptance.status, 'not_applicable');
+
+  const browser = recommend(['apps/browser-extension/background.ts']);
+  assert.equal(browser.acceptance.status, 'planned');
+  assert.deepEqual(
+    browser.acceptance.hosts.map((host) => host.host),
+    ['browser-extension'],
+  );
+  assert.deepEqual(browser.acceptance.hosts[0]?.standard, [...E2E_SCENARIOS]);
+  assert.equal(browser.acceptance.hosts[0]?.exploratory, true);
+
+  const dsh = recommend(['adapters/dsh/index.ts']);
+  assert.deepEqual(
+    dsh.acceptance.hosts.map((host) => host.host),
+    ['dsh'],
+  );
+  assert.deepEqual(dsh.acceptance.hosts[0]?.standard, ['dsh']);
+  assert.equal(dsh.acceptance.hosts[0]?.exploratory, false);
+
+  const shared = recommend(['packages/review-core/src/kernel.ts']);
+  assert.deepEqual(
+    shared.acceptance.hosts.map((host) => host.host),
+    ['browser-extension', 'dsh'],
+  );
+
+  const locale = recommend(['packages/locales/review/en.json']);
+  assert.deepEqual(
+    locale.acceptance.hosts.map((host) => host.host),
+    ['browser-extension', 'dsh'],
+  );
+
+  // Each storage backend and the profile package serve one host only.
+  const sqlite = recommend(['packages/storage-sqlite/index.ts']);
+  assert.deepEqual(
+    sqlite.acceptance.hosts.map((host) => host.host),
+    ['dsh'],
+  );
+  const indexeddb = recommend(['packages/storage-indexeddb/index.ts']);
+  assert.deepEqual(
+    indexeddb.acceptance.hosts.map((host) => host.host),
+    ['browser-extension'],
+  );
+  const profile = recommend(['packages/profile/index.ts']);
+  assert.ok(
+    profile.acceptance.hosts.some(
+      (host) => host.host === 'dsh' && host.reasons.includes('DSH profile data'),
+    ),
+  );
+  const migration = recommend(['scripts/migrate-data.mts']);
+  assert.deepEqual(
+    migration.acceptance.hosts.map((host) => host.host),
+    ['dsh'],
+  );
+
+  const site = recommend(['apps/site/Site.tsx']);
+  assert.equal(site.acceptance.status, 'unknown');
+  assert.deepEqual(site.acceptance.hosts, []);
+  assert.deepEqual(site.acceptance.uncovered, ['apps/site/Site.tsx']);
+
+  // A planned lane must never hide another product path that has no lane.
+  const mixed = recommend(['apps/browser-extension/background.ts', 'apps/site/Site.tsx']);
+  assert.equal(mixed.acceptance.status, 'partial');
+  assert.deepEqual(
+    mixed.acceptance.hosts.map((host) => host.host),
+    ['browser-extension'],
+  );
+  assert.deepEqual(mixed.acceptance.uncovered, ['apps/site/Site.tsx']);
+  assert.ok(
+    mixed.acceptance.reasons.includes('no configured real-host lane for: apps/site/Site.tsx'),
+  );
+
+  const mixedWithDocs = recommend(['apps/browser-extension/background.ts', 'docs/guide.md']);
+  assert.equal(mixedWithDocs.acceptance.status, 'planned');
+  assert.deepEqual(mixedWithDocs.acceptance.uncovered, []);
+
+  const unknown = recommend(['unmapped.xyz']);
+  assert.equal(unknown.acceptance.status, 'unknown');
+  assert.deepEqual(unknown.acceptance.uncovered, ['unmapped.xyz']);
 });
 
 test('batch validation tiers retain TS checks and escalate shared or uncertain edits', () => {

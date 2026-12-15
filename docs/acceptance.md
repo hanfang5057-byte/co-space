@@ -26,6 +26,13 @@ report 的 JSON 包含平台、场景、断言和脱敏证据索引。清理前�
 passed 仅表示当前操作成功，failed 表示断言失败，blocked 表示缺少环境或资源占用，
 not_applicable 表示平台不适用。必跑场景只接受 passed。此入口不执行产品业务验收。
 
+## 场景目录
+
+运行 `npm run -s acceptance -- catalog` 只打印场景目录，不启动浏览器也不读取身份：
+JSON 列出扩展的标准场景（`mcp`、`popup`、`sidebar`、`suggestions`、`offline`）、
+探索式 page 操作和 DSH 车道。批量验收用它确定候选必跑场景，再按 Issue 的用户路径
+选定断言；目录本身不构成验收证据。
+
 ## 扩展与 Companion 场景
 
 `npm run e2e:companion` 复用上述私有环境运行完整场景，默认依次覆盖 MCP 创建与回读、

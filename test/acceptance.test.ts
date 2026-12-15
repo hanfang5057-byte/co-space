@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { PAGE_OPERATIONS } from '../scripts/lib/acceptance-page.mts';
 
 test(
   'acceptance separates runs, verifies ownership and recovers interrupted hosts',
@@ -27,6 +28,15 @@ test(
       call('cleanup', 'b');
       rmSync(root, { recursive: true, force: true });
     });
+    const catalog = call('catalog');
+    assert.equal(catalog.status, 'passed');
+    assert.deepEqual(
+      catalog.hosts.map((host: { id: string }) => host.id),
+      ['browser-extension', 'dsh'],
+    );
+    assert.ok(catalog.hosts[0].standard.includes('popup'));
+    assert.deepEqual(catalog.hosts[0].exploratory, [...PAGE_OPERATIONS]);
+    assert.equal(catalog.hosts[1].standard[0], 'dsh');
     assert.equal(call('doctor', 'a', 1).reason, 'missing_chromium');
     assert.equal(call('prepare', 'a', 1).status, 'blocked');
     writeFileSync(

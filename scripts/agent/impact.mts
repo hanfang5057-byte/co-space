@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { isProtectedPath } from './pr-guard.mts';
 import { prChecks } from '../check-pr-scope.mts';
 import { scopeNames } from '../check-scope.mts';
+import { E2E_SCENARIOS } from '../lib/companion-e2e-report.mts';
 
 /** Collect each layer separately so later edits cannot mask earlier paths. */
 export function inspectChanges(cwd: string, base?: string) {
@@ -65,6 +66,166 @@ const rules: [RegExp, string[], string[]][] = [
   [/^test\/mcp/u, ['transport-mcp'], []],
   [/^test\/dsh-/u, ['dsh'], []],
 ];
+
+export type AcceptanceHost = 'browser-extension' | 'dsh';
+
+export interface AcceptanceHostPlan {
+  host: AcceptanceHost;
+  standard: string[];
+  exploratory: boolean;
+  reasons: string[];
+}
+
+export interface AcceptancePlan {
+  status: 'not_applicable' | 'partial' | 'planned' | 'unknown';
+  /** Changed product paths that no configured real-host lane covers. */
+  uncovered: string[];
+  hosts: AcceptanceHostPlan[];
+  reasons: string[];
+}
+
+const browserHostModules = [
+  'browser-extension',
+  'companion',
+  'review-ui',
+  'review-core',
+  'transport-http',
+  'transport-mcp',
+] as const;
+
+const dshHostModules = [
+  'dsh',
+  'review-ui',
+  'review-core',
+  'transport-http',
+  'transport-mcp',
+  'sending',
+] as const;
+
+/**
+ * The storage backends and profile ownership serve one host each: IndexedDB
+ * backs the extension and SQLite backs the DSH profile. They stay out of the
+ * shared module lists so a backend-only change never schedules the other
+ * host's lane.
+ */
+const browserHostPaths: [RegExp, string][] = [
+  [/^packages\/storage-indexeddb\//u, 'browser IndexedDB storage'],
+];
+const dshHostPaths: [RegExp, string][] = [
+  [/^packages\/storage-sqlite\//u, 'SQLite profile storage'],
+  [/^packages\/profile\//u, 'DSH profile data'],
+  [/^scripts\/migrate-/u, 'profile data migration'],
+];
+
+function pathReasons(files: string[], rules: readonly [RegExp, string][]): string[] {
+  return [
+    ...new Set(
+      files.flatMap((file) =>
+        rules.filter(([pattern]) => pattern.test(file)).map(([, reason]) => reason),
+      ),
+    ),
+  ];
+}
+
+function reviewToolingPath(file: string): boolean {
+  const parts = file.split('/');
+  return (
+    file.endsWith('.md') ||
+    file.startsWith('docs/') ||
+    file.startsWith('.agents/') ||
+    file.startsWith('.github/') ||
+    file.startsWith('scripts/') ||
+    file.startsWith('test/') ||
+    parts.includes('test') ||
+    parts.includes('scripts') ||
+    /^(?:package(?:-lock)?\.json|tsconfig\.json|knip\.(?:json|jsonc|ts)|(?:\.[a-z]+rc)(?:\.[a-z]+)?)$/u.test(
+      file,
+    )
+  );
+}
+
+/** Whether one changed path feeds a configured real-host lane. */
+function hostCovered(file: string): boolean {
+  if (pathReasons([file], browserHostPaths).length || pathReasons([file], dshHostPaths).length)
+    return true;
+  const ci = prChecks([file]);
+  if (ci.extension || ci.sending) return true;
+  return rules.some(
+    ([pattern, names]) =>
+      pattern.test(file) &&
+      names.some(
+        (name) =>
+          (browserHostModules as readonly string[]).includes(name) ||
+          (dshHostModules as readonly string[]).includes(name),
+      ),
+  );
+}
+
+/** Suggest real-host lanes from changed modules, leaving issue-specific selection to the reviewer. */
+export function acceptancePlan(
+  files: string[],
+  modules: readonly string[],
+  ci: ReturnType<typeof prChecks>,
+): AcceptancePlan {
+  const browserReasons = [
+    ...browserHostModules
+      .filter((module) => modules.includes(module))
+      .map((module) => `affected module: ${module}`),
+    ...pathReasons(files, browserHostPaths),
+  ];
+  if (ci.extension) browserReasons.push('CI packaged extension scope');
+  const dshReasons = [
+    ...dshHostModules
+      .filter((module) => modules.includes(module))
+      .map((module) => `affected module: ${module}`),
+    ...pathReasons(files, dshHostPaths),
+  ];
+  if (ci.sending) dshReasons.push('CI sending scope');
+  if (
+    files.some(
+      (file) =>
+        file.startsWith('packages/locales/extension/') || file.endsWith('chrome-message-map.json'),
+    )
+  )
+    browserReasons.push('extension locale catalog');
+  if (files.some((file) => file.startsWith('packages/locales/review/'))) {
+    browserReasons.push('review locale catalog');
+    dshReasons.push('review locale catalog');
+  }
+  const hosts: AcceptanceHostPlan[] = [];
+  if (browserReasons.length)
+    hosts.push({
+      host: 'browser-extension',
+      standard: [...E2E_SCENARIOS],
+      exploratory: true,
+      reasons: browserReasons,
+    });
+  if (dshReasons.length)
+    hosts.push({
+      host: 'dsh',
+      standard: ['dsh'],
+      exploratory: false,
+      reasons: dshReasons,
+    });
+  // A planned lane never covers a product path that has no lane of its own.
+  const uncovered = files.filter((file) => !reviewToolingPath(file) && !hostCovered(file));
+  const reasons = hosts.map((host) => `${host.host}: ` + host.reasons.join('; '));
+  if (uncovered.length) reasons.push('no configured real-host lane for: ' + uncovered.join(', '));
+  else if (!hosts.length)
+    reasons.push(files.length ? 'no real-host path in the diff' : 'clean tree');
+  return {
+    status: hosts.length
+      ? uncovered.length
+        ? 'partial'
+        : 'planned'
+      : uncovered.length
+        ? 'unknown'
+        : 'not_applicable',
+    uncovered,
+    hosts,
+    reasons,
+  };
+}
 
 /** Explain local recommendations while preserving all CI path decisions. */
 export function recommend(files: string[], start = 'HEAD') {
@@ -131,13 +292,15 @@ export function recommend(files: string[], start = 'HEAD') {
   else if (code.some((file) => /\.[cm]?tsx?$/u.test(file)))
     for (const name of ['typecheck', 'lint', 'format:check'])
       add('npm run ' + name, 'TypeScript changes');
+  const ci = prChecks(files);
   return {
     tier,
     status: !files.length ? 'clean' : unknown.length ? 'unknown' : 'mapped',
     files,
     unknown,
-    ci: prChecks(files),
+    ci,
     modules: [...modules],
+    acceptance: acceptancePlan(files, [...modules], ci),
     commands: [...commands].map(([command, reasons]) => ({ command, reasons: [...reasons] })),
   };
 }
