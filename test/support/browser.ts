@@ -43,6 +43,7 @@ export async function until<T>(
 }
 
 export interface BrowserPage {
+  screenshot(width: number, height: number): Promise<Buffer>;
   evaluate(expression: string): Promise<unknown>;
 }
 
@@ -121,7 +122,7 @@ export async function withBrowserPage(
       connected.addEventListener('error', reject, { once: true });
     });
     let id = 0;
-    const evaluate = (expression: string): Promise<unknown> =>
+    const command = (method: string, params: Record<string, unknown>): Promise<unknown> =>
       new Promise((resolve, reject) => {
         const requestId = ++id;
         const handle = (event: MessageEvent) => {
@@ -134,18 +135,40 @@ export async function withBrowserPage(
                 `Browser evaluation failed: ${JSON.stringify(message.result ?? message.error)}`,
               ),
             );
-          else resolve(message.result.result.value);
+          else
+            resolve(
+              method === 'Runtime.evaluate' ? message.result.result.value : message.result.data,
+            );
         };
         connected.addEventListener('message', handle);
         connected.send(
           JSON.stringify({
             id: requestId,
-            method: 'Runtime.evaluate',
-            params: { expression, returnByValue: true },
+            method,
+            params,
           }),
         );
       });
-    await run({ evaluate });
+    await run({
+      evaluate: (expression) =>
+        command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }),
+      async screenshot(width, height) {
+        await command('Emulation.setDeviceMetricsOverride', {
+          width,
+          height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await command('Runtime.evaluate', {
+          expression:
+            'Promise.all([document.fonts.ready,...Array.from(document.images,i=>i.decode())]).then(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))))',
+          awaitPromise: true,
+        });
+        const data = await command('Page.captureScreenshot', { format: 'png' });
+        if (typeof data !== 'string') throw new Error('Missing screenshot');
+        return Buffer.from(data, 'base64');
+      },
+    });
   } finally {
     socket?.close();
     httpServer?.close();
