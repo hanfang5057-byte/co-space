@@ -72,13 +72,17 @@ test('installs a missing copy and records the digest', async () => {
   }
 });
 
-test('updates an outdated managed copy', async () => {
+test('updates an outdated managed copy and keeps a verified backup', async () => {
   const older = '# an older CoSpace skill\n';
   const fixture = await makeFixture(older, digest(older));
   try {
     assert.equal(await installSkill(fixture.directory, desired), 'updated');
     assert.equal(await readFile(fixture.skillFile, 'utf8'), desired);
-    assert.equal((await backups(fixture)).length, 0);
+    const kept = await backups(fixture);
+    assert.equal(kept.length, 1);
+    assert.equal(await readFile(path.join(fixture.directory, kept[0]!), 'utf8'), older);
+    assert.equal(await installSkill(fixture.directory, desired), 'current');
+    assert.equal((await backups(fixture)).length, 1);
   } finally {
     await rm(fixture.home, { recursive: true, force: true });
   }
@@ -89,6 +93,18 @@ test('refuses to replace an edited copy unless asked', async () => {
   try {
     await assert.rejects(installSkill(fixture.directory, desired), /edited or has an invalid/);
     assert.equal(await readFile(fixture.skillFile, 'utf8'), 'my own wording\n');
+  } finally {
+    await rm(fixture.home, { recursive: true, force: true });
+  }
+});
+
+test('refuses a corrupt marker when the skill text differs', async () => {
+  const fixture = await makeFixture('my own wording\n', null);
+  try {
+    await writeFile(fixture.markerFile, 'not json\n');
+    await assert.rejects(installSkill(fixture.directory, desired), /edited or has an invalid/);
+    assert.equal(await readFile(fixture.skillFile, 'utf8'), 'my own wording\n');
+    assert.equal(await readFile(fixture.markerFile, 'utf8'), 'not json\n');
   } finally {
     await rm(fixture.home, { recursive: true, force: true });
   }
@@ -122,6 +138,20 @@ test('adopts an unmanaged copy that already matches without rewriting it', async
     assert.equal((await backups(fixture)).length, 0);
     const marker = JSON.parse(await readFile(fixture.markerFile, 'utf8')) as { sha256: string };
     assert.equal(marker.sha256, digest(desired));
+  } finally {
+    await rm(fixture.home, { recursive: true, force: true });
+  }
+});
+
+test('repairs a corrupt marker when the skill text already matches', async () => {
+  const fixture = await makeFixture(desired, null);
+  try {
+    await writeFile(fixture.markerFile, '{"schema":1,"sha256":\n');
+    assert.equal(await installSkill(fixture.directory, desired), 'current');
+    const marker = JSON.parse(await readFile(fixture.markerFile, 'utf8')) as { sha256: string };
+    assert.equal(marker.sha256, digest(desired));
+    assert.equal(await readFile(fixture.skillFile, 'utf8'), desired);
+    assert.equal((await backups(fixture)).length, 0);
   } finally {
     await rm(fixture.home, { recursive: true, force: true });
   }
