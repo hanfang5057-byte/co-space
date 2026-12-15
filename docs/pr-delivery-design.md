@@ -19,22 +19,22 @@ The writer always runs trusted dev code. A pull request event, completed CI or a
 
 A candidate here is GitHub's temporary merge commit. CI evidence is matched by workflow, PR, head and base pair. GitHub's check API does not independently attest the landed tree. Only a human squash-merges. Immediately before each merge run the existing batch readiness command. Wait for the next dev reconciliation before considering another merge. The service has no merge command.
 
-| Observation | Next actor and evidence |
-| --- | --- |
-| Head behind dev | Sync worker updates only its leased branch, then the new head starts another review |
-| Missing receipt for this head and base | Audit worker publishes evidence through batch pass |
+| Observation                               | Next actor and evidence                                                                                              |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Head behind dev                           | Sync worker updates only its leased branch, then the new head starts another review                                  |
+| Missing receipt for this head and base    | Audit worker publishes evidence through batch pass                                                                   |
 | Missing CI or infrastructure interruption | Retry worker examines the linked run, requests a rerun when appropriate and reports repeated infrastructure failures |
-| Failed technical job | Investigator classifies the failure before opening repair work |
-| Conflict or documented defect | Developer fixes the finding on a new head |
-| Approval required | Maintainer uses the existing protected environment |
-| Eligible | Maintainer rechecks readiness including discussions, Checks and mergeability |
+| Failed technical job                      | Investigator classifies the failure before opening repair work                                                       |
+| Conflict or documented defect             | Developer fixes the finding on a new head                                                                            |
+| Approval required                         | Maintainer uses the existing protected environment                                                                   |
+| Eligible                                  | Maintainer rechecks readiness including discussions, Checks and mergeability                                         |
 
 A queue red cross alone creates no repair. Each required technical job must explicitly succeed. Protected paths override normal risk. Missing risk never clears admission. Holds and unresolved dependencies stop work only on the affected PR. Git history preserves superseded evidence.
 
 ## Rollout
 
 1. Land through the current queue and protected review. Keep the repository variable COSPACE_DELIVERY unset until the workflow is on the default branch (main) through normal promotion. Scheduled, workflow-run and manual triggers rely on that branch.
-2. In an isolated repository verify the writer can create and fast-forward only the intended state ref under the configured branch rules. Protect dev, main and the state branch from unauthorized updates, force pushes and deletion. The workflow requires contents write for state and read access to Actions, Checks, PRs and issues. Do not supply production secrets or execute PR code in the writer. Check that dispatch identities can run the workflow.
+2. In an isolated repository, install a dedicated GitHub App only on that repository with Contents read/write. Add it to the state-branch ruleset bypass list as **Always allow**, and store its app ID and private key as `DELIVERY_WRITER_APP_ID` and `DELIVERY_WRITER_PRIVATE_KEY` repository secrets. The reconcile job uses that App token only for Git pushes; its `GITHUB_TOKEN` remains read-only for GitHub API calls. Since the bypass applies to all rules, the job serializes every writer and is the only credential allowed to update the state branch. Protect dev, main and the state branch from other updates, force pushes and deletion. Do not supply production secrets or execute PR code in the writer. Check that dispatch identities can run the workflow.
 3. Stop legacy queue workers. Set COSPACE_DELIVERY=native in repository variables and trusted worker shells together. Dispatch Agent delivery on dev with action reconcile. Inspect the summary and the orphan cospace-delivery-state branch. The previous merge hook is disabled in this mode. Re-run the contract on the current revision after changing modes. Old queue labels carry no admission authority. Keep agent:batch for identity, agent:review during the existing audit handoff, and Issue, risk and release labels.
 4. Pilot the three open PRs separately. If approval or checks are missing, wait for fresh evidence. A maintainer must approve protected work and merge each eligible PR. Compare the new dev revision after every merge. Never enable auto-merge.
 
