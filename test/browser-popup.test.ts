@@ -72,6 +72,8 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
               ? { ok: false, code: 'HOST_UNAVAILABLE' }
               : mode === 'conflict'
               ? { ok: false, code: 'BRIDGE_IN_USE' }
+              : mode === 'incompatible'
+                ? { ok: false, code: 'UPDATE_EXTENSION' }
               : ok({
                   companionVersion: currentVersion,
                   negotiatedProtocolVersion: 1,
@@ -93,6 +95,10 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
                     },
                   ]
                 : [],
+              lastSession:
+                mode === 'idle'
+                  ? { at: Date.now() - 31 * 24 * 60 * 60 * 1000 }
+                  : null,
                 });
           case 'agents':
             return mode === 'unknown' || mode === 'fresh'
@@ -102,7 +108,11 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
                     id,
                     installed: true,
                     labelled: true,
-                    configured: live && (i === 0 || mode !== 'partial'),
+                    configured:
+                      (mode === 'idle' ||
+                        mode === 'incompatible' ||
+                        ['partial', 'all', 'restart', 'failed'].includes(mode)) &&
+                      (i === 0 || mode !== 'partial'),
                   })),
                 });
           case 'companion-update-query':
@@ -110,7 +120,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
               ? { ok: false, code: 'HOST_UNAVAILABLE' }
               : ok({
               currentVersion,
-              capabilities: ['start'],
+              capabilities: mode === 'incompatible' ? ['check'] : ['start'],
               check: {
                 state: 'up_to_date',
                 currentVersion,
@@ -242,7 +252,13 @@ for (const language of ['en', 'zh'] as const)
         await expectView(
           page,
           ['.settings-screen', '.agent-copy'],
-          ['.recent-section', '.conflict-page'],
+          [
+            '.recent-section',
+            '.conflict-page',
+            '.agent-prompt',
+            '.settings-prompt-title',
+            '.settings-prompt-description',
+          ],
         );
         await run('document.querySelector(".agent-copy").click()');
         await wait('!!window.copied');
@@ -268,7 +284,13 @@ for (const language of ['en', 'zh'] as const)
         await expectView(
           page,
           ['.settings-summary', '.agent-copy'],
-          ['.agent-note', '.companion-version-status:not([hidden])'],
+          [
+            '.agent-note',
+            '.companion-version-status:not([hidden])',
+            '.agent-prompt',
+            '.settings-prompt-title',
+            '.settings-prompt-description',
+          ],
         );
         await run('change("all")');
         await wait('!document.querySelector(".agent-copy")');
@@ -291,6 +313,27 @@ for (const language of ['en', 'zh'] as const)
           ['.agent-prompt'],
         );
         assert.equal(await status('popup.update.failed'), true);
+        await run('change("idle")');
+        await wait(
+          '!document.querySelector(".agent-copy") && !!document.querySelector(".settings-summary")',
+        );
+        await expectView(
+          page,
+          ['.settings-summary'],
+          [
+            '.agent-copy',
+            '.agent-prompt',
+            '.settings-prompt-title',
+            '.settings-prompt-description',
+            '.companion-version-status:not([hidden])',
+          ],
+        );
+        if (process.env.COSPACE_POPUP_REPRO === '1') {
+          await writeFile(
+            'artifacts/popup/' + language + '/idle.png',
+            await page.screenshot(360, 600),
+          );
+        }
         await run('change("restart")');
         await until(() => status('popup.update.restart'), 'restart message', 80);
         if (process.env.COSPACE_POPUP_REPRO === '1') {
@@ -298,9 +341,51 @@ for (const language of ['en', 'zh'] as const)
             'artifacts/popup/' + language + '/restart.png',
             await page.screenshot(360, 600),
           );
-          await expectView(page, ['.companion-version-status'], ['.agent-prompt']);
         }
-        await expectView(page, ['.companion-version-status'], ['.agent-note']);
+        await expectView(
+          page,
+          ['.companion-version-status'],
+          ['.agent-note', '.agent-prompt', '.settings-prompt-title'],
+        );
+      });
+    },
+  );
+
+for (const language of ['en', 'zh'] as const)
+  test(
+    'popup keeps update instructions when compatibility needs attention / ' + language,
+    { skip: chromeBinary ? false : 'Chrome unavailable' },
+    async () => {
+      await withBrowserPage(await entry(language, 'incompatible'), async (page) => {
+        const run = page.evaluate;
+        const wait = (expr: string) => until(() => run(expr), expr, 80);
+        await wait('!!document.querySelector(".status-pill")');
+        await run('document.querySelector(".status-pill").click()');
+        await wait('!document.querySelector(".companion-version-status").hidden');
+        assert.equal(
+          await run(
+            'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.status.incompatible")',
+          ),
+          true,
+        );
+        await expectView(
+          page,
+          ['.settings-prompt-title', '.settings-prompt-description', '.copy-prompt-button'],
+          ['.agent-prompt', '.settings-first-run'],
+        );
+        if (process.env.COSPACE_POPUP_REPRO === '1') {
+          await writeFile(
+            'artifacts/popup/' + language + '/incompatible.png',
+            await page.screenshot(360, 600),
+          );
+        }
+        await run('document.querySelector(".copy-prompt-button").click()');
+        await wait('!!window.copied');
+        const copied = await run('window.copied');
+        assert.ok(
+          typeof copied === 'string' && copied.includes('a'.repeat(32)),
+          'expected the update prompt to carry the extension id',
+        );
       });
     },
   );
