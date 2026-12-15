@@ -17,6 +17,12 @@ use serde_json::json;
 #[test]
 fn oversized_and_stalled_bridge_replies_are_reported_distinctly() {
     let home = std::env::temp_dir().join(format!("cospace-bridge-{}", std::process::id()));
+    // macOS rejects Unix socket paths over 104 bytes; keep the root short.
+    let home = if cfg!(unix) {
+        std::path::PathBuf::from("/tmp").join(format!("cospace-bridge-{}", std::process::id()))
+    } else {
+        home
+    };
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("temporary home");
     std::env::set_var("HOME", &home);
