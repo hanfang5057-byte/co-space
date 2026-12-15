@@ -8,6 +8,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use cospace_companion::doctor::RuntimeStatus;
 use cospace_companion::mcp::skills::SKILL_MARKDOWN;
 use cospace_companion::version::{BRIDGE_PROTOCOL_MAX_SUPPORTED, BRIDGE_PROTOCOL_MIN_SUPPORTED};
 use cospace_companion::{diagnostics, doctor, host, install, mcp, version};
@@ -395,8 +396,12 @@ fn doctor_command(args: &[String]) -> i32 {
         println!("Platform: {} {}", report.platform, report.architecture);
         println!("Executable: {}", report.executable);
         println!("Bridge endpoint: {}", report.bridge_endpoint);
-        match &report.runtime {
-            runtime if runtime.connected => {
+        match report.runtime.status {
+            RuntimeStatus::Connected
+            | RuntimeStatus::ExtensionOffline
+            | RuntimeStatus::ExtensionProtocolMismatch
+            | RuntimeStatus::ExtensionError => {
+                let runtime = &report.runtime;
                 let version = runtime.companion_version.as_deref().unwrap_or("unknown");
                 let protocol = runtime
                     .protocol_version
@@ -405,10 +410,44 @@ fn doctor_command(args: &[String]) -> i32 {
                     "Bridge: answering as {version}, protocol {protocol}, update {}",
                     runtime.update_state.as_deref().unwrap_or("unknown")
                 );
+                match runtime.status {
+                    RuntimeStatus::Connected => {
+                        let mut details = Vec::new();
+                        if let Some(version) = &runtime.extension_version {
+                            details.push(format!("version {version}"));
+                        }
+                        if let Some(protocol) = runtime.extension_protocol_version {
+                            details.push(format!("protocol {protocol}"));
+                        }
+                        if details.is_empty() {
+                            println!("Extension: connected");
+                        } else {
+                            println!("Extension: connected ({})", details.join(", "));
+                        }
+                    }
+                    RuntimeStatus::ExtensionOffline => println!("Extension: not connected"),
+                    RuntimeStatus::ExtensionProtocolMismatch | RuntimeStatus::ExtensionError => {
+                        println!(
+                            "Extension: handshake failed ({})",
+                            runtime.extension_error_code.as_deref().unwrap_or("unknown")
+                        );
+                    }
+                    _ => {}
+                }
             }
-            runtime => println!(
-                "Bridge: not answering ({})",
-                runtime.error_code.as_deref().unwrap_or("unknown")
+            RuntimeStatus::HostOffline => println!("Bridge: not answering (host offline)"),
+            RuntimeStatus::Timeout => println!("Bridge: not answering (timed out)"),
+            RuntimeStatus::ProtocolMismatch => println!(
+                "Bridge: host protocol incompatible ({})",
+                report.runtime.error_code.as_deref().unwrap_or("unknown")
+            ),
+            RuntimeStatus::HostError => println!(
+                "Bridge: host answered with an error ({})",
+                report.runtime.error_code.as_deref().unwrap_or("unknown")
+            ),
+            RuntimeStatus::InvalidResponse => println!(
+                "Bridge: invalid diagnostic reply ({})",
+                report.runtime.error_code.as_deref().unwrap_or("unknown")
             ),
         }
         for browser in &report.browsers {

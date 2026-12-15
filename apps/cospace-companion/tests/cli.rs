@@ -535,7 +535,7 @@ fn uninstall_reports_permission_failure_and_keeps_the_registration() {
 fn install_host_prints_the_agent_label_in_the_mcp_snippet() {
     // Its own home: the other tests share one directory per process and run in
     // parallel, so a label test must not depend on their state.
-    let home = home().join("agent-label");
+    let home = home().with_file_name(format!("cospace-cli-{}-agent-label", std::process::id()));
     std::fs::create_dir_all(&home).expect("create isolated home");
     let options = [
         "install-host",

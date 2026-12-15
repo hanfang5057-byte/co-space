@@ -32,6 +32,33 @@ pub struct Bridge {
     profile: String,
 }
 
+/// Result of a bounded bridge probe that preserves why the probe failed.
+///
+/// Tool calls only need a [`ReviewError`]. Diagnostics additionally distinguish
+/// a missing host from a host that accepted the connection and then stayed
+/// silent, from a host that answered with its own error.
+#[derive(Debug)]
+pub enum BridgeProbe {
+    /// The host returned a result.
+    Answer(Value),
+    /// The host answered with a protocol or request error.
+    HostError(ReviewError),
+    /// The host could not be reached before the deadline.
+    HostOffline,
+    /// The host accepted the request but did not answer before the deadline.
+    Timeout,
+    /// The host answered, but the reply was not a valid bridge response.
+    InvalidResponse(ReviewError),
+}
+
+#[derive(Debug)]
+enum ExchangeFailure {
+    HostOffline,
+    Timeout,
+    Host(ReviewError),
+    Invalid(ReviewError),
+}
+
 impl Bridge {
     /// Create a client for the profile selected by `COSPACE_BROWSER_PROFILE`.
     pub fn new() -> Self {
@@ -69,6 +96,22 @@ impl Bridge {
         args: Value,
         timeout: Duration,
     ) -> Result<Value, ReviewError> {
+        match self.probe(method, args, timeout) {
+            BridgeProbe::Answer(value) => Ok(value),
+            BridgeProbe::HostError(error) | BridgeProbe::InvalidResponse(error) => Err(error),
+            BridgeProbe::HostOffline => Err(extension_offline()),
+            BridgeProbe::Timeout => Err(ReviewError::new(
+                "EXTENSION_OFFLINE",
+                "Browser extension did not respond.",
+            )),
+        }
+    }
+
+    /// Probe one bridge method while preserving the failure classification.
+    ///
+    /// This is the diagnostic variant of [`Bridge::call_with_timeout`]. The
+    /// caller still gets one deadline covering socket setup and the reply.
+    pub fn probe(&self, method: &str, args: Value, timeout: Duration) -> BridgeProbe {
         let profile = self.profile.clone();
         let method = method.to_string();
         let (sender, receiver) = mpsc::channel();
@@ -76,11 +119,12 @@ impl Bridge {
             let _ = sender.send(exchange(&profile, &method, args, timeout));
         });
         match receiver.recv_timeout(timeout) {
-            Ok(result) => result,
-            Err(_) => Err(ReviewError::new(
-                "EXTENSION_OFFLINE",
-                "Browser extension did not respond.",
-            )),
+            Ok(Ok(value)) => BridgeProbe::Answer(value),
+            Ok(Err(ExchangeFailure::HostOffline)) => BridgeProbe::HostOffline,
+            Ok(Err(ExchangeFailure::Timeout)) => BridgeProbe::Timeout,
+            Ok(Err(ExchangeFailure::Host(error))) => BridgeProbe::HostError(error),
+            Ok(Err(ExchangeFailure::Invalid(error))) => BridgeProbe::InvalidResponse(error),
+            Err(_) => BridgeProbe::Timeout,
         }
     }
 }
@@ -91,17 +135,20 @@ impl Default for Bridge {
     }
 }
 
-type Exchange<T> = Result<T, ReviewError>;
-
-fn exchange(profile: &str, method: &str, args: Value, timeout: Duration) -> Exchange<Value> {
+fn exchange(
+    profile: &str,
+    method: &str,
+    args: Value,
+    timeout: Duration,
+) -> Result<Value, ExchangeFailure> {
     let id = create_id();
     if !is_bridge_request_id(&id) {
-        return Err(ReviewError::new(
+        return Err(ExchangeFailure::Invalid(ReviewError::new(
             "INVALID_INPUT",
             "Invalid bridge request ID.",
-        ));
+        )));
     }
-    let mut stream = connect(profile).map_err(|_| extension_offline())?;
+    let mut stream = connect(profile).map_err(|_| ExchangeFailure::HostOffline)?;
     // Stop a peer that accepts the connection and then goes silent. The caller's
     // `recv_timeout` remains the guarantee for transports without this support.
     let _ = stream.set_recv_timeout(Some(timeout));
@@ -110,65 +157,79 @@ fn exchange(profile: &str, method: &str, args: Value, timeout: Duration) -> Exch
     line.push('\n');
     stream
         .write_all(line.as_bytes())
-        .map_err(|_| extension_offline())?;
-    stream.flush().map_err(|_| extension_offline())?;
+        .map_err(|_| ExchangeFailure::HostOffline)?;
+    stream.flush().map_err(|_| ExchangeFailure::HostOffline)?;
 
     let mut reader = BufReader::new(stream);
     // Bound the read itself: the old code read the whole line before deciding it
-    // was too large. A stalled peer is reported as offline, not as a bad reply,
-    // which is what `extension_offline` promises callers.
+    // was too large. A stalled peer is a timeout for diagnostics, and still maps
+    // to `EXTENSION_OFFLINE` for tool calls, not to a bad reply.
     let buffer = match read_line_bounded(&mut reader, MAX_RESPONSE_LINE_BYTES) {
         Ok(Some(buffer)) => buffer,
-        Ok(None) => return Err(extension_offline()),
+        Ok(None) => return Err(ExchangeFailure::HostOffline),
         Err(LineError::TooLong) => {
-            return Err(ReviewError::new(
+            return Err(ExchangeFailure::Invalid(ReviewError::new(
                 "RESULT_TOO_LARGE",
                 "Browser bridge response is too large.",
-            ))
+            )))
         }
         Err(LineError::Malformed) => {
-            return Err(ReviewError::new(
+            return Err(ExchangeFailure::Invalid(ReviewError::new(
                 "INVALID_RESPONSE",
                 "Invalid bridge response",
-            ))
+            )))
         }
-        Err(error) if error.is_timeout() => return Err(extension_offline()),
+        Err(error) if error.is_timeout() => return Err(ExchangeFailure::Timeout),
         Err(_) => {
-            return Err(ReviewError::new(
+            return Err(ExchangeFailure::Invalid(ReviewError::new(
                 "INVALID_RESPONSE",
                 "Invalid bridge response",
-            ))
+            )))
         }
     };
-    let parsed: Value = serde_json::from_str(buffer.trim_end())
-        .map_err(|_| ReviewError::new("INVALID_RESPONSE", "Invalid bridge response"))?;
-    let envelope = as_object(&parsed)
-        .ok_or_else(|| ReviewError::new("INVALID_RESPONSE", "Invalid bridge response"))?;
+    let parsed: Value = serde_json::from_str(buffer.trim_end()).map_err(|_| {
+        ExchangeFailure::Invalid(ReviewError::new(
+            "INVALID_RESPONSE",
+            "Invalid bridge response",
+        ))
+    })?;
+    let envelope = as_object(&parsed).ok_or_else(|| {
+        ExchangeFailure::Invalid(ReviewError::new(
+            "INVALID_RESPONSE",
+            "Invalid bridge response",
+        ))
+    })?;
     match envelope.get("id") {
         Some(Value::String(reply_id)) if *reply_id == id => {}
         _ => {
-            return Err(ReviewError::new(
+            return Err(ExchangeFailure::Invalid(ReviewError::new(
                 "INVALID_RESPONSE",
                 "Invalid bridge response",
-            ))
+            )))
         }
     }
     if let Some(error) = envelope.get("error") {
-        let error = as_object(error)
-            .ok_or_else(|| ReviewError::new("INVALID_RESPONSE", "Invalid bridge error"))?;
+        let error = as_object(error).ok_or_else(|| {
+            ExchangeFailure::Invalid(ReviewError::new("INVALID_RESPONSE", "Invalid bridge error"))
+        })?;
         let code = error.get("code").and_then(Value::as_str);
         let message = error.get("message").and_then(Value::as_str);
         if code.is_none() || message.is_none() {
-            return Err(ReviewError::new("INVALID_RESPONSE", "Invalid bridge error"));
+            return Err(ExchangeFailure::Invalid(ReviewError::new(
+                "INVALID_RESPONSE",
+                "Invalid bridge error",
+            )));
         }
-        return Err(ReviewError::from_bridge(code, message));
+        return Err(ExchangeFailure::Host(ReviewError::from_bridge(
+            code, message,
+        )));
     }
     match envelope.get("result") {
         Some(result) => Ok(result.clone()),
-        None => Err(ReviewError::new(
+        None => Err(ExchangeFailure::Invalid(ReviewError::new(
             "INVALID_RESPONSE",
             "Invalid bridge response",
-        )),
+        ))),
     }
 }
 
