@@ -8,10 +8,11 @@ import { reviewDisplayName, translateExtension } from './i18n.ts';
 import { agentAvatars } from '../../packages/review-ui/src/agents.generated.ts';
 import { compareCompanionVersions } from './companion-version.ts';
 import {
-  activeAgentCount,
   agentRows,
+  agentSummary,
   assistantPhase,
   promptKind as resolvePromptKind,
+  setupView as resolveSetupView,
   type AgentReport,
   type AssistantSession,
   type PromptKind,
@@ -195,13 +196,14 @@ function PopupApp() {
   const [sessions, setSessions] = useState<AssistantSession[]>([]);
   const [agents, setAgents] = useState<AgentReport[]>([]);
   const [lastSession, setLastSession] = useState<{ at: number } | null>(null);
-  const [copiedAgent, setCopiedAgent] = useState<string | null>(null);
   const [agentsFailed, setAgentsFailed] = useState(false);
   const [documents, setDocuments] = useState<ReviewDocumentSummary[]>([]);
   const [documentsLoaded, setDocumentsLoaded] = useState(false);
   const [documentsError, setDocumentsError] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [copyStatus, setCopyStatus] = useState('');
+  const [copyFeedback, setCopyFeedback] = useState<
+    Record<string, { status: 'copied' | 'failed'; message: string }>
+  >({});
   const [conflict, setConflict] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<CompanionUpdateStatus | null>(null);
   const [updateSwitching, setUpdateSwitching] = useState(false);
@@ -209,6 +211,17 @@ function PopupApp() {
   const [updateActionError, setUpdateActionError] = useState('');
   const updateStatusRef = useRef<HTMLElement>(null);
   const updateInitiatedHere = useRef(false);
+  const bridgeRef = useRef<BridgeStatus>('checking');
+  const bridgeCheck = useRef(0);
+  const sessionEpoch = useRef(0);
+  const sessionRequest = useRef(0);
+  const copyAttempts = useRef<Record<string, number>>({});
+  const copyTimers = useRef<Record<string, number>>({});
+
+  function setBridgeState(next: BridgeStatus) {
+    bridgeRef.current = next;
+    setBridge(next);
+  }
 
   async function refreshUpdateStatus(force = false): Promise<void> {
     try {
@@ -261,30 +274,40 @@ function PopupApp() {
   }
 
   async function checkBridge() {
-    setBridge('checking');
+    const attempt = ++bridgeCheck.current;
+    const stateEpoch = sessionEpoch.current;
+    setBridgeState('checking');
     setBridgeDetail(t('popup.bridge.checking'));
     setHostVersion(null);
     try {
       const raw: unknown = await chrome.runtime.sendMessage({ type: 'bridge-ping' });
+      if (attempt !== bridgeCheck.current) return;
       const response: Envelope = isRecord(raw) ? raw : {};
       if (response.ok === true && isRecord(response.result)) {
         const version = compatibleCompanionVersion(response.result);
         if (version !== null) {
+          // A disconnect broadcast can be the one produced by this very ping
+          // failing. The error branches below must still report that probe's
+          // result; only a success from before the disconnect is stale.
+          if (stateEpoch !== sessionEpoch.current) return;
           setHostVersion(version);
           setConflict(false);
-          setBridge('online');
+          setBridgeState('online');
           setBridgeDetail(t('popup.bridge.companionVersion', { version }));
           await refreshSessions();
           return;
         }
         setHostVersion(null);
-        setBridge('attention');
+        setSessions([]);
+        setBridgeState('attention');
         setBridgeDetail(t('popup.bridge.incompatible'));
         return;
       }
       if (response.code === 'BRIDGE_IN_USE') {
+        setSessions([]);
+        setHostVersion(null);
         setConflict(true);
-        setBridge('offline');
+        setBridgeState('offline');
         return;
       }
       if (
@@ -292,28 +315,44 @@ function PopupApp() {
         response.code === 'UPDATE_COMPANION' ||
         response.code === 'BRIDGE_PROTOCOL_MISMATCH'
       ) {
-        setBridge('attention');
+        setSessions([]);
+        setHostVersion(null);
+        setBridgeState('attention');
         setBridgeDetail(t('popup.bridge.extensionMismatch'));
         return;
       }
-      setBridge('offline');
+      setSessions([]);
+      setHostVersion(null);
+      setBridgeState('offline');
       setBridgeDetail(t('popup.bridge.disconnected'));
     } catch {
-      setBridge('offline');
+      if (attempt !== bridgeCheck.current) return;
+      setSessions([]);
+      setHostVersion(null);
+      setBridgeState('offline');
       setBridgeDetail(t('popup.bridge.unreachable'));
     }
   }
 
   async function refreshSessions(): Promise<void> {
+    const epoch = sessionEpoch.current;
+    const request = ++sessionRequest.current;
+    const current = () => request === sessionRequest.current && epoch === sessionEpoch.current;
     try {
       const raw: unknown = await chrome.runtime.sendMessage({ type: 'sessions' });
-      setSessions(parseSessions(raw));
+      if (!current()) return;
+      const next = parseSessions(raw);
       setLastSession(parseLastSession(raw));
+      // A bridge disconnect invalidates its sessions. Keep the remembered
+      // timestamp for the idle state, but never present a stale session as live.
+      setSessions(bridgeRef.current === 'online' ? next : []);
     } catch {
+      if (!current()) return;
       setSessions([]);
     }
     try {
       const raw: unknown = await chrome.runtime.sendMessage({ type: 'agents' });
+      if (!current()) return;
       setAgents(parseAgents(raw));
       companionExecutable =
         isRecord(raw) && isRecord(raw.result) && typeof raw.result.executable === 'string'
@@ -325,6 +364,7 @@ function PopupApp() {
         !isRecord(raw) || raw.ok !== true || (isRecord(raw.result) && raw.result.failed === true),
       );
     } catch {
+      if (!current()) return;
       setAgents([]);
     }
   }
@@ -337,25 +377,39 @@ function PopupApp() {
       if (isRecord(raw) && raw.type === 'bridge-state' && typeof raw.inUse === 'boolean')
         setConflict(raw.inUse);
       if (isRecord(raw) && raw.type === 'companion-restarting') setUpdateSwitching(true);
-      if (isRecord(raw) && raw.type === 'sessions-changed')
+      if (isRecord(raw) && raw.type === 'sessions-changed' && bridgeRef.current === 'online')
         setSessions(parseSessions({ ok: true, result: { sessions: raw.sessions } }));
       if (isRecord(raw) && raw.type === 'bridge-state' && raw.connected === true) {
-        setBridge('online');
         setUpdateSwitching(false);
+        // A bridge ping itself broadcasts this event. Only start a check when
+        // no check is already in flight, otherwise the answer would trigger
+        // another ping forever.
+        if (bridgeRef.current === 'offline' || bridgeRef.current === 'attention')
+          void checkBridge();
+        else void refreshSessions();
         void refreshUpdateStatus();
-        void refreshSessions();
       }
       if (
         isRecord(raw) &&
         raw.type === 'bridge-state' &&
         raw.connected === false &&
         raw.inUse !== true
-      )
-        setBridge((current) => (current === 'attention' ? current : 'offline'));
+      ) {
+        sessionEpoch.current += 1;
+        setSessions([]);
+        setHostVersion(null);
+        if (bridgeRef.current !== 'attention') setBridgeState('offline');
+      }
     };
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
     return () => chrome.runtime.onMessage.removeListener(onRuntimeMessage);
   }, []);
+  useEffect(
+    () => () => {
+      for (const timer of Object.values(copyTimers.current)) window.clearTimeout(timer);
+    },
+    [],
+  );
 
   const operationPhase = updateStatus?.operation?.phase;
   const updateInProgress =
@@ -393,39 +447,71 @@ function PopupApp() {
       .finally(() => setDocumentsLoaded(true));
   }, [conflict]);
 
-  async function copyText(text: string, successMessage: string) {
+  async function copyText(text: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text);
-      setCopyStatus(successMessage);
+      return true;
     } catch {
       const area = document.createElement('textarea');
       area.value = text;
       area.style.position = 'fixed';
       area.style.opacity = '0';
       document.body.append(area);
-      area.select();
-      const copied = document.execCommand('copy');
-      area.remove();
-      setCopyStatus(copied ? successMessage : t('popup.copy.failed'));
+      try {
+        area.select();
+        return document.execCommand('copy');
+      } catch {
+        return false;
+      } finally {
+        area.remove();
+      }
     }
   }
 
-  async function copySetupPrompt() {
-    await copyText(agentPrompt(promptKind), t(promptCopiedKey[promptKind]));
+  /**
+   * Give each copy button its own feedback, guarded against an older clipboard
+   * promise or a later click overwriting the outcome of the current attempt.
+   */
+  async function copyWithFeedback(
+    target: string,
+    text: string,
+    successMessage: string,
+    clearAfter = 0,
+  ) {
+    const attempt = (copyAttempts.current[target] ?? 0) + 1;
+    copyAttempts.current[target] = attempt;
+    const prior = copyTimers.current[target];
+    if (prior !== undefined) {
+      window.clearTimeout(prior);
+      delete copyTimers.current[target];
+    }
+    const copied = await copyText(text);
+    if (copyAttempts.current[target] !== attempt) return;
+    setCopyFeedback((current) => ({
+      ...current,
+      [target]: {
+        status: copied ? 'copied' : 'failed',
+        message: copied ? successMessage : t('popup.copy.failed'),
+      },
+    }));
+    if (copied && clearAfter > 0)
+      copyTimers.current[target] = window.setTimeout(() => {
+        if (copyAttempts.current[target] !== attempt) return;
+        setCopyFeedback((current) => {
+          const next = { ...current };
+          delete next[target];
+          return next;
+        });
+        delete copyTimers.current[target];
+      }, clearAfter);
   }
 
-  /**
-   * Copy one Agent's setup text and show "copied" for a moment.
-   *
-   * The label is the only feedback the popup can give: the copy itself happens
-   * through a hidden textarea, so there is nothing else to observe.
-   */
-  async function copyAgentPrompt(agent: string, kind: PromptKind) {
-    await copyText(agentPrompt(kind, agent), t(promptCopiedKey[kind]));
-    setCopiedAgent(agent);
-    window.setTimeout(() => {
-      setCopiedAgent((current) => (current === agent ? null : current));
-    }, 2000);
+  async function copySetupPrompt(target: 'first-run' | 'update') {
+    await copyWithFeedback(target, agentPrompt(promptKind), t(promptCopiedKey[promptKind]));
+  }
+
+  async function copyAgentPrompt(agent: string | null, target: string) {
+    await copyWithFeedback(target, agentPrompt(promptKind, agent), t('popup.agent.copied'), 2000);
   }
 
   function openDocument(id: string) {
@@ -435,7 +521,8 @@ function PopupApp() {
   }
 
   const recommendedVersion = updateStatus?.check.latestVersion;
-  const mcpVersions = [...new Set(sessions.map((runtime) => runtime.companionVersion))];
+  const currentSessions = bridge === 'offline' ? [] : sessions;
+  const mcpVersions = [...new Set(currentSessions.map((runtime) => runtime.companionVersion))];
   const versionMismatch =
     hostVersion !== null && mcpVersions.some((version) => version !== hostVersion);
   const versionBehind = Boolean(
@@ -463,14 +550,7 @@ function PopupApp() {
     (!restartNeeded && (versionMismatch || versionBehind));
   // Detection cannot see every client (remote hosts, in-process plugins), so the
   // remembered session decides whether this machine has ever been configured.
-  const phase = assistantPhase({ sessions, lastSession, now: Date.now() });
-  const setupComplete =
-    bridge === 'online' &&
-    phase !== 'unconfigured' &&
-    !versionMismatch &&
-    !versionBehind &&
-    !restartNeeded &&
-    !updateRequired;
+  const phase = assistantPhase({ sessions: currentSessions, lastSession, now: Date.now() });
   const promptKind: PromptKind = resolvePromptKind({
     updateRequired,
     connectorOnline: bridge === 'online',
@@ -483,6 +563,16 @@ function PopupApp() {
         operationPhase === 'retryable' ||
         operationPhase === 'failed' ||
         (operationPhase === 'succeeded' && restartNeeded)));
+  const setupView = resolveSetupView({
+    bridge,
+    phase,
+    hostVersion,
+    hasUpdateStatus: updateStatus !== null,
+    hasSessions: currentSessions.length > 0,
+    hasLastSession: lastSession !== null,
+  });
+  const firstRun = setupView === 'first-run';
+  const unknownDisconnected = setupView === 'unknown' && !updateRequired && !autoUpdateView;
   const updateMessage =
     updateSwitching || operationPhase === 'switching' || operationPhase === 'rollback'
       ? t('popup.update.switching')
@@ -525,9 +615,10 @@ function PopupApp() {
   // reloaded) must not leak a raw message key into the header.
   const versionText = t('popup.brandVersion', { version: extensionVersion });
   const versionLabel = versionText === 'popup.brandVersion' ? `v${extensionVersion}` : versionText;
-  const activeAgents = activeAgentCount(sessions);
-  const unconfigured = agents.filter((agent) => !agent.configured).length;
-  const rows = agentRows(agents, sessions);
+  const rows = agentRows(agents, currentSessions);
+  const summary = agentSummary(rows);
+  const activeAgents = summary.active;
+  const unconfigured = summary.unconfigured;
   const agentName = (id: string): string =>
     reviewDisplayName(`agent.${agentVocabulary(id)}`) ?? t(`agent.${agentVocabulary(id)}`) ?? id;
   const agentMeta = (row: {
@@ -539,7 +630,7 @@ function PopupApp() {
       ? t('popup.agent.metaOnline', {
           version: row.companionVersion ?? '',
           age: heartbeatAge(
-            sessions.find((session) => (session.agent ?? 'agent') === row.id)?.lastSeenAt ??
+            currentSessions.find((session) => (session.agent ?? 'agent') === row.id)?.lastSeenAt ??
               Date.now(),
           ),
         })
@@ -549,30 +640,44 @@ function PopupApp() {
   const mcpVersionLabel = mcpVersions.join(', ');
   const companionStatusMessage =
     updateMessage ??
-    (bridge === 'attention'
-      ? t('popup.bridge.status.incompatible')
-      : bridge === 'offline' && !mcpVersions.length
-        ? t('popup.bridge.status.notConnected')
-        : versionBehind && recommendedVersion
-          ? t('popup.bridge.status.updateAvailable', { version: recommendedVersion })
-          : versionMismatch
-            ? t('popup.bridge.status.versionMismatch', {
-                hostVersion: hostVersion ?? '',
-                mcpVersion: mcpVersionLabel,
-              })
-            : hostVersion && !mcpVersions.length
-              ? t('popup.bridge.status.waitingForAssistant', { version: hostVersion })
-              : hostVersion && mcpVersionLabel && recommendedVersion
-                ? t('popup.bridge.status.upToDate', {
-                    hostVersion,
-                    mcpVersion: mcpVersionLabel,
-                  })
-                : hostVersion && mcpVersionLabel
-                  ? t('popup.bridge.status.connectedNoLatest', {
+    (unknownDisconnected
+      ? t('popup.bridge.unreachable')
+      : bridge === 'attention'
+        ? t('popup.bridge.status.incompatible')
+        : bridge === 'offline'
+          ? t('popup.bridge.status.notConnected')
+          : versionBehind && recommendedVersion
+            ? t('popup.bridge.status.updateAvailable', { version: recommendedVersion })
+            : versionMismatch
+              ? t('popup.bridge.status.versionMismatch', {
+                  hostVersion: hostVersion ?? '',
+                  mcpVersion: mcpVersionLabel,
+                })
+              : hostVersion && !mcpVersions.length
+                ? t('popup.bridge.status.waitingForAssistant', { version: hostVersion })
+                : hostVersion && mcpVersionLabel && recommendedVersion
+                  ? t('popup.bridge.status.upToDate', {
                       hostVersion,
                       mcpVersion: mcpVersionLabel,
                     })
-                  : t('popup.bridge.status.notConnected'));
+                  : hostVersion && mcpVersionLabel
+                    ? t('popup.bridge.status.connectedNoLatest', {
+                        hostVersion,
+                        mcpVersion: mcpVersionLabel,
+                      })
+                    : t('popup.bridge.status.notConnected'));
+
+  const copyMessage = (target: string): string => copyFeedback[target]?.message ?? '';
+  const agentCopyLabel = (target: string, fallbackKey: string): string => {
+    const status = copyFeedback[target]?.status;
+    return t(
+      status === 'copied'
+        ? 'popup.agent.copied'
+        : status === 'failed'
+          ? 'popup.copy.failed'
+          : fallbackKey,
+    );
+  };
 
   if (conflict)
     return <ConflictPage onRetry={() => void checkBridge()} checking={bridge === 'checking'} />;
@@ -618,183 +723,192 @@ function PopupApp() {
 
       {settingsOpen ? (
         <section className="settings-screen" aria-label={t('popup.settings.label')}>
-          <section className="settings-section">
-            <h2 className="settings-section-title">{t('popup.settings.connection')}</h2>
-            <ul className="settings-list">
-              <li className="settings-row">
-                <span className="settings-copy">
-                  <strong>{t('popup.module.connector')}</strong>
-                  <span>
-                    {hostVersion
-                      ? t('popup.settings.connectorMeta', { version: hostVersion })
-                      : bridgeDetail}
-                  </span>
-                </span>
-                <StatusChip
-                  tone={connectorChip.tone}
-                  ring={connectorChip.ring}
-                  label={t(connectorChip.key)}
-                />
-              </li>
-            </ul>
-          </section>
-          <section className="settings-section">
-            <div className="settings-heading">
-              <h2 className="settings-section-title">{t('popup.settings.agents')}</h2>
-              {rows.length > 0 && (
-                <span className="settings-summary">
-                  {unconfigured === 0
-                    ? t('popup.agent.summaryAll', { total: rows.length })
-                    : t('popup.agent.summary', { total: rows.length, unconfigured })}
-                </span>
-              )}
-            </div>
-            <ul className="settings-list">
-              {rows.map((row) => (
-                <li className="settings-row" key={row.id}>
-                  <img
-                    className="agent-avatar"
-                    src={agentAvatars[agentVocabulary(row.id)] ?? agentAvatars.agent}
-                    alt=""
-                    aria-hidden="true"
-                  />
-                  <span className="settings-copy">
-                    <strong>{agentName(row.id)}</strong>
-                    <span>{agentMeta(row)}</span>
-                  </span>
-                  {row.state === 'unconfigured' ? (
-                    <button
-                      className="agent-copy"
-                      type="button"
-                      onClick={() => void copyAgentPrompt(row.id, 'configure')}
-                    >
-                      {t(copiedAgent === row.id ? 'popup.agent.copied' : 'popup.agent.copy')}
-                    </button>
-                  ) : (
-                    <StatusChip
-                      tone={row.state === 'online' ? 'success' : 'idle'}
-                      ring={row.state !== 'online'}
-                      label={t(
-                        row.state === 'online' ? 'popup.chip.online' : 'popup.chip.configured',
-                      )}
-                    />
-                  )}
-                </li>
-              ))}
-            </ul>
-            {agentsFailed && rows.length === 0 && (
-              <p className="agent-note" role="status">
-                {t('popup.agent.unavailable')}
-              </p>
-            )}
-            <div className="agent-other-block">
-              <button
-                className="agent-other"
-                type="button"
-                onClick={() => void copyAgentPrompt('other', 'install')}
-              >
-                {t(copiedAgent === 'other' ? 'popup.agent.copied' : 'popup.agent.other')}
-              </button>
-              <p className="agent-other-hint">{t('popup.agent.otherHint')}</p>
-            </div>
-          </section>
-          <section
-            ref={updateStatusRef}
-            tabIndex={-1}
-            className="companion-version-status"
-            aria-live="polite"
-            hidden={!updateMessage && bridge === 'online'}
-          >
-            {(updateMessage || bridge !== 'online') && <span>{companionStatusMessage}</span>}
-            {updateStatus?.capabilities.includes('check') &&
-              !updateInProgress &&
-              updateStatus.check.state !== 'checking' && (
-                <button type="button" onClick={() => void refreshUpdateStatus(true)}>
-                  {t('popup.update.check')}
-                </button>
-              )}
-          </section>
-          {autoUpdateView ? (
-            <>
-              {(operationPhase !== 'succeeded' || updateAvailable) && (
-                <h2 className="settings-prompt-title">{t('popup.update.title')}</h2>
-              )}
-              {(updateAvailable || updateInProgress || operationPhase === 'retryable') && (
-                <button
-                  className="copy-prompt-button"
-                  type="button"
-                  aria-disabled={updateInProgress || updateActionPending}
-                  onClick={() => {
-                    if (!updateInProgress && !updateActionPending) void startUpdate();
-                  }}
-                >
-                  {t(
-                    updateInProgress || updateActionPending
-                      ? 'popup.update.working'
-                      : operationPhase === 'retryable' || operationPhase === 'failed'
-                        ? 'popup.update.retry'
-                        : 'popup.update.action',
-                  )}
-                </button>
-              )}
-              {operationPhase === 'failed' && (
-                <button
-                  className="copy-prompt-button"
-                  type="button"
-                  onClick={() => void copySetupPrompt()}
-                >
-                  <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
-                  {t('popup.settings.copyUpdatePrompt')}
-                </button>
-              )}
-              <p className="action-status" role="status">
-                {updateActionError || copyStatus}
-              </p>
-            </>
-          ) : setupComplete ? null : (
-            <>
-              <h2 className="settings-prompt-title">
-                {t(
-                  promptKind === 'update'
-                    ? 'popup.settings.updatePromptTitle'
-                    : promptKind === 'configure'
-                      ? 'popup.settings.configurePromptTitle'
-                      : 'popup.settings.promptTitle',
-                )}
+          {firstRun ? (
+            <section className="settings-first-run" aria-labelledby="first-run-title">
+              <h2 id="first-run-title" className="first-run-title">
+                {t('popup.settings.firstRunTitle')}
               </h2>
-              <p className="settings-prompt-description">
-                {t(
-                  promptKind === 'update'
-                    ? 'popup.settings.updatePromptDescription'
-                    : promptKind === 'configure'
-                      ? 'popup.settings.configurePromptDescription'
-                      : 'popup.settings.promptDescription',
-                )}
-              </p>
-              <textarea
-                className="agent-prompt"
-                aria-label={t('popup.settings.promptLabel')}
-                readOnly
-                spellCheck={false}
-                value={agentPrompt(promptKind)}
-              />
+              <p className="first-run-description">{t('popup.settings.firstRunDescription')}</p>
               <button
                 className="copy-prompt-button"
                 type="button"
-                onClick={() => void copySetupPrompt()}
+                onClick={() => void copySetupPrompt('first-run')}
               >
                 <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
-                {t(
-                  promptKind === 'update'
-                    ? 'popup.settings.copyUpdatePrompt'
-                    : promptKind === 'configure'
-                      ? 'popup.settings.copyConfigurePrompt'
-                      : 'popup.settings.copyPrompt',
-                )}
+                {t('popup.settings.copyInstallPrompt')}
               </button>
               <p className="action-status" role="status" aria-live="polite">
-                {copyStatus || t('popup.settings.promptContents')}
+                {copyMessage('first-run') || t('popup.settings.firstRunHint')}
               </p>
+              <footer className="popup-footer settings-first-run-footer">
+                <span className="privacy-mark" aria-hidden="true">
+                  <svg viewBox="0 0 16 16">
+                    <rect x="3" y="7" width="10" height="7" rx="1.5" />
+                    <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+                  </svg>
+                </span>
+                <span>{t('popup.privacy.localOnly')}</span>
+              </footer>
+            </section>
+          ) : (
+            <>
+              <section className="settings-section">
+                <h2 className="settings-section-title">{t('popup.settings.connection')}</h2>
+                <ul className="settings-list">
+                  <li className="settings-row">
+                    <span className="settings-copy">
+                      <strong>{t('popup.module.connector')}</strong>
+                      <span>
+                        {hostVersion
+                          ? t('popup.settings.connectorMeta', { version: hostVersion })
+                          : bridgeDetail}
+                      </span>
+                    </span>
+                    <StatusChip
+                      tone={connectorChip.tone}
+                      ring={connectorChip.ring}
+                      label={t(connectorChip.key)}
+                    />
+                  </li>
+                </ul>
+              </section>
+              <section className="settings-section">
+                <div className="settings-heading">
+                  <h2 className="settings-section-title">{t('popup.settings.agents')}</h2>
+                  {rows.length > 0 && (
+                    <span className="settings-summary">
+                      {unconfigured === 0
+                        ? t('popup.agent.summaryAll', { total: rows.length })
+                        : t('popup.agent.summary', { total: rows.length, unconfigured })}
+                    </span>
+                  )}
+                </div>
+                <ul className="settings-list">
+                  {rows.map((row) => (
+                    <li className="settings-row" key={row.id}>
+                      <img
+                        className="agent-avatar"
+                        src={agentAvatars[agentVocabulary(row.id)] ?? agentAvatars.agent}
+                        alt=""
+                        aria-hidden="true"
+                      />
+                      <span className="settings-copy">
+                        <strong>{agentName(row.id)}</strong>
+                        <span>{agentMeta(row)}</span>
+                      </span>
+                      {row.state === 'unconfigured' ? (
+                        <button
+                          className="agent-copy"
+                          type="button"
+                          onClick={() => void copyAgentPrompt(row.id, `agent:${row.id}`)}
+                        >
+                          {agentCopyLabel(`agent:${row.id}`, 'popup.agent.copy')}
+                        </button>
+                      ) : (
+                        <StatusChip
+                          tone={row.state === 'online' ? 'success' : 'idle'}
+                          ring={row.state !== 'online'}
+                          label={t(
+                            row.state === 'online' ? 'popup.chip.online' : 'popup.chip.configured',
+                          )}
+                        />
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {agentsFailed && rows.length === 0 && (
+                  <p className="agent-note" role="status">
+                    {t('popup.agent.unavailable')}
+                  </p>
+                )}
+                <div className="agent-other-block">
+                  <button
+                    className="agent-other"
+                    type="button"
+                    onClick={() => void copyAgentPrompt(null, 'other')}
+                  >
+                    {agentCopyLabel('other', 'popup.agent.other')}
+                  </button>
+                  <p className="agent-other-hint">{t('popup.agent.otherHint')}</p>
+                </div>
+              </section>
+              <section
+                ref={updateStatusRef}
+                tabIndex={-1}
+                className="companion-version-status"
+                aria-live="polite"
+                hidden={!updateMessage && bridge === 'online'}
+              >
+                {(updateMessage || bridge !== 'online') && <span>{companionStatusMessage}</span>}
+                {updateStatus?.capabilities.includes('check') &&
+                  !updateInProgress &&
+                  updateStatus.check.state !== 'checking' && (
+                    <button type="button" onClick={() => void refreshUpdateStatus(true)}>
+                      {t('popup.update.check')}
+                    </button>
+                  )}
+                {unknownDisconnected && (
+                  <button type="button" onClick={() => void checkBridge()}>
+                    {t('popup.bridge.retry')}
+                  </button>
+                )}
+              </section>
+              {unknownDisconnected ? null : autoUpdateView ? (
+                <>
+                  {(operationPhase !== 'succeeded' || updateAvailable) && (
+                    <h2 className="settings-prompt-title">{t('popup.update.title')}</h2>
+                  )}
+                  {(updateAvailable || updateInProgress || operationPhase === 'retryable') && (
+                    <button
+                      className="copy-prompt-button"
+                      type="button"
+                      aria-disabled={updateInProgress || updateActionPending}
+                      onClick={() => {
+                        if (!updateInProgress && !updateActionPending) void startUpdate();
+                      }}
+                    >
+                      {t(
+                        updateInProgress || updateActionPending
+                          ? 'popup.update.working'
+                          : operationPhase === 'retryable' || operationPhase === 'failed'
+                            ? 'popup.update.retry'
+                            : 'popup.update.action',
+                      )}
+                    </button>
+                  )}
+                  {operationPhase === 'failed' && (
+                    <button
+                      className="copy-prompt-button"
+                      type="button"
+                      onClick={() => void copySetupPrompt('update')}
+                    >
+                      <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
+                      {t('popup.settings.copyUpdatePrompt')}
+                    </button>
+                  )}
+                  <p className="action-status" role="status">
+                    {updateActionError || copyMessage('update')}
+                  </p>
+                </>
+              ) : updateRequired ? (
+                <>
+                  <h2 className="settings-prompt-title">{t('popup.update.title')}</h2>
+                  <p className="settings-prompt-description">
+                    {t('popup.settings.updatePromptDescription')}
+                  </p>
+                  <button
+                    className="copy-prompt-button"
+                    type="button"
+                    onClick={() => void copySetupPrompt('update')}
+                  >
+                    <Copy size={16} strokeWidth={1.8} aria-hidden="true" />
+                    {t('popup.settings.copyUpdatePrompt')}
+                  </button>
+                  <p className="action-status" role="status" aria-live="polite">
+                    {copyMessage('update')}
+                  </p>
+                </>
+              ) : null}
             </>
           )}
         </section>

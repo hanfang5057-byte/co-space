@@ -105,23 +105,32 @@ done
 
 fail() {
   echo "CoSpace install failed: $1" >&2
+  echo 'Companion binary and browser registration were not completed; Skill not run.' >&2
+  echo 'Fix the cause and rerun this installer.' >&2
   exit 1
 }
 
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{ print tolower($1) }'
+    SHA256_LINE=$(sha256sum "$1") || return 1
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{ print tolower($1) }'
+    SHA256_LINE=$(shasum -a 256 "$1") || return 1
   else
     return 1
   fi
+  SHA256_VALUE=$(printf '%s\n' "$SHA256_LINE" | awk 'NR == 1 { print tolower($1) }')
+  [ -n "$SHA256_VALUE" ] || return 1
+  printf '%s\n' "$SHA256_VALUE"
+}
+
+try_fetch() {
+  # $1 URL, $2 destination. Bounded connect/total time with two retries.
+  curl -fsSL --connect-timeout 8 --max-time 180 --retry 2 --retry-delay 1 \
+    -o "$2" "$1" 2>/dev/null
 }
 
 fetch() {
-  # $1 URL, $2 destination. Bounded connect/total time with two retries.
-  curl -fsSL --connect-timeout 8 --max-time 180 --retry 2 --retry-delay 1 \
-    -o "$2" "$1" 2>/dev/null || fail "could not download $1"
+  try_fetch "$1" "$2" || fail "could not download $1"
 }
 
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -132,15 +141,41 @@ fi
 BIN_LINK="$INSTALL_ROOT/bin/cospace-companion"
 
 if [ "$UNINSTALL" = true ]; then
-  if [ -x "$BIN_LINK" ]; then
-    if [ -n "$BROWSERS" ]; then
-      "$BIN_LINK" uninstall-host --browser "$BROWSERS" || true
-    else
-      "$BIN_LINK" uninstall-host || true
-    fi
-  else
-    echo 'No CoSpace Companion installation was found; browser registration was not changed.' >&2
+  if [ ! -d "$INSTALL_ROOT" ]; then
+    echo 'No CoSpace Companion installation was found; nothing to remove.'
+    exit 0
   fi
+  UNINSTALL_BIN=
+  if [ -x "$BIN_LINK" ]; then
+    UNINSTALL_BIN="$BIN_LINK"
+  else
+    for candidate in "$INSTALL_ROOT"/versions/*/cospace-companion; do
+      if [ -x "$candidate" ]; then
+        UNINSTALL_BIN="$candidate"
+      fi
+    done
+  fi
+  if [ -z "$UNINSTALL_BIN" ]; then
+    echo 'CoSpace Companion files remain, but the executable entry is missing; browser registrations were not changed.' >&2
+    echo "Inspect and restore $INSTALL_ROOT, or remove the browser registrations manually, then retry uninstall." >&2
+    exit 1
+  fi
+  if [ -n "$BROWSERS" ]; then
+    if "$UNINSTALL_BIN" uninstall-host --browser "$BROWSERS"; then UNINSTALL_STATUS=0; else UNINSTALL_STATUS=$?; fi
+  else
+    if "$UNINSTALL_BIN" uninstall-host; then UNINSTALL_STATUS=0; else UNINSTALL_STATUS=$?; fi
+  fi
+  if [ "$UNINSTALL_STATUS" -ne 0 ]; then
+    echo "CoSpace Companion was not fully removed; $INSTALL_ROOT was kept for retry." >&2
+    exit "$UNINSTALL_STATUS"
+  fi
+  case "$BROWSERS" in
+    ''|all) ;;
+    *)
+      echo "CoSpace Companion is kept at $INSTALL_ROOT because other browser registrations may still use it. Run this command without --browser to remove it completely."
+      exit 0
+      ;;
+  esac
   rm -rf "$INSTALL_ROOT"
   echo 'CoSpace Companion removed. Your documents stay in the browser extension.'
   exit 0
@@ -174,7 +209,7 @@ trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 fetch "$DOWNLOAD_BASE/$VERSION/$ARCHIVE" "$TEMP_DIR/$ARCHIVE"
 fetch "$DOWNLOAD_BASE/$VERSION/$ARCHIVE.sha256" "$TEMP_DIR/$ARCHIVE.sha256"
 EXPECTED=$(awk 'NR == 1 { print tolower($1) }' "$TEMP_DIR/$ARCHIVE.sha256")
-ACTUAL=$(sha256_of "$TEMP_DIR/$ARCHIVE") || fail 'no SHA-256 tool is available'
+ACTUAL=$(sha256_of "$TEMP_DIR/$ARCHIVE") || fail 'could not calculate the SHA-256 checksum'
 if [ -z "$EXPECTED" ]; then
   fail "the checksum file for $ARCHIVE is empty"
 fi
@@ -182,14 +217,63 @@ if [ "$EXPECTED" != "$ACTUAL" ]; then
   fail "checksum mismatch for $ARCHIVE; the download was rejected"
 fi
 
-mkdir -p "$VERSION_ROOT"
-tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$VERSION_ROOT"
-chmod 755 "$TARGET_BIN"
-if [ ! -x "$TARGET_BIN" ]; then
-  fail 'the archive did not contain cospace-companion'
+mkdir "$TEMP_DIR/stage"
+tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/stage"
+STAGED="$TEMP_DIR/stage/cospace-companion"
+[ -f "$STAGED" ] && [ ! -L "$STAGED" ] || fail 'the archive did not contain cospace-companion'
+chmod 755 "$STAGED"
+mkdir -p "$VERSION_ROOT" "$INSTALL_ROOT/bin"
+[ ! -L "$TARGET_BIN" ] && [ ! -d "$TARGET_BIN" ] && [ ! -d "$BIN_LINK" ] ||
+  fail 'unsafe installation destination; Skill not run'
+# Keep the journal on the destination volume, including on failed recovery.
+JOURNAL=$(mktemp -d "$INSTALL_ROOT/.install.XXXXXX")
+restore_entry() {
+  if [ -e "$JOURNAL/$1" ] || [ -L "$JOURNAL/$1" ]; then
+    mv -f "$JOURNAL/$1" "$2"
+  else
+    rm -f "$2"
+  fi
+}
+rollback_install() {
+  status=$?
+  trap - EXIT HUP INT TERM
+  set +e
+  residual=
+  if [ "$changed_target" = yes ]; then
+    restore_entry target "$TARGET_BIN" || residual="$TARGET_BIN"
+  fi
+  if [ "$changed_entry" = yes ]; then
+    restore_entry entry "$BIN_LINK" || residual="$residual $BIN_LINK"
+  fi
+  if [ -n "$residual" ]; then
+    echo "Rollback incomplete: $residual; backups: $JOURNAL; browser registration was not completed; Skill not run" >&2
+  else
+    echo "Binary and entry rolled back; browser registration was not completed; Skill not run" >&2
+    rm -rf "$JOURNAL"
+  fi
+  rm -rf "$TEMP_DIR"
+  exit "$status"
+}
+changed_target=no
+changed_entry=no
+trap rollback_install EXIT
+trap 'exit 1' HUP INT TERM
+if [ -L "$BIN_LINK" ]; then
+  previous=$(readlink "$BIN_LINK")
+  ln -s "$previous" "$JOURNAL/entry"
+elif [ -e "$BIN_LINK" ]; then
+  fail 'refusing to replace an unmanaged entry'
 fi
-mkdir -p "$INSTALL_ROOT/bin"
-ln -sf "$TARGET_BIN" "$BIN_LINK"
+if [ -e "$TARGET_BIN" ]; then
+  [ -f "$TARGET_BIN" ] || fail 'invalid version entry'
+  cp -p "$TARGET_BIN" "$JOURNAL/target"
+fi
+cp -p "$STAGED" "$JOURNAL/new"
+ln -s "$TARGET_BIN" "$JOURNAL/link"
+mv -f "$JOURNAL/new" "$TARGET_BIN"
+changed_target=yes
+mv -f "$JOURNAL/link" "$BIN_LINK"
+changed_entry=yes
 
 set -- install-host
 if [ -n "$BROWSERS" ]; then
@@ -203,33 +287,182 @@ for EXTENSION_ID in $EXTENSION_IDS; do
 done
 echo
 "$BIN_LINK" "$@" || fail 'browser registration failed'
+trap 'rm -rf "$TEMP_DIR"' EXIT
+trap - HUP INT TERM
+rm -rf "$JOURNAL"
+
+# Return success when a path under $HOME contains a symbolic link or the wrong type.
+# $1 is the absolute path, $2 is `dir` or `file`.
+skill_path_unsafe() {
+  SKILL_PATH=$1
+  SKILL_KIND=$2
+  case "$SKILL_PATH" in
+    "$HOME"/*) ;;
+    *) return 0 ;;
+  esac
+  SKILL_REL=${SKILL_PATH#"$HOME"/}
+  SKILL_CURRENT=$HOME
+  while :; do
+    case "$SKILL_REL" in
+      */*) SKILL_PART=${SKILL_REL%%/*}; SKILL_REL=${SKILL_REL#*/}; SKILL_FINAL=0 ;;
+      *) SKILL_PART=$SKILL_REL; SKILL_REL=; SKILL_FINAL=1 ;;
+    esac
+    SKILL_CURRENT="$SKILL_CURRENT/$SKILL_PART"
+    if [ -L "$SKILL_CURRENT" ]; then
+      return 0
+    fi
+    if [ "$SKILL_FINAL" -eq 0 ]; then
+      if [ -e "$SKILL_CURRENT" ] && [ ! -d "$SKILL_CURRENT" ]; then
+        return 0
+      fi
+      continue
+    fi
+    if [ "$SKILL_KIND" = 'dir' ]; then
+      if [ -e "$SKILL_CURRENT" ] && [ ! -d "$SKILL_CURRENT" ]; then
+        return 0
+      fi
+    elif [ -e "$SKILL_CURRENT" ] && [ ! -f "$SKILL_CURRENT" ]; then
+      return 0
+    fi
+    return 1
+  done
+}
+
+# Print the recorded digest when the marker is valid. Return 1 when it is absent
+# or malformed, and 2 when an existing marker could not be read.
+read_skill_marker() {
+  if [ ! -e "$1" ]; then
+    return 1
+  fi
+  if [ ! -f "$1" ] || [ -L "$1" ]; then
+    return 1
+  fi
+  if ! SKILL_MARKER_JSON=$(tr -d '[:space:]' < "$1" 2>/dev/null); then
+    return 2
+  fi
+  SKILL_MARKER_SHA=$(printf '%s\n' "$SKILL_MARKER_JSON" |
+    sed -n 's/^{"schema":1,"sha256":"\([0-9a-f]\{64\}\)"}$/\1/p')
+  [ -n "$SKILL_MARKER_SHA" ] || return 1
+  printf '%s\n' "$SKILL_MARKER_SHA"
+}
 
 # Record which bytes CoSpace installed, in the same marker format the Companion writes.
 write_skill_marker() {
   # $1 destination directory, $2 lowercase SHA-256 of the installed SKILL.md.
-  SKILL_MARKER="$1/.cospace-install.json"
-  SKILL_MARKER_TEMP="$1/.cospace-install.json.$$"
-  printf '{\n  "schema": 1,\n  "sha256": "%s"\n}\n' "$2" > "$SKILL_MARKER_TEMP" || {
+  SKILL_MARKER_PATH="$1/.cospace-install.json"
+  SKILL_MARKER_TEMP=$(mktemp "$1/.cospace-install.json.XXXXXX") || return 1
+  if ! printf '{\n  "schema": 1,\n  "sha256": "%s"\n}\n' "$2" > "$SKILL_MARKER_TEMP"; then
     rm -f "$SKILL_MARKER_TEMP"
     return 1
-  }
-  chmod 600 "$SKILL_MARKER_TEMP"
-  mv "$SKILL_MARKER_TEMP" "$SKILL_MARKER" || {
+  fi
+  if ! chmod 600 "$SKILL_MARKER_TEMP"; then
     rm -f "$SKILL_MARKER_TEMP"
     return 1
-  }
+  fi
+  if ! mv "$SKILL_MARKER_TEMP" "$SKILL_MARKER_PATH"; then
+    rm -f "$SKILL_MARKER_TEMP"
+    return 1
+  fi
+  if [ "$(read_skill_marker "$SKILL_MARKER_PATH" || true)" != "$2" ]; then
+    return 1
+  fi
+}
+
+# Keep a byte-identical copy of the skill before it is replaced. Prints its path.
+backup_skill_file() {
+  SKILL_BACKUP_PATH="$1/.SKILL.md.cospace-bak.$(date +%Y%m%dT%H%M%S).$$"
+  if [ -e "$SKILL_BACKUP_PATH" ] || [ -L "$SKILL_BACKUP_PATH" ]; then
+    return 1
+  fi
+  if ! cp "$2" "$SKILL_BACKUP_PATH"; then
+    rm -f "$SKILL_BACKUP_PATH"
+    return 1
+  fi
+  if ! cmp -s "$2" "$SKILL_BACKUP_PATH"; then
+    rm -f "$SKILL_BACKUP_PATH"
+    return 1
+  fi
+  if ! chmod 600 "$SKILL_BACKUP_PATH"; then
+    rm -f "$SKILL_BACKUP_PATH"
+    return 1
+  fi
+  printf '%s\n' "$SKILL_BACKUP_PATH"
+}
+
+# Write a skill through a temporary file beside it, then rename it into place.
+write_skill_file() {
+  # $1 source file, $2 destination, $3 expected lowercase SHA-256.
+  SKILL_WRITE_TEMP=$(mktemp "$(dirname "$2")/.SKILL.md.XXXXXX") || return 1
+  if ! cp "$1" "$SKILL_WRITE_TEMP"; then
+    rm -f "$SKILL_WRITE_TEMP"
+    return 1
+  fi
+  if [ "$(sha256_of "$SKILL_WRITE_TEMP")" != "$3" ]; then
+    rm -f "$SKILL_WRITE_TEMP"
+    return 1
+  fi
+  if ! chmod 600 "$SKILL_WRITE_TEMP"; then
+    rm -f "$SKILL_WRITE_TEMP"
+    return 1
+  fi
+  if ! mv "$SKILL_WRITE_TEMP" "$2"; then
+    rm -f "$SKILL_WRITE_TEMP"
+    return 1
+  fi
+}
+
+SKILL_INSTALLED=0
+SKILL_CURRENT_COUNT=0
+SKILL_SKIPPED=0
+SKILL_FAILED=0
+SKILL_AGENTS_FOUND=0
+SKILL_SOURCE_FAILED=0
+
+print_skill_summary() {
+  echo "CoSpace skill summary: installed=$SKILL_INSTALLED, current=$SKILL_CURRENT_COUNT, skipped=$SKILL_SKIPPED, failed=$SKILL_FAILED"
+  if [ "$SKILL_SOURCE_FAILED" -eq 0 ] && [ "$SKILL_AGENTS_FOUND" -eq 0 ]; then
+    echo '  No supported assistant directory was found; the CoSpace skill was not installed.' >&2
+  fi
 }
 
 install_skill() {
   SKILL_URL="$DOWNLOAD_BASE/$VERSION/skills/cospace-review/SKILL.md"
   SKILL_TEMP="$TEMP_DIR/SKILL.md"
-  fetch "$SKILL_URL" "$SKILL_TEMP" || return 0
-  fetch "$SKILL_URL.sha256" "$TEMP_DIR/SKILL.sha256" || return 0
+  if ! try_fetch "$SKILL_URL" "$SKILL_TEMP"; then
+    echo '  Could not download the CoSpace skill; the skill was not installed.' >&2
+    SKILL_SOURCE_FAILED=1
+    SKILL_FAILED=$((SKILL_FAILED + 1))
+    print_skill_summary
+    return 1
+  fi
+  if ! try_fetch "$SKILL_URL.sha256" "$TEMP_DIR/SKILL.sha256"; then
+    echo '  Could not download the CoSpace skill checksum file; the skill was not installed.' >&2
+    SKILL_SOURCE_FAILED=1
+    SKILL_FAILED=$((SKILL_FAILED + 1))
+    print_skill_summary
+    return 1
+  fi
   EXPECTED_SKILL=$(awk 'NR == 1 { print tolower($1) }' "$TEMP_DIR/SKILL.sha256")
-  ACTUAL_SKILL=$(sha256_of "$SKILL_TEMP") || return 0
+  if ! printf '%s' "$EXPECTED_SKILL" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo '  The CoSpace skill checksum file is empty or invalid; the skill was not installed.' >&2
+    SKILL_SOURCE_FAILED=1
+    SKILL_FAILED=$((SKILL_FAILED + 1))
+    print_skill_summary
+    return 1
+  fi
+  if ! ACTUAL_SKILL=$(sha256_of "$SKILL_TEMP"); then
+    echo '  Could not calculate the CoSpace skill checksum; the skill was not installed.' >&2
+    SKILL_SOURCE_FAILED=1
+    SKILL_FAILED=$((SKILL_FAILED + 1))
+    print_skill_summary
+    return 1
+  fi
   if [ "$EXPECTED_SKILL" != "$ACTUAL_SKILL" ]; then
-    echo '  Skipped the CoSpace skill: checksum mismatch.' >&2
-    return 0
+    echo '  The CoSpace skill checksum does not match the downloaded file; the skill was not installed.' >&2
+    SKILL_SOURCE_FAILED=1
+    SKILL_FAILED=$((SKILL_FAILED + 1))
+    print_skill_summary
+    return 1
   fi
   # Only touch assistants that are already on this computer.
   for AGENT_DIR in .claude .cursor .agents .workbuddy .gemini .copilot .codeium .config/opencode; do
@@ -237,44 +470,162 @@ install_skill() {
     if [ ! -d "$BASE" ]; then
       continue
     fi
+    SKILL_AGENTS_FOUND=$((SKILL_AGENTS_FOUND + 1))
     DESTINATION="$BASE/skills/cospace-review"
-    mkdir -p "$DESTINATION"
     INSTALLED="$DESTINATION/SKILL.md"
-    if [ -f "$INSTALLED" ] && cmp -s "$SKILL_TEMP" "$INSTALLED"; then
-      write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
-        echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
-      echo "  CoSpace skill is current for $AGENT_DIR"
+    SKILL_MARKER="$DESTINATION/.cospace-install.json"
+    if skill_path_unsafe "$DESTINATION" dir; then
+      echo "  Skipped the CoSpace skill for $AGENT_DIR: the path contains a symbolic link or is not a directory." >&2
+      SKILL_SKIPPED=$((SKILL_SKIPPED + 1))
       continue
     fi
-    if [ -f "$INSTALLED" ]; then
-      # CoSpace owns this file and a stale skill changes what the Agent does, so it is
-      # replaced; the previous text stays beside it and is never deleted.
-      KEPT="$DESTINATION/.SKILL.md.cospace-bak.$(date +%Y%m%dT%H%M%S).$$"
-      if cp "$INSTALLED" "$KEPT" && chmod 600 "$KEPT"; then
-        echo "  Kept the previous skill at $KEPT" >&2
-      else
-        rm -f "$KEPT"
-        echo "  Could not keep a copy of $INSTALLED" >&2
-      fi
+    if skill_path_unsafe "$INSTALLED" file; then
+      echo "  Skipped the CoSpace skill for $AGENT_DIR: the skill file is a symbolic link or not a regular file." >&2
+      SKILL_SKIPPED=$((SKILL_SKIPPED + 1))
+      continue
     fi
-    cp "$SKILL_TEMP" "$INSTALLED"
-    chmod 600 "$INSTALLED"
-    write_skill_marker "$DESTINATION" "$ACTUAL_SKILL" ||
-      echo "  Could not record the CoSpace skill marker in $DESTINATION" >&2
-    echo "  Installed the CoSpace skill for $AGENT_DIR"
+    if skill_path_unsafe "$SKILL_MARKER" file; then
+      echo "  Skipped the CoSpace skill for $AGENT_DIR: the install marker is a symbolic link or not a regular file." >&2
+      SKILL_SKIPPED=$((SKILL_SKIPPED + 1))
+      continue
+    fi
+    if ! mkdir -p "$DESTINATION"; then
+      echo "  Could not create $DESTINATION for the CoSpace skill." >&2
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+      continue
+    fi
+    if [ ! -f "$INSTALLED" ]; then
+      if [ -e "$SKILL_MARKER" ]; then
+        echo "  Kept the existing CoSpace skill for $AGENT_DIR: its install marker is present but SKILL.md is missing; the existing skill was left unchanged." >&2
+        SKILL_SKIPPED=$((SKILL_SKIPPED + 1))
+        continue
+      fi
+      if ! write_skill_file "$SKILL_TEMP" "$INSTALLED" "$ACTUAL_SKILL"; then
+        echo "  Could not install the CoSpace skill for $AGENT_DIR: the file could not be written." >&2
+        SKILL_FAILED=$((SKILL_FAILED + 1))
+        continue
+      fi
+      if write_skill_marker "$DESTINATION" "$ACTUAL_SKILL"; then
+        echo "  Installed the CoSpace skill for $AGENT_DIR"
+        SKILL_INSTALLED=$((SKILL_INSTALLED + 1))
+      else
+        echo "  Could not record the CoSpace skill install marker in $DESTINATION; removed the unowned copy for retry." >&2
+        if ! rm -f "$INSTALLED"; then
+          echo "  Could not remove the unowned skill file $INSTALLED; fix permissions and rerun." >&2
+        fi
+        if [ -e "$SKILL_MARKER" ] || [ -L "$SKILL_MARKER" ]; then
+          if ! rm -f "$SKILL_MARKER"; then
+            echo "  Could not remove the incomplete install marker $SKILL_MARKER." >&2
+          fi
+        fi
+        SKILL_FAILED=$((SKILL_FAILED + 1))
+      fi
+      continue
+    fi
+    EXISTING_SKILL=$(sha256_of "$INSTALLED") || {
+      echo "  Could not read the existing CoSpace skill in $DESTINATION." >&2
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+      continue
+    }
+    if cmp -s "$SKILL_TEMP" "$INSTALLED"; then
+      marker_hash=
+      marker_status=0
+      marker_hash=$(read_skill_marker "$SKILL_MARKER") || marker_status=$?
+      if [ "$marker_status" -eq 2 ]; then
+        echo "  Could not read the existing CoSpace skill install marker for $AGENT_DIR; the existing skill and marker were left unchanged." >&2
+        SKILL_FAILED=$((SKILL_FAILED + 1))
+        continue
+      fi
+      if [ "$marker_status" -eq 0 ] && [ "$marker_hash" = "$ACTUAL_SKILL" ]; then
+        echo "  CoSpace skill is current for $AGENT_DIR"
+        SKILL_CURRENT_COUNT=$((SKILL_CURRENT_COUNT + 1))
+      elif write_skill_marker "$DESTINATION" "$ACTUAL_SKILL"; then
+        echo "  CoSpace skill is current for $AGENT_DIR"
+        SKILL_CURRENT_COUNT=$((SKILL_CURRENT_COUNT + 1))
+      else
+        echo "  CoSpace skill content is current for $AGENT_DIR, but the install marker could not be recorded." >&2
+        SKILL_FAILED=$((SKILL_FAILED + 1))
+      fi
+      continue
+    fi
+    marker_hash=
+    marker_status=0
+    marker_hash=$(read_skill_marker "$SKILL_MARKER") || marker_status=$?
+    if [ "$marker_status" -eq 2 ]; then
+      echo "  Could not read the existing CoSpace skill install marker for $AGENT_DIR; the existing skill and marker were left unchanged." >&2
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+      continue
+    fi
+    if [ "$marker_status" -ne 0 ] || [ "$marker_hash" != "$EXISTING_SKILL" ]; then
+      echo "  Kept the existing CoSpace skill for $AGENT_DIR: it was edited or its install marker is missing or invalid; the existing skill was left unchanged." >&2
+      SKILL_SKIPPED=$((SKILL_SKIPPED + 1))
+      continue
+    fi
+    SKILL_MARKER_BACKUP=$(mktemp "$TEMP_DIR/skill-marker.XXXXXX") || {
+      echo "  Could not save the existing CoSpace skill marker for $AGENT_DIR; the existing skill was left unchanged." >&2
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+      continue
+    }
+    if ! cp "$SKILL_MARKER" "$SKILL_MARKER_BACKUP"; then
+      echo "  Could not save the existing CoSpace skill marker for $AGENT_DIR; the existing skill was left unchanged." >&2
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+      continue
+    fi
+    if SKILL_BACKUP=$(backup_skill_file "$DESTINATION" "$INSTALLED"); then
+      echo "  Kept the previous skill at $SKILL_BACKUP" >&2
+    else
+      echo "  Kept the existing CoSpace skill for $AGENT_DIR: a backup could not be verified; the existing skill was left unchanged." >&2
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+      continue
+    fi
+    if ! write_skill_file "$SKILL_TEMP" "$INSTALLED" "$ACTUAL_SKILL"; then
+      echo "  Kept the existing CoSpace skill for $AGENT_DIR: the replacement could not be written; the existing skill was left unchanged." >&2
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+      continue
+    fi
+    if write_skill_marker "$DESTINATION" "$ACTUAL_SKILL"; then
+      echo "  Installed the CoSpace skill for $AGENT_DIR"
+      SKILL_INSTALLED=$((SKILL_INSTALLED + 1))
+    else
+      echo "  Could not record the CoSpace skill install marker in $DESTINATION; restoring the previous skill." >&2
+      restore_failed=0
+      if ! cp "$SKILL_MARKER_BACKUP" "$SKILL_MARKER"; then
+        echo "  Could not restore the previous CoSpace skill marker for $AGENT_DIR." >&2
+        restore_failed=1
+      fi
+      if ! write_skill_file "$SKILL_BACKUP" "$INSTALLED" "$EXISTING_SKILL"; then
+        echo "  Could not restore the previous CoSpace skill for $AGENT_DIR; the backup remains at $SKILL_BACKUP." >&2
+        restore_failed=1
+      fi
+      if [ "$restore_failed" -eq 0 ]; then
+        echo "  Restored the previous CoSpace skill for $AGENT_DIR; rerun after fixing the marker write." >&2
+      fi
+      SKILL_FAILED=$((SKILL_FAILED + 1))
+    fi
   done
+  print_skill_summary
+  if [ "$SKILL_SOURCE_FAILED" -ne 0 ] || [ "$SKILL_FAILED" -ne 0 ]; then
+    return 1
+  fi
+  return 0
 }
-
 echo
 echo "Companion $VERSION is installed at $TARGET_BIN"
-install_skill
+SKILL_STATUS=0
+install_skill || SKILL_STATUS=$?
 echo
+if [ "$SKILL_STATUS" -ne 0 ]; then
+  echo 'Companion binary and browser registration completed, but the CoSpace skill installation was incomplete.' >&2
+  echo 'Fix the reported Skill problems and rerun this installer to retry the Skill; the binary and browser registration are already complete.' >&2
+  exit 1
+fi
+echo 'Companion binary and browser registration completed.'
 cat <<TEXT
 Next steps:
   1. Merge the MCP configuration printed above into your assistant, keeping other servers.
   2. Restart the assistant.
   3. Open the CoSpace popup and confirm the bridge is connected.
 
-Repair later with: $BIN_LINK repair-host --extension-id <id>
-Troubleshoot with: $BIN_LINK doctor
+Rebuild a managed registration: "$BIN_LINK" install-host --extension-id <id>
+Troubleshoot with: "$BIN_LINK" doctor
 TEXT

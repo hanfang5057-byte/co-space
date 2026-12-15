@@ -259,6 +259,8 @@ export function SpaceProfileBackupDialog({
             disabled={busy}
             onChange={(event) => {
               const files = Array.from(event.currentTarget.files ?? []);
+              // Re-selecting corrected files with the same names must refresh the File objects.
+              event.currentTarget.value = '';
               setSelectedFiles(files);
               const tooLarge = files.some((file) => file.size > maxBytes);
               setStatus(

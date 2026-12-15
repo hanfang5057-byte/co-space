@@ -73,6 +73,8 @@ jobs:
       - name: Verify comment sending and replay
         if: steps.pr-checks.outputs.sending == 'true'
         run: npm run check:scope -- sending
+      - name: Explain optional host coverage
+        run: echo 'Ordinary workspace tests may skip unavailable hosts. Product publishers enforce required host evidence.' >> "$GITHUB_STEP_SUMMARY"
       - run: npm run check
         env:
           COSPACE_CHECK_COVERAGE: '1'

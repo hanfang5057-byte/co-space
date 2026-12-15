@@ -32,6 +32,21 @@ export const AGENT_LABELS: readonly AgentLabel[] = [
   { name: 'agent:pr-open', color: '5319e7', description: 'The agent opened a PR for review.' },
   { name: 'agent:review', color: 'fbca04', description: 'Ready for the reviewer agent.' },
   {
+    name: 'agent:queued',
+    color: '1d76db',
+    description: 'Review passed; waiting for its turn in the delivery queue.',
+  },
+  {
+    name: 'agent:syncing',
+    color: '5319e7',
+    description: 'Delivery head is behind dev and must be synchronized before approval.',
+  },
+  {
+    name: 'agent:awaiting-approval',
+    color: 'fbca04',
+    description: 'Delivery head is waiting for the maintainer approval decision.',
+  },
+  {
     name: 'agent:changes-requested',
     color: 'd93f0b',
     description: 'The reviewer requested changes.',

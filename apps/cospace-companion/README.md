@@ -81,9 +81,14 @@ capabilities to show the actions available on that installation.
 | `cospace-companion host <origin>` | Run the browser Native Messaging Host (normally started by the browser). |
 | `cospace-companion install-host [--browser list] [--extension-id id]...` | Register the host with installed browsers and print the MCP snippet. |
 | `cospace-companion uninstall-host [--browser list]` | Remove only CoSpace-owned registrations. |
-| `cospace-companion doctor [--json]` | Report installed browsers, manifests, launcher path, bridge endpoint and, when a host answers, its version and update state. Exit 1 when nothing is registered. |
+| `cospace-companion doctor [--json]` | Report installed browsers, manifests, launcher path, bridge endpoint and, when a host answers, its version, protocol, extension handshake state and update state. Exit 1 when nothing is registered. |
 | `cospace-companion show-skill` | Print the bundled CoSpace review skill. |
 | `cospace-companion version` | Print the version. |
+
+`doctor --json` reports `runtime.state`, which distinguishes `host-offline`, `timeout`,
+`protocol-mismatch`, `extension-offline`, `extension-protocol-mismatch`, `extension-error`,
+`connected`, `host-error` and `invalid-response`. `runtime.errorCode` describes a failed host
+probe; `runtime.extensionErrorCode` records a failed extension handshake.
 
 `install-host` registers only browsers it can detect:
 

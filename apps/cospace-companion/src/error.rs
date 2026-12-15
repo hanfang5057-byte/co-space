@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 /// Codes whose origin is the review kernel.
 const CORE_CODES: &[&str] = &[
     "ANCHOR_STALE",
+    "BACKUP_INTEGRITY",
     "COMMENT_ALREADY_PROCESSED",
     "COMMENT_BUSY",
     "COMMENT_NOT_FOUND",
@@ -91,6 +92,7 @@ const SAFE_CODES: &[&str] = &[
     "ACTIVE_MCP_CLIENTS",
     "ALREADY_EXISTS",
     "ANCHOR_STALE",
+    "BACKUP_INTEGRITY",
     "BRIDGE_PROTOCOL_MISMATCH",
     "COMMENT_ALREADY_PROCESSED",
     "COMMENT_BUSY",

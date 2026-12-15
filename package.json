@@ -24,6 +24,7 @@
     "node": ">=22.22.2"
   },
   "scripts": {
+    "acceptance": "node scripts/acceptance.mts",
     "test": "node scripts/check-scope.mts scope node",
     "precheck": "npm run check:agents && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && node scripts/check-node-floor.mts && npm run verify:architecture",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:install-commands && npm test && npm run check:copy",
@@ -38,6 +39,7 @@
     "build:client": "node scripts/build-client.mts",
     "check:locales": "node scripts/check-locales.mjs",
     "check:copy": "node scripts/check-copy.mts",
+    "check:knip": "node scripts/check-knip.mts",
     "generate:locales": "node scripts/generate-locales.mjs",
     "build:market": "node scripts/build-market.mts",
     "build:dsh": "npm run build:client && node scripts/build-dsh.mts && node scripts/build-market.mts",
@@ -105,6 +107,7 @@
     "fake-indexeddb": "^6.2.9",
     "fflate": "^0.8.4",
     "jsonc-parser": "^3.3.1",
+    "knip": "5.88.1",
     "markdown-it": "^15.0.3",
     "postject": "^1.0.0-alpha.6",
     "prettier": "^3.10.2",

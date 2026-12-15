@@ -2,9 +2,15 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { worktree, sweepMerged } from '../scripts/agent/worktree.mts';
+import {
+  reviewEvidence,
+  sweepMerged,
+  syncIssueBranch,
+  syncScope,
+  worktree,
+} from '../scripts/agent/worktree.mts';
 
 function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'worktree-')));
@@ -50,6 +56,175 @@ test('resume isolated local and remote branches and preserve conflicts', (t) => 
   assert.throws(() => run(2), /unpushed/u);
   assert.throws(() => run(2, 'apply'), /unpushed/u);
   assert.ok(existsSync(path(2)));
+});
+
+function syncFixture() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sync-')));
+  const remote = join(root, 'origin.git');
+  execFileSync('git', ['init', '--bare', '-q', remote]);
+  const cwd = join(root, 'repo');
+  mkdirSync(cwd);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'dev');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  writeFileSync(join(cwd, 'file'), 'start');
+  git('add', '.');
+  git('commit', '-qm', 'start');
+  git('remote', 'add', 'origin', remote);
+  git('push', '-q', '-u', 'origin', 'dev');
+  const path = (n: number) => join(root, 'issue-' + n, 'repo');
+  const head = (dir: string) =>
+    execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const commit = (dir: string, file: string, content: string) => {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), content);
+    git('-C', dir, 'add', '.');
+    git('-C', dir, 'commit', '-qm', file);
+  };
+  const push = (dir: string, ref: string) => git('-C', dir, 'push', '-q', 'origin', ref);
+  const setRemote = (branch: string, sha: string) =>
+    git('update-ref', 'refs/remotes/origin/' + branch, sha);
+  const remoteHead = (branch: string) =>
+    execFileSync('git', ['-C', remote, 'rev-parse', 'refs/heads/' + branch], {
+      encoding: 'utf8',
+    }).trim();
+  return {
+    root,
+    cwd,
+    remote,
+    path,
+    head,
+    commit,
+    push,
+    setRemote,
+    remoteHead,
+    ensure: (n: number) => worktree(cwd, root, n, 'ensure', () => []),
+    dispose: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+test('sync merges dev into the head, keeps the patch and records its scope', (t) => {
+  const s = syncFixture();
+  t.after(s.dispose);
+  s.ensure(1);
+  s.commit(s.path(1), 'docs/feature.md', 'feature');
+  const before = s.head(s.path(1));
+  s.push(s.path(1), 'HEAD:codex/issue-1');
+  s.setRemote('codex/issue-1', before);
+  s.commit(s.cwd, 'docs/sync.md', 'sync');
+  const dev = s.head(s.cwd);
+  s.push(s.cwd, 'dev');
+  s.setRemote('dev', dev);
+  const out = syncIssueBranch(s.cwd, s.root, 1, before);
+  assert.equal(out.action, 'synced');
+  assert.equal(out.previousHead, before);
+  assert.equal(out.patchChanged, false);
+  assert.equal(out.scope, 'auto');
+  const after = s.head(s.path(1));
+  assert.equal(out.head, after);
+  assert.equal(s.remoteHead('codex/issue-1'), after);
+  assert.equal(
+    execFileSync('git', ['-C', s.path(1), 'rev-list', '--parents', '-n', '1', after], {
+      encoding: 'utf8',
+    })
+      .trim()
+      .split(' ').length,
+    3,
+  );
+  const evidence = reviewEvidence(s.cwd, s.root, 1, after);
+  assert.equal(evidence.head, after);
+  assert.equal(evidence.base, dev);
+  assert.match(evidence.patch, /^[a-f0-9]{64}$/u);
+  assert.ok(evidence.files.includes('docs/feature.md'));
+  assert.deepEqual(syncIssueBranch(s.cwd, s.root, 1, after), {
+    action: 'current',
+    head: after,
+    dev,
+  });
+});
+
+test('sync aborts a real conflict and preserves the head and worktree', (t) => {
+  const s = syncFixture();
+  t.after(s.dispose);
+  s.ensure(2);
+  s.commit(s.path(2), 'file', 'feature');
+  const before = s.head(s.path(2));
+  s.push(s.path(2), 'HEAD:codex/issue-2');
+  s.setRemote('codex/issue-2', before);
+  s.commit(s.cwd, 'file', 'dev');
+  const dev = s.head(s.cwd);
+  s.push(s.cwd, 'dev');
+  s.setRemote('dev', dev);
+  assert.equal(syncIssueBranch(s.cwd, s.root, 2, before).action, 'conflict');
+  assert.equal(s.head(s.path(2)), before);
+  assert.equal(s.remoteHead('codex/issue-2'), before);
+  assert.equal(
+    execFileSync('git', ['-C', s.path(2), 'status', '--porcelain=v1'], { encoding: 'utf8' }),
+    '',
+  );
+});
+
+test('sync stops on a race and recovers the prepared merge without rewriting history', (t) => {
+  const s = syncFixture();
+  t.after(s.dispose);
+  s.ensure(3);
+  s.commit(s.path(3), 'docs/race.md', 'race');
+  const before = s.head(s.path(3));
+  s.push(s.path(3), 'HEAD:codex/issue-3');
+  s.setRemote('codex/issue-3', before);
+  s.commit(s.cwd, 'docs/dev.md', 'dev');
+  s.push(s.cwd, 'dev');
+  s.setRemote('dev', s.head(s.cwd));
+  let calls = 0;
+  const refresh = () => {
+    calls += 1;
+    if (calls === 2) s.setRemote('codex/issue-3', s.head(s.cwd));
+  };
+  assert.equal(syncIssueBranch(s.cwd, s.root, 3, before, refresh).action, 'race');
+  assert.equal(s.remoteHead('codex/issue-3'), before);
+  s.setRemote('codex/issue-3', before);
+  assert.equal(syncIssueBranch(s.cwd, s.root, 3, before).action, 'synced');
+  assert.equal(s.remoteHead('codex/issue-3'), s.head(s.path(3)));
+});
+
+test('sync scope only trusts a clean patch and excludes sensitive or code dependencies', () => {
+  assert.equal(syncScope(['docs/a.md'], ['docs/b.md'], false), 'auto');
+  assert.equal(syncScope(['docs/a.md'], ['test/agent-impact.test.ts'], false), 'auto');
+  assert.equal(
+    syncScope(['packages/review-core/src/a.ts'], ['packages/review-core/src/b.ts'], false),
+    'incremental',
+  );
+  assert.equal(
+    syncScope(['packages/review-core/src/a.ts'], ['scripts/agent/batch.mts'], false),
+    'full',
+  );
+  assert.equal(syncScope(['docs/a.md'], ['docs/b.md'], true), 'full');
+});
+
+test('sync scopes a code dependency as incremental and a sensitive path as full', (t) => {
+  const s = syncFixture();
+  t.after(s.dispose);
+  s.ensure(4);
+  s.commit(s.path(4), 'packages/review-core/src/a.ts', 'a');
+  const before = s.head(s.path(4));
+  s.push(s.path(4), 'HEAD:codex/issue-4');
+  s.setRemote('codex/issue-4', before);
+  s.commit(s.cwd, 'packages/review-core/src/b.ts', 'b');
+  s.push(s.cwd, 'dev');
+  s.setRemote('dev', s.head(s.cwd));
+  assert.equal(syncIssueBranch(s.cwd, s.root, 4, before).scope, 'incremental');
+
+  s.ensure(5);
+  s.commit(s.path(5), 'docs/a.md', 'a');
+  const sensitive = s.head(s.path(5));
+  s.push(s.path(5), 'HEAD:codex/issue-5');
+  s.setRemote('codex/issue-5', sensitive);
+  s.commit(s.cwd, 'scripts/agent/sensitive.mts', 'x');
+  s.push(s.cwd, 'dev');
+  s.setRemote('dev', s.head(s.cwd));
+  assert.equal(syncIssueBranch(s.cwd, s.root, 5, sensitive).scope, 'full');
 });
 test('cleanup requires the reviewed merged head and preserves a second task', (t) => {
   const { git, run, path, dev, dispose } = fixture();

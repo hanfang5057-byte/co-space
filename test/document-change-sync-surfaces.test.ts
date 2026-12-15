@@ -5,9 +5,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createDocumentChangeSync } from '../packages/review-ui/src/document-change-sync.ts';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
 import { createReviewApi } from '../packages/adapter-contract/src/index.ts';
 import type { ReviewChangeEvent } from '../packages/adapter-contract/src/index.ts';
+import { createServices } from './support/node-services.ts';
+
+function readDocument(space: ReturnType<typeof createServices>['space'], id: string) {
+  const document = space.readDocument(id);
+  assert.ok(document);
+  return document;
+}
 
 const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -431,16 +437,18 @@ test('both document surfaces mount the shared change sync', async () => {
 
 test('a proposal published by the service reaches an open surface', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-surface-sync-'));
-  const space = new SpaceService(home);
+  const services = createServices(home);
+  const { space } = services;
   const reloads: string[] = [];
+  let stop = () => {};
   try {
-    space.createDocument({ id: 'doc', content: 'abc', operationId: 'create' });
-    const revision = space.readDocument('doc').revision;
+    const document = space.createDocument({ content: 'abc', operationId: 'create' });
+    const revision = readDocument(space, document.id).revision ?? 0;
     const sync = createDocumentChangeSync({
       request: async () => [],
       // The host adapter forwards transport events; this mirrors that shape.
       subscribe: (listener) =>
-        space.subscribeChanges((event) => {
+        services.subscribeChanges((event) => {
           if (event.type !== 'changed') return;
           listener({
             type: 'changed',
@@ -449,13 +457,14 @@ test('a proposal published by the service reaches an open surface', async () => 
             kinds: event.kinds,
           });
         }),
-      getTarget: () => ({ docId: 'doc', revision, reload: (id) => reloads.push(id) }),
+      getTarget: () => ({ docId: document.id, revision, reload: (id) => reloads.push(id) }),
       debounceMs: 0,
       isHidden: () => false,
     });
     sync.start();
+    stop = () => sync.stop();
     space.propose({
-      docId: 'doc',
+      docId: document.id,
       baseVersion: 0,
       from: 0,
       to: 1,
@@ -466,13 +475,14 @@ test('a proposal published by the service reaches an open surface', async () => 
     await settle(5);
     assert.deepEqual(
       reloads,
-      ['doc'],
+      [document.id],
       'a committed proposal must reach the surface showing the document',
     );
-    assert.equal(space.readDocument('doc').revision, revision + 1);
+    assert.equal(readDocument(space, document.id).revision, revision + 1);
     sync.stop();
   } finally {
-    space.close();
+    stop();
+    services.close();
     rmSync(home, { recursive: true, force: true });
   }
 });

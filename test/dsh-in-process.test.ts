@@ -50,3 +50,25 @@ test('DSH opens storage lazily, serves the in-process API and releases profile o
   await replacement.close();
   await rm(root, { recursive: true, force: true });
 });
+
+test(
+  'interrupted DSH acceptance only removes an owned and stopped profile',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { cleanDsh } = await import('../scripts/dsh-acceptance.mts');
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    const base = await mkdtemp(path.join(os.tmpdir(), 'dsh-owner-'));
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const dir = path.join(base, 'run'),
+      home = dir + '.dsh',
+      sha = 'a'.repeat(40);
+    await mkdir(home, { mode: 0o700 });
+    await writeFile(path.join(home, 'owner'), sha);
+    assert.equal(cleanDsh(dir, 'b'.repeat(40)), 'owner_mismatch');
+    await writeFile(path.join(home, 'host.pid'), String(process.pid));
+    assert.equal(cleanDsh(dir, sha), 'host_busy');
+    await rm(path.join(home, 'host.pid'));
+    assert.equal(cleanDsh(dir, sha), 'cleaned');
+    assert.equal(cleanDsh(dir, sha), 'absent');
+  },
+);

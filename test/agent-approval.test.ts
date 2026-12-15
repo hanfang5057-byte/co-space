@@ -42,6 +42,20 @@ test('the approval CLI classifies protected paths and issue risk labels', (t) =>
   assert.equal(protectedRun.status, 0, protectedRun.stderr);
   assert.equal(protectedRun.stdout.trim(), 'true');
 
+  const queued = ['agent:batch', 'agent:queued'].map((name) => ({ name }));
+  writeFileSync(file, JSON.stringify(input({ files: [{ path: 'AGENTS.md' }], labels: queued })));
+  assert.equal(run(file).stdout.trim(), 'false');
+  writeFileSync(
+    file,
+    JSON.stringify(
+      input({
+        files: [{ path: 'AGENTS.md' }],
+        labels: ['agent:batch', 'agent:awaiting-approval'].map((name) => ({ name })),
+      }),
+    ),
+  );
+  assert.equal(run(file).stdout.trim(), 'true');
+
   writeFileSync(
     file,
     JSON.stringify(input({ issueLabels: ['area:infra', 'risk:high'], body: 'Closes #42' })),

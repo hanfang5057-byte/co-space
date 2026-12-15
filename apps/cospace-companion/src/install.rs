@@ -101,6 +101,87 @@ pub struct InstallReport {
     pub executable: PathBuf,
 }
 
+/// Result of inspecting or removing one browser registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UninstallState {
+    /// A CoSpace-owned registration was removed.
+    Removed,
+    /// No registration existed for this browser.
+    Absent,
+    /// A registration exists, but it is not provably CoSpace-owned and was left untouched.
+    Preserved,
+    /// A CoSpace-owned registration could not be removed and remains in place.
+    Failed,
+    /// A shared Windows manifest remains because other browsers still use it.
+    Shared,
+}
+
+/// Per-browser result of an uninstall attempt.
+#[derive(Debug)]
+pub struct UninstallEntry {
+    /// Stable command-line name of the inspected browser.
+    pub browser: &'static str,
+    /// Human-readable browser name.
+    pub name: &'static str,
+    /// Outcome for this browser.
+    pub state: UninstallState,
+    /// Registration file that was inspected or removed.
+    pub manifest: PathBuf,
+    /// Safe explanation for a preserved or failed registration.
+    pub detail: Option<String>,
+}
+
+/// Result for a Windows manifest shared by several browsers.
+#[derive(Debug)]
+pub struct UninstallManifest {
+    /// Shared manifest path.
+    pub path: PathBuf,
+    /// Outcome for the shared manifest.
+    pub state: UninstallState,
+    /// Safe explanation for a preserved or failed manifest.
+    pub detail: Option<String>,
+    /// Browser names that still reference this manifest.
+    pub retained_for: Vec<&'static str>,
+}
+
+/// Complete result of an uninstall request.
+#[derive(Debug)]
+pub struct UninstallReport {
+    /// Results for the browsers the caller selected.
+    pub entries: Vec<UninstallEntry>,
+    /// Unselected browsers that still have a registration.
+    pub remaining: Vec<&'static str>,
+    /// Shared manifest result on Windows.
+    pub shared: Option<UninstallManifest>,
+}
+
+impl UninstallReport {
+    /// Whether every selected browser reached a safe, expected end state.
+    pub fn clean(&self) -> bool {
+        self.entries.iter().all(|entry| {
+            matches!(
+                entry.state,
+                UninstallState::Removed | UninstallState::Absent
+            )
+        }) && self.shared.as_ref().is_none_or(|manifest| {
+            matches!(
+                manifest.state,
+                UninstallState::Removed | UninstallState::Absent | UninstallState::Shared
+            )
+        })
+    }
+
+    /// Whether no selected or unselected registration remains usable.
+    pub fn complete(&self) -> bool {
+        self.clean()
+            && self.remaining.is_empty()
+            && self
+                .shared
+                .as_ref()
+                .is_none_or(|manifest| manifest.retained_for.is_empty())
+    }
+}
+
 /// Parse a `--browser` value such as `chrome,edge` or `all`.
 ///
 /// # Errors
@@ -176,12 +257,25 @@ pub fn install(
         }
     }
     let mut all_ids = extension_ids.to_vec();
+    let mut pending = Vec::new();
     for browser in browsers {
         if browser.is_installed() {
-            all_ids.extend(existing_extension_ids(
-                &browser.manifest_path(),
-                executable,
-            )?);
+            let path = browser.manifest_path();
+            let (ids, previous) = existing_extension_ids(&path, executable).map_err(|reason| {
+                format!("{} registration at {:?}: {reason}. Inspect the host path and origins. Back up the file and verify the copy. Only after confirming the old host is no longer needed, move the original aside and rerun the full installer with the same options. If unsure, leave it in place.", browser.id, path)
+            })?;
+            #[cfg(windows)]
+            {
+                let key = browser.registration_key();
+                if registry_key_exists(&key) && !browser.is_registered() {
+                    return Err(format!(
+                        "{}: external registry entry {key}; inspect and back up before retrying",
+                        browser.id
+                    ));
+                }
+            }
+            all_ids.extend(ids);
+            pending.push((*browser, path, previous));
         }
     }
     let origins = allowed_origins(&all_ids);
@@ -205,26 +299,130 @@ pub fn install(
         origins,
         executable: executable.to_path_buf(),
     };
+    let bytes = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&manifest).map_err(|_| "invalid manifest")?
+    )
+    .into_bytes();
+    let mut changed = Vec::new();
     for browser in browsers {
-        if !browser.is_installed() {
+        if !pending.iter().any(|(b, _, _)| b == browser) {
             report.skipped.push(browser.id);
-            continue;
         }
-        let manifest_path = browser.write_manifest(&manifest)?;
-        browser.register(manifest_path.as_path())?;
-        if !report.manifests.contains(&manifest_path) {
-            report.manifests.push(manifest_path);
+    }
+    for (browser, path, previous) in pending {
+        let result = (|| -> Result<(), String> {
+            if !report.manifests.contains(&path) {
+                if let Some(parent) = path.parent() {
+                    paths::create_private_directory(parent)
+                        .map_err(|_| "cannot prepare manifest directory")?;
+                }
+                if read_registration(&path)? != previous {
+                    return Err("registration changed during install".into());
+                }
+                replace_manifest(&path, &bytes)?;
+                changed.push(Change::Manifest(path.clone(), previous));
+                report.manifests.push(path.clone());
+            }
+            #[cfg(windows)]
+            if !browser.is_registered() {
+                let key = browser.registration_key();
+                if registry_key_exists(&key) {
+                    return Err("registry entry changed during install".into());
+                }
+                changed.push(Change::Registry(browser));
+                browser.register(&path)?;
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            let residual = rollback(changed, &bytes);
+            return Err(format!(
+                "{} registration failed at {:?}: {reason}; {residual}",
+                browser.id, path
+            ));
         }
         report.registered.push(browser.id);
     }
     Ok(report)
 }
 
-fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>, String> {
+enum Change {
+    Manifest(PathBuf, Option<Vec<u8>>),
+    #[cfg(windows)]
+    Registry(Browser),
+}
+
+fn rollback(changes: Vec<Change>, written: &[u8]) -> String {
+    let mut residual = Vec::new();
+    for change in changes.into_iter().rev() {
+        match change {
+            Change::Manifest(path, previous) => {
+                if !matches!(read_registration(&path),Ok(Some(current)) if current == written)
+                    || match previous {
+                        Some(original) => replace_manifest(&path, &original).is_err(),
+                        None => std::fs::remove_file(&path).is_err(),
+                    }
+                {
+                    residual.push(format!("{path:?}"));
+                }
+            }
+            #[cfg(windows)]
+            Change::Registry(browser) => {
+                let key = browser.registration_key();
+                let Ok(entry) = windows_registry::CURRENT_USER.open(&key) else {
+                    residual.push(key);
+                    continue;
+                };
+                // A failed set can leave an empty key. Never remove a key
+                // that now contains unrelated values or child registrations.
+                let empty_children = entry.keys().is_ok_and(|mut keys| keys.next().is_none());
+                let owned = entry.values().is_ok_and(|mut values| {
+                    values.all(|(name, _)| name.is_empty() && browser.is_registered())
+                });
+                if !empty_children || !owned || remove_registry_key(&key).is_err() {
+                    residual.push(key);
+                }
+            }
+        }
+    }
+    if residual.is_empty() {
+        "registrations unchanged or restored".into()
+    } else {
+        format!("rollback incomplete: {}", residual.join(", "))
+    }
+}
+
+fn replace_manifest(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let temp = path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|_| "cannot stage registration")?;
+    let result = file.write_all(bytes);
+    drop(file);
+    if result.and_then(|_| std::fs::rename(&temp, path)).is_err() {
+        let _ = std::fs::remove_file(temp);
+        return Err("cannot replace registration".into());
+    }
+    Ok(())
+}
+
+fn read_registration(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
+    if !path.is_absolute() || path.is_symlink() {
+        return Err("unsafe registration path".into());
+    }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("cannot read existing browser registration".to_string()),
     };
     let mut bytes = Vec::new();
@@ -234,6 +432,16 @@ fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>,
     if bytes.len() > 65536 {
         return Err("existing browser registration is too large".to_string());
     }
+    Ok(Some(bytes))
+}
+
+fn existing_extension_ids(
+    path: &Path,
+    executable: &Path,
+) -> Result<(Vec<String>, Option<Vec<u8>>), String> {
+    let Some(bytes) = read_registration(path)? else {
+        return Ok((Vec::new(), None));
+    };
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| "invalid existing browser registration")?;
     if value.get("name").and_then(serde_json::Value::as_str) != Some(NATIVE_HOST_NAME)
@@ -247,7 +455,7 @@ fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>,
             })
     {
         return Err(
-            "existing browser registration belongs to a different host; inspect it before retrying"
+            "existing browser registration belongs to a different host or executable path; inspect it before retrying"
                 .to_string(),
         );
     }
@@ -255,7 +463,7 @@ fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>,
         .get("allowed_origins")
         .and_then(serde_json::Value::as_array)
         .ok_or("invalid existing browser registration")?;
-    origins
+    let ids = origins
         .iter()
         .map(|origin| {
             let id = origin
@@ -266,7 +474,8 @@ fn existing_extension_ids(path: &Path, executable: &Path) -> Result<Vec<String>,
                 .ok_or("invalid existing browser registration")?;
             Ok(id.to_string())
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((ids, Some(bytes)))
 }
 
 fn owned_executable_path(old: &Path, current: &Path, root: Option<&Path>) -> bool {
@@ -307,37 +516,148 @@ pub fn stable_executable(executable: &Path) -> PathBuf {
     }
 }
 
-/// Remove CoSpace-owned registrations and manifests for the selected browsers.
+/// Report and remove CoSpace-owned registrations for the selected browsers.
+///
+/// Unselected browsers and registrations that cannot be proven to belong to
+/// CoSpace are preserved and reported instead of being deleted by file name.
 ///
 /// # Errors
 ///
-/// Fails only when a registration cannot be removed; a missing registration is a
-/// successful no-op.
-pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<InstallReport, String> {
-    let mut report = InstallReport {
-        registered: Vec::new(),
-        skipped: Vec::new(),
-        manifests: Vec::new(),
-        origins: Vec::new(),
-        executable: executable.to_path_buf(),
+/// Returns an error only if the platform registration root cannot be inspected.
+#[cfg(not(target_os = "windows"))]
+pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallReport, String> {
+    let mut report = UninstallReport {
+        entries: Vec::new(),
+        remaining: Vec::new(),
+        shared: None,
     };
     for browser in browsers {
-        if !browser.is_installed() {
-            report.skipped.push(browser.id);
-            continue;
-        }
-        let owned = browser.unregister(executable)?;
-        if owned {
-            report.registered.push(browser.id);
-        }
         let manifest = browser.manifest_path();
-        #[cfg(windows)]
-        let shared_in_use = BROWSERS.iter().any(|other| other.is_registered());
-        #[cfg(not(windows))]
-        let shared_in_use = false;
-        if owned && !shared_in_use && std::fs::remove_file(&manifest).is_ok() {
-            report.manifests.push(manifest);
+        let mut entry = UninstallEntry {
+            browser: browser.id,
+            name: browser.name,
+            state: UninstallState::Absent,
+            manifest: manifest.clone(),
+            detail: None,
+        };
+        match existing_extension_ids(&manifest, executable) {
+            Ok((_, None)) => {}
+            Ok(_) => match std::fs::remove_file(&manifest) {
+                Ok(()) => entry.state = UninstallState::Removed,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    entry.state = UninstallState::Failed;
+                    entry.detail = Some(
+                        "cannot remove browser registration; check permissions and retry".into(),
+                    );
+                }
+            },
+            Err(detail) => {
+                entry.state = UninstallState::Preserved;
+                entry.detail = Some(detail);
+            }
         }
+        report.entries.push(entry);
+    }
+    for browser in &BROWSERS {
+        if !browsers.contains(browser) && browser.is_registered() {
+            report.remaining.push(browser.id);
+        }
+    }
+    Ok(report)
+}
+
+/// Report and remove CoSpace-owned registrations for the selected browsers.
+///
+/// A Windows manifest is shared by every browser, so it is removed only after
+/// no browser still references it.
+///
+/// # Errors
+///
+/// Returns an error only if the platform registration root cannot be inspected.
+#[cfg(target_os = "windows")]
+pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallReport, String> {
+    let mut report = UninstallReport {
+        entries: Vec::new(),
+        remaining: Vec::new(),
+        shared: None,
+    };
+    for browser in browsers {
+        let manifest = browser.manifest_path();
+        let key = browser.registration_key();
+        let mut entry = UninstallEntry {
+            browser: browser.id,
+            name: browser.name,
+            state: UninstallState::Absent,
+            manifest: manifest.clone(),
+            detail: None,
+        };
+        if let Some(current) = registry_string(&key) {
+            if Path::new(&current) != manifest.as_path() {
+                entry.state = UninstallState::Preserved;
+                entry.detail = Some(
+                    "browser registration points to a different manifest; left unchanged".into(),
+                );
+            } else {
+                match existing_extension_ids(&manifest, executable) {
+                    Err(detail) => {
+                        entry.state = UninstallState::Preserved;
+                        entry.detail = Some(detail);
+                    }
+                    Ok(_) => match remove_registry_key(&key) {
+                        Ok(()) => entry.state = UninstallState::Removed,
+                        Err(_) => {
+                            entry.state = UninstallState::Failed;
+                            entry.detail = Some(
+                                "cannot remove browser registration; check permissions and retry"
+                                    .into(),
+                            );
+                        }
+                    },
+                }
+            }
+        }
+        report.entries.push(entry);
+    }
+    for browser in &BROWSERS {
+        if !browsers.contains(browser) && browser.is_registered() {
+            report.remaining.push(browser.id);
+        }
+    }
+    let shared = BROWSERS[0].manifest_path();
+    if shared.exists() {
+        let retained_for: Vec<&'static str> = BROWSERS
+            .iter()
+            .filter(|browser| browser.is_registered())
+            .map(|browser| browser.id)
+            .collect();
+        let owned = existing_extension_ids(&shared, executable);
+        let (state, detail) = if !retained_for.is_empty() {
+            match owned {
+                Ok(_) => (UninstallState::Shared, None),
+                Err(detail) => (UninstallState::Preserved, Some(detail)),
+            }
+        } else {
+            match owned {
+                Ok(_) => match std::fs::remove_file(&shared) {
+                    Ok(()) => (UninstallState::Removed, None),
+                    Err(_) => (
+                        UninstallState::Failed,
+                        Some(
+                            "cannot remove shared browser registration; check permissions and retry"
+                                .into(),
+                        ),
+                    ),
+                },
+                Err(detail) => (UninstallState::Preserved, Some(detail)),
+            }
+        };
+        report.shared = Some(UninstallManifest {
+            path: shared,
+            state,
+            detail,
+            retained_for,
+        });
     }
     Ok(report)
 }
@@ -442,74 +762,17 @@ impl Browser {
             .unwrap_or_else(|_| PathBuf::from(format!("{NATIVE_HOST_NAME}.json")))
     }
 
-    fn write_manifest(&self, manifest: &serde_json::Value) -> Result<PathBuf, String> {
-        let path = self.manifest_path();
-        if let Some(parent) = path.parent() {
-            paths::create_private_directory(parent).map_err(|error| error.to_string())?;
-        }
-        let text = format!(
-            "{}\n",
-            serde_json::to_string_pretty(manifest).unwrap_or_default()
-        );
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
-        Ok(path)
+    #[cfg(windows)]
+    fn registration_key(&self) -> String {
+        format!(
+            r"{}\NativeMessagingHosts\{}",
+            self.windows_key, NATIVE_HOST_NAME
+        )
     }
 
-    // The signature is uniform across platforms even though only Windows needs
-    // `self` and can fail: call sites stay cfg-free, and the Unix branch is a
-    // no-op because the manifest file itself is the registration.
+    #[cfg(windows)]
     fn register(&self, manifest_path: &Path) -> Result<(), String> {
-        #[cfg(target_os = "windows")]
-        {
-            set_registry_string(
-                &format!(
-                    r"{}\NativeMessagingHosts\{}",
-                    self.windows_key, NATIVE_HOST_NAME
-                ),
-                manifest_path,
-            )?;
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = manifest_path;
-        }
-        Ok(())
-    }
-
-    // See `register`: only the Windows branch can fail, but every platform
-    // reports whether CoSpace owned the registration it removed.
-    fn unregister(&self, executable: &Path) -> Result<bool, String> {
-        #[cfg(target_os = "windows")]
-        {
-            let key = format!(
-                r"{}\NativeMessagingHosts\{}",
-                self.windows_key, NATIVE_HOST_NAME
-            );
-            let current = registry_string(&key);
-            let owned = current.as_deref().map(Path::new) == Some(self.manifest_path().as_path())
-                && existing_extension_ids(&self.manifest_path(), executable).is_ok();
-            if owned {
-                remove_registry_key(&key)?;
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let manifest = self.manifest_path();
-            let owned = manifest.exists() && existing_extension_ids(&manifest, executable).is_ok();
-            if manifest.exists() {
-                return Ok(owned);
-            }
-            Ok(false)
-        }
+        set_registry_string(&self.registration_key(), manifest_path)
     }
 
     #[cfg(target_os = "macos")]
@@ -597,6 +860,16 @@ fn remove_registry_key(key: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_reports_intervening_edits_without_overwriting_them() {
+        let path = std::env::temp_dir().join(format!("registration-{}", std::process::id()));
+        std::fs::write(&path, b"edited").expect("seed edit");
+        let result = rollback(vec![Change::Manifest(path.clone(), None)], b"ours");
+        assert!(result.contains("rollback incomplete") && result.contains(&format!("{path:?}")));
+        assert_eq!(std::fs::read(&path).expect("read edit"), b"edited");
+        std::fs::remove_file(path).expect("remove fixture");
+    }
 
     #[test]
     fn browser_lists_accept_names_and_all() {

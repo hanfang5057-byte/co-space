@@ -5,10 +5,10 @@
 //! machine: with a browser present the registration must round-trip, and with
 //! none present the command must explain the situation instead of failing
 //! silently.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const EXTENSION_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
 
@@ -30,6 +30,53 @@ fn run(home: &PathBuf, args: &[&str]) -> std::process::Output {
         .env_remove("COSPACE_BROWSER_PROFILE")
         .output()
         .expect("run companion")
+}
+
+#[cfg(unix)]
+fn manifest_path(home: &Path, browser: &str) -> PathBuf {
+    let (macos, linux) = match browser {
+        "chrome" => ("Google/Chrome", "google-chrome"),
+        "edge" => ("Microsoft Edge", "microsoft-edge"),
+        "brave" => ("BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser"),
+        "chromium" => ("Chromium", "chromium"),
+        _ => panic!("unknown test browser"),
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = linux;
+        home.join("Library/Application Support")
+            .join(macos)
+            .join("NativeMessagingHosts")
+            .join("com.cospace.review_bridge.json")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = macos;
+        home.join(".config")
+            .join(linux)
+            .join("NativeMessagingHosts")
+            .join("com.cospace.review_bridge.json")
+    }
+}
+
+#[cfg(unix)]
+fn write_manifest(path: &Path, value: &Value) {
+    std::fs::create_dir_all(path.parent().expect("manifest parent"))
+        .expect("create manifest directory");
+    std::fs::write(path, serde_json::to_vec(value).expect("serialize manifest"))
+        .expect("write manifest");
+}
+
+#[cfg(unix)]
+fn owned_manifest() -> Value {
+    let executable = std::fs::canonicalize(env!("CARGO_BIN_EXE_cospace-companion"))
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_BIN_EXE_cospace-companion")));
+    json!({
+        "name": "com.cospace.review_bridge",
+        "type": "stdio",
+        "path": executable,
+        "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+    })
 }
 
 #[cfg(unix)]
@@ -55,6 +102,67 @@ fn registering_another_browser_preserves_existing_origins() {
             .status
             .success()
     );
+    assert!(run(&home, &["install-host", "--extension-id", second])
+        .status
+        .success());
+    let path = chrome.join("NativeMessagingHosts/com.cospace.review_bridge.json");
+    let before = std::fs::read(&path).expect("original Chrome bytes");
+    let fault = edge.join("NativeMessagingHosts/com.cospace.review_bridge.json.tmp");
+    std::fs::create_dir(&fault).expect("block second staging write");
+    let failed = run(
+        &home,
+        &[
+            "install-host",
+            "--browser",
+            "chrome,edge",
+            "--extension-id",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("restored"));
+    assert_eq!(std::fs::read(&path).expect("restored Chrome"), before);
+    std::fs::remove_dir(fault).expect("clear fault");
+    assert!(run(
+        &home,
+        &[
+            "install-host",
+            "--browser",
+            "chrome,edge",
+            "--extension-id",
+            second
+        ]
+    )
+    .status
+    .success());
+    let foreign = br#"{"name":"com.cospace.review_bridge","type":"stdio","path":"/external"}"#;
+    std::fs::write(&path, foreign).expect("seed external host");
+    let args = [
+        "install-host",
+        "--browser",
+        "chrome",
+        "--extension-id",
+        EXTENSION_ID,
+    ];
+    let conflict = run(&home, &args);
+    assert!(!conflict.status.success());
+    let message = String::from_utf8_lossy(&conflict.stderr);
+    for step in [
+        "chrome",
+        &format!("{path:?}"),
+        "Inspect",
+        "Back up",
+        "confirming",
+        "move",
+        "full installer",
+    ] {
+        assert!(message.contains(step), "{message}");
+    }
+    let backup = home.join("backup");
+    std::fs::copy(&path, &backup).expect("copy registration");
+    assert_eq!(std::fs::read(&backup).expect("verify backup"), foreign);
+    std::fs::rename(&path, home.join("saved")).expect("move original");
+    assert!(run(&home, &args).status.success());
     assert!(run(&home, &["install-host", "--extension-id", second])
         .status
         .success());
@@ -228,6 +336,198 @@ fn install_host_registers_an_installed_browser_and_uninstall_removes_it() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Repeated uninstall with nothing registered must stay successful.
+#[cfg(unix)]
+#[test]
+fn uninstall_is_idempotent_when_no_registration_exists() {
+    let home = home().with_file_name(format!(
+        "cospace-cli-uninstall-empty-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("temp home");
+    for _ in 0..2 {
+        let output = run(&home, &["uninstall-host", "--browser", "chrome"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("no CoSpace-owned registration found"),
+            "{stdout}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Corrupt files, old development paths and unknown hosts are never deleted
+/// merely because they live at CoSpace's manifest location.
+#[cfg(unix)]
+#[test]
+fn uninstall_preserves_unowned_and_damaged_registrations() {
+    let home = home().with_file_name(format!("cospace-cli-uninstall-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("temp home");
+
+    let chrome = manifest_path(&home, "chrome");
+    std::fs::create_dir_all(chrome.parent().expect("Chrome manifest parent"))
+        .expect("create Chrome directory");
+    std::fs::write(&chrome, b"{not json").expect("write damaged registration");
+
+    let edge = manifest_path(&home, "edge");
+    write_manifest(
+        &edge,
+        &json!({
+            "name": "com.cospace.review_bridge",
+            "type": "stdio",
+            "path": "/tmp/old-development/cospace-companion",
+            "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+        }),
+    );
+
+    let brave = manifest_path(&home, "brave");
+    write_manifest(
+        &brave,
+        &json!({
+            "name": "other.host",
+            "type": "stdio",
+            "path": "/tmp/other/cospace-companion",
+            "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+        }),
+    );
+
+    let before = [
+        std::fs::read(&chrome).expect("Chrome bytes"),
+        std::fs::read(&edge).expect("Edge bytes"),
+        std::fs::read(&brave).expect("Brave bytes"),
+    ];
+    let output = run(&home, &["uninstall-host", "--browser", "chrome,edge,brave"]);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for path in [&chrome, &edge, &brave] {
+        assert!(stdout.contains(&path.display().to_string()), "{stdout}");
+        assert!(
+            stdout.contains("kept the existing registration"),
+            "{stdout}"
+        );
+    }
+    assert!(
+        stderr.contains("Some browser registrations were kept"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read(&chrome).expect("Chrome still exists"),
+        before[0]
+    );
+    assert_eq!(std::fs::read(&edge).expect("Edge still exists"), before[1]);
+    assert_eq!(
+        std::fs::read(&brave).expect("Brave still exists"),
+        before[2]
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Removing one browser must not remove another browser's working registration.
+#[cfg(unix)]
+#[test]
+fn uninstall_removes_only_the_selected_owned_registrations() {
+    let home = home().with_file_name(format!(
+        "cospace-cli-uninstall-partial-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("temp home");
+    let chrome = manifest_path(&home, "chrome");
+    let edge = manifest_path(&home, "edge");
+    write_manifest(&chrome, &owned_manifest());
+    write_manifest(&edge, &owned_manifest());
+
+    let first = run(&home, &["uninstall-host", "--browser", "chrome"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(!chrome.exists());
+    assert!(edge.exists(), "Edge registration must remain");
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    assert!(
+        stdout.contains("Still registered for unselected browsers: edge"),
+        "{stdout}"
+    );
+
+    let second = run(&home, &["uninstall-host", "--browser", "edge"]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert!(!edge.exists());
+    let reinstall = run(
+        &home,
+        &[
+            "install-host",
+            "--browser",
+            "edge",
+            "--extension-id",
+            EXTENSION_ID,
+        ],
+    );
+    assert!(
+        reinstall.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reinstall.stderr)
+    );
+    assert!(edge.exists(), "a complete uninstall must allow reinstall");
+    assert!(run(&home, &["uninstall-host", "--browser", "edge"])
+        .status
+        .success());
+    let retry = run(&home, &["uninstall-host", "--browser", "chrome"]);
+    assert!(retry.status.success());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A familiar manifest that cannot be deleted must fail and remain for retry.
+#[cfg(unix)]
+#[test]
+fn uninstall_reports_permission_failure_and_keeps_the_registration() {
+    use std::os::unix::fs::PermissionsExt;
+    let uid = Command::new("id").arg("-u").output().expect("inspect uid");
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        return;
+    }
+    let home = home().with_file_name(format!(
+        "cospace-cli-uninstall-permission-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("temp home");
+    let chrome = manifest_path(&home, "chrome");
+    write_manifest(&chrome, &owned_manifest());
+    let directory = chrome.parent().expect("Chrome manifest parent");
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o555))
+        .expect("make manifest directory read-only");
+    let output = run(&home, &["uninstall-host", "--browser", "chrome"]);
+    assert!(!output.status.success());
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(combined.contains("kept for retry"), "{combined}");
+    assert!(
+        combined.contains(&chrome.display().to_string()),
+        "{combined}"
+    );
+    assert!(chrome.exists(), "registration must remain for retry");
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o755))
+        .expect("restore manifest directory");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The printed snippet is the only place an Agent learns its MCP configuration,
 /// so a label given to the installer must survive into it.
 #[cfg(unix)]
@@ -235,7 +535,7 @@ fn install_host_registers_an_installed_browser_and_uninstall_removes_it() {
 fn install_host_prints_the_agent_label_in_the_mcp_snippet() {
     // Its own home: the other tests share one directory per process and run in
     // parallel, so a label test must not depend on their state.
-    let home = home().join("agent-label");
+    let home = home().with_file_name(format!("cospace-cli-{}-agent-label", std::process::id()));
     std::fs::create_dir_all(&home).expect("create isolated home");
     let options = [
         "install-host",

@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-use crate::bridge::Bridge;
+use crate::bridge::{Bridge, BridgeProbe};
 use crate::install::{Browser, BROWSERS, NATIVE_HOST_NAME};
 use crate::json::as_object;
 use crate::paths;
@@ -64,9 +64,14 @@ impl Report {
             "executable": self.executable,
             "ready": self.ready,
             "runtime": {
+                "state": self.runtime.status.as_str(),
                 "connected": self.runtime.connected,
                 "companionVersion": self.runtime.companion_version,
                 "protocolVersion": self.runtime.protocol_version,
+                "extensionConnected": self.runtime.extension_connected,
+                "extensionVersion": self.runtime.extension_version,
+                "extensionProtocolVersion": self.runtime.extension_protocol_version,
+                "extensionErrorCode": self.runtime.extension_error_code,
                 "updateState": self.runtime.update_state,
                 "errorCode": self.runtime.error_code,
             },
@@ -89,24 +94,79 @@ impl Report {
 /// report never guesses connectivity.
 #[derive(Debug)]
 pub struct RuntimeState {
-    /// Whether a host answered a `ping` within the probe deadline.
+    /// Overall diagnosis of the host and extension link.
+    pub status: RuntimeStatus,
+    /// Whether a host answered the probe (including an error or invalid reply).
     pub connected: bool,
     /// Companion version the host reported.
     pub companion_version: Option<String>,
     /// Bridge protocol version the host speaks.
     pub protocol_version: Option<u32>,
+    /// Whether the extension completed its bridge handshake with the host.
+    pub extension_connected: bool,
+    /// Extension version the host recorded during the handshake.
+    pub extension_version: Option<String>,
+    /// Protocol version negotiated with the extension during the handshake.
+    pub extension_protocol_version: Option<u32>,
+    /// Last extension handshake failure reported by the host.
+    pub extension_error_code: Option<String>,
     /// Update check state (`up_to_date`, `available`, ...).
     pub update_state: Option<String>,
-    /// Failure code from the probe, when the host did not answer.
+    /// Failure code from the host probe, when the host did not answer cleanly.
     pub error_code: Option<String>,
 }
 
+/// Coarse diagnosis of the local bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeStatus {
+    /// Host and extension are both answering.
+    Connected,
+    /// The host answered, but the extension has not completed its handshake.
+    ExtensionOffline,
+    /// The host and extension could not agree on a bridge protocol.
+    ExtensionProtocolMismatch,
+    /// The extension handshake failed for another reason.
+    ExtensionError,
+    /// No host process answered and the local socket could not be reached.
+    HostOffline,
+    /// A host accepted the connection but did not answer within the deadline.
+    Timeout,
+    /// The running host does not support this binary's bridge protocol.
+    ProtocolMismatch,
+    /// The host answered with another error.
+    HostError,
+    /// The host answered, but the reply was not a valid diagnostic response.
+    InvalidResponse,
+}
+
+impl RuntimeStatus {
+    /// Stable string used by `doctor --json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::ExtensionOffline => "extension-offline",
+            Self::ExtensionProtocolMismatch => "extension-protocol-mismatch",
+            Self::ExtensionError => "extension-error",
+            Self::HostOffline => "host-offline",
+            Self::Timeout => "timeout",
+            Self::ProtocolMismatch => "protocol-mismatch",
+            Self::HostError => "host-error",
+            Self::InvalidResponse => "invalid-response",
+        }
+    }
+}
+
 impl RuntimeState {
-    fn offline(code: &str) -> Self {
+    fn failure(status: RuntimeStatus, code: &str) -> Self {
         Self {
-            connected: false,
+            status,
+            connected: !matches!(status, RuntimeStatus::HostOffline | RuntimeStatus::Timeout),
             companion_version: None,
             protocol_version: None,
+            extension_connected: false,
+            extension_version: None,
+            extension_protocol_version: None,
+            extension_error_code: None,
             update_state: None,
             error_code: Some(code.to_string()),
         }
@@ -119,7 +179,7 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Ask the running host who it is and what it knows about updates.
 pub fn probe_runtime() -> RuntimeState {
     let bridge = Bridge::new();
-    let ping = bridge.call_with_timeout(
+    let ping = bridge.probe(
         "ping",
         json!({
             "minSupportedProtocolVersion": BRIDGE_PROTOCOL_MIN_SUPPORTED,
@@ -128,38 +188,100 @@ pub fn probe_runtime() -> RuntimeState {
         PROBE_TIMEOUT,
     );
     let ping = match ping {
-        Ok(ping) => ping,
-        Err(error) => return RuntimeState::offline(&error.code),
+        BridgeProbe::Answer(ping) => ping,
+        BridgeProbe::HostOffline => {
+            return RuntimeState::failure(RuntimeStatus::HostOffline, "EXTENSION_OFFLINE")
+        }
+        BridgeProbe::Timeout => {
+            return RuntimeState::failure(RuntimeStatus::Timeout, "EXTENSION_OFFLINE")
+        }
+        BridgeProbe::HostError(error) => {
+            let status = if is_protocol_code(&error.code) {
+                RuntimeStatus::ProtocolMismatch
+            } else {
+                RuntimeStatus::HostError
+            };
+            return RuntimeState::failure(status, &error.code);
+        }
+        BridgeProbe::InvalidResponse(error) => {
+            return RuntimeState::failure(RuntimeStatus::InvalidResponse, &error.code)
+        }
     };
     let Some(map) = as_object(&ping) else {
-        return RuntimeState::offline("INVALID_RESPONSE");
+        return RuntimeState::failure(RuntimeStatus::InvalidResponse, "INVALID_RESPONSE");
     };
-    let companion_version = map
+    let Some(companion_version) = map
         .get("companionVersion")
         .and_then(Value::as_str)
-        .map(str::to_string);
-    let protocol_version = map
+        .map(str::to_string)
+    else {
+        return RuntimeState::failure(RuntimeStatus::InvalidResponse, "INVALID_RESPONSE");
+    };
+    let Some(protocol_version) = map
         .get("protocolVersion")
         .and_then(Value::as_u64)
-        .map(|value| value as u32);
-    let update_state = bridge
-        .call_with_timeout("status", json!({}), PROBE_TIMEOUT)
-        .ok()
-        .and_then(|status| {
-            as_object(&status)
-                .and_then(|map| map.get("check"))
-                .and_then(as_object)
-                .and_then(|check| check.get("state"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
+        .and_then(|value| u32::try_from(value).ok())
+    else {
+        return RuntimeState::failure(RuntimeStatus::InvalidResponse, "INVALID_RESPONSE");
+    };
+    let extension_connected = map
+        .get("extensionConnected")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let extension_version = map
+        .get("extensionVersion")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let extension_protocol_version = map
+        .get("extensionProtocolVersion")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok());
+    let extension_error_code = map
+        .get("extensionErrorCode")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let status = if extension_connected {
+        RuntimeStatus::Connected
+    } else if let Some(code) = &extension_error_code {
+        if is_protocol_code(code) {
+            RuntimeStatus::ExtensionProtocolMismatch
+        } else {
+            RuntimeStatus::ExtensionError
+        }
+    } else {
+        RuntimeStatus::ExtensionOffline
+    };
+    let update_state = match bridge.probe("status", json!({}), PROBE_TIMEOUT) {
+        BridgeProbe::Answer(status) => as_object(&status)
+            .and_then(|map| map.get("check"))
+            .and_then(as_object)
+            .and_then(|check| check.get("state"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        BridgeProbe::HostError(_)
+        | BridgeProbe::HostOffline
+        | BridgeProbe::Timeout
+        | BridgeProbe::InvalidResponse(_) => None,
+    };
     RuntimeState {
+        status,
         connected: true,
-        companion_version,
-        protocol_version,
+        companion_version: Some(companion_version),
+        protocol_version: Some(protocol_version),
+        extension_connected,
+        extension_version,
+        extension_protocol_version,
+        extension_error_code,
         update_state,
         error_code: None,
     }
+}
+
+fn is_protocol_code(code: &str) -> bool {
+    matches!(
+        code,
+        "BRIDGE_PROTOCOL_MISMATCH" | "UPDATE_COMPANION" | "UPDATE_EXTENSION"
+    )
 }
 
 /// Inspect local registration state.

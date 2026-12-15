@@ -199,7 +199,7 @@ test('the unattended release promotes a verified dev snapshot and routes changed
     roundTrip,
     /cargo build --locked --manifest-path apps\/cospace-companion\/Cargo\.toml/,
   );
-  assert.match(roundTrip, /npm run e2e:companion/);
+  assert.match(roundTrip, /check-scope\.mts release extension/);
   // The Node MCP Companion is no longer an npm product: the Rust binary ships as
   // GitHub Release assets, so the marker must not route a publication and the
   // Trusted Publishing workflow must stay gone.
@@ -216,7 +216,12 @@ test('one-command installers install the Rust Companion without a Node runtime',
     assert.match(installer, /downloads\/browser-companion/);
     assert.match(installer, /latest\.txt/);
     assert.match(installer, /\.sha256/);
-    assert.match(installer, /install-host/);
+    assert.match(
+      installer,
+      /^Rebuild a managed registration: .*" install-host --extension-id <id>$/m,
+    );
+    assert.match(installer, /^Troubleshoot with: .*" doctor$/m);
+    assert.doesNotMatch(installer, /repair-host/);
     assert.match(installer, /--extension-id/);
     // The retired Node installer must not come back through this path.
     assert.doesNotMatch(installer, /cospace-agent-space/);
@@ -251,4 +256,8 @@ test('release CI uses one blocking runner and keeps platform checks separate', (
   assert.match(platformWorkflow, /workflow_dispatch:/);
   assert.match(platformWorkflow, /windows-latest/);
   assert.match(platformWorkflow, /macos-latest/);
+  // Every platform leg is blocking: a failing platform must fail the workflow.
+  assert.match(platformWorkflow, /ubuntu-latest/);
+  assert.doesNotMatch(platformWorkflow, /continue-on-error|advisory/);
+  assert.match(platformWorkflow, /node-version: 22\.22\.2/);
 });

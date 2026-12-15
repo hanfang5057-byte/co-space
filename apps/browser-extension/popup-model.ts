@@ -66,11 +66,48 @@ export function assistantPhase(input: {
   return 'unconfigured';
 }
 
+/**
+ * Choose the settings-page shape without mistaking a temporary disconnect for
+ * a fresh install.
+ *
+ * A first-run page needs positive absence of both a live session and remembered
+ * setup; any prior session, known connector version or update status makes the
+ * disconnected state neutral instead. Attention states keep their dedicated
+ * compatibility/update guidance.
+ */
+export function setupView(input: {
+  bridge: 'checking' | 'online' | 'offline' | 'attention';
+  phase: 'online' | 'idle' | 'unconfigured';
+  hostVersion: string | null;
+  hasUpdateStatus: boolean;
+  hasSessions: boolean;
+  hasLastSession: boolean;
+}): 'first-run' | 'unknown' | 'normal' {
+  if (input.bridge === 'online') return 'normal';
+  if (input.bridge === 'attention') return 'unknown';
+  if (
+    input.phase === 'unconfigured' &&
+    input.hostVersion === null &&
+    !input.hasUpdateStatus &&
+    !input.hasSessions &&
+    !input.hasLastSession
+  )
+    return 'first-run';
+  return 'unknown';
+}
+
 /** How many distinct Agents have a live session right now. */
 export function activeAgentCount(sessions: readonly AssistantSession[]): number {
   const labels = new Set<string>();
   for (const session of sessions) labels.add(session.agent ?? 'agent');
   return labels.size;
+}
+
+/** One source for the manage-page rows and their summary counts. */
+export interface AgentSummary {
+  total: number;
+  active: number;
+  unconfigured: number;
 }
 
 /**
@@ -102,80 +139,18 @@ export function agentRows(
   return rows;
 }
 
-/** What the popup says about the assistant, never about a specific session. */
-export type AssistantState = 'online' | 'pending' | 'restart' | 'reconnecting';
-
-/** Aggregate assistant state and how many sessions need the user. */
-export interface AssistantSummary {
-  state: AssistantState;
-  /** Sessions that are alive but running a stale or mismatched version. */
-  pendingCount: number;
-  /** Total live sessions; only the settings list is allowed to show it. */
-  sessionCount: number;
-}
-
 /**
- * Collapse every session into one state for the popup home.
- *
- * The popup deliberately never names an Agent (multiple sessions with mixed
- * states are hard to explain in one line); the settings list owns identity.
- * Precedence: any session needing a restart wins, then any session still
- * reconnecting, then all online, and finally no session at all.
+ * Summarize the same rows the manage page renders, so a live session and an
+ * inventory entry can never disagree about an Agent's state in the header.
  */
-export function summarizeAssistant(
-  sessions: readonly AssistantSession[],
-  companionVersion: string,
-): AssistantSummary {
-  const sessionCount = sessions.length;
-  const stale = sessions.filter((session) => session.companionVersion !== companionVersion);
-  if (stale.length > 0) return { state: 'restart', pendingCount: stale.length, sessionCount };
-  if (sessionCount === 0) return { state: 'pending', pendingCount: 0, sessionCount };
-  return { state: 'online', pendingCount: 0, sessionCount };
-}
-
-/** Stable ranking used by the settings list: the ones needing action come first. */
-export function sortSessions(
-  sessions: readonly AssistantSession[],
-  companionVersion: string,
-): AssistantSession[] {
-  const rank = (session: AssistantSession): number =>
-    session.companionVersion === companionVersion ? 1 : 0;
-  return [...sessions].sort(
-    (left, right) =>
-      rank(left) - rank(right) ||
-      left.agent?.localeCompare(right.agent ?? '') ||
-      left.instanceId.localeCompare(right.instanceId),
-  );
-}
-
-/** Localized-free description of a document's second line. */
-export interface DocumentMeta {
-  /** Relative date key the UI resolves against the active locale. */
-  date: 'today' | 'yesterday' | 'date' | 'unknown';
-  /** ISO date used when `date` is `'date'`. */
-  isoDate: string | null;
-  /** Number of pending suggestions, or 0 to omit the whole segment. */
-  pending: number;
-}
-
-/** Split a document summary into the two facts the row shows. */
-export function documentMeta(
-  updatedAt: string | undefined,
-  pending: number,
-  now = Date.now(),
-): DocumentMeta {
-  const parsed = updatedAt ? Date.parse(updatedAt) : Number.NaN;
-  if (Number.isNaN(parsed)) return { date: 'unknown', isoDate: null, pending };
-  const day = 24 * 60 * 60 * 1000;
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const startOfDocument = new Date(parsed);
-  startOfDocument.setHours(0, 0, 0, 0);
-  const days = Math.round((startOfToday.getTime() - startOfDocument.getTime()) / day);
-  if (days <= 0) return { date: 'today', isoDate: null, pending };
-  if (days === 1) return { date: 'yesterday', isoDate: null, pending };
-  const isoDate = `${startOfDocument.getFullYear()}-${String(startOfDocument.getMonth() + 1).padStart(2, '0')}-${String(startOfDocument.getDate()).padStart(2, '0')}`;
-  return { date: 'date', isoDate, pending };
+export function agentSummary(rows: readonly AgentRow[]): AgentSummary {
+  let active = 0;
+  let unconfigured = 0;
+  for (const row of rows) {
+    if (row.state === 'online') active += 1;
+    if (row.state === 'unconfigured') unconfigured += 1;
+  }
+  return { total: rows.length, active, unconfigured };
 }
 
 /** What the setup prompt should ask for: a download, an MCP entry, or an upgrade. */
@@ -194,21 +169,4 @@ export function promptKind(options: {
 }): PromptKind {
   if (options.updateRequired) return 'update';
   return options.connectorOnline ? 'configure' : 'install';
-}
-
-/**
- * What to print for one session: its localized Agent name, the raw label when
- * the vocabulary does not know it, or the caller's "unknown" copy.
- *
- * @param label - self-declared Agent label, or null when the session sent none.
- * @param resolve - looks up a localized name for a vocabulary key.
- * @param unknown - copy used when there is no label at all.
- */
-export function sessionDisplayName(
-  label: string | null,
-  resolve: (key: string) => string | null,
-  unknown: string,
-): string {
-  if (!label) return unknown;
-  return resolve(`agent.${label}`) ?? label;
 }
