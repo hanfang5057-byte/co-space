@@ -7,6 +7,7 @@ import {
   documentMeta,
   promptKind,
   sessionDisplayName,
+  setupView,
   sortSessions,
   summarizeAssistant,
 } from '../apps/browser-extension/popup-model.ts';
@@ -106,6 +107,26 @@ test('a closed Agent reads as configured, not as never configured', () => {
   // A record older than the window stops claiming the machine is configured.
   const stale = now - 31 * 24 * 60 * 60 * 1000;
   assert.equal(assistantPhase({ sessions: [], lastSession: { at: stale }, now }), 'unconfigured');
+});
+
+test('the manage page only calls a genuinely fresh state first-run', () => {
+  const fresh = {
+    bridge: 'offline' as const,
+    phase: 'unconfigured' as const,
+    hostVersion: null,
+    hasUpdateStatus: false,
+    hasSessions: false,
+    hasLastSession: false,
+  };
+  assert.equal(setupView(fresh), 'first-run');
+  assert.equal(setupView({ ...fresh, bridge: 'checking' }), 'first-run');
+  assert.equal(setupView({ ...fresh, bridge: 'online' }), 'normal');
+  assert.equal(setupView({ ...fresh, bridge: 'attention' }), 'unknown');
+  assert.equal(setupView({ ...fresh, hasLastSession: true }), 'unknown');
+  assert.equal(setupView({ ...fresh, hasSessions: true }), 'unknown');
+  assert.equal(setupView({ ...fresh, hostVersion: '0.3.7' }), 'unknown');
+  assert.equal(setupView({ ...fresh, hasUpdateStatus: true }), 'unknown');
+  assert.equal(setupView({ ...fresh, phase: 'idle' }), 'unknown');
 });
 
 test('the active count counts Agents, not windows', () => {

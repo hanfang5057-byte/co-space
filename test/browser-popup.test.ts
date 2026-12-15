@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromeBinary, withBrowserPage, until, type BrowserPage } from './support/browser.ts';
 
-async function entry(language: 'en' | 'zh') {
+async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
   const css = await Promise.all(
     ['popup-tokens', 'ui'].map((name) =>
       readFile('apps/browser-extension/' + name + '.css', 'utf8'),
@@ -34,6 +34,7 @@ async function entry(language: 'en' | 'zh') {
     Object.defineProperty(navigator, 'clipboard', {
       value: {
         writeText: async (text) => {
+          if (window.failCopy) throw new Error('copy failed');
           window.copied = text;
         },
       },
@@ -41,13 +42,17 @@ async function entry(language: 'en' | 'zh') {
     const ok = (result) => ({ ok: true, result });
     const currentVersion = '1.2.3';
     const listeners = new Set();
-    let mode = 'conflict';
+    let mode = ${JSON.stringify(initialMode)};
+    window.failCopy = false;
+    window.setCopyFailure = (next) => {
+      window.failCopy = next;
+    };
     window.change = (next) => {
       mode = next;
       for (const listener of listeners)
         listener({
           type: 'bridge-state',
-          connected: mode !== 'offline',
+          connected: mode !== 'offline' && mode !== 'fresh',
           inUse: false,
         });
     };
@@ -63,7 +68,9 @@ async function entry(language: 'en' | 'zh') {
         const live = ['partial', 'all', 'restart', 'failed'].includes(mode);
         switch (type) {
           case 'bridge-ping':
-            return mode === 'conflict'
+            return mode === 'fresh'
+              ? { ok: false, code: 'HOST_UNAVAILABLE' }
+              : mode === 'conflict'
               ? { ok: false, code: 'BRIDGE_IN_USE' }
               : ok({
                   companionVersion: currentVersion,
@@ -72,7 +79,9 @@ async function entry(language: 'en' | 'zh') {
           case 'review-api':
             return ok([]);
           case 'sessions':
-            return ok({
+            return mode === 'fresh'
+              ? ok({ sessions: [], lastSession: null })
+              : ok({
               sessions: live
                 ? [
                     {
@@ -84,9 +93,9 @@ async function entry(language: 'en' | 'zh') {
                     },
                   ]
                 : [],
-            });
+                });
           case 'agents':
-            return mode === 'unknown'
+            return mode === 'unknown' || mode === 'fresh'
               ? undefined
               : ok({
                   agents: ['codex', 'workbuddy'].map((id, i) => ({
@@ -97,7 +106,9 @@ async function entry(language: 'en' | 'zh') {
                   })),
                 });
           case 'companion-update-query':
-            return ok({
+            return mode === 'fresh'
+              ? { ok: false, code: 'HOST_UNAVAILABLE' }
+              : ok({
               currentVersion,
               capabilities: ['start'],
               check: {
@@ -114,7 +125,7 @@ async function entry(language: 'en' | 'zh') {
                       version: '1.2.4',
                     }
                   : null,
-            });
+                });
           default:
             window.__errors.push(type);
         }
@@ -237,10 +248,21 @@ for (const language of ['en', 'zh'] as const)
         await wait('!!window.copied');
         await run('change("unknown")');
         await wait('!!document.querySelector(".agent-note")');
+        assert.equal(
+          await run(
+            'document.querySelector(".agent-note").textContent===window.copyFor("popup.agent.unavailable")',
+          ),
+          true,
+        );
         await expectView(page, ['.agent-note'], ['.settings-summary', '.agent-copy']);
         await run('change("offline")');
         await wait('!document.querySelector(".companion-version-status").hidden');
-        assert.equal(await status('popup.bridge.status.notConnected'), true);
+        assert.equal(await status('popup.bridge.unreachable'), true);
+        await expectView(
+          page,
+          ['.companion-version-status'],
+          ['.agent-prompt', '.settings-prompt-title', '.settings-prompt-description'],
+        );
         await run('change("partial")');
         await wait('document.querySelectorAll(".agent-copy").length===1');
         await expectView(
@@ -279,6 +301,73 @@ for (const language of ['en', 'zh'] as const)
           await expectView(page, ['.companion-version-status'], ['.agent-prompt']);
         }
         await expectView(page, ['.companion-version-status'], ['.agent-note']);
+      });
+    },
+  );
+
+for (const language of ['en', 'zh'] as const)
+  test(
+    'popup first-run install prompt and reconnect / ' + language,
+    { skip: chromeBinary ? false : 'Chrome unavailable' },
+    async () => {
+      await withBrowserPage(await entry(language, 'fresh'), async (page) => {
+        const run = page.evaluate;
+        const wait = (expr: string) => until(() => run(expr), expr, 80);
+        await wait('!!document.querySelector(".status-pill")');
+        await run('document.querySelector(".status-pill").click()');
+        await wait('!!document.querySelector(".settings-first-run")');
+        await expectView(
+          page,
+          ['.settings-first-run', '.copy-prompt-button', '.first-run-title'],
+          [
+            '.settings-section',
+            '.agent-prompt',
+            '.agent-copy',
+            '.agent-other',
+            '.settings-prompt-title',
+            '.companion-version-status',
+          ],
+        );
+
+        await run('document.querySelector(".copy-prompt-button").click()');
+        await wait('!!window.copied');
+        const copied = await run('window.copied');
+        if (typeof copied !== 'string') throw new Error('expected copied text');
+        assert.ok(copied.includes('a'.repeat(32)) && copied.includes('--extension-id'), copied);
+        assert.equal(
+          await run(
+            'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.promptCopied")',
+          ),
+          true,
+        );
+
+        await run(`
+          window.copied = undefined;
+          window.setCopyFailure(true);
+          window.__originalExec = document.execCommand;
+          document.execCommand = () => false;
+        `);
+        await run('document.querySelector(".copy-prompt-button").click()');
+        await wait(
+          'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.failed")',
+        );
+        assert.equal(await run('window.copied === undefined'), true);
+
+        await run(`
+          window.setCopyFailure(false);
+          document.execCommand = window.__originalExec;
+        `);
+        await run('document.querySelector(".copy-prompt-button").click()');
+        await wait('!!window.copied');
+        await wait(
+          'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.promptCopied")',
+        );
+
+        await run('change("none")');
+        await wait(
+          '!document.querySelector(".settings-first-run") && !!document.querySelector(".settings-section")',
+        );
+        await expectView(page, ['.settings-section', '.agent-copy'], ['.settings-first-run']);
       });
     },
   );

@@ -66,6 +66,36 @@ export function assistantPhase(input: {
   return 'unconfigured';
 }
 
+/**
+ * Choose the settings-page shape without mistaking a temporary disconnect for
+ * a fresh install.
+ *
+ * A first-run page needs positive absence of both a live session and remembered
+ * setup; any prior session, known connector version or update status makes the
+ * disconnected state neutral instead. Attention states keep their dedicated
+ * compatibility/update guidance.
+ */
+export function setupView(input: {
+  bridge: 'checking' | 'online' | 'offline' | 'attention';
+  phase: 'online' | 'idle' | 'unconfigured';
+  hostVersion: string | null;
+  hasUpdateStatus: boolean;
+  hasSessions: boolean;
+  hasLastSession: boolean;
+}): 'first-run' | 'unknown' | 'normal' {
+  if (input.bridge === 'online') return 'normal';
+  if (input.bridge === 'attention') return 'unknown';
+  if (
+    input.phase === 'unconfigured' &&
+    input.hostVersion === null &&
+    !input.hasUpdateStatus &&
+    !input.hasSessions &&
+    !input.hasLastSession
+  )
+    return 'first-run';
+  return 'unknown';
+}
+
 /** How many distinct Agents have a live session right now. */
 export function activeAgentCount(sessions: readonly AssistantSession[]): number {
   const labels = new Set<string>();
