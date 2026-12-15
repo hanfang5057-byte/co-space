@@ -159,7 +159,25 @@ test('acceptance recommendations separate docs, browser, DSH and unknown changes
   const site = recommend(['apps/site/Site.tsx']);
   assert.equal(site.acceptance.status, 'unknown');
   assert.deepEqual(site.acceptance.hosts, []);
+  assert.deepEqual(site.acceptance.uncovered, ['apps/site/Site.tsx']);
+
+  // A planned lane must never hide another product path that has no lane.
+  const mixed = recommend(['apps/browser-extension/background.ts', 'apps/site/Site.tsx']);
+  assert.equal(mixed.acceptance.status, 'partial');
+  assert.deepEqual(
+    mixed.acceptance.hosts.map((host) => host.host),
+    ['browser-extension'],
+  );
+  assert.deepEqual(mixed.acceptance.uncovered, ['apps/site/Site.tsx']);
+  assert.ok(
+    mixed.acceptance.reasons.includes('no configured real-host lane for: apps/site/Site.tsx'),
+  );
+
+  const mixedWithDocs = recommend(['apps/browser-extension/background.ts', 'docs/guide.md']);
+  assert.equal(mixedWithDocs.acceptance.status, 'planned');
+  assert.deepEqual(mixedWithDocs.acceptance.uncovered, []);
 
   const unknown = recommend(['unmapped.xyz']);
   assert.equal(unknown.acceptance.status, 'unknown');
+  assert.deepEqual(unknown.acceptance.uncovered, ['unmapped.xyz']);
 });

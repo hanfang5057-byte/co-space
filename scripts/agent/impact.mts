@@ -76,7 +76,9 @@ export interface AcceptanceHostPlan {
 }
 
 export interface AcceptancePlan {
-  status: 'not_applicable' | 'planned' | 'unknown';
+  status: 'not_applicable' | 'partial' | 'planned' | 'unknown';
+  /** Changed product paths that no configured real-host lane covers. */
+  uncovered: string[];
   hosts: AcceptanceHostPlan[];
   reasons: string[];
 }
@@ -141,6 +143,23 @@ function reviewToolingPath(file: string): boolean {
   );
 }
 
+/** Whether one changed path feeds a configured real-host lane. */
+function hostCovered(file: string): boolean {
+  if (pathReasons([file], browserHostPaths).length || pathReasons([file], dshHostPaths).length)
+    return true;
+  const ci = prChecks([file]);
+  if (ci.extension || ci.sending) return true;
+  return rules.some(
+    ([pattern, names]) =>
+      pattern.test(file) &&
+      names.some(
+        (name) =>
+          (browserHostModules as readonly string[]).includes(name) ||
+          (dshHostModules as readonly string[]).includes(name),
+      ),
+  );
+}
+
 /** Suggest real-host lanes from changed modules, leaving issue-specific selection to the reviewer. */
 export function acceptancePlan(
   files: string[],
@@ -187,19 +206,23 @@ export function acceptancePlan(
       exploratory: false,
       reasons: dshReasons,
     });
-  const unknownPath = files.some((file) => !reviewToolingPath(file));
+  // A planned lane never covers a product path that has no lane of its own.
+  const uncovered = files.filter((file) => !reviewToolingPath(file) && !hostCovered(file));
+  const reasons = hosts.map((host) => `${host.host}: ` + host.reasons.join('; '));
+  if (uncovered.length) reasons.push('no configured real-host lane for: ' + uncovered.join(', '));
+  else if (!hosts.length)
+    reasons.push(files.length ? 'no real-host path in the diff' : 'clean tree');
   return {
-    status: hosts.length ? 'planned' : unknownPath ? 'unknown' : 'not_applicable',
+    status: hosts.length
+      ? uncovered.length
+        ? 'partial'
+        : 'planned'
+      : uncovered.length
+        ? 'unknown'
+        : 'not_applicable',
+    uncovered,
     hosts,
-    reasons: hosts.length
-      ? hosts.map((host) => `${host.host}: ` + host.reasons.join('; '))
-      : files.length
-        ? [
-            unknownPath
-              ? 'no configured real-host lane for these changed paths'
-              : 'no real-host path in the diff',
-          ]
-        : ['clean tree'],
+    reasons,
   };
 }
 
