@@ -161,7 +161,7 @@ test('HTTP diagnostic correlation accepts UUIDs only and excludes request payloa
   const peer = { identity: 'admitted' };
   const handler = createHttpHandler(
     {
-      async dispatch(method: string, args: unknown, actualPeer: unknown) {
+      async dispatch(_method: string, _args: unknown, actualPeer: unknown) {
         assert.equal(actualPeer, peer);
         throw Object.assign(new Error('secret document /private token'), {
           code: 'VERSION_CONFLICT',
