@@ -1,0 +1,82 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "include": [
+    "classMembers"
+  ],
+  "workspaces": {
+    ".": {
+      "entry": [
+        "scripts/*.{mts,mjs}",
+        "scripts/agent/*.mts",
+        "test/**/*.test.{ts,tsx,mts}",
+        "test/fixtures/**/*.{ts,tsx,mts,cts}",
+        "apps/site/site-entry.tsx!",
+        "apps/site/privacy-entry.tsx!",
+        "apps/site/render-entry.tsx!"
+      ],
+      "project": [
+        "apps/site/**/*.{ts,tsx,mts}!",
+        "packages/agents/**/*.ts!",
+        "packages/brand/**/*.ts!",
+        "types/**/*.d.ts!",
+        "scripts/**/*.{mts,mjs}",
+        "test/**/*.{ts,tsx,mts,cts}",
+        "packages/locales/**/*.mjs"
+      ]
+    },
+    "packages/*": {
+      "entry": [
+        "test/**/*.test.{ts,tsx,mts}"
+      ],
+      "project": [
+        "**/*.{ts,tsx,mts,cts,js,mjs,cjs}!",
+        "test/**/*.{ts,tsx,mts}",
+        "!**/node_modules/**",
+        "!**/dist/**"
+      ]
+    },
+    "adapters/dsh": {
+      "entry": [
+        "index.ts!",
+        "client/index.tsx!"
+      ],
+      "project": [
+        "**/*.{ts,tsx,mts,cts,js,mjs,cjs}!",
+        "!**/node_modules/**",
+        "!**/dist/**",
+        "!client.js"
+      ]
+    },
+    "apps/browser-extension": {
+      "entry": [
+        "background.ts!",
+        "popup-entry.tsx!",
+        "review-entry.tsx!",
+        "preview-entry.tsx!",
+        "mcp-entry.mts!",
+        "native-host/host.mts!",
+        "scripts/*.mts"
+      ],
+      "project": [
+        "**/*.{ts,tsx,mts,cts,js,mjs,cjs}!",
+        "scripts/**/*",
+        "!**/node_modules/**",
+        "!**/dist/**"
+      ]
+    },
+    "apps/agent-co-space": {
+      "entry": [
+        "bin/cospace-agent-space.ts!",
+        "native-host-sea-main.cjs!",
+        "scripts/*.mts"
+      ],
+      "project": [
+        "**/*.{ts,tsx,mts,cts,js,mjs,cjs}!",
+        "scripts/**/*",
+        "!**/node_modules/**",
+        "!**/dist/**"
+      ]
+    }
+  }
+}
