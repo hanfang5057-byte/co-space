@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   activeAgentCount,
   agentRows,
+  agentSummary,
   assistantPhase,
   promptKind,
   setupView,
@@ -81,4 +82,20 @@ test('manage rows prefer live sessions, then configured, then the rest', () => {
     { id: 'codex', state: 'idle', companionVersion: null },
     { id: 'cursor', state: 'unconfigured', companionVersion: null },
   ]);
+  assert.deepEqual(agentSummary(rows), { total: 3, active: 1, unconfigured: 1 });
+});
+
+test('the summary counts the same rows when a live session conflicts with the inventory', () => {
+  const agents = [
+    { id: 'codex', installed: true, configured: false, labelled: false },
+    { id: 'cursor', installed: true, configured: false, labelled: false },
+  ];
+  const rows = agentRows(agents, [
+    { instanceId: 'a', agent: 'codex', companionVersion: '0.3.6', lastSeenAt: 0 },
+  ]);
+  assert.deepEqual(rows, [
+    { id: 'codex', state: 'online', companionVersion: '0.3.6' },
+    { id: 'cursor', state: 'unconfigured', companionVersion: null },
+  ]);
+  assert.deepEqual(agentSummary(rows), { total: 2, active: 1, unconfigured: 1 });
 });

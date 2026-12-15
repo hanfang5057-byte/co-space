@@ -31,9 +31,22 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
       ${JSON.stringify(css.join('\n'))} +
       '*{font-family:Arial,"PingFang SC","Noto Sans CJK SC",sans-serif!important;transition:none!important;animation:none!important}';
     Date.now = () => 1760000000000;
+    window.copyCalls = [];
+    window.delayCopies = false;
+    window.resolveCopy = (index) => {
+      const call = window.copyCalls[index];
+      if (!call?.resolve) throw new Error('copy is not pending');
+      call.resolve();
+    };
     Object.defineProperty(navigator, 'clipboard', {
       value: {
         writeText: async (text) => {
+          const call = { text, resolve: null };
+          window.copyCalls.push(call);
+          if (window.delayCopies)
+            await new Promise((resolve) => {
+              call.resolve = resolve;
+            });
           if (window.failCopy) throw new Error('copy failed');
           window.copied = text;
         },
@@ -46,6 +59,12 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
     window.failCopy = false;
     window.setCopyFailure = (next) => {
       window.failCopy = next;
+    };
+    window.broadcastPings = false;
+    window.deferSessions = false;
+    window.pendingSessions = [];
+    window.resolveSessions = () => {
+      for (const resume of window.pendingSessions.splice(0)) resume();
     };
     window.change = (next) => {
       mode = next;
@@ -65,41 +84,54 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
         removeListener: (f) => listeners.delete(f),
       },
       async sendMessage({ type }) {
-        const live = ['partial', 'all', 'restart', 'failed'].includes(mode);
+        const live = ['partial', 'all', 'restart', 'failed', 'mismatch'].includes(mode);
         switch (type) {
-          case 'bridge-ping':
-            return mode === 'fresh'
-              ? { ok: false, code: 'HOST_UNAVAILABLE' }
-              : mode === 'conflict'
-              ? { ok: false, code: 'BRIDGE_IN_USE' }
-              : mode === 'incompatible'
-                ? { ok: false, code: 'UPDATE_EXTENSION' }
-              : ok({
-                  companionVersion: currentVersion,
-                  negotiatedProtocolVersion: 1,
-                });
+          case 'bridge-ping': {
+            const result =
+              mode === 'fresh'
+                ? { ok: false, code: 'HOST_UNAVAILABLE' }
+                : mode === 'conflict'
+                ? { ok: false, code: 'BRIDGE_IN_USE' }
+                : mode === 'incompatible'
+                  ? { ok: false, code: 'UPDATE_EXTENSION' }
+                : ok({
+                    companionVersion: currentVersion,
+                    negotiatedProtocolVersion: 1,
+                  });
+            if (window.broadcastPings && result.ok)
+              for (const listener of listeners)
+                listener({ type: 'bridge-state', connected: true, inUse: false });
+            return result;
+          }
           case 'review-api':
             return ok([]);
-          case 'sessions':
-            return mode === 'fresh'
-              ? ok({ sessions: [], lastSession: null })
-              : ok({
-              sessions: live
-                ? [
-                    {
-                      instanceId: 'fixed',
-                      agent: 'codex',
-                      lastSeenAt: Date.now(),
-                      companionVersion:
-                        mode === 'restart' ? '1.2.2' : currentVersion,
-                    },
-                  ]
-                : [],
-              lastSession:
-                mode === 'idle'
-                  ? { at: Date.now() - 31 * 24 * 60 * 60 * 1000 }
-                  : null,
-                });
+          case 'sessions': {
+            const data =
+              mode === 'fresh'
+                ? ok({ sessions: [], lastSession: null })
+                : ok({
+                    sessions: live
+                      ? [
+                          {
+                            instanceId: 'fixed',
+                            agent: 'codex',
+                            lastSeenAt: Date.now(),
+                            companionVersion:
+                              mode === 'restart' ? '1.2.2' : currentVersion,
+                          },
+                        ]
+                      : [],
+                    lastSession:
+                      mode === 'idle'
+                        ? { at: Date.now() - 31 * 24 * 60 * 60 * 1000 }
+                        : null,
+                  });
+            if (window.deferSessions)
+              return new Promise((resolve) => {
+                window.pendingSessions.push(() => resolve(data));
+              });
+            return data;
+          }
           case 'agents':
             return mode === 'unknown' || mode === 'fresh'
               ? undefined
@@ -453,6 +485,161 @@ for (const language of ['en', 'zh'] as const)
           '!document.querySelector(".settings-first-run") && !!document.querySelector(".settings-section")',
         );
         await expectView(page, ['.settings-section', '.agent-copy'], ['.settings-first-run']);
+      });
+    },
+  );
+
+for (const language of ['en', 'zh'] as const)
+  test(
+    'popup copy feedback follows the actual result and isolates buttons / ' + language,
+    { skip: chromeBinary ? false : 'Chrome unavailable' },
+    async () => {
+      await withBrowserPage(await entry(language, 'none'), async (page) => {
+        const run = page.evaluate;
+        const wait = (expr: string) => until(() => run(expr), expr, 80);
+        await wait('!!document.querySelector(".status-pill")');
+        await run('document.querySelector(".status-pill").click()');
+        await wait('document.querySelectorAll(".agent-copy").length===2');
+
+        await run(`
+          window.copied = undefined;
+          window.setCopyFailure(true);
+          window.__originalExec = document.execCommand;
+          document.execCommand = () => false;
+        `);
+        await run('document.querySelectorAll(".agent-copy")[0].click()');
+        await wait(
+          'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.copy.failed")',
+        );
+        assert.equal(await run('window.copied === undefined'), true);
+        assert.equal(
+          await run(
+            'document.querySelectorAll(".agent-copy")[1].textContent===window.copyFor("popup.agent.copy")',
+          ),
+          true,
+        );
+
+        await run(`
+          window.setCopyFailure(false);
+          document.execCommand = window.__originalExec;
+        `);
+        await run('document.querySelectorAll(".agent-copy")[1].click()');
+        await wait('!!window.copied');
+        await wait(
+          'document.querySelectorAll(".agent-copy")[1].textContent===window.copyFor("popup.agent.copied")',
+        );
+        assert.equal(
+          await run(
+            'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.copy.failed")',
+          ),
+          true,
+        );
+
+        await run('window.copied = undefined');
+        await run('document.querySelectorAll(".agent-copy")[0].click()');
+        await wait('!!window.copied');
+        const agentText = await run('window.copied');
+        assert.ok(
+          typeof agentText === 'string' &&
+            agentText.includes('--agent codex') &&
+            agentText.includes('install-host') &&
+            !agentText.includes('install.sh'),
+          'an online connector must use the configure prompt for a labelled Agent',
+        );
+
+        await run('window.copied = undefined; document.querySelector(".agent-other").click()');
+        await wait('!!window.copied');
+        const genericText = await run('window.copied');
+        assert.ok(
+          typeof genericText === 'string' &&
+            genericText.includes('install-host') &&
+            !genericText.includes('install.sh') &&
+            (genericText.includes('--agent <your-name>') ||
+              genericText.includes('--agent <你的名字>')) &&
+            !genericText.includes('--agent other'),
+          'the generic online prompt must keep the Agent placeholder and not install again',
+        );
+
+        const start = Number(await run('window.copyCalls.length'));
+        await run(
+          'window.delayCopies = true; window.setCopyFailure(false); window.copied = undefined;',
+        );
+        await run('document.querySelectorAll(".agent-copy")[0].click()');
+        await run('document.querySelectorAll(".agent-copy")[0].click()');
+        await wait(`window.copyCalls.length === ${start + 2}`);
+        await run(`window.resolveCopy(${start + 1})`);
+        await wait(
+          'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.agent.copied")',
+        );
+        await run(
+          `window.setCopyFailure(true); window.resolveCopy(${start}); new Promise((resolve) => setTimeout(resolve, 0))`,
+        );
+        assert.equal(
+          await run(
+            'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.agent.copied")',
+          ),
+          true,
+          'a late result from an older click must not overwrite the newer outcome',
+        );
+        await run('window.delayCopies = false; window.setCopyFailure(false);');
+      });
+    },
+  );
+
+for (const language of ['en', 'zh'] as const)
+  test(
+    'popup reconnect drops stale sessions and keeps the summary aligned / ' + language,
+    { skip: chromeBinary ? false : 'Chrome unavailable' },
+    async () => {
+      await withBrowserPage(await entry(language, 'none'), async (page) => {
+        const run = page.evaluate;
+        const wait = (expr: string) => until(() => run(expr), expr, 80);
+        await wait('!!document.querySelector(".status-pill")');
+        await run('document.querySelector(".status-pill").click()');
+        await wait('document.querySelectorAll(".agent-copy").length===2');
+
+        await run('change("offline")');
+        await wait('!document.querySelector(".companion-version-status").hidden');
+        assert.equal(
+          await run(
+            'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.unreachable")',
+          ),
+          true,
+        );
+        await expectView(page, ['.settings-section', '.agent-copy'], ['.agent-prompt']);
+
+        await run('window.deferSessions = true; change("mismatch")');
+        await wait('window.pendingSessions.length > 0');
+        await run('change("offline")');
+        await run('window.resolveSessions(); window.deferSessions = false');
+        await run('new Promise((resolve) => setTimeout(resolve, 20))');
+        assert.equal(
+          await run(
+            'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.unreachable")',
+          ),
+          true,
+          'a delayed session response must not revive an offline connection',
+        );
+        assert.equal(await run('document.querySelectorAll(".agent-copy").length'), 2);
+
+        await run('window.broadcastPings = true; change("mismatch")');
+        await wait('!!document.querySelector(".settings-list .status-chip.tone-success")');
+        await wait('document.querySelectorAll(".agent-copy").length===1');
+        const expected = await run(
+          'window.copyFor("popup.agent.summary").replace("{total}","2").replace("{unconfigured}","1")',
+        );
+        assert.equal(
+          await run('document.querySelector(".settings-summary").textContent'),
+          expected,
+        );
+        assert.equal(
+          await run(
+            'document.querySelectorAll(".settings-list")[1].querySelectorAll(".status-chip").length',
+          ),
+          1,
+          'the online session wins the row while the remaining Agent is unconfigured',
+        );
+        await run('window.broadcastPings = false');
       });
     },
   );
