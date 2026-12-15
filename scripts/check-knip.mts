@@ -47,6 +47,9 @@ export interface Finding extends KnipFinding {
   advisory: boolean;
   detectedIn: string[];
   references: string[];
+  testReferences: string[];
+  toolReferences: string[];
+  indirectReferences: string[];
 }
 
 interface KnipSymbol {
@@ -68,7 +71,7 @@ interface KnipIssue {
   nsTypes: KnipSymbol[];
   enumMembers: Record<string, KnipSymbol[]>;
   classMembers: Record<string, KnipSymbol[]>;
-  duplicates: KnipSymbol[];
+  duplicates: KnipSymbol[][];
   catalog: KnipSymbol[];
 }
 
@@ -95,6 +98,7 @@ export interface KnipResult {
     testOnly: number;
     publicCandidates: number;
     dynamicCandidates: number;
+    manualReview: number;
     byRule: Record<string, number>;
   };
 }
@@ -118,7 +122,6 @@ type ArrayRuleField =
   | 'nsExports'
   | 'types'
   | 'nsTypes'
-  | 'duplicates'
   | 'catalog';
 
 const arrayRules: readonly [ArrayRuleField, string][] = [
@@ -132,7 +135,6 @@ const arrayRules: readonly [ArrayRuleField, string][] = [
   ['nsExports', 'unused-namespace-export'],
   ['types', 'unused-type'],
   ['nsTypes', 'unused-namespace-type'],
-  ['duplicates', 'duplicate-dependency'],
   ['catalog', 'catalog-dependency'],
 ];
 
@@ -175,6 +177,15 @@ function symbols(value: unknown, label: string): KnipSymbol[] {
   });
 }
 
+function symbolGroups(value: unknown, label: string): KnipSymbol[][] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array`);
+  return value.map((group, index) => {
+    if (!Array.isArray(group)) throw new Error(`${label}[${index}] must be an array`);
+    return symbols(group, `${label}[${index}]`);
+  });
+}
+
 function symbolMap(value: unknown, label: string): Record<string, KnipSymbol[]> {
   if (value === undefined) return {};
   const entries = record(value, label);
@@ -202,7 +213,7 @@ function parseIssue(value: unknown, index: number): KnipIssue {
     nsTypes: symbols(issue.nsTypes, `issues[${index}].nsTypes`),
     enumMembers: symbolMap(issue.enumMembers, `issues[${index}].enumMembers`),
     classMembers: symbolMap(issue.classMembers, `issues[${index}].classMembers`),
-    duplicates: symbols(issue.duplicates, `issues[${index}].duplicates`),
+    duplicates: symbolGroups(issue.duplicates, `issues[${index}].duplicates`),
     catalog: symbols(issue.catalog, `issues[${index}].catalog`),
   };
   return parsed;
@@ -274,6 +285,16 @@ function findings(report: KnipReport): KnipFinding[] {
         }
       }
     }
+    for (const group of issue.duplicates) {
+      const first = group[0];
+      if (!first) continue;
+      result.push({
+        rule: 'duplicate-export',
+        path: issue.file,
+        symbol: group.map((symbol) => symbol.name).join('|'),
+        ...(first.line === undefined ? {} : { line: first.line }),
+      });
+    }
   }
   const unique = new Map<string, KnipFinding>();
   for (const finding of result) unique.set(key(finding), finding);
@@ -290,24 +311,51 @@ function normalize(file: string): string {
   return file.split(path.sep).join('/');
 }
 
-function referenceFiles(root: string): Map<string, string> {
-  const patterns = [
-    'test/**/*.{ts,tsx,mts,cts,js,mjs,cjs}',
-    'scripts/**/*.{ts,mts,mjs}',
-    'packages/*/test/**/*.{ts,tsx,mts,cts,js,mjs,cjs}',
-    'apps/*/scripts/**/*.{ts,mts,mjs}',
-    'packages/*/scripts/**/*.{ts,mts,mjs}',
-  ];
-  const files = globSync(patterns, {
-    cwd: root,
-    exclude: ['**/node_modules/**', '**/dist/**', '**/target/**'],
-  }).map(normalize);
-  const contents = new Map<string, string>();
-  for (const file of files) {
-    try {
-      contents.set(file, readFileSync(path.join(root, file), 'utf8'));
-    } catch {
-      // A read failure here only loses a reference hint; Knip still reports the finding.
+type ReferenceKind = 'test' | 'tool' | 'source';
+
+interface ReferenceFile {
+  content: string;
+  kind: ReferenceKind;
+}
+
+const referencePatterns: readonly [ReferenceKind, string[]][] = [
+  [
+    'test',
+    ['test/**/*.{ts,tsx,mts,cts,js,mjs,cjs}', 'packages/*/test/**/*.{ts,tsx,mts,cts,js,mjs,cjs}'],
+  ],
+  [
+    'tool',
+    [
+      'scripts/**/*.{ts,mts,mjs}',
+      'apps/*/scripts/**/*.{ts,mts,mjs}',
+      'packages/*/scripts/**/*.{ts,mts,mjs}',
+    ],
+  ],
+  [
+    'source',
+    [
+      'src/**/*.{ts,tsx,mts,cts,js,mjs,cjs}',
+      'apps/**/*.{ts,tsx,mts,cts,js,mjs,cjs}',
+      'packages/**/*.{ts,tsx,mts,cts,js,mjs,cjs}',
+      'adapters/**/*.{ts,tsx,mts,cts,js,mjs,cjs}',
+    ],
+  ],
+];
+
+function referenceFiles(root: string): Map<string, ReferenceFile> {
+  const contents = new Map<string, ReferenceFile>();
+  for (const [kind, patterns] of referencePatterns) {
+    const files = globSync(patterns, {
+      cwd: root,
+      exclude: ['**/node_modules/**', '**/dist/**', '**/target/**'],
+    }).map(normalize);
+    for (const file of files) {
+      if (contents.has(file)) continue;
+      try {
+        contents.set(file, { content: readFileSync(path.join(root, file), 'utf8'), kind });
+      } catch {
+        // A read failure here only loses a reference hint; Knip still reports the finding.
+      }
     }
   }
   return contents;
@@ -325,14 +373,48 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
-function referencesFor(finding: KnipFinding, contents: Map<string, string>): string[] {
-  const pattern = referencePattern(finding);
-  const result: string[] = [];
-  for (const [file, content] of contents) {
-    if (file === finding.path) continue;
-    if (pattern.test(content)) result.push(file);
+interface References {
+  references: string[];
+  testReferences: string[];
+  toolReferences: string[];
+  indirectReferences: string[];
+}
+
+function importsFile(content: string, file: string, target: string): boolean {
+  const pattern = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["']([^"']+)["']/gu;
+  const directory = path.posix.dirname(file);
+  for (const match of content.matchAll(pattern)) {
+    const specifier = match[1];
+    if (!specifier || !specifier.startsWith('.')) continue;
+    if (path.posix.normalize(path.posix.join(directory, specifier)) === target) return true;
   }
-  return result.sort();
+  return false;
+}
+
+function referencesFor(finding: KnipFinding, contents: Map<string, ReferenceFile>): References {
+  const pattern = finding.rule === 'unused-file' ? undefined : referencePattern(finding);
+  const testReferences: string[] = [];
+  const toolReferences: string[] = [];
+  const indirectReferences: string[] = [];
+  for (const [file, entry] of contents) {
+    if (file === finding.path) continue;
+    const matched = pattern
+      ? pattern.test(entry.content)
+      : importsFile(entry.content, file, finding.path);
+    if (!matched) continue;
+    if (entry.kind === 'test') testReferences.push(file);
+    else if (entry.kind === 'tool') toolReferences.push(file);
+    else if (pattern === undefined) indirectReferences.push(file);
+  }
+  testReferences.sort();
+  toolReferences.sort();
+  indirectReferences.sort();
+  return {
+    references: [...testReferences, ...toolReferences, ...indirectReferences].sort(),
+    testReferences,
+    toolReferences,
+    indirectReferences,
+  };
 }
 
 /** Run the two Knip modes and classify the findings without changing source files. */
@@ -370,12 +452,16 @@ export function inspectKnip(
       ...(inProduction ? ['production'] : []),
       ...(inPublicEntry && !inProduction ? ['production-entry-exports'] : []),
     ];
+    const references: References =
+      classification === 'test-only'
+        ? referencesFor(finding, contents)
+        : { references: [], testReferences: [], toolReferences: [], indirectReferences: [] };
     result.push({
       ...finding,
       classification,
-      advisory: classification === 'public-candidate' || classification === 'dynamic-candidate',
+      advisory: classification === 'public-candidate' || dynamicRules.has(finding.rule),
       detectedIn,
-      references: classification === 'test-only' ? referencesFor(finding, contents) : [],
+      ...references,
     });
   }
   result.sort(
@@ -407,6 +493,7 @@ export function inspectKnip(
       testOnly: count('test-only'),
       publicCandidates: count('public-candidate'),
       dynamicCandidates: count('dynamic-candidate'),
+      manualReview: result.filter((finding) => finding.advisory).length,
       byRule,
     },
   };
@@ -414,7 +501,7 @@ export function inspectKnip(
 
 function printReport(result: KnipResult): void {
   console.log(
-    `Knip ${result.tool.version}: full=${result.summary.full}, production=${result.summary.production}, unique=${result.summary.total}`,
+    `Knip ${result.tool.version}: full=${result.summary.full}, production=${result.summary.production}, unique=${result.summary.total}, manual-review=${result.summary.manualReview}`,
   );
   const headings: readonly [Classification, string][] = [
     ['unused', 'Unused in all scanned code'],
@@ -430,10 +517,22 @@ function printReport(result: KnipResult): void {
       const symbol = finding.symbol
         ? `${finding.parent ? `${finding.parent}.` : ''}${finding.symbol}`
         : '';
-      const references = finding.references.length
-        ? ` (references: ${finding.references.join(', ')})`
-        : '';
-      console.log(`  ${location} ${finding.rule}${symbol ? ` ${symbol}` : ''}${references}`);
+      const groups = [
+        finding.testReferences.length ? `tests: ${finding.testReferences.join(', ')}` : '',
+        finding.toolReferences.length ? `tooling: ${finding.toolReferences.join(', ')}` : '',
+        finding.indirectReferences.length
+          ? `indirect: ${finding.indirectReferences.join(', ')}`
+          : '',
+      ].filter(Boolean);
+      const references = groups.length
+        ? ` (${groups.join('; ')})`
+        : classification === 'test-only'
+          ? ' (reference sources unknown)'
+          : '';
+      const manual = finding.advisory ? ' [manual review]' : '';
+      console.log(
+        `  ${location} ${finding.rule}${symbol ? ` ${symbol}` : ''}${references}${manual}`,
+      );
     }
   }
   console.log('Report-only: findings do not fail. Missing inputs or scan errors exit 1.');
