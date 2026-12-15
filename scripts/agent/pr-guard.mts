@@ -168,7 +168,10 @@ export function requiresHumanApproval(input: PullRequestGuardInput) {
  * Validate the mechanical PR contract. This function must stay technical: it
  * never waits for or encodes a human approval decision.
  */
-export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGuardResult {
+export function evaluatePullRequest(
+  input: PullRequestGuardInput,
+  nativeAdmission?: boolean,
+): PullRequestGuardResult {
   const errors: string[] = [];
   const warnings: string[] = [];
   const app = Boolean(agentRole(input.author));
@@ -183,7 +186,7 @@ export function evaluatePullRequest(input: PullRequestGuardInput): PullRequestGu
     )
       errors.push('Expected one matching issue and batch branch.');
     if (
-      !reviewComplete(input.labels) ||
+      !(nativeAdmission ?? reviewComplete(input.labels)) ||
       input.labels.some((label) => ['agent:review', 'agent:deferred'].includes(label)) ||
       !reviewedHead(input.body, input.head)
     )
@@ -299,7 +302,16 @@ if (import.meta.main && file) {
     process.exitCode = 2;
   }
   if (input) {
-    const result = evaluatePullRequest(input);
+    let admission: boolean | undefined;
+    if (process.env.COSPACE_DELIVERY === 'native' && isBatchPullRequest(input)) {
+      const { github } = await import('./delivery-github.mts');
+      admission = github(process.env.REPO ?? '', 'gh').admission(
+        Number(process.env.PR),
+        input.head,
+        false,
+      );
+    }
+    const result = evaluatePullRequest(input, admission);
     for (const warning of result.warnings) console.log(`warning: ${warning}`);
     for (const error of result.errors) console.error(`error: ${error}`);
     if (!result.ok) process.exitCode = 1;

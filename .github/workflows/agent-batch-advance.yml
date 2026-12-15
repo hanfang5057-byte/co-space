@@ -28,6 +28,7 @@ jobs:
   advance:
     name: Advance the authorized delivery queue
     if: |
+      vars.COSPACE_DELIVERY != 'native' &&
       vars.COSPACE_BATCH_ADVANCE != 'off' &&
       (github.event_name != 'pull_request' ||
         (github.event.pull_request.merged == true &&

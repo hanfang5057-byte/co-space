@@ -1,5 +1,7 @@
 # Manual issue batches
 
+For the opt-in GitHub-native delivery mode, follow [the delivery runbook](pr-delivery-design.md) before using queue commands. The serial delivery instructions below apply when COSPACE_DELIVERY is unset.
+
 Two independent sessions share GitHub issues and PRs. Run the [intake skill](../.agents/skills/cospace-issue/SKILL.md) to file issues. Start the [batch skill](../.agents/skills/cospace-batch/SKILL.md) in a separate session only when requested. The agent drives the loop using its existing tools. No daemon, polling schedule, additional model API key or GitHub App private key is required. Disable any old external auto-merge prompt before switching. Keep release credentials in Actions.
 
 Use one coordinator at a time per repository. Use the existing gh login for the intended repository. Check `npm run check:agent-labels` and provision missing labels once with `node scripts/agent/labels.mts --apply --missing-only`. No token belongs in a prompt or worktree.
@@ -158,7 +160,3 @@ The coordinator serializes updates under the lease. Use `report ID json` to reco
 - For a stopped, failed task run `retry ID I SLOTS SHA` with the current PR head or `-` before PR creation. Only a returned issue and incremented repair count authorize one worker attempt. Busy means wait for a reservation change without spending an attempt. Recheck scope before push. Workers may only edit and test within the original reservation and isolated profile. Keep GitHub, the lease, commits, review and delivery with the coordinator. For changed or ambiguous scope stop, drain conflicting work and reassess. At two repairs defer further failures. Sync waits do not count.
 - For recovery, deferrals and verified delivery decisions use `report ID set I STATE PR SHA TESTS CI R REASON`. Use `-` for missing PR or verified review SHA. States are working, waiting, reviewing, failed, deferred, queued and ready. Tests and CI use unknown, pass or fail. CI also accepts waiting. R is absolute (0–2). Reasons are unknown, limit, access, dependency, conflict, tests, ci, review or other. Never include free text. Only the delivery head may be ready. Verify human merge or publication before advancing a ready row to merged or published with unchanged evidence.
 - When every task has an outcome (including timed out CI as waiting, resumable with `recover ID`), run `report ID finish`, then verify `report ID summary` against JSON. Timing totals in milliseconds measure elapsed time between observations, including interruptions. Pending, observed resource blocking, implementation, testing, CI, review and idle are separate. Older reports have no timing until updated. Release the lease after workers stop.
-
-## Shadow delivery
-
-For isolated replay and optional read-only observation see [PR delivery design](pr-delivery-design.md). The shadow service has no authority to advance the live queue.

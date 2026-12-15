@@ -1,3 +1,6 @@
+import { github } from './delivery-github.mts';
+import { decode } from './delivery-store.mts';
+import { planDelivery } from './delivery.mts';
 import {
   conflict,
   executorSlots,
@@ -175,6 +178,7 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     ((issue: number) => {
       worktree(primaryCheckout(), worktreeRoot(), issue, 'ensure', () => {});
     });
+  const native = process.env.COSPACE_DELIVERY === 'native';
   const gh = (...args: string[]) => transport.run('gh', args);
   const api = (route: string, ...args: string[]) =>
     record(JSON.parse(gh('api', 'repos/{owner}/{repo}/' + route, ...args)));
@@ -662,7 +666,13 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
   function readiness(pr: number) {
     if (!Number.isSafeInteger(pr) || pr < 1) throw new Error('Invalid pull request');
     const { snapshot, link, managed } = readinessSnapshot(pr);
-    const result = mergeReadiness(snapshot);
+    const admission = native
+      ? github(
+          gh('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'),
+          'gh',
+        ).admission(pr, snapshot.head, true)
+      : undefined;
+    const result = mergeReadiness(snapshot, admission);
     if (parseClosingIssueNumbers(snapshot.body).length !== 1)
       result.blockers.unshift({
         code: 'link',
@@ -1027,6 +1037,8 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       if (args.length !== 2) throw new Error('Invalid readiness arguments');
       return readiness(Number(first));
     }
+    if (native && (action === 'merged' || action === 'queue'))
+      throw Error('Native delivery is reconciled by Actions');
     if (action === 'merged') {
       if (args.length !== 2) throw new Error('Invalid merged arguments');
       return first === '--reconcile' ? reconcileMerged() : advanceMerged(Number(first));
@@ -1094,7 +1106,33 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     }
     if (!labels.includes('agent:batch')) throw new Error('Unmanaged PR');
     if (action === 'sync') {
-      if (!labels.includes('agent:syncing')) throw new Error('Sync is only for the queue head');
+      if (native) {
+        const observation = github(string(record(base.repo).full_name), 'gh').observe(pr);
+        const ledger = decode(
+          JSON.parse(
+            gh(
+              'api',
+              'repos/{owner}/{repo}/contents/delivery.json?ref=cospace-delivery-state',
+              '-H',
+              'Accept: application/vnd.github.raw+json',
+            ),
+          ),
+        );
+        const task = planDelivery(observation, ledger.tasks, Date.now()).tasks.find(
+          (t) => t.kind === 'sync',
+        );
+        if (
+          observation.head !== head ||
+          !task ||
+          task.result ||
+          task.until <= Date.now() ||
+          task.owner !== process.env.COSPACE_WORKER ||
+          String(task.attempt) !== process.env.COSPACE_ATTEMPT ||
+          task.id !== process.env.COSPACE_TASK
+        )
+          throw Error('Current sync lease required');
+      } else if (!labels.includes('agent:syncing'))
+        throw new Error('Sync is only for the queue head');
       const attempts = rest('issues/' + pr + '/comments?per_page=100').filter((entry) =>
         text(record(entry).body).includes('<!-- cospace-sync ' + head + ' '),
       ).length;
@@ -1181,6 +1219,7 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       if (checks.status === 'review') event('review');
       if (checks.status === 'wait' || checks.status === 'review') return checks.status;
       if (checks.status === 'conflict' && checks.mergeState === 'BEHIND') return 'behind';
+      if (native && checks.status === 'failed') return 'investigate';
       const state = repairState(checks.status, Number(round));
       move(pr, labels, state);
       if (state === 'agent:deferred') move(id, issue.labels, state);
@@ -1252,7 +1291,7 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       !names(fresh.labels).includes('agent:review')
     )
       throw new Error('Review invalidated');
-    move(pr, names(fresh.labels), 'agent:queued');
+    move(pr, names(fresh.labels), native ? 'agent:pr-open' : 'agent:queued');
     if (entry)
       store.command([
         text(key),
