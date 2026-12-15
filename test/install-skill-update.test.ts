@@ -245,6 +245,21 @@ const skip =
       ? 'the installer needs sh and tar'
       : false;
 
+const powershellExecutable = (() => {
+  for (const candidate of process.platform === 'win32' ? ['pwsh', 'powershell'] : ['pwsh']) {
+    const result = spawnSync(candidate, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], {
+      stdio: 'ignore',
+    });
+    if (result.status === 0) return candidate;
+  }
+  return null;
+})();
+const powershellSkip = !powershellExecutable
+  ? 'PowerShell is not installed'
+  : typeof process.getuid === 'function' && process.getuid() === 0
+    ? 'the unreadable-marker test cannot run as root'
+    : false;
+
 test('installer records a managed copy so a later run may update it', { skip }, async () => {
   const sandbox = await createSandbox();
   try {
@@ -724,6 +739,124 @@ test(
       assert.equal(retry.status, 0, retry.stderr);
       assert.equal(await readFile(installed, 'utf8'), desired);
       assert.equal((await readMarker(sandbox)).sha256, digest(desired));
+    } finally {
+      await rm(sandbox.root, { recursive: true, force: true });
+    }
+  },
+);
+
+const powershellMarkerHarness = String.raw`
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:TEST_INSTALLER, [ref]$tokens, [ref]$errors)
+if ($errors.Count -gt 0) { throw 'The PowerShell installer has parse errors.' }
+$definitions = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
+
+function Get-File {
+  param([string]$Url, [string]$Destination)
+  Copy-Item -LiteralPath $Url -Destination $Destination -ErrorAction Stop
+}
+function Test-SafeSkillPath {
+  param([string]$LiteralPath, [ValidateSet('Directory', 'File')][string]$Kind)
+  return $true
+}
+
+$env:USERPROFILE = $env:TEST_HOME
+$downloadBase = $env:TEST_SITE
+$versionValue = '9.9.9'
+$script:SkillInstalled = 0
+$script:SkillCurrent = 0
+$script:SkillSkipped = 0
+$script:SkillFailed = 0
+$script:SkillAgentsFound = 0
+$script:SkillSourceFailed = $false
+$script:SkillMarkerReadFailed = $false
+
+$skill = Join-Path $env:TEST_HOME '.workbuddy/skills/cospace-review/SKILL.md'
+$marker = Join-Path $env:TEST_HOME '.workbuddy/skills/cospace-review/.cospace-install.json'
+$oldSkill = [IO.File]::ReadAllText($skill)
+$oldMarker = [IO.File]::ReadAllBytes($marker)
+$onWindows = $env:OS -eq 'Windows_NT'
+$lock = $null
+if ($onWindows) {
+  $lock = [IO.File]::Open($marker, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+}
+else {
+  & chmod 000 $marker
+  if ($LASTEXITCODE -ne 0) { throw 'Could not make the marker unreadable.' }
+}
+try {
+  Install-Skill
+}
+finally {
+  if ($onWindows) {
+    $lock.Dispose()
+  }
+  else {
+    & chmod 600 $marker
+    if ($LASTEXITCODE -ne 0) { throw 'Could not restore the marker permissions.' }
+  }
+}
+if ($script:SkillFailed -ne 1 -or $script:SkillInstalled -ne 0 -or $script:SkillCurrent -ne 0) {
+  throw 'The unreadable marker was not counted as a failure.'
+}
+if ([IO.File]::ReadAllText($skill) -ne $oldSkill) {
+  throw 'The Skill file changed while the marker was unreadable.'
+}
+if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ne [Convert]::ToBase64String($oldMarker)) {
+  throw 'The marker changed while it was unreadable.'
+}
+
+$script:SkillInstalled = 0
+$script:SkillCurrent = 0
+$script:SkillSkipped = 0
+$script:SkillFailed = 0
+$script:SkillAgentsFound = 0
+$script:SkillSourceFailed = $false
+$script:SkillMarkerReadFailed = $false
+Install-Skill
+if ($script:SkillFailed -ne 0 -or $script:SkillInstalled -ne 1) {
+  throw 'The retry did not install the Skill.'
+}
+$siteSkill = Join-Path $env:TEST_SITE '9.9.9/skills/cospace-review/SKILL.md'
+if ([IO.File]::ReadAllText($skill) -ne [IO.File]::ReadAllText($siteSkill)) {
+  throw 'The Skill was not updated on retry.'
+}
+$expected = ((Get-Content -LiteralPath "$siteSkill.sha256" -TotalCount 1) -split '\s+')[0].ToLowerInvariant()
+if ((Read-SkillMarkerDigest -MarkerPath $marker) -ne $expected) {
+  throw 'The marker was not updated on retry.'
+}
+Write-Output 'POWERSHELL_MARKER_READ_OK'
+`;
+
+test(
+  'PowerShell skill installer treats an unreadable marker as a failure and preserves files',
+  { skip: powershellSkip },
+  async () => {
+    const sandbox = await createSandbox();
+    try {
+      const older = '# an older CoSpace skill\n';
+      await writeCopy(sandbox, older, digest(older));
+      const script = path.join(sandbox.root, 'marker-read.ps1');
+      await writeFile(script, powershellMarkerHarness);
+      const site = path.join(sandbox.root, 'site/downloads/browser-companion');
+      const result = spawnSync(
+        powershellExecutable!,
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            TEST_INSTALLER: path.join(root, 'install/install.ps1'),
+            TEST_HOME: sandbox.home,
+            TEST_SITE: site,
+          },
+        },
+      );
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.match(result.stdout, /POWERSHELL_MARKER_READ_OK/);
     } finally {
       await rm(sandbox.root, { recursive: true, force: true });
     }
