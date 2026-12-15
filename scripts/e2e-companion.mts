@@ -33,6 +33,7 @@ import {
   type E2EAssertion,
   type E2EScenario,
 } from './lib/companion-e2e-report.mts';
+import { evaluatePage as tabText, openTab, record } from './lib/cdp-page.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const chromePath = process.env.COSPACE_E2E_CHROME;
@@ -245,116 +246,6 @@ function callResult(response: Record<string, unknown>): CallResult {
     text: result.content?.map((part) => part.text ?? '').join('') ?? '',
     structured: result.structuredContent,
   };
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value))
-    : null;
-}
-
-async function tabText(
-  target: ReviewTarget,
-  expression = 'document.body?.textContent ?? ""',
-): Promise<string> {
-  const socket = new WebSocket(target.debuggerUrl);
-  let nextId = 0;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      socket.addEventListener('open', () => resolve(), { once: true });
-      socket.addEventListener('error', () => reject(new Error('Could not inspect browser tab')), {
-        once: true,
-      });
-    });
-    const command = async (method: string, params = {}): Promise<Record<string, unknown>> => {
-      const id = ++nextId;
-      return await new Promise((resolve, reject) => {
-        const receive = (event: MessageEvent) => {
-          const message = record(JSON.parse(String(event.data)));
-          if (message?.id !== id) return;
-          clearTimeout(timer);
-          socket.removeEventListener('message', receive);
-          const result = record(message.result);
-          if (result) resolve(result);
-          else reject(new Error(`Browser inspection failed for ${method}`));
-        };
-        const timer = setTimeout(() => {
-          socket.removeEventListener('message', receive);
-          reject(new Error(`Browser inspection timed out for ${method}`));
-        }, 2000);
-        socket.addEventListener('message', receive);
-        socket.send(JSON.stringify({ id, method, params }));
-      });
-    };
-    let contextId: number | undefined;
-    if (target.frame) {
-      const tree = record((await command('Page.getFrameTree')).frameTree);
-      const child = Array.isArray(tree?.childFrames)
-        ? tree.childFrames
-            .map((item: unknown) => record(record(item)?.frame))
-            .find((frame) => frame?.url === target.frame?.href)
-        : undefined;
-      if (typeof child?.id !== 'string') throw new Error('Review iframe has not loaded');
-      const world = await command('Page.createIsolatedWorld', {
-        frameId: child.id,
-        worldName: 'cospace-e2e',
-      });
-      if (typeof world.executionContextId !== 'number')
-        throw new Error('Review iframe has no context');
-      contextId = world.executionContextId;
-    }
-    const response = await command('Runtime.evaluate', {
-      expression,
-      contextId,
-      returnByValue: true,
-      awaitPromise: true,
-    });
-    const result = record(response.result);
-    if (typeof result?.value !== 'string')
-      throw new Error('Review page did not return document text');
-    return result.value;
-  } finally {
-    socket.close();
-  }
-}
-
-async function openTab(port: number, address: string): Promise<string> {
-  const response = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
-    method: 'PUT',
-  });
-  const tab: unknown = await response.json();
-  if (
-    typeof tab !== 'object' ||
-    tab === null ||
-    !('webSocketDebuggerUrl' in tab) ||
-    typeof tab.webSocketDebuggerUrl !== 'string'
-  )
-    throw new Error('Chrome could not open the document page');
-  const debuggerUrl = tab.webSocketDebuggerUrl;
-  const socket = new WebSocket(debuggerUrl);
-  try {
-    await new Promise<void>((resolve, reject) => {
-      socket.addEventListener('open', () => resolve(), { once: true });
-      socket.addEventListener('error', () => reject(new Error('Could not navigate the new tab')), {
-        once: true,
-      });
-    });
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Timed out navigating the new tab')), 5000);
-      socket.addEventListener('message', (event) => {
-        const message = record(JSON.parse(String(event.data)));
-        if (message?.id !== 1) return;
-        clearTimeout(timer);
-        if (record(message.error) || !record(message.result))
-          reject(new Error('Chrome could not navigate the new tab'));
-        else resolve();
-      });
-      socket.send(JSON.stringify({ id: 1, method: 'Page.navigate', params: { url: address } }));
-    });
-  } finally {
-    socket.close();
-  }
-  return debuggerUrl;
 }
 
 async function editorCall(
