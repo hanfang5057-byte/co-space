@@ -101,6 +101,87 @@ pub struct InstallReport {
     pub executable: PathBuf,
 }
 
+/// Result of inspecting or removing one browser registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UninstallState {
+    /// A CoSpace-owned registration was removed.
+    Removed,
+    /// No registration existed for this browser.
+    Absent,
+    /// A registration exists, but it is not provably CoSpace-owned and was left untouched.
+    Preserved,
+    /// A CoSpace-owned registration could not be removed and remains in place.
+    Failed,
+    /// A shared Windows manifest remains because other browsers still use it.
+    Shared,
+}
+
+/// Per-browser result of an uninstall attempt.
+#[derive(Debug)]
+pub struct UninstallEntry {
+    /// Stable command-line name of the inspected browser.
+    pub browser: &'static str,
+    /// Human-readable browser name.
+    pub name: &'static str,
+    /// Outcome for this browser.
+    pub state: UninstallState,
+    /// Registration file that was inspected or removed.
+    pub manifest: PathBuf,
+    /// Safe explanation for a preserved or failed registration.
+    pub detail: Option<String>,
+}
+
+/// Result for a Windows manifest shared by several browsers.
+#[derive(Debug)]
+pub struct UninstallManifest {
+    /// Shared manifest path.
+    pub path: PathBuf,
+    /// Outcome for the shared manifest.
+    pub state: UninstallState,
+    /// Safe explanation for a preserved or failed manifest.
+    pub detail: Option<String>,
+    /// Browser names that still reference this manifest.
+    pub retained_for: Vec<&'static str>,
+}
+
+/// Complete result of an uninstall request.
+#[derive(Debug)]
+pub struct UninstallReport {
+    /// Results for the browsers the caller selected.
+    pub entries: Vec<UninstallEntry>,
+    /// Unselected browsers that still have a registration.
+    pub remaining: Vec<&'static str>,
+    /// Shared manifest result on Windows.
+    pub shared: Option<UninstallManifest>,
+}
+
+impl UninstallReport {
+    /// Whether every selected browser reached a safe, expected end state.
+    pub fn clean(&self) -> bool {
+        self.entries.iter().all(|entry| {
+            matches!(
+                entry.state,
+                UninstallState::Removed | UninstallState::Absent
+            )
+        }) && self.shared.as_ref().is_none_or(|manifest| {
+            matches!(
+                manifest.state,
+                UninstallState::Removed | UninstallState::Absent | UninstallState::Shared
+            )
+        })
+    }
+
+    /// Whether no selected or unselected registration remains usable.
+    pub fn complete(&self) -> bool {
+        self.clean()
+            && self.remaining.is_empty()
+            && self
+                .shared
+                .as_ref()
+                .is_none_or(|manifest| manifest.retained_for.is_empty())
+    }
+}
+
 /// Parse a `--browser` value such as `chrome,edge` or `all`.
 ///
 /// # Errors
@@ -374,7 +455,7 @@ fn existing_extension_ids(
             })
     {
         return Err(
-            "existing browser registration belongs to a different host; inspect it before retrying"
+            "existing browser registration belongs to a different host or executable path; inspect it before retrying"
                 .to_string(),
         );
     }
@@ -435,37 +516,148 @@ pub fn stable_executable(executable: &Path) -> PathBuf {
     }
 }
 
-/// Remove CoSpace-owned registrations and manifests for the selected browsers.
+/// Report and remove CoSpace-owned registrations for the selected browsers.
+///
+/// Unselected browsers and registrations that cannot be proven to belong to
+/// CoSpace are preserved and reported instead of being deleted by file name.
 ///
 /// # Errors
 ///
-/// Fails only when a registration cannot be removed; a missing registration is a
-/// successful no-op.
-pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<InstallReport, String> {
-    let mut report = InstallReport {
-        registered: Vec::new(),
-        skipped: Vec::new(),
-        manifests: Vec::new(),
-        origins: Vec::new(),
-        executable: executable.to_path_buf(),
+/// Returns an error only if the platform registration root cannot be inspected.
+#[cfg(not(target_os = "windows"))]
+pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallReport, String> {
+    let mut report = UninstallReport {
+        entries: Vec::new(),
+        remaining: Vec::new(),
+        shared: None,
     };
     for browser in browsers {
-        if !browser.is_installed() {
-            report.skipped.push(browser.id);
-            continue;
-        }
-        let owned = browser.unregister(executable)?;
-        if owned {
-            report.registered.push(browser.id);
-        }
         let manifest = browser.manifest_path();
-        #[cfg(windows)]
-        let shared_in_use = BROWSERS.iter().any(|other| other.is_registered());
-        #[cfg(not(windows))]
-        let shared_in_use = false;
-        if owned && !shared_in_use && std::fs::remove_file(&manifest).is_ok() {
-            report.manifests.push(manifest);
+        let mut entry = UninstallEntry {
+            browser: browser.id,
+            name: browser.name,
+            state: UninstallState::Absent,
+            manifest: manifest.clone(),
+            detail: None,
+        };
+        match existing_extension_ids(&manifest, executable) {
+            Ok((_, None)) => {}
+            Ok(_) => match std::fs::remove_file(&manifest) {
+                Ok(()) => entry.state = UninstallState::Removed,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    entry.state = UninstallState::Failed;
+                    entry.detail = Some(
+                        "cannot remove browser registration; check permissions and retry".into(),
+                    );
+                }
+            },
+            Err(detail) => {
+                entry.state = UninstallState::Preserved;
+                entry.detail = Some(detail);
+            }
         }
+        report.entries.push(entry);
+    }
+    for browser in &BROWSERS {
+        if !browsers.contains(browser) && browser.is_registered() {
+            report.remaining.push(browser.id);
+        }
+    }
+    Ok(report)
+}
+
+/// Report and remove CoSpace-owned registrations for the selected browsers.
+///
+/// A Windows manifest is shared by every browser, so it is removed only after
+/// no browser still references it.
+///
+/// # Errors
+///
+/// Returns an error only if the platform registration root cannot be inspected.
+#[cfg(target_os = "windows")]
+pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallReport, String> {
+    let mut report = UninstallReport {
+        entries: Vec::new(),
+        remaining: Vec::new(),
+        shared: None,
+    };
+    for browser in browsers {
+        let manifest = browser.manifest_path();
+        let key = browser.registration_key();
+        let mut entry = UninstallEntry {
+            browser: browser.id,
+            name: browser.name,
+            state: UninstallState::Absent,
+            manifest: manifest.clone(),
+            detail: None,
+        };
+        if let Some(current) = registry_string(&key) {
+            if Path::new(&current) != manifest.as_path() {
+                entry.state = UninstallState::Preserved;
+                entry.detail = Some(
+                    "browser registration points to a different manifest; left unchanged".into(),
+                );
+            } else {
+                match existing_extension_ids(&manifest, executable) {
+                    Err(detail) => {
+                        entry.state = UninstallState::Preserved;
+                        entry.detail = Some(detail);
+                    }
+                    Ok(_) => match remove_registry_key(&key) {
+                        Ok(()) => entry.state = UninstallState::Removed,
+                        Err(_) => {
+                            entry.state = UninstallState::Failed;
+                            entry.detail = Some(
+                                "cannot remove browser registration; check permissions and retry"
+                                    .into(),
+                            );
+                        }
+                    },
+                }
+            }
+        }
+        report.entries.push(entry);
+    }
+    for browser in &BROWSERS {
+        if !browsers.contains(browser) && browser.is_registered() {
+            report.remaining.push(browser.id);
+        }
+    }
+    let shared = BROWSERS[0].manifest_path();
+    if shared.exists() {
+        let retained_for: Vec<&'static str> = BROWSERS
+            .iter()
+            .filter(|browser| browser.is_registered())
+            .map(|browser| browser.id)
+            .collect();
+        let owned = existing_extension_ids(&shared, executable);
+        let (state, detail) = if !retained_for.is_empty() {
+            match owned {
+                Ok(_) => (UninstallState::Shared, None),
+                Err(detail) => (UninstallState::Preserved, Some(detail)),
+            }
+        } else {
+            match owned {
+                Ok(_) => match std::fs::remove_file(&shared) {
+                    Ok(()) => (UninstallState::Removed, None),
+                    Err(_) => (
+                        UninstallState::Failed,
+                        Some(
+                            "cannot remove shared browser registration; check permissions and retry"
+                                .into(),
+                        ),
+                    ),
+                },
+                Err(detail) => (UninstallState::Preserved, Some(detail)),
+            }
+        };
+        report.shared = Some(UninstallManifest {
+            path: shared,
+            state,
+            detail,
+            retained_for,
+        });
     }
     Ok(report)
 }
@@ -581,35 +773,6 @@ impl Browser {
     #[cfg(windows)]
     fn register(&self, manifest_path: &Path) -> Result<(), String> {
         set_registry_string(&self.registration_key(), manifest_path)
-    }
-
-    // Only the Windows branch can fail, but every platform
-    // reports whether CoSpace owned the registration it removed.
-    fn unregister(&self, executable: &Path) -> Result<bool, String> {
-        #[cfg(target_os = "windows")]
-        {
-            let key = format!(
-                r"{}\NativeMessagingHosts\{}",
-                self.windows_key, NATIVE_HOST_NAME
-            );
-            let current = registry_string(&key);
-            let owned = current.as_deref().map(Path::new) == Some(self.manifest_path().as_path())
-                && existing_extension_ids(&self.manifest_path(), executable).is_ok();
-            if owned {
-                remove_registry_key(&key)?;
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let manifest = self.manifest_path();
-            let owned = manifest.exists() && existing_extension_ids(&manifest, executable).is_ok();
-            if manifest.exists() {
-                return Ok(owned);
-            }
-            Ok(false)
-        }
     }
 
     #[cfg(target_os = "macos")]

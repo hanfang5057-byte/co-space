@@ -38,18 +38,42 @@ $installRoot = Join-Path $env:LOCALAPPDATA 'CoSpace\companion'
 $binPath = Join-Path $installRoot 'bin\cospace-companion.exe'
 
 if ($Uninstall) {
+  if (-not (Test-Path -LiteralPath $installRoot -PathType Container)) {
+    Write-Output 'No CoSpace Companion installation was found; nothing to remove.'
+    exit 0
+  }
+  $uninstallBinary = $null
   if (Test-Path -LiteralPath $binPath -PathType Leaf) {
-    if ($Browser) {
-      & $binPath uninstall-host --browser $Browser
-    } else {
-      & $binPath uninstall-host
-    }
+    $uninstallBinary = $binPath
   } else {
-    Write-Warning 'No CoSpace Companion installation was found; browser registration was not changed.'
+    $versions = Join-Path $installRoot 'versions'
+    if (Test-Path -LiteralPath $versions -PathType Container) {
+      $uninstallBinary = Get-ChildItem -LiteralPath $versions -Directory |
+        Sort-Object Name -Descending |
+        ForEach-Object { Join-Path $_.FullName 'cospace-companion.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+    }
   }
-  if (Test-Path -LiteralPath $installRoot) {
-    Remove-Item -LiteralPath $installRoot -Recurse -Force
+  if (-not $uninstallBinary) {
+    Write-Error 'CoSpace Companion files remain, but the executable entry is missing; browser registrations were not changed. Inspect and restore the installation, or remove the browser registrations manually, then retry uninstall.' -ErrorAction Continue
+    exit 1
   }
+  if ($Browser) {
+    & $uninstallBinary uninstall-host --browser $Browser
+  } else {
+    & $uninstallBinary uninstall-host
+  }
+  $uninstallStatus = $LASTEXITCODE
+  if ($uninstallStatus -ne 0) {
+    Write-Error "CoSpace Companion was not fully removed; $installRoot was kept for retry." -ErrorAction Continue
+    exit $uninstallStatus
+  }
+  if ($Browser -and $Browser -ne 'all') {
+    Write-Output "CoSpace Companion is kept at $installRoot because other browser registrations may still use it. Run this script without -Browser to remove it completely."
+    exit 0
+  }
+  Remove-Item -LiteralPath $installRoot -Recurse -Force
   Write-Output 'CoSpace Companion removed. Your documents stay in the browser extension.'
   exit 0
 }

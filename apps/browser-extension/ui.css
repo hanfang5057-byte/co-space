@@ -592,6 +592,29 @@ body {
   font-size: 11px;
   line-height: 1.55;
 }
+.settings-first-run {
+  display: flex;
+  min-block-size: 340px;
+  flex-direction: column;
+  gap: 12px;
+  padding-block: 20px 0;
+}
+.first-run-title {
+  margin: 0;
+  color: var(--popup-ink);
+  font-size: 15px;
+  font-weight: 680;
+}
+.first-run-description {
+  margin: 0;
+  color: var(--popup-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.settings-first-run-footer {
+  margin-block-start: auto;
+  padding-block-start: 0;
+}
 .agent-prompt {
   box-sizing: border-box;
   inline-size: 100%;
