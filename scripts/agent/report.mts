@@ -36,7 +36,9 @@ function task(value: unknown) {
       Boolean(pr) === Boolean(head) &&
       Boolean(pr) === ['repair', 'review'].includes(action),
   );
-  return { issue, pr, head, priority, action };
+  const digest = row.digest === undefined ? undefined : string(row.digest);
+  valid(digest === undefined || /^[a-f0-9]{64}$/u.test(digest));
+  return { issue, pr, head, priority, action, ...(digest ? { digest } : {}) };
 }
 const outcomes = ['unknown', 'pass', 'fail'];
 const delivered = ['ready', 'merged', 'published'];
