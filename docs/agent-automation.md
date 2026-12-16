@@ -29,7 +29,7 @@ node scripts/agent/dev-identity.mts whoami
 The development entry points are narrowed:
 
 - worker commands dispatch only the worker actions (`claim`, `heartbeat`, `release`, `complete`, `defect`, `infrastructure`) to `agent-delivery.yml` on `dev`; `adopt`, credential verification, arbitrary workflow dispatch and ledger writes are unavailable;
-- `node scripts/agent/dev-git.mts fetch` and `node scripts/agent/dev-git.mts push` use the same App token and push only the current `codex/issue-N` branch, never `dev`, `main` or the state branch;
+- `node scripts/agent/dev-git.mts fetch` and `node scripts/agent/dev-git.mts push` use the same App token and push only the current `codex/issue-N` branch, never `dev`, `main` or the state branch. Manual pushes require an active App-owned lease for that issue; the sync worker checks the same lease server-side;
 - `node scripts/agent/dev-gh.mts pr-create ISSUE HEAD TITLE_FILE BODY_FILE` creates a non-draft PR to `dev` only for the matching `codex/issue-N` branch; `pr-body PR BODY_FILE` edits only an open non-draft task PR; `get repos/OWNER/REPO/...` is read-only;
 - task PRs target `dev`. No Agent command approves, merges, enables auto-merge, adopts, publishes or writes the delivery ledger.
 
