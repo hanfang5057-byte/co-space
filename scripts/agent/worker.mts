@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { decode } from './delivery-store.mts';
 import { numberId, record, run, string } from './github.mts';
@@ -98,37 +101,100 @@ function ensure(identity: DevIdentity, job: Task) {
     run(process.execPath, ['scripts/agent/worktree.mts', 'ensure', issue]),
   ) as unknown;
 }
+/**
+ * Task processes receive only a short-lived token file and public identity
+ * metadata. Long-lived signing key variables are removed from both supported
+ * key configurations and never cross this boundary.
+ */
+export function taskEnvironment(
+  source: NodeJS.ProcessEnv,
+  options: {
+    actor: string;
+    repository: string;
+    appId: number;
+    installationId: number;
+    tokenFile: string;
+    task: string;
+    attempt: number;
+  },
+) {
+  const env: NodeJS.ProcessEnv = {
+    ...source,
+    COSPACE_TASK: options.task,
+    COSPACE_ATTEMPT: String(options.attempt),
+    COSPACE_WORKER: options.actor,
+    COSPACE_DEV_TOKEN_FILE: options.tokenFile,
+    COSPACE_REPOSITORY: options.repository,
+    COSPACE_ISSUE_AGENT_APP_ID: String(options.appId),
+    COSPACE_ISSUE_AGENT_INSTALLATION_ID: String(options.installationId),
+  };
+  for (const key of [
+    'COSPACE_ISSUE_AGENT_PRIVATE_KEY',
+    'COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE',
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+    'GH_ENTERPRISE_TOKEN',
+    'GITHUB_ENTERPRISE_TOKEN',
+    'COSPACE_RELEASE_APP_PRIVATE_KEY',
+    'LEDGER_ENV_PRIVATE_KEY',
+    'COSAPCE_UPDATE_PRIVATE_KEY_PEM',
+    'COSPACE_UPDATE_PRIVATE_KEY_PEM',
+  ])
+    delete env[key];
+  return env;
+}
+
+function writeTaskToken(file: string, identity: DevIdentity) {
+  const token = identity.token();
+  const state = identity.lastTokenState();
+  if (!state) throw Error('Missing supervisor credential');
+  writeFileSync(file, JSON.stringify({ token, expiresAt: state.expiresAt }), {
+    mode: 0o600,
+  });
+}
+
 /** Run only a command explicitly supplied by the local operator, never issue text. */
-async function supervise(identity: DevIdentity, job: Task, command: string[]) {
+export async function supervise(identity: DevIdentity, job: Task, command: string[]) {
   const [file, ...args] = command;
   if (!file) throw Error('Expected local command');
-  const child = spawn(file, args, {
-    stdio: 'inherit',
-    env: {
-      ...process.env,
-      COSPACE_TASK: job.id,
-      COSPACE_ATTEMPT: String(job.attempt),
-      COSPACE_WORKER: identity.actor(),
-    },
-  });
-  const stopped = new Promise<number>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('exit', (code) => resolve(code ?? 1));
-  });
+  const dir = mkdtempSync(join(tmpdir(), 'cospace-task-'));
+  const tokenFile = join(dir, 'token.json');
+  let child: ReturnType<typeof spawn> | undefined;
   try {
+    writeTaskToken(tokenFile, identity);
+    child = spawn(file, args, {
+      stdio: 'inherit',
+      env: taskEnvironment(process.env, {
+        actor: identity.actor(),
+        repository: identity.config.repository,
+        appId: identity.config.appId,
+        installationId: identity.config.installationId,
+        tokenFile,
+        task: job.id,
+        attempt: job.attempt,
+      }),
+    });
+    const stopped = new Promise<number>((resolve, reject) => {
+      child!.once('error', reject);
+      child!.once('exit', (code: number | null) => resolve(code ?? 1));
+    });
     for (;;) {
       const timer = new AbortController();
-      const code = await Promise.race([
+      const code = await Promise.race<number | undefined>([
         stopped,
-        delay(240000, undefined, { signal: timer.signal }),
+        delay(240000, undefined, { signal: timer.signal }).then(() => undefined),
       ]);
       timer.abort();
       if (code !== undefined) return { job, code };
+      writeTaskToken(tokenFile, identity);
       await send(identity, job, 'heartbeat');
+      writeTaskToken(tokenFile, identity);
     }
   } catch (error) {
-    child.kill();
+    child?.kill();
     throw error;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 async function main(args: string[]) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPrivateKey, createVerify, generateKeyPairSync } from 'node:crypto';
@@ -16,6 +16,7 @@ import {
   SEPARATE_APP_IDS,
   type Exec,
   identityTransport,
+  devIdentity,
 } from '../scripts/agent/identity.mts';
 import { transact } from '../scripts/agent/delivery.mts';
 import { planDelivery } from '../scripts/agent/delivery.mts';
@@ -420,5 +421,117 @@ test('secret-bearing workflows reject dispatch by the development App', () => {
     assert.match(workflow, /hanfang5057-byte/u, file);
     assert.match(workflow, /workflow_dispatch/u, file);
     assert.match(workflow, /needs: authorize/u, file);
+  }
+});
+
+test('task subprocesses lose both long-lived private key configurations', async () => {
+  const { taskEnvironment, supervise } = await import('../scripts/agent/worker.mts');
+  for (const keyName of [
+    'COSPACE_ISSUE_AGENT_PRIVATE_KEY',
+    'COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE',
+  ]) {
+    const env = taskEnvironment(
+      {
+        PATH: process.env.PATH ?? '',
+        [keyName]: 'long-lived-private-key',
+        GH_TOKEN: 'personal-token',
+        GITHUB_TOKEN: 'personal-token',
+        COSPACE_RELEASE_APP_PRIVATE_KEY: 'release-key',
+      },
+      {
+        actor: DEV_APP.login,
+        repository,
+        appId: DEV_APP.id,
+        installationId: DEV_APP.installationId,
+        tokenFile: '/tmp/cospace-task/token.json',
+        task: 'task-1',
+        attempt: 3,
+      },
+    );
+    assert.equal(env.COSPACE_ISSUE_AGENT_PRIVATE_KEY, undefined);
+    assert.equal(env.COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE, undefined);
+    assert.equal(env.GH_TOKEN, undefined);
+    assert.equal(env.GITHUB_TOKEN, undefined);
+    assert.equal(env.COSPACE_RELEASE_APP_PRIVATE_KEY, undefined);
+    assert.equal(env.COSPACE_DEV_TOKEN_FILE, '/tmp/cospace-task/token.json');
+    assert.equal(env.COSPACE_WORKER, DEV_APP.login);
+    assert.equal(env.COSPACE_ISSUE_AGENT_APP_ID, String(DEV_APP.id));
+    assert.equal(env.COSPACE_ISSUE_AGENT_INSTALLATION_ID, String(DEV_APP.installationId));
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'task-env-'));
+  const output = join(dir, 'env.json');
+  try {
+    const expiresAt = Date.now() + 3600_000;
+    const identity = {
+      config: {
+        appId: DEV_APP.id,
+        installationId: DEV_APP.installationId,
+        repository,
+        privateKey: '',
+      },
+      actor: () => DEV_APP.login,
+      token: () => 'short-task-token',
+      lastTokenState: () => ({
+        token: 'short-task-token',
+        expiresAt,
+        appId: DEV_APP.id,
+        installationId: DEV_APP.installationId,
+      }),
+    } as unknown as DevIdentity;
+    const result = await supervise(identity, { id: 'task-2', attempt: 1 } as never, [
+      process.execPath,
+      '-e',
+      'const fs=require("node:fs"); fs.writeFileSync(process.argv[1], JSON.stringify(process.env));',
+      output,
+    ]);
+    assert.equal(result.code, 0);
+    const env = JSON.parse(readFileSync(output, 'utf8')) as Record<string, string>;
+    assert.equal(env.COSPACE_ISSUE_AGENT_PRIVATE_KEY, undefined);
+    assert.equal(env.COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE, undefined);
+    assert.equal(env.GH_TOKEN, undefined);
+    assert.equal(env.COSPACE_TASK, 'task-2');
+    assert.equal(env.COSPACE_WORKER, DEV_APP.login);
+    assert.ok(env.COSPACE_DEV_TOKEN_FILE);
+    assert.equal(existsSync(env.COSPACE_DEV_TOKEN_FILE!), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('task identity reads only the short-lived token file and cannot sign', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'task-token-'));
+  const file = join(dir, 'token.json');
+  try {
+    let now = 1_700_000_000_000;
+    writeFileSync(file, JSON.stringify({ token: 'task-token', expiresAt: now + 3600_000 }));
+    const calls: { bin: string; args: string[]; env?: NodeJS.ProcessEnv }[] = [];
+    const exec: Exec = (bin, args, options = {}) => {
+      calls.push({ bin, args, ...(options.env ? { env: options.env } : {}) });
+      return '';
+    };
+    const env = {
+      COSPACE_DEV_TOKEN_FILE: file,
+      COSPACE_ISSUE_AGENT_APP_ID: String(DEV_APP.id),
+      COSPACE_ISSUE_AGENT_INSTALLATION_ID: String(DEV_APP.installationId),
+      COSPACE_ISSUE_AGENT_PRIVATE_KEY: privatePem,
+      COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE: join(dir, 'missing.pem'),
+      COSPACE_REPOSITORY: repository,
+      GH_TOKEN: 'personal-token',
+    };
+    const identity = devIdentity({ cwd: process.cwd(), env, exec, now: () => now });
+    assert.equal(identity.token(), 'task-token');
+    identity.gh(['pr', 'view', '1']);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.args[0], 'pr');
+    assert.equal(calls[0]?.env?.GH_TOKEN, 'task-token');
+    assert.equal(calls[0]?.env?.GITHUB_TOKEN, '');
+    assert.equal(
+      calls.some((call) => call.args.some((arg) => arg.includes('access_tokens'))),
+      false,
+    );
+    now += 3600_001;
+    assert.throws(() => identity.token(), /expired/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
