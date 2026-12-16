@@ -3,7 +3,7 @@ import { names, numberId, record, run, string } from './github.mts';
 import { isProtectedPath, reviewedHead } from './pr-guard.mts';
 import { dependencies, APPROVAL_CHECK } from './queue.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
-import { classifyJobs, sha, type Observation } from './delivery.mts';
+import { planDelivery, classifyJobs, sha, type Observation } from './delivery.mts';
 
 /** The PR or its target changed between the two GitHub reads. */
 export class SnapshotChanged extends Error {}
@@ -39,6 +39,7 @@ export function github(repo: string, binary: string) {
     return list('pulls?base=dev&state=open&per_page=100')
       .filter(
         (p) =>
+          Boolean(record(p.head).repo) &&
           record(record(p.head).repo).full_name === repo &&
           string(record(p.head).ref).startsWith('codex/issue-'),
       )
@@ -130,6 +131,7 @@ export function github(repo: string, binary: string) {
       const checks = rows(jobs.jobs);
       if (checks.length !== jobs.total_count) throw Error('Incomplete jobs');
       ci = latest.status === 'completed' ? classifyJobs(checks) : 'pending';
+      if (latest.status === 'completed' && ci === 'pending') ci = 'infrastructure';
     }
     const checks = api('commits/' + head + '/check-runs?filter=latest&per_page=100');
     const approvals = rows(checks.check_runs).filter(
@@ -179,9 +181,12 @@ export function github(repo: string, binary: string) {
       pr,
       base,
       head,
+      issue,
+      verification: labels.includes('agent:verify'),
       risk,
       dependencies: unmet,
       run: runId,
+      runAttempt: latest ? numberId(latest.run_attempt) : 0,
       ci,
       approved,
       candidate:
@@ -200,7 +205,11 @@ export function github(repo: string, binary: string) {
           ].includes(l),
         ),
       behind: after.mergeable_state === 'behind' || record(after.base).sha !== base,
-      conflict: after.mergeable === false || after.mergeable_state === 'dirty',
+      conflict:
+        labels.includes('agent:changes-requested') ||
+        labels.includes('agent:conflict') ||
+        after.mergeable === false ||
+        after.mergeable_state === 'dirty',
       reviewed:
         reviewedHead(body, head) &&
         body.includes('**reviewedBase**\n' + base) &&
@@ -209,7 +218,7 @@ export function github(repo: string, binary: string) {
   }
   function admission(pr: number, head: string, requireApproval: boolean) {
     const observed = observe(pr);
-    if (!admitted(observed, head, requireApproval)) return false;
+    if (observed.head !== head) return false;
     const data = decode(
       JSON.parse(
         run(binary, [
@@ -220,17 +229,28 @@ export function github(repo: string, binary: string) {
         ]),
       ),
     );
-    return !data.tasks.some(
-      (t) => t.pr === pr && t.head === head && ['defect', 'blocked'].includes(t.result),
+    const decision = planDelivery(observed, data.tasks, Date.now());
+    const verified = decision.tasks.some((t) => t.kind === 'verify' && t.result === 'complete');
+    return (
+      data.adopted === true &&
+      admitted(
+        { ...observed, verification: Boolean(observed.verification && !verified) },
+        head,
+        requireApproval,
+      ) &&
+      !data.tasks.some(
+        (t) => t.pr === pr && t.head === head && ['defect', 'blocked'].includes(t.result),
+      )
     );
   }
-  return { pulls, observe, admission };
+  return { pulls, observe, admission, list, api };
 }
 
-/** Independent queue admission. The separate protected environment still decides approval. */
+/** Independent PR admission. The separate protected environment still decides approval. */
 export function admitted(o: Observation, head: string, requireApproval: boolean) {
   return (
     o.head === head &&
+    !o.verification &&
     !o.hold &&
     !o.behind &&
     !o.conflict &&

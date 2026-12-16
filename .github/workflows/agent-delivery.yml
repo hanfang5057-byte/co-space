@@ -7,22 +7,10 @@ on:
       - 'scripts/agent/delivery*.mts'
   push:
     branches: [dev]
-  pull_request_target:
-    branches: [dev]
-    types:
-      [
-        opened,
-        synchronize,
-        reopened,
-        closed,
-        edited,
-        ready_for_review,
-        converted_to_draft,
-        labeled,
-        unlabeled,
-      ]
+  issues:
+    types: [opened, edited, closed, reopened, labeled, unlabeled, assigned, unassigned]
   workflow_run:
-    workflows: [CI, Agent approval gate]
+    workflows: [CI, Agent approval gate, Agent PR guard]
     types: [completed]
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -30,8 +18,10 @@ on:
     inputs:
       action:
         type: choice
-        options: [reconcile, claim, heartbeat, release, complete, defect, infrastructure]
+        options: [reconcile, adopt, claim, heartbeat, release, complete, defect, infrastructure]
         default: reconcile
+      request:
+        type: string
       task:
         type: string
       attempt:
@@ -62,9 +52,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/agent/delivery-cli.mts preview
   reconcile:
+    outputs:
+      adopted: ${{ steps.ledger.outputs.adopted }}
     if: >-
       github.event_name != 'pull_request' &&
-      vars.COSPACE_DELIVERY == 'native' &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -94,14 +85,34 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
       - name: Reconcile current GitHub evidence and worker leases
+        id: ledger
         env:
-          COSPACE_DELIVERY: ${{ vars.COSPACE_DELIVERY }}
           GH_TOKEN: ${{ github.token }}
           DELIVERY_TOKEN: ${{ steps.state-writer.outputs.token }}
           DELIVERY_ACTION: ${{ inputs.action }}
+          DELIVERY_REQUEST: ${{ inputs.request }}
           DELIVERY_TASK: ${{ inputs.task }}
           DELIVERY_ATTEMPT: ${{ inputs.attempt }}
           DELIVERY_EVIDENCE: ${{ inputs.evidence }}
         run: |
           git config --local credential.helper '!f() { echo username=x-access-token; echo password="$DELIVERY_TOKEN"; }; f'
           node scripts/agent/delivery-cli.mts apply
+  refresh-guard:
+    needs: reconcile
+    if: needs.reconcile.outputs.adopted == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: dev
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - run: node scripts/agent/refresh-guard.mts
+        env:
+          GH_TOKEN: ${{ github.token }}

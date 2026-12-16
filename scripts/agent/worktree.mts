@@ -201,7 +201,7 @@ export function reviewEvidence(
 }
 
 /**
- * Merge origin/dev into the queue head's issue worktree without rewriting
+ * Merge origin/dev into the leased issue worktree without rewriting
  * history, then push only when the head and dev are unchanged since the
  * decision. Call from the trusted primary checkout. A conflict aborts the
  * merge; a race preserves the prepared merge commit and pushes nothing.

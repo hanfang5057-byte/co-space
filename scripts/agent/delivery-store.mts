@@ -4,6 +4,7 @@ import { readTask, sha, type Task } from './delivery.mts';
 
 export const stateRef = 'refs/heads/cospace-delivery-state';
 export interface Ledger {
+  adopted?: boolean;
   tasks: Task[];
   requests: string[];
 }
@@ -11,7 +12,11 @@ export function decode(value: unknown): Ledger {
   const data = record(value);
   if (data.version !== 1 || !Array.isArray(data.tasks) || !Array.isArray(data.requests))
     throw Error('Invalid delivery state');
-  return { tasks: data.tasks.map(readTask), requests: data.requests.map(string) };
+  return {
+    ...(data.adopted === true ? { adopted: true } : {}),
+    tasks: data.tasks.map(readTask),
+    requests: data.requests.map(string),
+  };
 }
 /** The orphan state branch contains one data blob. Never check it out or force push. */
 export function storage(cwd: string) {
@@ -32,7 +37,12 @@ export function storage(cwd: string) {
   }
   function load() {
     const remote = git(['ls-remote', '--refs', 'origin', stateRef]);
-    if (!remote) return { parent: '', data: { tasks: [], requests: [] } satisfies Ledger, raw: '' };
+    if (!remote)
+      return {
+        parent: '',
+        data: { tasks: [], requests: [], adopted: false } satisfies Ledger,
+        raw: '',
+      };
     const parent = sha(remote.split(/\s/u)[0]);
     git(['fetch', '--no-tags', '--no-write-fetch-head', 'origin', stateRef]);
     const raw = git(['show', parent + ':delivery.json']);

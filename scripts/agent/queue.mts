@@ -1,4 +1,4 @@
-import { agentRole, deliveryState, reviewedHead } from './pr-guard.mts';
+import { agentRole, reviewedHead } from './pr-guard.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 
 interface Pull {
@@ -122,9 +122,7 @@ export function plan(
         !parseClosingIssueNumbers(pr.body).includes(id)
       )
         return [];
-      // A reviewed pull request waiting in the delivery queue is not ready for
-      // another review pass. Only a stale receipt or a revision sends it back.
-      if (deliveryState(pr.labels) && !pr.stale && !has(pr.labels, revision)) return [];
+      if (reviewedHead(pr.body, pr.head) && !pr.stale && !has(pr.labels, revision)) return [];
       return [
         {
           issue: id,
@@ -222,7 +220,7 @@ export interface MergeSnapshot {
  */
 export function mergeReadiness(
   snapshot: MergeSnapshot,
-  nativeAdmission?: boolean,
+  admission?: boolean,
 ): {
   ready: boolean;
   blockers: MergeBlocker[];
@@ -272,12 +270,7 @@ export function mergeReadiness(
     add('changes', 'A reviewer requested changes.');
   else if (snapshot.reviewDecision === 'REVIEW_REQUIRED')
     add('review-required', 'A required human review is still missing.');
-  if (!(
-    nativeAdmission ??
-    (snapshot.labels.includes('agent:awaiting-approval') ||
-      snapshot.labels.includes('agent:merge-ready'))
-  ))
-    add('queue', 'The pull request is not the delivery head; wait for the queue.');
+  if (!admission) add('delivery', 'Current delivery evidence is missing.');
   const checks = latestChecks(snapshot.checks);
   for (const name of REQUIRED_CHECKS) {
     const check = checks.find((entry) => entry.name === name);
@@ -343,21 +336,6 @@ export function repairState(reason: string, attempt: number) {
     : reason === 'conflict'
       ? 'agent:conflict'
       : 'agent:changes-requested';
-}
-
-/** Deterministic delivery order: priority first, then the stable pull number. */
-export function queueOrder(
-  a: { number: number; priority: number },
-  b: { number: number; priority: number },
-) {
-  return a.priority - b.priority || a.number - b.number;
-}
-
-/** The first eligible queued pull request, independent of input order. */
-export function selectQueueHead<T extends { number: number; priority: number; eligible: boolean }>(
-  rows: readonly T[],
-): T | undefined {
-  return [...rows].filter((row) => row.eligible).sort(queueOrder)[0];
 }
 
 /** Canonical branch shared by planning and local worktree management. */
