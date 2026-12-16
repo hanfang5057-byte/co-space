@@ -170,7 +170,8 @@ function main() {
         r.observation.risk +
         (r.observation.run
           ? ' · [CI](https://github.com/' + repo + '/actions/runs/' + r.observation.run + ')'
-          : ''),
+          : '') +
+        (r.blockers?.length ? '\n\nBlockers: ' + r.blockers.join('; ') : ''),
     );
     appendFileSync(env.GITHUB_STEP_SUMMARY, lines.join('\n\n') + '\n');
   }

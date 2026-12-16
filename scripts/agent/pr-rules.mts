@@ -23,6 +23,8 @@ export const PROTECTED_PREFIXES = [
 
 export const PROTECTED_FILES = [
   'test/agent-delivery.test.ts',
+  'test/agent-delivery-github.test.ts',
+  'test/agent-identity.test.ts',
   'test/agent-approval.test.ts',
   'test/agent-batch.test.ts',
   'apps/cospace-companion/tests/contract.rs',

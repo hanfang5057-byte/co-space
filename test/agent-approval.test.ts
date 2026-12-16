@@ -19,6 +19,7 @@ const input = (overrides: Record<string, unknown> = {}) => ({
   additions: 1,
   deletions: 0,
   headRefOid: 'a'.repeat(40),
+  baseRefOid: 'b'.repeat(40),
   ...overrides,
 });
 
@@ -71,4 +72,16 @@ test('the approval CLI classifies protected paths and issue risk labels', (t) =>
   const invalid = run(file);
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /agent-approval:/u);
+});
+
+test('the approval CLI classifies native reviewer mode from the PR author', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'approval-native-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'pr.json');
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+  writeFileSync(file, JSON.stringify(input()));
+  assert.equal(run('--native', file).stdout.trim(), 'true');
+  writeFileSync(file, JSON.stringify(input({ author: { login: 'hanfang5057-byte' } })));
+  assert.equal(run('--native', file).stdout.trim(), 'false');
 });

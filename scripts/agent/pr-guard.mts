@@ -23,6 +23,10 @@ export interface PullRequestGuardInput {
   additions: number;
   deletions: number;
   head: string;
+  /** Base SHA of the candidate read, when available. */
+  baseSha?: string;
+  /** Pull request number, when available. */
+  number?: number;
 }
 
 export interface PullRequestGuardResult {
@@ -42,7 +46,8 @@ export function isBatchPullRequest(
   return (
     input.branch?.startsWith('codex/issue-') === true ||
     input.labels.some((label) => ['agent:batch', 'agent:deferred'].includes(label)) ||
-    input.body.includes('<!-- cospace-reviewed ')
+    input.body.includes('<!-- cospace-reviewed ') ||
+    input.body.includes('<!-- cospace-evidence-start -->')
   );
 }
 
@@ -85,13 +90,9 @@ export function evaluatePullRequest(
       !input.body.split(/\r?\n/u).includes('Closes #' + ids[0])
     )
       errors.push('Expected one matching issue and batch branch.');
-    if (
-      !(admission ?? false) ||
-      input.labels.some((label) => ['agent:review', 'agent:deferred'].includes(label)) ||
-      !reviewedHead(input.body, input.head)
-    )
+    if (!(admission ?? false) || input.labels.some((label) => ['agent:deferred'].includes(label)))
       errors.push(
-        'Current review or delivery evidence is missing. Inspect the PR with npm run agent -- inspect.',
+        'Current delivery evidence, required checks or review decision is missing. Inspect the PR with npm run agent -- inspect.',
       );
   }
   const protectedFiles = input.files.filter(isProtectedPath);
@@ -189,6 +190,8 @@ export function readGuardInput(value: unknown): PullRequestGuardInput | null {
     additions: typeof raw.additions === 'number' ? raw.additions : 0,
     deletions: typeof raw.deletions === 'number' ? raw.deletions : 0,
     head: typeof raw.headRefOid === 'string' ? raw.headRefOid : '',
+    ...(typeof raw.baseRefOid === 'string' ? { baseSha: raw.baseRefOid } : {}),
+    ...(typeof raw.number === 'number' ? { number: raw.number } : {}),
   };
 }
 

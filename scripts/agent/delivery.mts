@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { record, string, numberId } from './github.mts';
 import { REQUIRED_CHECKS } from './queue.mts';
+import type { EvidenceAssessment } from './evidence.mts';
 
 /** Facts read from GitHub for one same-repository PR against dev. */
 export interface Observation {
@@ -13,13 +14,24 @@ export interface Observation {
   hold: boolean;
   dependencies: number[];
   verification?: boolean;
-  ci: 'passed' | 'pending' | 'investigate' | 'infrastructure' | 'missing';
+  ci: 'passed' | 'pending' | 'investigate' | 'infrastructure' | 'missing' | 'skipped';
   run: number;
   runAttempt?: number;
-  reviewed: boolean;
+  reviewed?: boolean;
   approved: boolean;
   behind: boolean;
   conflict: boolean;
+  /** Evidence from the development session bound to this PR, head and base. */
+  evidence?: EvidenceAssessment;
+  /** Maintainer review that requested changes, with its actionable comments. */
+  changesRequested?: ReviewFeedback;
+}
+export interface ReviewFeedback {
+  id: number;
+  author: string;
+  commitId: string;
+  body: string;
+  comments: string[];
 }
 const kinds = ['develop', 'verify', 'sync', 'audit', 'investigate', 'retry_ci', 'repair'] as const;
 type Kind = (typeof kinds)[number];
@@ -36,6 +48,7 @@ export interface Task {
   heartbeat: number;
   result: string;
   evidence: string;
+  feedback: string;
 }
 export function sha(value: unknown) {
   const text = string(value);
@@ -62,6 +75,7 @@ export function readTask(value: unknown): Task {
     heartbeat: integer(row.heartbeat),
     result: string(row.result),
     evidence: string(row.evidence),
+    feedback: row.feedback === undefined ? '' : string(row.feedback),
   };
 }
 /** Only the latest attempt of the trusted CI workflow contributes evidence. */
@@ -137,15 +151,46 @@ export function fingerprint(o: Observation) {
     )
     .digest('hex');
 }
+export function evidenceFor(o: Observation): EvidenceAssessment {
+  if (o.evidence) return o.evidence;
+  return o.reviewed
+    ? {
+        state: 'legacy',
+        source: 'legacy',
+        head: o.head,
+        base: o.base,
+        problems: [],
+        human: [],
+      }
+    : { state: 'missing', source: 'none', problems: ['Delivery evidence is missing'], human: [] };
+}
+export function verificationTaskId(o: Observation) {
+  const key = [fingerprint(o), 'verify', 0];
+  return createHash('sha256').update(JSON.stringify(key)).digest('hex');
+}
+export function verificationComplete(o: Observation, previous: Task[]) {
+  const id = verificationTaskId(o);
+  return previous.some((t) => t.id === id && t.kind === 'verify' && t.result === 'complete');
+}
+export function requiresHumanDecision(o: Observation) {
+  return o.risk === 'protected' || o.risk === 'high' || evidenceFor(o).state === 'human_pending';
+}
+function feedbackText(feedback: ReviewFeedback) {
+  const parts = [`Review #${feedback.id} by ${feedback.author} requested changes.`];
+  if (feedback.body.trim()) parts.push(feedback.body.trim());
+  for (const comment of feedback.comments) if (comment.trim()) parts.push(comment.trim());
+  return parts.join('\n');
+}
 /** Recompute from current facts. Task results alone can never grant clearance. */
 export function planDelivery(o: Observation, previous: Task[], now: number) {
   const revision = fingerprint(o);
+  const detection = evidenceFor(o);
   const tasks: Task[] = [];
-  function enqueue(kind: Kind) {
+  function enqueue(kind: Kind, extra: unknown = 0, feedback = '') {
     const key = [
       revision,
       kind,
-      kind === 'retry_ci' || kind === 'investigate' ? [o.run, o.runAttempt] : 0,
+      kind === 'retry_ci' || kind === 'investigate' ? [o.run, o.runAttempt] : extra,
     ];
     const id = createHash('sha256').update(JSON.stringify(key)).digest('hex');
     const old = previous.find((t) => t.id === id && t.kind === kind);
@@ -163,11 +208,12 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
         heartbeat: 0,
         result: '',
         evidence: '',
+        feedback,
       },
     );
   }
-  function state(phase: string, reason: string, actor: string) {
-    return { pr: o.pr, revision, phase, reason, actor, tasks, observation: o };
+  function state(phase: string, reason: string, actor: string, blockers: string[] = []) {
+    return { pr: o.pr, revision, phase, reason, actor, blockers, tasks, observation: o };
   }
   const defects = previous.filter(
     (t) => t.pr === o.pr && t.head === o.head && t.result === 'defect',
@@ -176,26 +222,31 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
   if (o.hold) return state('paused', 'manual_or_draft', 'maintainer');
   if (o.dependencies.length) return state('waiting_dependencies', 'dependency_open', 'coordinator');
   if (o.risk === 'unknown') return state('paused', 'missing_risk', 'maintainer');
-  if (o.conflict || defects.length) enqueue('repair');
-  else {
+  const requested = o.changesRequested;
+  const repair = Boolean(o.conflict || defects.length || requested);
+  if (repair) {
+    enqueue(
+      'repair',
+      requested ? ['review', requested.id, requested.commitId] : 0,
+      requested ? feedbackText(requested) : '',
+    );
+  } else {
     if (o.behind) enqueue('sync');
-    if (!o.behind && o.verification && o.ci === 'passed') enqueue('verify');
-    if (
-      !o.behind &&
-      !o.reviewed &&
-      o.ci === 'passed' &&
-      !tasks.some((t) => t.kind === 'verify' && t.result !== 'complete')
-    )
-      enqueue('audit');
+    const verified = verificationComplete(o, previous);
+    if (!o.behind && o.verification && !verified && o.ci === 'passed') enqueue('verify');
     if (!o.behind && o.ci === 'investigate') enqueue('investigate');
     if (!o.behind && o.ci === 'infrastructure' && (o.runAttempt ?? 0) >= 3)
-      return state('infrastructure_blocked', 'retry_exhausted', 'operator');
-    if (!o.behind && (o.ci === 'infrastructure' || o.ci === 'missing')) enqueue('retry_ci');
+      return state('infrastructure_blocked', 'retry_exhausted', 'operator', [
+        'Cancelled or interrupted CI retries are exhausted',
+      ]);
+    if (!o.behind && o.ci === 'infrastructure') enqueue('retry_ci');
   }
   if (!tasks.some((t) => t.kind === 'repair') && tasks.some((t) => t.result === 'defect'))
     enqueue('repair');
   if (tasks.some((t) => t.result === 'blocked'))
-    return state('infrastructure_blocked', 'retry_exhausted', 'operator');
+    return state('infrastructure_blocked', 'retry_exhausted', 'operator', [
+      'Infrastructure retries are exhausted',
+    ]);
   const task = tasks.find((t) => t.kind === 'repair') ?? tasks.find((t) => !t.result);
   if (task) {
     const reason = task.result
@@ -207,6 +258,11 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
           : task.heartbeat
             ? 'running'
             : 'claimed';
+    const blockers = requested
+      ? [feedbackText(requested)]
+      : detection.problems.length
+        ? [...detection.problems]
+        : [task.kind === 'repair' ? 'Repair is required' : 'Waiting for ' + task.kind];
     return state(
       task.kind === 'repair'
         ? 'rework'
@@ -217,10 +273,60 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
             : 'verifying',
       reason,
       task.kind,
+      blockers,
     );
   }
-  if (o.behind || o.conflict || !o.candidate || o.ci !== 'passed' || !o.reviewed)
-    return state('verifying', 'waiting_for_evidence', 'coordinator');
-  if (!o.approved) return state('awaiting_decision', 'approval_required', 'maintainer');
-  return state('eligible', 'check_readiness', 'maintainer');
+  if (o.behind || o.conflict || !o.candidate)
+    return state('verifying', 'waiting_for_evidence', 'coordinator', [
+      o.behind ? 'The branch is behind dev' : 'The pull request is not mergeable',
+    ]);
+  if (o.ci === 'pending')
+    return state('verifying', 'ci_pending', 'coordinator', ['Required CI is still running']);
+  if (o.ci === 'skipped')
+    return state('verifying', 'required_check_skipped', 'coordinator', [
+      'A required CI job was skipped or missing; it cannot count as passed',
+    ]);
+  if (o.ci !== 'passed')
+    return state('verifying', 'required_check_missing', 'coordinator', [
+      'Required CI result is not available',
+    ]);
+  const verified = verificationComplete(o, previous);
+  if (o.verification && !verified)
+    return state('verifying', 'verification_required', 'coordinator', [
+      'Explicit host verification is still required',
+    ]);
+  if (
+    detection.state === 'missing' ||
+    detection.state === 'stale' ||
+    detection.state === 'incomplete'
+  ) {
+    const actor = 'developer';
+    return state(
+      'awaiting_evidence',
+      detection.state === 'missing'
+        ? 'evidence_missing'
+        : detection.state === 'stale'
+          ? 'evidence_stale'
+          : 'evidence_incomplete',
+      actor,
+      detection.problems,
+    );
+  }
+  const human = detection.human.map((item) => `${item.owner}: ${item.missing}`);
+  if (detection.state === 'human_pending' && !o.approved)
+    return state('awaiting_decision', 'human_acceptance', 'maintainer', human);
+  if (requiresHumanDecision(o)) {
+    if (!o.approved)
+      return state('awaiting_decision', 'approval_required', 'maintainer', [
+        'Maintainer approval is required for this candidate',
+        ...human,
+      ]);
+    return state('eligible', 'check_readiness', 'maintainer', []);
+  }
+  if (!o.approved)
+    return state('verifying', 'gate_pending', 'coordinator', [
+      'Required status gates have not reported success',
+      ...human,
+    ]);
+  return state('eligible', 'check_readiness', 'maintainer', []);
 }

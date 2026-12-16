@@ -8,4 +8,4 @@ Follow [.agents/skills/cospace-issue/SKILL.md](../.agents/skills/cospace-issue/S
 
 ## Batch development
 
-Follow [.agents/skills/cospace-batch/SKILL.md](../.agents/skills/cospace-batch/SKILL.md) and the [worker loop](agent-automation.md). Process up to three issues serially, including tests, critical review and bounded repair. Continue after blockers. Leave every merge to me.
+Follow [.agents/skills/cospace-batch/SKILL.md](../.agents/skills/cospace-batch/SKILL.md) and the [worker loop](agent-automation.md). Use only the `cospace-issue-agent` development identity (never personal `gh`), submit complete PR evidence once, process up to three issues serially, including tests and bounded repair, and keep independent review advisory. Continue after blockers. Leave every merge and human decision to me.

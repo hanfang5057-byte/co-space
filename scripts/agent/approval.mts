@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { parseClosingIssueNumbers } from './release-issues.mts';
-import { readGuardInput, requiresHumanApproval, type PullRequestGuardInput } from './pr-guard.mts';
+import {
+  agentRole,
+  readGuardInput,
+  requiresHumanApproval,
+  type PullRequestGuardInput,
+} from './pr-guard.mts';
+import { assessEvidence } from './evidence.mts';
 
 /**
  * The single issue a PR closes. The approval gate reads that issue's labels so
@@ -11,9 +17,26 @@ export function linkedIssueNumber(body: string): number | null {
   return ids.length === 1 ? ids[0]! : null;
 }
 
-/** Approval is needed for every protected or high-risk change. */
+/** Approval is needed for protected/high-risk changes or when evidence leaves a human todo. */
 export function approvalRequired(input: PullRequestGuardInput) {
-  return requiresHumanApproval(input);
+  if (requiresHumanApproval(input)) return true;
+  if (
+    !/^[a-f0-9]{40}$/u.test(input.head) ||
+    !input.baseSha ||
+    !/^[a-f0-9]{40}$/u.test(input.baseSha)
+  )
+    return false;
+  const evidence = assessEvidence(input.body, {
+    ...(input.number ? { pr: input.number } : {}),
+    head: input.head,
+    base: input.baseSha,
+  });
+  return evidence.state === 'human_pending';
+}
+
+/** Bot-authored PRs use a native maintainer review instead of an environment approval. */
+export function nativeReview(input: PullRequestGuardInput) {
+  return Boolean(agentRole(input.author));
 }
 
 function read(path: string) {
@@ -30,6 +53,11 @@ if (import.meta.main && mode) {
       const ids = parseClosingIssueNumbers(input.body);
       if (ids.length > 1) throw new Error('Ambiguous linked issues');
       if (ids.length === 1) console.log(String(ids[0]));
+    } else if (mode === '--native') {
+      const file = process.argv[3];
+      const input = file ? read(file) : null;
+      if (!input) throw new Error('Invalid PR data');
+      console.log(nativeReview(input) ? 'true' : 'false');
     } else {
       const input = read(mode);
       if (!input) throw new Error('Invalid PR data');

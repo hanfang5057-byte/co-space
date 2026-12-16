@@ -4,6 +4,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
     branches: [dev]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
 
 # This workflow provides human
 # approval for protected paths and risk:high pull requests. The approval
@@ -25,6 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       required: ${{ steps.classify.outputs.required }}
+      native: ${{ steps.classify.outputs.native }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -60,6 +63,8 @@ jobs:
               or .changed_files != ($paths | length) then
               error("PR head changed or the changed-file list is incomplete")
             else {
+              number,
+              baseRefOid: .base.sha,
               headRefName: .head.ref,
               baseRefName: .base.ref,
               body: (.body // ""),
@@ -91,6 +96,15 @@ jobs:
               ;;
           esac
           echo "required=$required" >> "$GITHUB_OUTPUT"
+          native="$(node scripts/agent/approval.mts --native "$RUNNER_TEMP/pr-classified.json")"
+          case "$native" in
+            true|false) ;;
+            *)
+              echo "Native review classification returned an invalid value; refusing to pass." >&2
+              exit 1
+              ;;
+          esac
+          echo "native=$native" >> "$GITHUB_OUTPUT"
 
   gate:
     # GitHub requires this exact name in the newest suite, even on metadata edits.
@@ -98,7 +112,7 @@ jobs:
     needs: classify
     # The required check itself must wait. A downstream job leaves an older
     # successful result visible while this same commit is reclassified.
-    environment: ${{ needs.classify.outputs.required == 'true' && 'agent-human-approval' || 'agent-ordinary' }}
+    environment: ${{ needs.classify.outputs.required == 'true' && needs.classify.outputs.native != 'true' && 'agent-human-approval' || 'agent-ordinary' }}
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -106,10 +120,12 @@ jobs:
         env:
           CLASSIFY: ${{ needs.classify.result }}
           REQUIRED: ${{ needs.classify.outputs.required }}
+          NATIVE: ${{ needs.classify.outputs.native }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$CLASSIFY" != "success" ]; then
             echo "Approval requirement was not classified; refusing to pass." >&2
@@ -120,10 +136,23 @@ jobs:
             exit 1
           fi
           if [ "$REQUIRED" = "false" ]; then exit 0; fi
-          current="$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')"
-          state="$(gh api "repos/$REPO/pulls/$PR" --jq '.state')"
-          test "$current" = "$HEAD_SHA"
-          test "$state" = "open"
+          current="$(gh api "repos/$REPO/pulls/$PR")"
+          test "$(jq -r '.head.sha' <<< "$current")" = "$HEAD_SHA"
+          test "$(jq -r '.base.sha' <<< "$current")" = "$BASE_SHA"
+          test "$(jq -r '.state' <<< "$current")" = "open"
+          if [ "$NATIVE" = "true" ]; then
+            gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews?per_page=100" > "$RUNNER_TEMP/reviews.json"
+            jq -e --arg head "$HEAD_SHA" '
+              (add // [])
+              | map(select(.user.id == 230938498))
+              | map(select(.state != "DISMISSED" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED")))
+              | sort_by([.submitted_at, .id])
+              | last
+              | (.state == "APPROVED" and .commit_id == $head)
+            ' "$RUNNER_TEMP/reviews.json" > /dev/null
+            echo "Native maintainer approval recorded for $HEAD_SHA."
+            exit 0
+          fi
           # A successful environment job alone does not prove anyone approved.
           gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID/approvals" > "$RUNNER_TEMP/decisions.json"
           jq -e '

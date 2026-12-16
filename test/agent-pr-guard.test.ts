@@ -106,7 +106,10 @@ test('the approval gate waits on a protected environment and fails closed', () =
     'utf8',
   );
   assert.doesNotMatch(workflow, /^ {2}pull_request_target:/m);
-  assert.doesNotMatch(workflow, /^ {2}pull_request_review:/m);
+  assert.match(
+    workflow,
+    /^ {2}pull_request_review:\n {4}types: \[submitted, edited, dismissed\]$/m,
+  );
   assert.match(
     workflow,
     /^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, edited, labeled, unlabeled\]\n {4}branches: \[dev\]$/m,
@@ -124,7 +127,7 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.match(gate, /^ {4}needs: classify$/m);
   assert.ok(
     gate.includes(
-      "needs.classify.outputs.required == 'true' && 'agent-human-approval' || 'agent-ordinary'",
+      "needs.classify.outputs.required == 'true' && needs.classify.outputs.native != 'true' && 'agent-human-approval' || 'agent-ordinary'",
     ),
   );
   assert.match(gate, /runs\/\$GITHUB_RUN_ID\/approvals/u);
@@ -138,6 +141,7 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.ok(gate.includes('if [ "$REQUIRED" = "false" ]; then exit 0; fi'));
   assert.match(workflow, /REQUIRED" != "true" \] && \[ "\$REQUIRED" != "false"/u);
   assert.match(workflow, /true\|false\) ;;/u);
+  assert.match(workflow, /native == 'true'|NATIVE" = "true"/u);
   assert.match(workflow, /! -f scripts\/agent\/approval\.mts/u);
   assert.doesNotMatch(workflow, /npm publish|gh release|tcb hosting/u);
 });
@@ -382,4 +386,28 @@ test('contract CLI loads batch admission without a module import cycle', (t) => 
   assert.notEqual(result.status, 13, result.stderr);
   assert.doesNotMatch(result.stderr, /unsettled top-level await/u);
   assert.match(result.stderr, /Invalid repository/u);
+});
+
+test('approval classification covers native reviewer mode and human acceptance todos', async () => {
+  const { completeEvidence, withEvidence } = await import('../scripts/agent/evidence.mts');
+  const { approvalRequired, nativeReview } = await import('../scripts/agent/approval.mts');
+  const head = 'a'.repeat(40);
+  const baseSha = 'b'.repeat(40);
+  const evidence = completeEvidence(
+    {
+      acceptance: [
+        { criterion: 'works', status: 'passed', evidence: 'test' },
+        { criterion: 'host', status: 'human', owner: 'maintainer', missing: 'real host' },
+      ],
+      tests: [{ name: 'unit', status: 'passed', command: 'npm test' }],
+      uncovered: [],
+      risks: ['none'],
+    },
+    { pr: 42, head, base: baseSha, patch: 'f'.repeat(64) },
+  );
+  const input = base({ head, body: withEvidence('Closes #42\n', evidence) });
+  assert.equal(approvalRequired({ ...input, baseSha, number: 42 }), true);
+  assert.equal(nativeReview(input), true);
+  assert.equal(nativeReview({ ...input, author: 'hanfang5057-byte' }), false);
+  assert.equal(approvalRequired({ ...base({ head }), baseSha, number: 42 }), false);
 });

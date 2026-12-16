@@ -20,6 +20,9 @@ const revision = ['agent:changes-requested', 'agent:conflict'];
 function has(labels: string[], states: string[]) {
   return labels.some((label) => states.includes(label));
 }
+function hasEvidence(body: string, head: string) {
+  return reviewedHead(body, head) || body.includes('<!-- cospace-evidence-start -->');
+}
 
 /** Revision takes precedence over stale review and approval labels. */
 export function nextRole(pr: Pull) {
@@ -122,7 +125,7 @@ export function plan(
         !parseClosingIssueNumbers(pr.body).includes(id)
       )
         return [];
-      if (reviewedHead(pr.body, pr.head) && !pr.stale && !has(pr.labels, revision)) return [];
+      if (hasEvidence(pr.body, pr.head) && !pr.stale && !has(pr.labels, revision)) return [];
       return [
         {
           issue: id,
@@ -266,8 +269,8 @@ export function mergeReadiness(
     snapshot.mergeState !== 'CLEAN'
   )
     add('blocked', 'GitHub reports merge state ' + snapshot.mergeState + '.');
-  if (!snapshot.standalone && !reviewedHead(snapshot.body, snapshot.head))
-    add('review', 'The current head has no valid batch review receipt.');
+  if (!snapshot.standalone && !hasEvidence(snapshot.body, snapshot.head))
+    add('review', 'The current head has no valid delivery evidence.');
   if (snapshot.reviewDecision === 'CHANGES_REQUESTED')
     add('changes', 'A reviewer requested changes.');
   else if (snapshot.reviewDecision === 'REVIEW_REQUIRED')

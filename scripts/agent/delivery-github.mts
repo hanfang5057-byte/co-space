@@ -1,9 +1,19 @@
 import { decode } from './delivery-store.mts';
 import { names, numberId, record, run, string } from './github.mts';
-import { isProtectedPath, reviewedHead } from './pr-rules.mts';
+import { agentRole, isProtectedPath } from './pr-rules.mts';
+import { assessEvidence, evidenceAllowsMerge } from './evidence.mts';
 import { dependencies, APPROVAL_CHECK } from './queue.mts';
+import { maintainer } from './delivery-authorization.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
-import { planDelivery, classifyJobs, sha, type Observation } from './delivery.mts';
+import {
+  planDelivery,
+  classifyJobs,
+  sha,
+  evidenceFor,
+  verificationComplete,
+  type Observation,
+  type ReviewFeedback,
+} from './delivery.mts';
 
 /** The PR or its target changed between the two GitHub reads. */
 export class SnapshotChanged extends Error {}
@@ -18,6 +28,40 @@ export function observeStable(read: () => Observation): Observation {
   }
 }
 
+export interface PullReview {
+  id: number;
+  state: string;
+  commitId: string;
+  body: string;
+  author: string;
+  userId: number;
+  submittedAt: string;
+}
+/** Only maintainer reviews count; issue comments and labels never become approval. */
+export function reviewState(reviews: PullReview[], head: string) {
+  const ordered = reviews
+    .filter(
+      (review) =>
+        review.userId === maintainer.id &&
+        (review.author === maintainer.login || !review.author) &&
+        ['APPROVED', 'CHANGES_REQUESTED'].includes(review.state),
+    )
+    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt) || a.id - b.id);
+  const latest = [...ordered].reverse()[0];
+  let nativeApproved = false;
+  let changesRequested: ReviewFeedback | undefined;
+  if (latest?.state === 'APPROVED' && latest.commitId === head) nativeApproved = true;
+  if (latest?.state === 'CHANGES_REQUESTED') {
+    changesRequested = {
+      id: latest.id,
+      author: latest.author,
+      commitId: latest.commitId,
+      body: latest.body,
+      comments: [],
+    };
+  }
+  return { latest, nativeApproved, changesRequested };
+}
 function rows(input: unknown) {
   if (!Array.isArray(input)) throw Error('Incomplete API list');
   return input.map(record);
@@ -54,6 +98,7 @@ export function github(repo: string, binary: string, execute = run) {
     const base = sha(api('commits/dev').sha);
     const head = sha(record(p.head).sha);
     const body = string(p.body ?? '');
+    const author = string(record(p.user).login);
     const links = parseClosingIssueNumbers(body);
     const issue = numberId(links[0]);
     if (
@@ -85,6 +130,8 @@ export function github(repo: string, binary: string, execute = run) {
         );
       });
     });
+    const evidence = assessEvidence(body, { pr, head, base });
+    const review = readReview(pr, head, author);
     const { ci, approved, risk, runId, runAttempt } = checksFor(
       pr,
       head,
@@ -92,6 +139,9 @@ export function github(repo: string, binary: string, execute = run) {
       labels,
       p.changed_files,
       false,
+      author,
+      evidence.state === 'human_pending',
+      review,
     );
     const after = api(path);
     if (
@@ -115,6 +165,8 @@ export function github(repo: string, binary: string, execute = run) {
       runAttempt,
       ci,
       approved,
+      evidence,
+      ...(review.changesRequested ? { changesRequested: review.changesRequested } : {}),
       candidate:
         after.mergeable === true && after.merge_commit_sha ? sha(after.merge_commit_sha) : '',
       hold:
@@ -136,10 +188,36 @@ export function github(repo: string, binary: string, execute = run) {
         labels.includes('agent:conflict') ||
         after.mergeable === false ||
         after.mergeable_state === 'dirty',
-      reviewed:
-        reviewedHead(body, head) &&
-        body.includes('**reviewedBase**\n' + base) &&
-        !labels.includes('agent:changes-requested'),
+    };
+  }
+  /** Only actual maintainer reviews count; comments and labels never become approval. */
+  function readReview(pr: number, head: string, author: string) {
+    const nativeMode = Boolean(agentRole(author));
+    const reviews: PullReview[] = list('pulls/' + pr + '/reviews?per_page=100').map((review) => ({
+      id: numberId(review.id),
+      state: string(review.state),
+      commitId: review.commit_id === null ? '' : string(review.commit_id ?? ''),
+      body: string(review.body ?? ''),
+      author: string(record(review.user).login ?? ''),
+      userId: numberId(record(review.user).id),
+      submittedAt: string(review.submitted_at ?? ''),
+    }));
+    const state = reviewState(reviews, head);
+    if (state.changesRequested) {
+      state.changesRequested.comments = list('pulls/' + pr + '/comments?per_page=100')
+        .filter((comment) => comment.pull_request_review_id === state.changesRequested?.id)
+        .slice(0, 20)
+        .map((comment) => {
+          const path = typeof comment.path === 'string' ? comment.path : '';
+          const line = typeof comment.line === 'number' ? comment.line : 0;
+          const body = string(comment.body ?? '').slice(0, 2000);
+          return (path ? path + (line ? ':' + line : '') + ' — ' : '') + body;
+        });
+    }
+    return {
+      nativeMode,
+      nativeApproved: state.nativeApproved,
+      ...(state.changesRequested ? { changesRequested: state.changesRequested } : {}),
     };
   }
   /** Verify CI and environment decisions against the same PR and revision. */
@@ -150,6 +228,9 @@ export function github(repo: string, binary: string, execute = run) {
     labels: string[],
     changedFiles: unknown,
     standalone: boolean,
+    author = '',
+    humanAcceptance = false,
+    review?: { nativeMode: boolean; nativeApproved: boolean; changesRequested?: ReviewFeedback },
   ) {
     const path = 'pulls/' + pr;
     const files = list(path + '/files?per_page=100');
@@ -199,7 +280,15 @@ export function github(repo: string, binary: string, execute = run) {
       );
       const checks = rows(jobs.jobs);
       if (checks.length !== jobs.total_count) throw Error('Incomplete jobs');
-      ci = latest.status === 'completed' ? classifyJobs(checks) : 'pending';
+      const cancelled = ['cancelled', 'timed_out', 'startup_failure', 'action_required'].includes(
+        String(latest.conclusion),
+      );
+      ci =
+        latest.status === 'completed'
+          ? cancelled
+            ? 'infrastructure'
+            : classifyJobs(checks)
+          : 'pending';
       if (latest.status === 'completed' && ci === 'pending') ci = 'infrastructure';
     }
     const checks = api('commits/' + head + '/check-runs?filter=latest&per_page=100');
@@ -212,7 +301,14 @@ export function github(repo: string, binary: string, execute = run) {
     );
     const gate = approvalRuns
       .filter(
-        (r) => r.head_sha === head && rows(r.pull_requests).some((link) => link.number === pr),
+        (r) =>
+          r.head_sha === head &&
+          rows(r.pull_requests).some(
+            (link) =>
+              link.number === pr &&
+              record(link.head).sha === head &&
+              record(link.base).sha === base,
+          ),
       )
       .sort((a, b) => numberId(b.id) - numberId(a.id))[0];
     // Label and body edits cancel and restart the approval workflow, so one
@@ -230,22 +326,34 @@ export function github(repo: string, binary: string, execute = run) {
       )
       .sort((a, b) => numberId(b.id) - numberId(a.id));
     const approval = approvals[0];
+    const decisionRequired = risk === 'protected' || risk === 'high' || humanAcceptance;
+    const nativeMode = Boolean(review?.nativeMode ?? agentRole(author));
     let human = true;
-    if ((risk === 'protected' || risk === 'high') && gate?.conclusion === 'success') {
-      const decisions = list('actions/runs/' + numberId(gate.id) + '/approvals').filter((d) =>
-        rows(d.environments).some((e) => e.name === 'agent-human-approval'),
-      );
-      human =
-        decisions.length === 1 &&
-        decisions[0]?.state === 'approved' &&
-        record(decisions[0].user).id === 230938498;
+    if (decisionRequired && gate?.conclusion === 'success') {
+      if (nativeMode) {
+        human = Boolean(review?.nativeApproved);
+      } else {
+        const decisions = list('actions/runs/' + numberId(gate.id) + '/approvals').filter((d) =>
+          rows(d.environments).some((e) => e.name === 'agent-human-approval'),
+        );
+        human =
+          decisions.length === 1 &&
+          decisions[0]?.state === 'approved' &&
+          record(decisions[0].user).id === 230938498;
+      }
+    } else if (decisionRequired) {
+      human = false;
     }
+    if (review?.changesRequested) human = false;
     const approved =
       human &&
       approval?.conclusion === 'success' &&
       risk !== 'unknown' &&
       gate?.conclusion === 'success' &&
-      rows(gate.pull_requests).some((link) => link.number === pr && record(link.base).sha === base);
+      rows(gate.pull_requests).some(
+        (link) =>
+          link.number === pr && record(link.base).sha === base && record(link.head).sha === head,
+      );
 
     return { ci, approved, risk, runId, runAttempt: latest ? numberId(latest.run_attempt) : 0 };
   }
@@ -272,16 +380,15 @@ export function github(repo: string, binary: string, execute = run) {
         ]),
       ),
     );
-    const decision = planDelivery(observed, data.tasks, Date.now());
-    const verified = decision.tasks.some((t) => t.kind === 'verify' && t.result === 'complete');
+    const candidate = {
+      ...observed,
+      verification: Boolean(observed.verification && !verificationComplete(observed, data.tasks)),
+    };
+    const decision = planDelivery(candidate, data.tasks, Date.now());
     return (
       data.adopted === true &&
-      admitted(
-        { ...observed, verification: Boolean(observed.verification && !verified) },
-        head,
-        requireApproval,
-      ) &&
-      !data.tasks.some(
+      admitted(candidate, head, requireApproval) &&
+      !decision.tasks.some(
         (t) => t.pr === pr && t.head === head && ['defect', 'blocked'].includes(t.result),
       )
     );
@@ -291,15 +398,17 @@ export function github(repo: string, binary: string, execute = run) {
 
 /** Independent PR admission. The separate protected environment still decides approval. */
 export function admitted(o: Observation, head: string, requireApproval: boolean) {
+  const evidence = evidenceFor(o);
   return (
     o.head === head &&
     !o.verification &&
     !o.hold &&
     !o.behind &&
     !o.conflict &&
+    !o.changesRequested &&
     o.dependencies.length === 0 &&
     o.candidate !== '' &&
-    o.reviewed &&
+    evidenceAllowsMerge(evidence, o.approved) &&
     o.ci === 'passed' &&
     o.risk !== 'unknown' &&
     (!requireApproval || o.approved)

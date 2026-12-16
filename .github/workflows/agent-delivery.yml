@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/agent-delivery.yml'
       - 'scripts/agent/delivery*.mts'
+      - 'scripts/agent/evidence.mts'
+      - 'scripts/agent/identity.mts'
+      - 'scripts/agent/approval.mts'
+      - 'scripts/agent/pr-guard.mts'
   push:
     branches: [dev]
   issues:
