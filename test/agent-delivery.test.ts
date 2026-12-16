@@ -443,3 +443,32 @@ test('before adoption automatic events wait, workers cannot adopt, and authoriza
     'write',
   );
 });
+
+test('credential verification only allows a fresh maintainer dispatch and cannot reconcile', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/agent-delivery.yml', import.meta.url),
+    'utf8',
+  );
+  const [delivery, verify] = workflow.split('\n  verify-credentials:\n');
+  assert.ok(delivery && verify);
+  assert.match(delivery, /inputs\.action != 'verify-credentials'/u);
+  for (const requirement of [
+    "github.event_name == 'workflow_dispatch'",
+    "inputs.action == 'verify-credentials'",
+    "github.ref == 'refs/heads/dev'",
+    "github.actor_id == '230938498'",
+    "github.triggering_actor == 'hanfang5057-byte'",
+    'github.run_attempt == 1',
+    'environment: agent-delivery-writer',
+    'permission-contents: read',
+    'secrets.LEDGER_ENV_APP_ID',
+    'secrets.LEDGER_ENV_PRIVATE_KEY',
+    'installation/repositories',
+    'git/ref/heads/cospace-delivery-state',
+  ])
+    assert.ok(verify.includes(requirement), requirement);
+  assert.doesNotMatch(
+    verify,
+    /checkout@|delivery-cli|git push|: write|--method|skip-token-revoke/u,
+  );
+});

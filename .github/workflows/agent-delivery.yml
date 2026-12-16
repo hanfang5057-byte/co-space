@@ -18,7 +18,7 @@ on:
     inputs:
       action:
         type: choice
-        options: [reconcile, adopt, claim, heartbeat, release, complete, defect, infrastructure]
+        options: [reconcile, verify-credentials, adopt, claim, heartbeat, release, complete, defect, infrastructure]
         default: reconcile
       request:
         type: string
@@ -55,7 +55,7 @@ jobs:
     outputs:
       decision: ${{ steps.check.outputs.decision }}
     if: >-
-      github.event_name != 'pull_request' &&
+      github.event_name != 'pull_request' && inputs.action != 'verify-credentials' &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     permissions:
@@ -173,3 +173,36 @@ jobs:
       - run: node scripts/agent/refresh-guard.mts
         env:
           GH_TOKEN: ${{ github.token }}
+  verify-credentials:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.action == 'verify-credentials' &&
+      github.ref == 'refs/heads/dev' && github.repository_id == '1468124023' &&
+      github.actor_id == '230938498' && github.triggering_actor == 'hanfang5057-byte' &&
+      github.run_attempt == 1
+    environment: agent-delivery-writer
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the dedicated writer identity
+        env:
+          APP_ID: ${{ secrets.LEDGER_ENV_APP_ID }}
+        run: test "$APP_ID" = 6233480
+      - name: Request a read-only token for this repository
+        id: probe
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        with:
+          app-id: ${{ secrets.LEDGER_ENV_APP_ID }}
+          private-key: ${{ secrets.LEDGER_ENV_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+      - name: Verify the installation scope and read the state ref
+        env:
+          GH_TOKEN: ${{ steps.probe.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh api installation/repositories |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.total_count == 1 and .repositories[0].full_name == $repo' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/cospace-delivery-state" |
+            jq -e '.ref == "refs/heads/cospace-delivery-state" and .object.type == "commit"' >/dev/null
