@@ -150,7 +150,7 @@ test('product publishers bind required checks to their own artifacts', () => {
   );
   assert.match(
     dsh,
-    /release-manifest\.mts verify[\s\S]+gh attestation verify[\s\S]+prepare-dsh\.yml[\s\S]+npm publish "\$NPM_TARBALL"/,
+    /release-manifest\.mts verify[\s\S]+verify-release-provenance\.mts[\s\S]+prepare-dsh\.yml[\s\S]+npm publish "\$NPM_TARBALL"/,
   );
   assert.doesNotMatch(dsh, /npm run pack:dsh|check-scope\.mts release/);
   assert.doesNotMatch(dsh, /release extension/);

@@ -175,7 +175,7 @@ test('main is the single candidate source and a protected product tag publishes 
   assert.doesNotMatch(publishDsh, /branches:\s*\n\s*- main/);
   assert.match(publishDsh, /gh release download "\$TAG"/);
   assert.match(publishDsh, /release-manifest\.mts verify/);
-  assert.match(publishDsh, /gh attestation verify/);
+  assert.match(publishDsh, /verify-release-provenance\.mts/);
   assert.match(publishDsh, /npm publish "\$NPM_TARBALL"/);
   assert.doesNotMatch(publishDsh, /npm run pack:dsh/);
   assert.doesNotMatch(publishDsh, /git tag -a/);
@@ -194,7 +194,7 @@ test('main is the single candidate source and a protected product tag publishes 
   );
   assert.match(companionPublisher, /tags:\s*\n\s*- 'companion-v\*'/);
   assert.match(companionPublisher, /release-manifest\.mts verify/);
-  assert.match(companionPublisher, /gh attestation verify/);
+  assert.match(companionPublisher, /verify-release-provenance\.mts/);
   assert.match(companionPublisher, /-F draft=false/);
   assert.doesNotMatch(companionPublisher, /cargo build|sign-companion-update/);
 

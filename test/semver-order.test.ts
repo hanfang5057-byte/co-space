@@ -91,7 +91,7 @@ test('the DSH tag publisher verifies the prepared candidate without rebuilding o
   assert.match(text, /tags:\s*\n\s*- 'dsh-v\*'/);
   assert.match(text, /release-manifest\.mts parse-tag/);
   assert.match(text, /release-manifest\.mts verify/);
-  assert.match(text, /gh attestation verify/);
+  assert.match(text, /verify-release-provenance\.mts/);
   assert.doesNotMatch(text, /npm ci|npm run pack:dsh|git tag -a|gh release create/);
   assert.doesNotMatch(text, /release\/npm-version\.json'\s*$/m);
 });
