@@ -35,7 +35,7 @@ export function fields(paths: unknown, resources: unknown) {
     'Exclusive-Resources: ' + JSON.stringify(resources),
   ];
 }
-function parse(body: string) {
+export function parse(body: string) {
   const values = (name: string) => {
     const lines = body
       .split(/\r?\n/u)
