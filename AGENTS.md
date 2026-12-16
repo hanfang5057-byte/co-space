@@ -35,8 +35,19 @@ Build outputs are scoped to their owning product: the DSH package is `adapters/d
 
 ### Merging and publishing
 
-- Land feature work on `dev`. Squash-merge PRs. For a local merge, run `npm run check` on the resulting merge commit before pushing it to `dev`. Never push directly to `main`.
-- Before changing a release version, promoting `dev`, or publishing a product, follow the [release runbook](docs/releasing.md). The promotion workflow creates its own snapshot PR.
+- `main` is the only long-lived branch. Create short-lived `feat/...` or `fix/...`
+  branches from `main`, open a PR to `main`, and squash-merge it after required
+  CI passes. Never push directly to protected `main`.
+- Auto-merge is opt-in per PR and only applies to code after required checks.
+  Never use it to create or move release tags.
+- Before changing a release version or publishing, follow the
+  [release runbook](docs/releasing.md). Merging a version bump publishes nothing.
+  Run the product's `Prepare` workflow on `main`, inspect its draft candidate,
+  then create the protected product tag at that exact candidate commit.
+  `dsh-v*` and `companion-v*` publish automatically; `extension-v*` approves the
+  ZIP, and Chrome Web Store submission remains a separate manual step.
+- Never edit a protected release tag or replace candidate bytes in place. Fix
+  forward with a new version.
 
 ## TypeScript
 
@@ -67,8 +78,7 @@ DSH uses its host logger. Browser diagnostics stay in a bounded memory buffer un
 - Open a pull request manually when review or a protected branch is needed.
   Describe what changed and which checks ran. CI supplies technical feedback;
   there is no automated test-and-repair or readiness bot.
-- Maintainers review and merge manually. Never enable auto-merge or bypass
-  branch protection. Release promotion and publishing remain explicit
-  maintainer-directed workflows described in the
-  [release runbook](docs/releasing.md); they do not update issue labels or
-  close issues.
+- Maintainers review and merge manually, or opt a specific PR into auto-merge
+  after required checks. Never bypass branch protection. Publishing remains a
+  separate explicit candidate-and-tag workflow described in the
+  [release runbook](docs/releasing.md).

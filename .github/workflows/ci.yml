@@ -4,10 +4,11 @@ on:
   push:
     branches:
       - main
-      - dev
-      - v2
     paths:
       - '.github/workflows/ci.yml'
+      - '.github/workflows/build-companion.yml'
+      - '.github/workflows/prepare-*.yml'
+      - '.github/workflows/publish-*.yml'
       - '.github/actions/companion-round-trip/**'
       - 'adapters/**'
       - 'apps/agent-co-space/**'
@@ -33,10 +34,6 @@ on:
   pull_request:
     branches:
       - main
-      - dev
-      - v2
-  # The unattended promotion workflow runs this same blocking check on the
-  # exact dev SHA before it creates and squash-merges the promotion PR.
   workflow_dispatch:
 
 permissions:

@@ -145,13 +145,18 @@ test('product publishers bind required checks to their own artifacts', () => {
   const workflow = (name: string) => readFileSync('.github/workflows/' + name + '.yml', 'utf8');
   const dsh = workflow('publish-dsh');
   assert.match(
-    dsh,
-    /id: seams\s+if: steps.registry.outputs.publish == 'true'[\s\S]+release dsh[\s\S]+steps.seams.outputs.artifact[\s\S]+npm publish/,
+    workflow('prepare-dsh'),
+    /check-scope\.mts release dsh "\$NPM_TARBALL"[\s\S]+release-manifest\.mts create[\s\S]+release dsh[\s\S]+attest-build-provenance/,
   );
+  assert.match(
+    dsh,
+    /release-manifest\.mts verify[\s\S]+gh attestation verify[\s\S]+prepare-dsh\.yml[\s\S]+npm publish "\$NPM_TARBALL"/,
+  );
+  assert.doesNotMatch(dsh, /npm run pack:dsh|check-scope\.mts release/);
   assert.doesNotMatch(dsh, /release extension/);
   assert.match(
-    workflow('publish-browser-extension'),
-    /needs: acceptance[\s\S]+accepted-extension[\s\S]+needs.acceptance.outputs.archive[\s\S]+sha256sum/,
+    workflow('prepare-browser-extension'),
+    /needs: \[preflight, acceptance\][\s\S]+accepted-extension[\s\S]+needs.acceptance.outputs.archive[\s\S]+sha256sum[\s\S]+attest-build-provenance/,
   );
   assert.match(
     workflow('e2e-companion'),

@@ -1,204 +1,138 @@
 name: "Release: DSH plugin"
 
+# Keep this workflow filename stable: npm trusted publishing on npmjs.com is
+# bound to `.github/workflows/publish-dsh.yml`.
 on:
   push:
-    branches:
-      - main
-    paths:
-      - 'release/npm-version.json'
-  workflow_dispatch:
+    tags:
+      - 'dsh-v*'
 
-# Keep this workflow filename stable: npm trusted publishing on npmjs.com is
-# bound to `.github/workflows/publish-dsh.yml`. Renaming it breaks the OIDC
-# binding until the trusted publisher configuration is updated.
 permissions:
   contents: write
   id-token: write
+  attestations: read
 
 concurrency:
-  group: publish-dsh
+  group: publish-dsh-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   publish:
-    name: Publish and converge DSH release
+    name: Publish the verified DSH candidate
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
+      attestations: read
       actions: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require main release ref
-        shell: bash
-        run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::DSH publication is only allowed from main (received $GITHUB_REF)."
-            exit 1
-          fi
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - run: npm install --global npm@12.2.3
-      - run: npm ci
-      - run: npm run check
-      - run: npm run check:dsh-version
-      - run: npm run pack:dsh
-      - name: Verify staged release version
+      - name: Verify the protected tag and release marker
         id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          expected="$(node -p "require('./release/npm-version.json').version")"
-          staged="$(node -p "require('./adapters/dsh/dist/package.json').version")"
-          manifest="$(node -p "require('./adapters/dsh/package.json').version")"
-          if [ "$expected" != "$staged" ] || [ "$expected" != "$manifest" ]; then
-            echo "::error::Release version sources disagree: release/npm-version.json=$expected staged=$staged adapters/dsh/package.json=$manifest"
+          tag="$GITHUB_REF_NAME"
+          parsed="$(node scripts/release-manifest.mts parse-tag "$tag")"
+          product="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).product)" "$parsed")"
+          version="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).version)" "$parsed")"
+          if [ "$product" != "dsh" ]; then
+            echo "::error::$tag is not a DSH release tag."
             exit 1
           fi
-          echo "DSH_VERSION=$expected" >> "$GITHUB_ENV"
-          echo "version=$expected" >> "$GITHUB_OUTPUT"
-          echo "Publishing dsh-plugin-space@$expected"
-      - name: Check npm registry state
+          marker="$(node -p "require('./release/npm-version.json').version")"
+          if [ "$marker" != "$version" ]; then
+            echo "::error::release/npm-version.json at $GITHUB_SHA is $marker, not $version."
+            exit 1
+          fi
+          if [ "$(git cat-file -t "refs/tags/$tag")" != "tag" ]; then
+            echo "::error::Release tag $tag must be an annotated tag."
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$tag points to $GITHUB_SHA, which is not reachable from main."
+            exit 1
+          fi
+          echo "DSH_VERSION=$version" >> "$GITHUB_ENV"
+          echo "DSH_TAG=$tag" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Download the prepared candidate and verify its bytes and provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          candidate="$RUNNER_TEMP/dsh-candidate"
+          rm -rf "$candidate"
+          mkdir -p "$candidate"
+          gh release download "$TAG" --dir "$candidate" --clobber
+          node scripts/release-manifest.mts verify \
+            --manifest "$candidate/release-candidate.json" --assets-dir "$candidate" \
+            --product dsh --version "$VERSION" --tag "$TAG" --commit "$GITHUB_SHA"
+          node -e 'const m=require(process.argv[1]);for(const a of m.assets)console.log(a.name)' \
+            "$candidate/release-candidate.json" > "$RUNNER_TEMP/dsh-assets.txt"
+          while IFS= read -r asset; do
+            gh attestation verify "$candidate/$asset" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/prepare-dsh.yml" \
+              --source-digest "$GITHUB_SHA" --source-ref refs/heads/main
+          done < "$RUNNER_TEMP/dsh-assets.txt"
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+        id: candidate
+      - name: Install npm with Trusted Publishing support
+        run: npm install --global npm@12.2.3
+      - name: Check npm registry state for the exact candidate
         id: registry
+        shell: bash
         env:
           NPM_PACKAGE: dsh-plugin-space
           NPM_VERSION: ${{ steps.version.outputs.version }}
-          NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
         run: node scripts/npm-release.mts prepare
-      - name: Export DSH release channel
+      - name: Publish the exact candidate with Trusted Publishing
+        if: steps.registry.outputs.publish == 'true'
+        shell: bash
         env:
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
           DSH_DIST_TAG: ${{ steps.registry.outputs.tag }}
-        run: echo "DSH_DIST_TAG=$DSH_DIST_TAG" >> "$GITHUB_ENV"
-      - name: Select the verified DSH source for required seam checks
-        if: steps.registry.outputs.publish == 'true'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          repository: deepseek-ai/deepseek-harness
-          ref: bb6cdc38265d7e445b9ae6e18ff025cc918a9b87
-          path: .acceptance-dsh
-          persist-credentials: false
-      - name: Require DSH seams before publishing
-        id: seams
-        if: steps.registry.outputs.publish == 'true'
-        timeout-minutes: 10
-        env:
-          COSPACE_DSH_INSTALL: ${{ github.workspace }}/.acceptance-dsh
-          NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
-        run: node scripts/check-scope.mts release dsh "$NPM_TARBALL"
-      - name: Publish with Trusted Publisher
-        if: steps.registry.outputs.publish == 'true'
-        env:
-          NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
-          ACCEPTED_SHA: ${{ steps.seams.outputs.artifact }}
         run: |
-          test -n "$ACCEPTED_SHA" && test "$(sha256sum "$NPM_TARBALL" | cut -d' ' -f1)" = "$ACCEPTED_SHA" || exit 1
+          test -s "$NPM_TARBALL"
           npm publish "$NPM_TARBALL" --tag "$DSH_DIST_TAG"
-      - name: Verify the published version
+      - name: Verify the published npm version and dist-tag
         env:
           NPM_PACKAGE: dsh-plugin-space
           NPM_VERSION: ${{ steps.version.outputs.version }}
           NPM_TAG: ${{ steps.registry.outputs.tag }}
         run: node scripts/npm-release.mts verify
-      - name: Prepare DSH release assets
-        id: release
+      - name: Publish the existing draft Release
         shell: bash
-        run: |
-          version="${{ steps.version.outputs.version }}"
-          tarball="artifacts/npm-packages/dsh-plugin-space-$version.tgz"
-          if [ ! -s "$tarball" ]; then
-            echo "::error::The staged DSH tarball is missing or empty: $tarball"
-            exit 1
-          fi
-          asset_name="dsh-plugin-space-v$version.tgz"
-          cp "$tarball" "$RUNNER_TEMP/$asset_name"
-          (cd "$RUNNER_TEMP" && sha256sum "$asset_name" > "$asset_name.sha256")
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "asset_name=$asset_name" >> "$GITHUB_OUTPUT"
-      - name: Create immutable annotated DSH release tag
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
-        shell: bash
-        run: |
-          gh auth setup-git
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git show-ref --verify --quiet "refs/tags/$TAG"; then
-            tag_commit="$(git rev-parse "$TAG^{commit}")"
-            if [ "$tag_commit" != "$GITHUB_SHA" ]; then
-              echo "::error::Tag $TAG already points to $tag_commit, not this workflow commit $GITHUB_SHA. Refusing to move or reuse it. Re-run the original workflow run to resume that release."
-              exit 1
-            fi
-            echo "Tag $TAG already points to this workflow commit."
-          else
-            git tag -a "$TAG" -m "DSH plugin $VERSION" "$GITHUB_SHA"
-            git push origin "refs/tags/$TAG"
-          fi
-      - name: Create or converge DSH GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
-          ASSET_NAME: ${{ steps.release.outputs.asset_name }}
+          TAG: ${{ steps.version.outputs.tag }}
+          NPM_TAG: ${{ steps.registry.outputs.tag }}
           REPOSITORY: ${{ github.repository }}
-          IS_PRERELEASE: ${{ steps.registry.outputs.tag == 'rc' }}
-        shell: bash
         run: |
-          tarball="$RUNNER_TEMP/$ASSET_NAME"
-          checksum="$tarball.sha256"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; verifying it without replacing published assets."
-          else
-            create_args=("$TAG" --draft --verify-tag --title "DSH plugin $VERSION" --generate-notes)
-            if [ "$IS_PRERELEASE" = "true" ]; then
-              create_args+=(--prerelease)
-            fi
-            gh release create "${create_args[@]}"
-          fi
-
-          release_json="$(gh release view "$TAG" --json databaseId,isDraft,isPrerelease,assets)"
+          release_json="$(gh release view "$TAG" --json databaseId,isDraft)"
           release_id="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.databaseId))" "$release_json")"
           is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release_json")"
-          is_prerelease="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isPrerelease))" "$release_json")"
-          if [ "$is_prerelease" != "$IS_PRERELEASE" ]; then
-            echo "::error::GitHub Release $TAG prerelease status does not match its npm channel."
-            exit 1
-          fi
-          asset_names="$(node -e "const r=JSON.parse(process.argv[1]); for (const a of r.assets) console.log(a.name)" "$release_json")"
-          verify_dir="$RUNNER_TEMP/dsh-release-assets"
-          mkdir -p "$verify_dir"
-
-          for asset in "$ASSET_NAME" "$ASSET_NAME.sha256"; do
-            if printf '%s\n' "$asset_names" | grep -Fxq "$asset"; then
-              gh release download "$TAG" --pattern "$asset" --dir "$verify_dir" --clobber
-              source_asset="$checksum"
-              if [ "$asset" = "$ASSET_NAME" ]; then source_asset="$tarball"; fi
-              expected="$(sha256sum "$source_asset" | awk '{print $1}')"
-              actual="$(sha256sum "$verify_dir/$asset" | awk '{print $1}')"
-              if [ "$expected" != "$actual" ]; then
-                echo "::error::Existing release asset $asset has different contents. Refusing to replace it."
-                exit 1
-              fi
-            elif [ "$is_draft" = "true" ]; then
-              source_asset="$checksum"
-              if [ "$asset" = "$ASSET_NAME" ]; then source_asset="$tarball"; fi
-              gh release upload "$TAG" "$source_asset"
-            else
-              echo "::error::Published release $TAG is missing asset $asset; refusing to mutate a published release."
-              exit 1
-            fi
-          done
-
           if [ "$is_draft" = "true" ]; then
-            gh api "repos/$REPOSITORY/releases/$release_id" -X PATCH -F draft=false >/dev/null
+            prerelease=false
+            if [ "$NPM_TAG" != "latest" ]; then prerelease=true; fi
+            gh api "repos/$REPOSITORY/releases/$release_id" -X PATCH \
+              -F draft=false -F prerelease="$prerelease" >/dev/null
           fi
-          final_draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+          final_draft="$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq '.isDraft')"
           if [ "$final_draft" != "false" ]; then
             echo "::error::GitHub Release $TAG did not become public."
             exit 1
@@ -212,7 +146,7 @@ jobs:
           private-key: ${{ secrets.COSPACE_RELEASE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: co-space
-      - name: Configure GitHub App credentials
+      - name: Configure the market metadata credentials
         if: steps.registry.outputs.tag == 'latest'
         env:
           GH_TOKEN: ${{ steps.market-app.outputs.token }}

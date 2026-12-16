@@ -3,7 +3,8 @@
  *
  * EdgeOne Makers builds the site without a Rust toolchain, so it cannot run
  * `cargo`. This script downloads the release for one tag
- * (`browser-companion-v<version>` by default), verifies every archive against
+ * (`companion-v<version>` by default, with legacy `browser-companion-v*` still
+ * readable), verifies every archive against
  * the release manifest, extracts the binaries, and then runs the same layout
  * and manifest generation as `build-companion-assets.mts`. The result is the
  * static tree Makers serves beside the page.
@@ -11,7 +12,7 @@
  * Usage:
  *   node scripts/fetch-companion-assets.mts                 # fetch and rebuild
  *   node scripts/fetch-companion-assets.mts --check         # report availability only
- *   node scripts/fetch-companion-assets.mts --tag browser-companion-v0.3.4
+ *   node scripts/fetch-companion-assets.mts --tag companion-v0.3.8
  *   node scripts/fetch-companion-assets.mts --base https://mirror.example/companion/v0.3.4
  *   node scripts/fetch-companion-assets.mts --skills apps/agent-co-space/dist/skills
  *
@@ -42,7 +43,8 @@ const root = path.resolve(import.meta.dirname, '..');
 const DEFAULT_REPOSITORY = 'hanfang5057-byte/co-space';
 /** Asset name of the flattened skill file inside the release. */
 const RELEASE_SKILL_ASSET = 'SKILL.md';
-const TAG_PREFIX = 'browser-companion-v';
+const TAG_PREFIX = 'companion-v';
+const LEGACY_TAG_PREFIX = 'browser-companion-v';
 
 /** One release asset as reported by the GitHub REST API. */
 interface ReleaseAsset {
@@ -286,11 +288,16 @@ async function main(): Promise<void> {
   let version: string;
   let tag: string;
   if (values.tag !== undefined) {
-    if (!values.tag.startsWith(TAG_PREFIX))
+    const prefix = values.tag.startsWith(LEGACY_TAG_PREFIX)
+      ? LEGACY_TAG_PREFIX
+      : values.tag.startsWith(TAG_PREFIX)
+        ? TAG_PREFIX
+        : undefined;
+    if (!prefix)
       throw new Error(
-        `--tag must start with ${TAG_PREFIX}; received ${JSON.stringify(values.tag)}`,
+        `--tag must start with ${TAG_PREFIX} (or legacy ${LEGACY_TAG_PREFIX}); received ${JSON.stringify(values.tag)}`,
       );
-    const derived = values.tag.slice(TAG_PREFIX.length);
+    const derived = values.tag.slice(prefix.length);
     version = assertCompanionVersion(values.version ?? derived);
     if (version !== derived)
       throw new Error(`--tag ${values.tag} does not match --version ${values.version}`);
@@ -304,7 +311,24 @@ async function main(): Promise<void> {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository))
     throw new Error(`--repo must look like owner/name; received ${JSON.stringify(repository)}`);
   const base = values.base?.replace(/\/+$/, '');
-  const release: Release = base ? { tag, base } : await loadRelease(repository, tag);
+  let release: Release;
+  if (base) {
+    release = { tag, base };
+  } else {
+    try {
+      release = await loadRelease(repository, tag);
+    } catch (error: unknown) {
+      if (
+        values.tag !== undefined ||
+        !(error instanceof Error) ||
+        !error.message.includes('HTTP 404')
+      )
+        throw error;
+      const legacyTag = `${LEGACY_TAG_PREFIX}${version}`;
+      release = await loadRelease(repository, legacyTag);
+      tag = legacyTag;
+    }
+  }
 
   const manifest = await readManifest(release).catch((error: unknown) => {
     throw new Error(

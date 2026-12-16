@@ -1,68 +1,87 @@
 # Release runbook
 
+## Branches and hotfixes
+
+`main` is the only long-lived branch. Create short-lived `feat/...` or `fix/...`
+branches from `main` and open a PR back to `main`. Squash-merge after the required
+CI checks pass. A hotfix follows the same path; there is no separate `dev` branch
+to synchronize.
+
+Pull requests run the workspace CI before merge. Merging code or a version bump
+does not publish anything.
+
+## Candidate and publication
+
+Publication has two separate manual decisions:
+
+1. **Prepare a candidate.** From the current `main` commit, manually run the
+   product's `Prepare: ... candidate` workflow. It builds the final bytes, runs
+   the product acceptance, records the commit, SHA-256 digests and persisted
+   migration versions in `release-candidate.json`, and stores everything in a
+   draft GitHub Release. It creates no Git tag and publishes nothing.
+2. **Approve with a protected product tag.** Push an annotated tag pointing to
+   the exact candidate commit:
+   - `dsh-v<version>`
+   - `companion-v<version>`
+   - `extension-v<version>`
+
+   Tag rules allow only maintainers to create these tags and block updates and
+   deletions. The tag is the publication approval. The workflow checks that the
+   tag is reachable from `main`, matches the version marker and candidate, and
+   that every asset matches the manifest and its build provenance.
+
+A missing candidate, a moved or lightweight tag, a version mismatch, or a changed
+asset fails closed. The publisher never rebuilds a missing or mismatched
+candidate. Retry the same tag only to finish an interrupted publication from the
+same bytes. To change bytes or fix a failed candidate, advance the product version
+and prepare a new candidate.
+
+| Product | Version marker | Prepare on `main` | Approve and publish |
+| --- | --- | --- | --- |
+| DSH plugin | `release/npm-version.json` | `Prepare: DSH candidate` | Push `dsh-v<version>`. `Release: DSH plugin` publishes the exact tarball through npm Trusted Publishing and then makes the prepared GitHub Release public. |
+| Browser extension | `release/browser-extension-version.json` | `Prepare: Browser extension candidate` | Push `extension-v<version>` to approve it. Then manually run `Release: Browser extension` with that tag. It submits the exact ZIP to Chrome Web Store and only then makes the prepared GitHub Release public. |
+| Rust Companion | `release/agent-co-space-version.json` | `Prepare: Companion candidate` | Push `companion-v<version>`. `Release: Companion` makes the prepared, signed draft Release public without recompiling or re-signing. |
+
+The browser extension store submission remains manual while its first listing is
+under Google review. Store review and rollout are still controlled by Google; a
+public GitHub Release records the submitted artifact, not store approval.
+
+Historical releases keep their existing names (`v*`, `browser-companion-v*`, and
+`browser-extension-v*`). Do not move or delete those tags. New releases use the
+three product-scoped prefixes above. The site asset fetch accepts legacy
+Companion tags when rebuilding older published versions.
+
+Releases do not add labels or close issues. Close related issues manually once
+their acceptance and release checks are complete. Releases do not delete user
+data; persisted migration versions in the candidate manifest are for
+compatibility checks and rollback planning.
+
+## Version preparation
+
+Choose the product-specific version command and open a normal PR to `main`:
+
+| Product | Commands |
+| --- | --- |
+| DSH plugin | `npm run bump:dsh` or `npm run version:dsh -- <version>`, then `npm run check:dsh-version` |
+| Browser extension | `npm run bump:browser-extension` or `npm run version:browser-extension -- <version>`, then `npm run check:browser-extension-version` |
+| Rust Companion | `npm run bump:browser-companion` or `npm run version:browser-companion -- <version>`, then `npm run check:browser-companion-version` |
+
+The DSH host compatibility floor has its own commands:
+`npm run set:dsh-floor -- <version>` or `npm run set:dsh-floor -- --installed`,
+checked by `npm run check:dsh-floor`.
+
 ## Required product acceptance
 
-Ordinary workspace tests may skip unavailable hosts. Read the skip reason in
-the test output. A skip counts separately from passes. The migration and sending
-scopes require each listed file to run cases. Publisher jobs require all named
-checks in `scripts/lib/release-acceptance.mts`. Missing hosts, skipped checks,
-zero cases, cancellation, timeout or incomplete evidence block the affected
-product. The job summary records the artifact SHA-256, expected and completed
-required counts, missing names and exit status. Preserve that summary with the
-release record. A cancelled job without a summary cannot authorize publication.
+Ordinary workspace tests may skip unavailable hosts. Read the skip reason. A
+skipped check never counts as passed. The prepare workflows record the checks
+actually completed for the candidate.
 
 | Product | Required evidence and local invocation |
 | --- | --- |
-| DSH | Six source seam tests. Set `COSPACE_DSH_INSTALL` to the absolute source root and run `node scripts/check-scope.mts release dsh <packed.tgz>`. The publisher pins DSH 0.3.0-rc.1. Update its checkout SHA when changing the supported host. This does not replace candidate installation in a real host. |
-| Extension | Ten Chromium and MCP milestones. Set `COSPACE_E2E_CHROME` and `COSPACE_E2E_EXTENSION` to the browser executable and verified extraction of the ZIP on Linux. Build the debug Companion and run `node scripts/check-scope.mts release extension <extension.zip>`. The publisher downloads the tested ZIP and checks its digest. |
-| Companion | Linux x64 runs the Rust suite including host relay, wire contract and origin retention before uploading. Run `node scripts/check-scope.mts release companion <binary>`. Other cross-built targets rely on this matrix job. The suite exercises the test binaries. |
+| DSH | Six source seam tests. Set `COSPACE_DSH_INSTALL` to the absolute source root and run `node scripts/check-scope.mts release dsh <packed.tgz>`. The prepare workflow pins the supported DSH host revision. Update that revision when changing the supported host. |
+| Extension | Rust Companion end-to-end acceptance builds and verifies the packaged extension archive before the ZIP is staged. |
+| Companion | The native Linux x64 release scope runs before packaging. All other target binaries are built in the same prepare workflow, and every generated archive and skill digest is verified. |
 
-## Prepare and promote
-
-1. Land feature work on `dev` through a squash PR or a local merge. Run
-   `npm run check` on the resulting merge commit before pushing a local merge
-   to `dev`. All changes reach `main` through a PR.
-2. Run the seam suite against the DSH host release you intend to support next:
-   `DSH_INSTALL_DIR=<the host's CLI package or source checkout> npm run check:case -- test/dsh-seams.test.ts`.
-   Record the result in `CHANGELOG.md`, name that release on every install surface
-   and in `test/dsh-engine.test.ts`, and re-run it after the version change. A run
-   that skips its seam checks only covers the isolated-host smoke check, so verify
-   a host that ships no source layout by launching it.
-3. Prepare each product's version change from current `dev` and land it there.
-   Choose the version commands from the table below. They synchronize the
-   version marker and the corresponding product files.
-4. From `dev`, manually dispatch [Release: Promote and publish](../.github/workflows/release.yml).
-   It verifies the current `dev` SHA, creates its snapshot PR, waits for
-   **Verify workspace (ubuntu-latest, Node 24)**, and squash-merges into `main`.
-   Use the workflow's snapshot PR.
-5. Check each product's publisher result before treating its version as
-   published. Normal promotion makes the `dev` and `main` file trees identical.
-   Bring any exceptional change on `main` back to `dev` separately before the
-   next promotion.
-
-Releases do not add labels or change issue state. Close related issues manually
-after promotion and the required publishing checks succeed, and after any
-host-specific verification is complete. Tracking issues stay open until their
-remaining work is done.
-
-## Product publishers
-
-| Product | Version marker and commands | Publisher |
-| --- | --- | --- |
-| DSH plugin | [release/npm-version.json](../release/npm-version.json), `npm run bump:dsh` or `npm run version:dsh -- <version>`, then `npm run check:dsh-version` | [Release: DSH plugin](../.github/workflows/publish-dsh.yml) runs when the marker changes on `main`. Promotion waits for this publisher. |
-| Browser extension | [release/browser-extension-version.json](../release/browser-extension-version.json), `npm run bump:browser-extension` or `npm run version:browser-extension -- <version>`, then `npm run check:browser-extension-version` | Manually dispatch [Release: Browser extension](../.github/workflows/publish-browser-extension.yml) from `main`. It requires the Rust Companion end-to-end acceptance before submitting the verified ZIP. |
-| Rust Companion | [release/agent-co-space-version.json](../release/agent-co-space-version.json), `npm run bump:browser-companion` or `npm run version:browser-companion -- <version>`, then `npm run check:browser-companion-version` | [Release: Companion assets](../.github/workflows/build-companion.yml) runs on manual dispatch or on a push to `release/companion-*`. It publishes immutable GitHub Release assets under `browser-companion-v<version>`. Deploy those assets using the [EdgeOne Makers runbook](edgeone-makers-deployment.md). |
-
-The DSH host compatibility floor has its own commands. Use
-`npm run set:dsh-floor -- <version>` or `npm run set:dsh-floor -- --installed`
-to change it, and `npm run check:dsh-floor` to check its version surfaces.
-
-The [platform compatibility workflow](../.github/workflows/ci-platforms.yml)
-runs weekly and on demand, separately from the required promotion check. Every
-listed leg is blocking, so a failing platform fails the workflow. It requires
-`npm run check` on Ubuntu, macOS and Windows with Node 22.22.2, and
-`npm run check:scope -- companion` on macOS and Windows with Node 22.22.2.
-
-The DSH publisher uses npm Trusted Publishing. Submit the first Chrome Web
-Store listing manually in the Chrome Web Store Developer Dashboard. Later
-workflow runs submit the ZIP for Google review.
+The `CI: Platform compatibility` workflow still runs weekly and on demand,
+separately from PR checks. It covers Node 22.22.2 on Ubuntu, macOS and Windows
+plus Companion checks on macOS and Windows.

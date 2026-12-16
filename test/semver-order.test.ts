@@ -81,20 +81,17 @@ test('the CLI reports whether a tag move is forwards', () => {
   assert.equal(run('not-a-version', '0.2.3'), 2);
 });
 
-test('the DSH publish workflow uses the release marker and shared SemVer checks', () => {
+test('the DSH tag publisher verifies the prepared candidate without rebuilding or tagging', () => {
   const text = readFileSync(path.join(root, '.github/workflows', 'publish-dsh.yml'), 'utf8');
   assert.doesNotMatch(text, /sort -V/);
   assert.match(text, /scripts\/npm-release\.mts prepare/);
   assert.match(text, /scripts\/npm-release\.mts verify/);
   assert.match(text, /contents: write/);
   assert.match(text, /npm publish "\$NPM_TARBALL"/);
-  assert.ok(text.includes("- 'release/npm-version.json'"));
-  assert.ok(!text.includes("- '.github/workflows/publish-dsh.yml'"));
-  assert.ok(text.includes('git config user.name "github-actions[bot]"'));
-  assert.ok(
-    text.includes('git config user.email "41898282+github-actions[bot]@users.noreply.github.com"'),
-  );
-  assert.match(text, /git tag -a "\$TAG"/);
-  assert.match(text, /gh release create/);
-  assert.match(text, /Existing release asset \$asset has different contents/);
+  assert.match(text, /tags:\s*\n\s*- 'dsh-v\*'/);
+  assert.match(text, /release-manifest\.mts parse-tag/);
+  assert.match(text, /release-manifest\.mts verify/);
+  assert.match(text, /gh attestation verify/);
+  assert.doesNotMatch(text, /npm ci|npm run pack:dsh|git tag -a|gh release create/);
+  assert.doesNotMatch(text, /release\/npm-version\.json'\s*$/m);
 });

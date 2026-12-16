@@ -161,27 +161,64 @@ test('CI gates the site command on the published version', () => {
   assert.match(workflow, /verify-site-install-command\.mts --built --wait-for-registry/);
 });
 
-test('the unattended release promotes a verified dev snapshot and routes changed products', () => {
-  const workflow = readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
-  assert.match(workflow, /actions\/create-github-app-token/);
-  assert.match(workflow, /git read-tree --reset -u "\$DEV_SHA"/);
-  assert.match(workflow, /release: promote dev snapshot \$DEV_SHA/);
-  assert.match(workflow, /check_attempt=0[\s\S]*required workspace check did not appear/);
-  assert.match(workflow, /gh pr checks "\$pr_number".*--watch/);
-  assert.match(workflow, /--squash --match-head-commit/);
-  assert.match(workflow, /scripts\/wait-workflow-run\.mjs publish-dsh\.yml main/);
-  assert.match(workflow, /release\/npm-version\.json/);
-  // Extension uploads are manual while the first listing is under review, so it
-  // must not be a release intent either.
-  assert.doesNotMatch(workflow, /release\/browser-extension-version\.json/);
+test('main is the single candidate source and a protected product tag publishes exact bytes', () => {
+  assert.equal(existsSync(path.join(root, '.github/workflows/release.yml')), false);
+  const prepareDsh = readFileSync(path.join(root, '.github/workflows/prepare-dsh.yml'), 'utf8');
+  assert.match(prepareDsh, /workflow_dispatch:/);
+  assert.doesNotMatch(prepareDsh, /^\s{2}push:/m);
+  assert.match(prepareDsh, /gh release create "\$TAG" --draft/);
+  assert.doesNotMatch(prepareDsh, /npm publish/);
+  assert.match(prepareDsh, /actions\/attest-build-provenance@/);
+
+  const publishDsh = readFileSync(path.join(root, '.github/workflows/publish-dsh.yml'), 'utf8');
+  assert.match(publishDsh, /tags:\s*\n\s*- 'dsh-v\*'/);
+  assert.doesNotMatch(publishDsh, /branches:\s*\n\s*- main/);
+  assert.match(publishDsh, /gh release download "\$TAG"/);
+  assert.match(publishDsh, /release-manifest\.mts verify/);
+  assert.match(publishDsh, /gh attestation verify/);
+  assert.match(publishDsh, /npm publish "\$NPM_TARBALL"/);
+  assert.doesNotMatch(publishDsh, /npm run pack:dsh/);
+  assert.doesNotMatch(publishDsh, /git tag -a/);
+
+  const companionCandidate = readFileSync(
+    path.join(root, '.github/workflows/build-companion.yml'),
+    'utf8',
+  );
+  assert.match(companionCandidate, /workflow_dispatch:/);
+  assert.doesNotMatch(companionCandidate, /^\s{2}push:/m);
+  assert.match(companionCandidate, /gh release create "\$TAG" --draft/);
+  assert.doesNotMatch(companionCandidate, /--draft=false/);
+  const companionPublisher = readFileSync(
+    path.join(root, '.github/workflows/publish-companion.yml'),
+    'utf8',
+  );
+  assert.match(companionPublisher, /tags:\s*\n\s*- 'companion-v\*'/);
+  assert.match(companionPublisher, /release-manifest\.mts verify/);
+  assert.match(companionPublisher, /gh attestation verify/);
+  assert.match(companionPublisher, /-F draft=false/);
+  assert.doesNotMatch(companionPublisher, /cargo build|sign-companion-update/);
+
+  const extensionCandidate = readFileSync(
+    path.join(root, '.github/workflows/prepare-browser-extension.yml'),
+    'utf8',
+  );
+  assert.match(extensionCandidate, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/);
+  assert.match(extensionCandidate, /needs: preflight/);
+  assert.match(extensionCandidate, /gh release create "\$TAG" --draft/);
+  assert.doesNotMatch(extensionCandidate, /publish-chrome-web-store\.mts publish/);
+
   const extensionPublisher = readFileSync(
     path.join(root, '.github/workflows/publish-browser-extension.yml'),
     'utf8',
   );
-  assert.match(extensionPublisher, /workflow_dispatch/);
+  assert.match(extensionPublisher, /workflow_dispatch:/);
+  assert.match(extensionPublisher, /inputs:\s*\n\s*tag:/);
+  assert.match(extensionPublisher, /environment: chrome-web-store/);
+  assert.match(extensionPublisher, /release-manifest\.mts verify/);
+  assert.match(extensionPublisher, /publish-chrome-web-store\.mts validate/);
+  assert.match(extensionPublisher, /publish-chrome-web-store\.mts publish/);
+  assert.doesNotMatch(extensionPublisher, /npm run build:browser-extension/);
   assert.doesNotMatch(extensionPublisher, /^\s{2}push:/m);
-  assert.match(extensionPublisher, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/);
-  assert.match(extensionPublisher, /needs: acceptance/);
   assert.doesNotMatch(extensionPublisher, /smoke:browser-companion|agent-co-space/);
   const companionAcceptance = readFileSync(
     path.join(root, '.github/workflows/e2e-companion.yml'),
@@ -201,10 +238,8 @@ test('the unattended release promotes a verified dev snapshot and routes changed
   );
   assert.match(roundTrip, /check-scope\.mts release extension/);
   // The Node MCP Companion is no longer an npm product: the Rust binary ships as
-  // GitHub Release assets, so the marker must not route a publication and the
-  // Trusted Publishing workflow must stay gone.
-  assert.doesNotMatch(workflow, /release\/agent-co-space-version\.json/);
-  assert.doesNotMatch(workflow, /publish-local-server\.yml/);
+  // GitHub Release assets, so the retired publisher must stay gone.
+  assert.doesNotMatch(publishDsh, /agent-co-space|publish-local-server/);
   assert.equal(existsSync(path.join(root, '.github/workflows/publish-local-server.yml')), false);
 });
 
