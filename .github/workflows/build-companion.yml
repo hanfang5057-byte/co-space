@@ -29,23 +29,21 @@ concurrency:
 jobs:
   authorize:
     name: Require maintainer dispatch
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Reject non-maintainer dispatch
+      - name: Reject non-maintainer trigger
         env:
           ACTOR_ID: ${{ github.actor_id }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: |
           if [ "$ACTOR_ID" != "230938498" ] || [ "$TRIGGERING_ACTOR" != "hanfang5057-byte" ]; then
-            echo "::error::Only the maintainer may dispatch this release workflow."
+            echo "::error::Only the maintainer may start this release workflow."
             exit 1
           fi
   build:
     name: Build ${{ matrix.platform }}
     needs: authorize
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.authorize.result == 'success') }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
