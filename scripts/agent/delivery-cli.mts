@@ -1,3 +1,4 @@
+import { preflight, requireDecision } from './delivery-authorization.mts';
 import { appendFileSync } from 'node:fs';
 import { available, inventory, development } from './delivery-intake.mts';
 import { github } from './delivery-github.mts';
@@ -54,40 +55,40 @@ export function reconcile(
 }
 function main() {
   const [mode, ...args] = process.argv.slice(2);
-  if (mode !== 'preview' && mode !== 'apply') throw Error('Use preview or apply');
+  if (!mode || !['preview', 'apply', 'authorize', 'preflight'].includes(mode))
+    throw Error('Unknown delivery command');
   const env = process.env;
   const repo = env.GITHUB_REPOSITORY ?? 'hanfang5057-byte/co-space';
   const client = github(repo, 'gh');
   const apply = mode === 'apply';
-  if (apply && (env.GITHUB_ACTIONS !== 'true' || args.length))
+  if (mode !== 'preview' && (env.GITHUB_ACTIONS !== 'true' || args.length))
     throw Error('Trusted workflow required');
   const store = storage(process.cwd());
-  const before = apply ? store.load() : undefined;
+  const before = mode === 'preview' ? undefined : store.load();
   const action = env.DELIVERY_ACTION;
-  if (before && !before.data.adopted && action !== 'adopt') {
-    if (action && action !== 'reconcile') throw Error('Adoption required');
+  const decision = before ? preflight(before.data, env) : undefined;
+  if (mode === 'preflight' && env.GITHUB_OUTPUT)
+    appendFileSync(env.GITHUB_OUTPUT, 'decision=' + decision + '\n');
+  if (decision === 'wait') {
+    if (mode === 'authorize') throw Error('Adoption required');
     console.log('Waiting for explicit adoption after promotion');
     return;
   }
-  if (action === 'adopt') {
-    if (
-      !apply ||
-      env.GITHUB_REF !== 'refs/heads/dev' ||
-      env.GITHUB_EVENT_NAME !== 'workflow_dispatch'
-    )
-      throw Error('Expected trusted adoption');
+  if (decision === 'adopt') {
     const workflow = 'contents/.github/workflows/agent-delivery.yml?ref=';
     for (const path of [
       workflow,
       'contents/scripts/agent/delivery-cli.mts?ref=',
       'contents/scripts/agent/worker.mts?ref=',
+      'contents/scripts/agent/delivery-authorization.mts?ref=',
     ]) {
       if (sha(client.api(path + 'main').sha) !== sha(client.api(path + 'dev').sha))
         throw Error('Promote the delivery implementation first');
     }
-    if (!before?.data.adopted && before?.data.tasks.some((t) => !t.result && t.until > Date.now()))
-      throw Error('Active leases prevent adoption');
   }
+  if (mode === 'preflight') return;
+  const adoption = decision === 'adopt' ? requireDecision(env, client.list) : undefined;
+  if (mode === 'authorize') return;
   const intake = inventory(client);
   const ids = args.length ? args.map((n) => numberId(Number(n))) : client.pulls();
   const facts: Observation[] = [];
@@ -136,7 +137,12 @@ function main() {
       .map((t) => t.id),
   };
   if (before) {
-    store.save(before, { ...result.data, adopted: true }, summary);
+    const receipt = before.data.adoption ?? adoption;
+    store.save(
+      before,
+      { ...result.data, adopted: true, ...(receipt ? { adoption: receipt } : {}) },
+      summary,
+    );
     if (
       env.GITHUB_OUTPUT &&
       result.summary.some((r) => ['eligible', 'awaiting_decision'].includes(r.phase))

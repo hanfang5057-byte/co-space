@@ -281,7 +281,8 @@ test('worker readback fences duplicate ownership, resource conflicts and superse
     summary: { available: tasks.map((t) => t.id), unavailable: [], rows: [] },
   };
   assert.throws(() => readState(snapshot));
-  const data = readState({ ...snapshot, adopted: true });
+  assert.throws(() => readState({ ...snapshot, adopted: true }));
+  const data = readState({ ...snapshot, adopted: true, adoption: { actor: 230938498, run: 42 } });
   assert.equal(confirmed(data, request.task, 1).owner, 'worker');
   assert.throws(() => confirmed(data, request.task, 0));
   assert.equal(select(data, request.task), undefined);
@@ -365,4 +366,80 @@ test('a verification receipt allows audit on just its candidate', () => {
   assert.equal(planDelivery(obs, [done], 4).actor, 'audit');
   assert.equal(planDelivery({ ...obs, reviewed: true }, [done], 5).phase, 'eligible');
   assert.equal(planDelivery({ ...obs, base: 'e'.repeat(40) }, [done], 6).actor, 'verify');
+});
+
+test('the state writer is isolated behind read-only preflight and maintainer approval', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/agent-delivery.yml', import.meta.url),
+    'utf8',
+  );
+  const writer = workflow.indexOf('  reconcile:\n');
+  const before = workflow.slice(0, writer);
+  assert.match(before, /  preflight:\n/u);
+  assert.doesNotMatch(before, /secrets\.|create-github-app-token|actions: write/u);
+  assert.match(before, /environment: agent-human-approval/u);
+  assert.match(workflow.slice(writer), /environment: agent-delivery-writer/u);
+  assert.doesNotMatch(workflow, /secrets\.DELIVERY_WRITER_/u);
+  assert.match(workflow, /needs\.preflight\.outputs\.decision == 'write'/u);
+  assert.match(workflow, /needs\.authorize\.result == 'success'/u);
+  assert.ok(
+    workflow.indexOf('delivery-cli.mts authorize') <
+      workflow.indexOf('actions/create-github-app-token'),
+  );
+});
+
+import { preflight, requireDecision } from '../scripts/agent/delivery-authorization.mts';
+test('before adoption automatic events wait, workers cannot adopt, and authorization is run-specific', () => {
+  const ledger = { tasks: [], requests: [] };
+  const env = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_ACTOR: 'hanfang5057-byte',
+    GITHUB_ACTOR_ID: '230938498',
+    GITHUB_TRIGGERING_ACTOR: 'hanfang5057-byte',
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_REF: 'refs/heads/dev',
+    GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_RUN_ID: '123',
+    DELIVERY_ACTION: 'adopt',
+  };
+  for (const event of ['schedule', 'workflow_run', 'push', 'issues']) {
+    assert.equal(preflight(ledger, { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: event }), 'wait');
+    assert.throws(() => preflight(ledger, { ...env, GITHUB_EVENT_NAME: event }));
+  }
+  for (const patch of [
+    { GITHUB_ACTOR: 'worker' },
+    { GITHUB_ACTOR_ID: '10' },
+    { GITHUB_TRIGGERING_ACTOR: 'worker' },
+    { GITHUB_RUN_ATTEMPT: '2' },
+    { GITHUB_REF: 'refs/heads/main' },
+  ])
+    assert.throws(() => preflight(ledger, { ...env, ...patch }));
+  assert.equal(preflight(ledger, env), 'adopt');
+  const decision = {
+    state: 'approved',
+    environments: [{ name: 'agent-human-approval' }],
+    user: { id: 230938498, login: 'hanfang5057-byte' },
+  };
+  for (const invalid of [
+    [],
+    [decision, decision],
+    [{ ...decision, state: 'rejected' }],
+    [{ ...decision, user: { id: 10 } }],
+    [{ ...decision, environments: [] }],
+  ])
+    assert.throws(() => requireDecision(env, () => invalid));
+  assert.deepEqual(
+    requireDecision(env, (path) => {
+      assert.equal(path, 'actions/runs/123/approvals');
+      return [decision];
+    }),
+    { run: 123, actor: 230938498 },
+  );
+  assert.equal(
+    preflight(
+      { ...ledger, adopted: true, adoption: { run: 123, actor: 230938498 } },
+      { GITHUB_ACTIONS: 'true', DELIVERY_ACTION: 'claim' },
+    ),
+    'write',
+  );
 });
