@@ -32,7 +32,6 @@ jobs:
           node-version: 24
       - name: Validate issue link, base branch and protected paths
         env:
-          COSPACE_DELIVERY: ${{ vars.COSPACE_DELIVERY }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
