@@ -96,9 +96,14 @@ jobs:
               ;;
           esac
           echo "required=$required" >> "$GITHUB_OUTPUT"
-          native="$(node scripts/agent/approval.mts --native "$RUNNER_TEMP/pr-classified.json")"
+          native="$(node scripts/agent/approval.mts --native "$RUNNER_TEMP/pr-classified.json" 2>/dev/null || true)"
           case "$native" in
             true|false) ;;
+            '')
+              # Base branch predates native review support; keep the stricter
+              # protected-environment compatibility path until it is promoted.
+              native=false
+              ;;
             *)
               echo "Native review classification returned an invalid value; refusing to pass." >&2
               exit 1
