@@ -1,4 +1,4 @@
-name: CI platform compatibility
+name: "CI: Platform compatibility"
 
 on:
   schedule:

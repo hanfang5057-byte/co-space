@@ -1,6 +1,0 @@
-interface:
-  display_name: "CoSpace 批量验收 PR"
-  short_description: "批量复核 PR，按提交调度隔离真机场景并给出人工合并条件"
-  default_prompt: "使用 $cospace-pr-acceptance 批量验收待合并的 PR，按提交汇总真机证据、阻塞项和建议合并顺序。"
-policy:
-  allow_implicit_invocation: false
