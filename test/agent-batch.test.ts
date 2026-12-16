@@ -198,7 +198,8 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
     cmd([action, '42', '47', pr.head.sha, ...rest, ...tracking]);
   step('submit');
   assert.equal(read()?.state, 'waiting');
-  assert.equal(step('advance', '0'), 'agent:changes-requested');
+  assert.equal(step('advance', '0'), 'investigate');
+  assert.equal(step('repair', '0', 'ci'), 'agent:changes-requested');
   assert.ok(pr.labels.has('agent:changes-requested'));
   assert.equal(read()?.firstCI, 'fail');
   const retry = () => cmd(['retry', id, '42', '1', pr.head.sha]);
@@ -238,8 +239,8 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
       risks: 'No schema changes',
     }),
   );
-  assert.equal(step('pass', file), 'queued');
-  assert.equal(read()?.state, 'queued');
+  assert.equal(step('pass', file), 'reviewed');
+  assert.equal(read()?.state, 'reviewed');
   store.command([id, 'finish']);
   assert.throws(() => cmd(['recover', id]));
   assert.equal(read()?.firstCI, 'fail');
@@ -247,29 +248,26 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
   tracking.length = 0;
   assert.match(pr.body, /\*\*reviewedBase\*\*\nd{40}/u);
   assert.match(pr.body, /\*\*patchFingerprint\*\*\ne{64}/u);
-  assert.ok(pr.labels.has('agent:queued'));
-  assert.ok(!pr.labels.has('agent:merge-ready'));
+  assert.ok(pr.labels.has('agent:pr-open'));
   assert.deepEqual(cmd(['plan']), []);
-  const guard = (labels = [...pr.labels]) =>
-    evaluatePullRequest({
-      author: 'owner',
-      base: 'dev',
-      head: pr.head.sha,
-      branch: pr.head.ref,
-      body: pr.body,
-      labels,
-      title: 'Sync',
-      files: ['test/sample.ts'],
-      additions: 5,
-      deletions: 1,
-    });
+  const guard = (admission = false, labels = [...pr.labels]) =>
+    evaluatePullRequest(
+      {
+        author: 'owner',
+        base: 'dev',
+        head: pr.head.sha,
+        branch: pr.head.ref,
+        body: pr.body,
+        labels,
+        title: 'Sync',
+        files: ['test/sample.ts'],
+        additions: 5,
+        deletions: 1,
+      },
+      admission,
+    );
+  assert.equal(guard(true).ok, true);
   assert.equal(guard().ok, false);
-  const headLabels = [
-    ...[...pr.labels].filter((label) => label !== 'agent:queued'),
-    'agent:merge-ready',
-  ];
-  assert.equal(guard(headLabels).ok, true);
-  pr.labels = new Set(headLabels);
   pr.head.sha = 'd'.repeat(40);
   assert.equal(guard().ok, false);
   assert.deepEqual(cmd(['plan']), [
@@ -279,7 +277,6 @@ test('isolated batch runs intake, claim, CI repair, review repair and human hand
   assert.throws(() => step('pass', file));
   assert.equal(step('repair', '2', 'changes'), 'agent:deferred');
   assert.ok(issue.labels.has('agent:deferred'));
-  assert.ok(!pr.labels.has('agent:merge-ready'));
   assert.equal(issue.state, 'open');
   assert.equal(pr.state, 'open');
 });
@@ -347,7 +344,7 @@ function queueFixture() {
   const addPull = (
     number: number,
     issue: number,
-    state = 'agent:queued',
+    state = 'agent:pr-open',
     overrides: Partial<QueuePr> = {},
   ) => {
     const head = 'a'.repeat(36) + number.toString(16).padStart(4, '0');
@@ -464,123 +461,6 @@ function queueFixture() {
   };
   return { transport: { run, page }, issues, prs, addIssue, addPull, green };
 }
-test('the delivery queue promotes one head, records the reason and skips blocked work', () => {
-  const { transport, addIssue, addPull, prs, green } = queueFixture();
-  for (const [issue, priority] of [
-    [1, 1],
-    [2, 1],
-    [3, 2],
-    [4, 2],
-    [5, 1],
-    [6, 1],
-  ] as const)
-    addIssue(issue, priority, ['agent:pr-open']);
-  addIssue(9, 3, ['release:pending']);
-  const first = addPull(101, 1);
-  addPull(102, 2);
-  addPull(103, 3);
-  const cmd = batchClient({
-    run: transport.run,
-    pages: (_bin: string, route: string) => transport.page('gh', route),
-  });
-  assert.deepEqual(cmd(['queue']), {
-    head: 101,
-    state: 'merge-ready',
-    demoted: [],
-    skipped: [],
-  });
-  assert.ok(first.labels.includes('agent:merge-ready'));
-  assert.equal(first.comments.length, 1);
-  assert.match(first.comments[0] ?? '', /cospace-queue agent:merge-ready/u);
-  assert.deepEqual(cmd(['queue']), {
-    head: 101,
-    state: 'merge-ready',
-    demoted: [],
-    skipped: [],
-  });
-  assert.equal(first.comments.length, 1);
-  assert.deepEqual(cmd(['plan']), []);
-
-  prs.splice(0, 1);
-  assert.deepEqual(cmd(['queue']), {
-    head: 102,
-    state: 'merge-ready',
-    demoted: [],
-    skipped: [],
-  });
-
-  for (const pull of prs) pull.labels = ['agent:batch', 'agent:merge-ready'];
-  assert.deepEqual(cmd(['queue']), {
-    head: 102,
-    state: 'merge-ready',
-    demoted: [103],
-    skipped: [],
-  });
-  assert.ok(prs.find((pull) => pull.number === 103)?.labels.includes('agent:queued'));
-
-  prs.length = 0;
-  addIssue(7, 1, ['agent:pr-open']);
-  addIssue(8, 1, ['agent:pr-open'], 'No priority line');
-  addIssue(10, 1, ['agent:pr-open'], 'Priority: p1\n\nBlocked by #9');
-  addPull(104, 7, 'agent:queued', {
-    files: ['scripts/agent/batch.mts'],
-    checks: [
-      ...green,
-      { name: 'Check human approval', conclusion: 'CANCELLED' },
-      { name: 'Check human approval', conclusion: 'SUCCESS' },
-    ],
-  });
-  addPull(105, 8, 'agent:queued', { mergeState: 'BEHIND' });
-  addPull(106, 10);
-  assert.deepEqual(cmd(['queue']), {
-    head: 104,
-    state: 'awaiting-approval',
-    demoted: [],
-    skipped: [],
-  });
-  assert.ok(prs.find((pull) => pull.number === 104)?.labels.includes('agent:awaiting-approval'));
-
-  prs.length = 0;
-  addIssue(11, 1, ['agent:pr-open']);
-  addIssue(12, 1, ['agent:pr-open']);
-  addPull(107, 11, 'agent:queued', {
-    labels: ['agent:batch', 'agent:queued', 'needs-human'],
-  });
-  addPull(108, 12, 'agent:queued');
-  assert.deepEqual(cmd(['queue']), {
-    head: 108,
-    state: 'merge-ready',
-    demoted: [],
-    skipped: [],
-  });
-
-  prs.length = 0;
-  addIssue(13, 1, ['agent:pr-open']);
-  addIssue(14, 1, ['agent:pr-open']);
-  const pausedHead = addPull(109, 13, 'agent:merge-ready');
-  addPull(110, 14, 'agent:queued');
-  pausedHead.labels.push('needs-human');
-  assert.deepEqual(cmd(['queue']), {
-    head: 110,
-    state: 'merge-ready',
-    demoted: [109],
-    skipped: [],
-  });
-  assert.ok(pausedHead.labels.includes('agent:queued'));
-
-  prs.length = 0;
-  addIssue(15, 1, ['agent:pr-open', 'agent:deferred']);
-  addIssue(16, 1, ['agent:pr-open']);
-  addPull(111, 15, 'agent:queued');
-  addPull(112, 16, 'agent:queued');
-  assert.deepEqual(cmd(['queue']), {
-    head: 112,
-    state: 'merge-ready',
-    demoted: [],
-    skipped: [],
-  });
-});
-
 test('fixed report resumes with every item, absolute retries and the first CI outcome', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'report-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -658,15 +538,15 @@ test('invalid updates, missing rows and storage failures cannot manufacture a pa
   assert.throws(() => store.command(['../secret']));
 });
 
-test('the report records a reviewed pull request waiting in the delivery queue', (t) => {
+test('the report records a reviewed pull request waiting for handoff', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'report-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = reports(dir);
   const head = 'a'.repeat(40);
   const { id } = store.start([{ issue: 1, pr: 5, head, priority: 1, action: 'review' }]);
   const read = () => decodeReport(reports(dir).command([id]));
-  reports(dir).command([id, 'set', '1', 'queued', '5', head, 'pass', 'pass', '0', 'unknown']);
-  assert.equal(read().items[0]?.state, 'queued');
+  reports(dir).command([id, 'set', '1', 'reviewed', '5', head, 'pass', 'pass', '0', 'unknown']);
+  assert.equal(read().items[0]?.state, 'reviewed');
   store.command([id, 'finish']);
   assert.ok(read().endedAt);
   assert.throws(() =>
@@ -679,13 +559,14 @@ test('a behind head syncs once, records the decision and stops on conflict, race
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { transport, addIssue, addPull } = queueFixture();
   addIssue(1, 1, ['agent:pr-open']);
-  const pull = addPull(201, 1, 'agent:syncing', { mergeState: 'BEHIND' });
+  const pull = addPull(201, 1, 'agent:pr-open', { mergeState: 'BEHIND' });
   const head = pull.head;
   let expectedHead = head;
   const cmd = batchClient(
     { run: transport.run, pages: (_bin: string, route: string) => transport.page('gh', route) },
     {
       reportDirectory: dir,
+      checkSync: () => {},
       sync: (issue, expected) => {
         assert.equal(issue, 1);
         assert.equal(expected, expectedHead);
@@ -707,18 +588,18 @@ test('a behind head syncs once, records the decision and stops on conflict, race
     scope: 'auto',
   };
   assert.equal(cmd(['advance', '1', '201', head, '0']), 'behind');
-  assert.ok(pull.labels.includes('agent:syncing'));
+  assert.ok(pull.labels.includes('agent:pr-open'));
   const store = reports(dir);
   const { id } = store.start([{ issue: 1, pr: 201, head, priority: 1, action: 'review' }]);
   store.command([id, 'event', '1', 'submitted', '201', head]);
   assert.deepEqual(cmd(['sync', '1', '201', head, '--report', id]), outcome);
   assert.equal(decodeReport(store.command([id])).items[0]?.submittedHead, outcome.head);
   assert.ok(pull.labels.includes('agent:review'));
-  assert.ok(!pull.labels.includes('agent:syncing'));
+  assert.ok(!pull.labels.includes('agent:pr-open'));
   assert.match(pull.comments.at(-1) ?? '', /cospace-sync/u);
   assert.match(pull.comments.at(-1) ?? '', /review scope is auto/u);
 
-  const limited = addPull(204, 1, 'agent:syncing', { mergeState: 'BEHIND' });
+  const limited = addPull(204, 1, 'agent:pr-open', { mergeState: 'BEHIND' });
   limited.comments.push('<!-- cospace-sync ' + limited.head + ' ' + limited.head + ' race -->');
   limited.comments.push('<!-- cospace-sync ' + limited.head + ' ' + limited.head + ' race -->');
   expectedHead = limited.head;
@@ -728,51 +609,103 @@ test('a behind head syncs once, records the decision and stops on conflict, race
     attempts: 2,
   });
 
-  const conflict = addPull(202, 1, 'agent:syncing', { mergeState: 'BEHIND' });
+  const conflict = addPull(202, 1, 'agent:pr-open', { mergeState: 'BEHIND' });
   expectedHead = conflict.head;
   outcome = { action: 'conflict', previousHead: conflict.head, base: 'c'.repeat(40) };
   assert.deepEqual(cmd(['sync', '1', '202', conflict.head]), outcome);
   assert.ok(conflict.labels.includes('agent:conflict'));
-  assert.ok(!conflict.labels.includes('agent:syncing'));
+  assert.ok(!conflict.labels.includes('agent:pr-open'));
 
-  const raced = addPull(203, 1, 'agent:syncing', { mergeState: 'BEHIND' });
+  const raced = addPull(203, 1, 'agent:pr-open', { mergeState: 'BEHIND' });
   expectedHead = raced.head;
   outcome = { action: 'race', previousHead: raced.head, base: 'c'.repeat(40) };
   assert.deepEqual(cmd(['sync', '1', '203', raced.head]), outcome);
   assert.match(raced.comments.at(-1) ?? '', /No push was made/u);
-  assert.ok(raced.labels.includes('agent:syncing'));
+  assert.ok(raced.labels.includes('agent:pr-open'));
 });
 
 function readinessFixture() {
   const head = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
   const green = [
     ...REQUIRED_CHECKS.map((name) => ({ name, conclusion: 'SUCCESS' })),
     { name: 'Check agent PR contract', conclusion: 'SUCCESS' },
     { name: 'Check human approval', conclusion: 'SUCCESS' },
   ];
   const state = {
+    branch: 'codex/issue-42',
+    body: 'Closes #42\n\n<!-- cospace-reviewed ' + head + ' -->',
+    approved: true,
+    moved: false,
+    ci: true,
+    green,
     draft: false,
     merged: false,
     prState: 'open',
     mergeState: 'CLEAN',
     unresolved: 0,
-    labels: ['agent:batch', 'agent:merge-ready'],
+    labels: ['agent:batch', 'agent:pr-open'],
   };
   const run = (bin: string, args: string[]) => {
     assert.equal(bin, 'gh');
+    const path = args.at(-1) ?? '';
+    const workflow = {
+      id: 5,
+      head_sha: head,
+      event: 'pull_request',
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'success',
+      pull_requests: [{ number: 88, base: { sha: base }, head: { sha: head } }],
+    };
+    if (path.includes('/files?')) return JSON.stringify([[{ filename: 'AGENTS.md' }]]);
+    if (path.includes('actions/workflows/')) return JSON.stringify({ workflow_runs: [workflow] });
+    if (path.includes('/attempts/'))
+      return JSON.stringify({
+        total_count: 4,
+        jobs: REQUIRED_CHECKS.map((name) => ({
+          name,
+          conclusion: state.ci ? 'success' : 'failure',
+        })),
+      });
+    if (path.includes('/check-runs?'))
+      return JSON.stringify({
+        check_runs: [
+          {
+            name: 'Check human approval',
+            head_sha: head,
+            app: { slug: 'github-actions' },
+            conclusion: 'success',
+          },
+        ],
+      });
+    if (path.endsWith('/approvals'))
+      return JSON.stringify([
+        state.approved
+          ? [
+              {
+                state: 'approved',
+                user: { id: 230938498 },
+                environments: [{ name: 'agent-human-approval' }],
+              },
+            ]
+          : [],
+      ]);
     if (args[0] === 'api' && args[1]?.includes('/pulls/88'))
       return JSON.stringify({
         number: 88,
         state: state.prState,
         merged: state.merged,
         draft: state.draft,
-        base: { ref: 'dev', repo: { full_name: 'owner/project' } },
+        user: { login: 'owner' },
+        changed_files: 1,
+        base: { sha: base, ref: 'dev', repo: { full_name: 'owner/project' } },
         head: {
-          ref: 'codex/issue-42',
+          ref: state.branch,
           sha: head,
           repo: { full_name: 'owner/project' },
         },
-        body: 'Closes #42\n\n<!-- cospace-reviewed ' + head + ' -->',
+        body: state.body,
         labels: state.labels.map((name) => ({ name })),
       });
     if (args[0] === 'api' && args[1] === 'graphql')
@@ -789,7 +722,7 @@ function readinessFixture() {
       return JSON.stringify({ labels: [{ name: 'agent:pr-open' }] });
     if (args[0] === 'pr' && args[1] === 'view')
       return JSON.stringify({
-        headRefOid: head,
+        headRefOid: state.moved ? 'f'.repeat(40) : head,
         mergeable: 'MERGEABLE',
         mergeStateStatus: state.mergeState,
         reviewDecision: '',
@@ -797,7 +730,7 @@ function readinessFixture() {
       });
     throw new Error('Unexpected operation ' + args.join(' '));
   };
-  return { cmd: batchClient({ run, pages: () => [] }), state };
+  return { cmd: batchClient({ run, pages: () => [] }, { admission: () => true }), state };
 }
 
 test('readiness answers the draft CLEAN case and every blocking dimension', () => {
@@ -826,16 +759,16 @@ test('readiness answers the draft CLEAN case and every blocking dimension', () =
   state.merged = true;
   assert.deepEqual(
     read().blockers.map((blocker) => blocker.code),
-    ['merged'],
+    ['merged', 'delivery'],
   );
   state.prState = 'open';
   state.merged = false;
-  state.labels = ['agent:batch', 'agent:merge-ready', 'needs-human'];
+  state.labels = ['agent:batch', 'agent:pr-open', 'needs-human'];
   assert.deepEqual(
     read().blockers.map((blocker) => blocker.code),
     ['label'],
   );
-  state.labels = ['agent:batch', 'agent:merge-ready'];
+  state.labels = ['agent:batch', 'agent:pr-open'];
   state.unresolved = 1;
   assert.deepEqual(
     read().blockers.map((blocker) => blocker.code),
@@ -843,150 +776,41 @@ test('readiness answers the draft CLEAN case and every blocking dimension', () =
   );
 });
 
-function mergedFixture() {
-  const mergedHead = 'a'.repeat(40);
-  const merge = 'b'.repeat(40);
-  const nextHead = 'c'.repeat(40);
-  const syncedHead = 'd'.repeat(40);
-  const mergedRow = {
-    number: 88,
-    state: 'closed',
-    merged: true,
-    merge_commit_sha: merge,
-    base: { ref: 'dev', repo: { full_name: 'owner/project' } },
-    head: { ref: 'codex/issue-42', sha: mergedHead, repo: { full_name: 'owner/project' } },
-    body: 'Closes #42',
-    labels: [{ name: 'agent:batch' }],
-  };
-  const nextIssue = {
-    number: 99,
-    state: 'open',
-    labels: [{ name: 'agent:pr-open' }],
-    body: 'Priority: p1',
-    updated_at: new Date().toISOString(),
-    assignees: [],
-    assigned: false,
-  };
-  const nextRow = {
-    number: 99,
-    state: 'open',
-    merged: false,
-    draft: false,
-    auto_merge: null,
-    base: { ref: 'dev', repo: { full_name: 'owner/project' } },
-    head: { ref: 'codex/issue-99', sha: nextHead, repo: { full_name: 'owner/project' } },
-    body: 'Closes #99\n\n<!-- cospace-reviewed ' + nextHead + ' -->',
-    labels: [{ name: 'agent:batch' }, { name: 'agent:queued' }],
-    user: { login: 'owner' },
-    title: 'next',
-  };
-  const checks = [
-    ...REQUIRED_CHECKS.map((name) => ({ name, conclusion: 'SUCCESS' })),
-    { name: 'Check agent PR contract', conclusion: 'SUCCESS' },
-    { name: 'Check human approval', conclusion: 'SUCCESS' },
-  ];
-  const comments = new Map<number, string[]>([
-    [88, []],
-    [99, []],
-  ]);
-  const run = (bin: string, args: string[]) => {
-    assert.equal(bin, 'gh');
-    const option = (name: string) =>
-      args.includes(name) ? (args[args.indexOf(name) + 1] ?? '') : '';
-    if (args[0] === 'api' && args[1]?.endsWith('/pulls/88')) return JSON.stringify(mergedRow);
-    if (args[0] === 'api' && args[1]?.endsWith('/pulls/99')) return JSON.stringify(nextRow);
-    if (args[0] === 'api' && args[1]?.endsWith('/issues/99')) return JSON.stringify(nextIssue);
-    if (args[0] === 'api' && args[1]?.includes('/issues/88/comments?'))
-      return JSON.stringify(comments.get(88)!.map((body) => ({ body })));
-    if (args[0] === 'api' && args[1]?.includes('/issues/99/comments?'))
-      return JSON.stringify(comments.get(99)!.map((body) => ({ body })));
-    if (args[0] === 'api' && args[1]?.includes('/pulls/99/files?'))
-      return JSON.stringify([{ filename: 'docs/next.md' }]);
-    if (args[0] === 'pr' && args[1] === 'view' && args[2] === '99')
-      return JSON.stringify({
-        headRefOid: nextHead,
-        mergeable: 'MERGEABLE',
-        mergeStateStatus: 'BEHIND',
-        reviewDecision: '',
-        statusCheckRollup: checks,
-      });
-    if ((args[0] === 'pr' || args[0] === 'issue') && args[1] === 'edit') {
-      const row = Number(args[2]) === 88 ? mergedRow : args[2] === '99' ? nextRow : nextIssue;
-      const names = (row.labels as { name: string }[]).map((label) => label.name);
-      for (const name of option('--remove-label').split(',').filter(Boolean))
-        names.splice(names.indexOf(name), names.indexOf(name) >= 0 ? 1 : 0);
-      for (const name of option('--add-label').split(',').filter(Boolean))
-        if (!names.includes(name)) names.push(name);
-      row.labels = names.map((name) => ({ name })) as { name: string }[];
-      return '';
-    }
-    if (args[0] === 'pr' && args[1] === 'comment') {
-      comments.get(Number(args[2]))?.push(option('--body'));
-      return '';
-    }
-    throw new Error('Unexpected operation ' + args.join(' '));
-  };
-  const pages = (_bin: string, route: string) => {
-    if (route.startsWith('issues?')) return [nextIssue];
-    if (route.startsWith('pulls?')) return [nextRow];
-    throw new Error('Unexpected pages ' + route);
-  };
-  const cmd = batchClient(
-    { run, pages },
-    {
-      verifyMerge: (sha) => sha === merge,
-      ensureWorktree: () => {},
-      sync: (issue, expected) => {
-        assert.equal(issue, 99);
-        assert.equal(expected, nextHead);
-        return {
-          action: 'synced',
-          previousHead: nextHead,
-          head: syncedHead,
-          base: 'e'.repeat(40),
-          previousBase: 'f'.repeat(40),
-          dev: 'e'.repeat(40),
-          patch: '1'.repeat(64),
-          previousPatch: '1'.repeat(64),
-          patchChanged: false,
-          scope: 'auto',
-        };
-      },
-    },
-  );
-  return { cmd, comments, mergedRow, nextRow, nextIssue };
-}
-
-test('a merged pull request verifies its merge, advances and syncs the next head once', () => {
-  const { cmd, comments, nextRow } = mergedFixture();
-  const first = cmd(['merged', '88']) as {
-    action: string;
-    next: { pr: number; issue: number; state: string };
-  };
-  assert.equal(first.action, 'advanced');
-  assert.deepEqual(first.next, {
-    pr: 99,
-    issue: 99,
-    head: 'c'.repeat(40),
-    state: 'synced',
-    link: 'https://github.com/owner/project/pull/99',
-  });
-  assert.ok(nextRow.labels.some((label) => label.name === 'agent:review'));
-  assert.ok(comments.get(88)!.some((body) => body.includes('cospace-advanced')));
-  assert.deepEqual(cmd(['merged', '88']), {
-    action: 'already',
-    pr: 88,
-    merge: 'b'.repeat(40),
-  });
+test('standalone readiness checks the protected environment, current CI and exact head without a batch issue', () => {
+  const { cmd, state } = readinessFixture();
+  state.branch = 'codex/unified-delivery';
+  state.body = 'Integration';
+  state.labels = [];
+  const ready = () => (cmd(['readiness', '88']) as { ready: boolean }).ready;
+  assert.equal(ready(), true);
+  state.approved = false;
+  assert.equal(ready(), false);
+  state.approved = true;
+  state.ci = false;
+  assert.equal(ready(), false);
+  state.ci = true;
+  state.moved = true;
+  assert.equal(ready(), false);
+  state.moved = false;
+  state.unresolved = 1;
+  assert.equal(ready(), false);
+  state.unresolved = 0;
+  state.green.pop();
+  assert.equal(ready(), false);
 });
-
-test('a closed unmerged pull request never advances or counts as delivered', () => {
-  const { cmd, comments, mergedRow } = mergedFixture();
-  mergedRow.merged = false;
-  assert.deepEqual(cmd(['merged', '88']), { action: 'not-merged', pr: 88 });
-  assert.equal(comments.get(88)!.length, 0);
+test('incomplete batch identity cannot fall through to standalone admission', () => {
+  const { cmd, state } = readinessFixture();
+  state.labels = [];
+  state.body = 'Integration';
+  const ready = () => (cmd(['readiness', '88']) as { ready: boolean }).ready;
+  assert.equal(ready(), false);
+  state.branch = 'feature';
+  state.labels = ['agent:batch'];
+  assert.equal(ready(), false);
+  state.labels = [];
+  state.body = 'Integration\n<!-- cospace-reviewed ' + 'a'.repeat(40) + ' -->';
+  assert.equal(ready(), false);
 });
-
 test('report totals accumulate across retries and freeze at finish', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
   const dir = mkdtempSync(join(tmpdir(), 'batch-clock-'));
@@ -1013,7 +837,7 @@ test('report totals accumulate across retries and freeze at finish', (t) => {
   event('review');
   assert.throws(() => store.command([id, 'finish']));
   t.mock.timers.tick(23);
-  store.command([id, 'set', '1', 'queued', '8', 'a'.repeat(40), 'pass', 'pass', '1', 'unknown']);
+  store.command([id, 'set', '1', 'reviewed', '8', 'a'.repeat(40), 'pass', 'pass', '1', 'unknown']);
   const finished = decodeReport(store.command([id, 'finish']));
   assert.deepEqual(finished.items[0]?.timing?.ms, {
     pending: 3,

@@ -7,22 +7,10 @@ on:
       - 'scripts/agent/delivery*.mts'
   push:
     branches: [dev]
-  pull_request_target:
-    branches: [dev]
-    types:
-      [
-        opened,
-        synchronize,
-        reopened,
-        closed,
-        edited,
-        ready_for_review,
-        converted_to_draft,
-        labeled,
-        unlabeled,
-      ]
+  issues:
+    types: [opened, edited, closed, reopened, labeled, unlabeled, assigned, unassigned]
   workflow_run:
-    workflows: [CI, Agent approval gate]
+    workflows: [CI, Agent approval gate, Agent PR guard]
     types: [completed]
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -30,8 +18,10 @@ on:
     inputs:
       action:
         type: choice
-        options: [reconcile, claim, heartbeat, release, complete, defect, infrastructure]
+        options: [reconcile, adopt, claim, heartbeat, release, complete, defect, infrastructure]
         default: reconcile
+      request:
+        type: string
       task:
         type: string
       attempt:
@@ -61,11 +51,61 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/agent/delivery-cli.mts preview
-  reconcile:
+  preflight:
+    outputs:
+      decision: ${{ steps.check.outputs.decision }}
     if: >-
       github.event_name != 'pull_request' &&
-      vars.COSPACE_DELIVERY == 'native' &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: dev
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELIVERY_ACTION: ${{ inputs.action }}
+        run: |
+          git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
+          node scripts/agent/delivery-cli.mts preflight
+  authorize:
+    needs: preflight
+    if: needs.preflight.outputs.decision == 'adopt'
+    environment: agent-human-approval
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: dev
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DELIVERY_ACTION: ${{ inputs.action }}
+        run: |
+          git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
+          node scripts/agent/delivery-cli.mts authorize
+  reconcile:
+    outputs:
+      adopted: ${{ steps.ledger.outputs.adopted }}
+    needs: [preflight, authorize]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      ((needs.preflight.outputs.decision == 'write' && needs.authorize.result == 'skipped') ||
+       (needs.preflight.outputs.decision == 'adopt' && needs.authorize.result == 'success'))
+    environment: agent-delivery-writer
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -85,23 +125,51 @@ jobs:
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
+      - name: Recheck authorization under the writer lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELIVERY_ACTION: ${{ inputs.action }}
+        run: |
+          git config --local credential.helper '!f() { echo username=x-access-token; echo password="$GH_TOKEN"; }; f'
+          node scripts/agent/delivery-cli.mts authorize
+          git config --local --unset-all credential.helper
       - name: Mint the dedicated state writer token
         id: state-writer
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
-          app-id: ${{ secrets.DELIVERY_WRITER_APP_ID }}
-          private-key: ${{ secrets.DELIVERY_WRITER_PRIVATE_KEY }}
+          app-id: ${{ secrets.LEDGER_ENV_APP_ID }}
+          private-key: ${{ secrets.LEDGER_ENV_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
       - name: Reconcile current GitHub evidence and worker leases
+        id: ledger
         env:
-          COSPACE_DELIVERY: ${{ vars.COSPACE_DELIVERY }}
           GH_TOKEN: ${{ github.token }}
           DELIVERY_TOKEN: ${{ steps.state-writer.outputs.token }}
           DELIVERY_ACTION: ${{ inputs.action }}
+          DELIVERY_REQUEST: ${{ inputs.request }}
           DELIVERY_TASK: ${{ inputs.task }}
           DELIVERY_ATTEMPT: ${{ inputs.attempt }}
           DELIVERY_EVIDENCE: ${{ inputs.evidence }}
         run: |
           git config --local credential.helper '!f() { echo username=x-access-token; echo password="$DELIVERY_TOKEN"; }; f'
           node scripts/agent/delivery-cli.mts apply
+  refresh-guard:
+    needs: reconcile
+    if: needs.reconcile.outputs.adopted == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: dev
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - run: node scripts/agent/refresh-guard.mts
+        env:
+          GH_TOKEN: ${{ github.token }}

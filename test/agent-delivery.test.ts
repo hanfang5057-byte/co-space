@@ -93,7 +93,7 @@ test('native admission is bound to the reviewed revision and retains the environ
     author: 'worker',
     title: 'change',
     files: ['docs/agent-automation.md'],
-    labels: ['agent:batch', 'agent:queued'],
+    labels: ['agent:batch', 'agent:pr-open'],
     additions: 1,
     deletions: 0,
   };
@@ -200,5 +200,246 @@ test('a label edit during observation retries once without accepting an unstable
         throw Error('invalid evidence');
       }),
     /invalid evidence/,
+  );
+});
+
+import { readState, select, confirmed } from '../scripts/agent/worker.mts';
+import { development, available } from '../scripts/agent/delivery-intake.mts';
+import { readFileSync, existsSync } from 'node:fs';
+const planned = (number: number, scope = 'docs/**') => ({
+  number,
+  assigned: false,
+  updated: 0,
+  labels: ['agent:ready', 'risk:normal'],
+  body: 'Priority: p1\nWrite-Scope: ' + JSON.stringify([scope]) + '\nExclusive-Resources: []',
+});
+test('adoption reserves existing PRs, holds, trackers and dependencies, with idempotent intake', () => {
+  const list = {
+    issues: [
+      planned(1),
+      planned(2),
+      { ...planned(3), assigned: true },
+      { ...planned(4), body: 'Blocked by #99' },
+      ...['tracker', 'release:pending', 'agent:deferred', 'needs-human'].map((l, n) => ({
+        ...planned(n + 5),
+        labels: [...planned(1).labels, l],
+      })),
+    ],
+    reserved: new Set([1]),
+    completed: new Set<number>(),
+  };
+  const first = reconcile(
+    [{ ...current, issue: 1, behind: true }],
+    { tasks: [], requests: [] },
+    1,
+    undefined,
+    list,
+  );
+  assert.deepEqual(
+    first.data.tasks.map((t) => [t.kind, t.issue]),
+    [
+      ['sync', 1],
+      ['develop', 2],
+    ],
+  );
+  assert.deepEqual(
+    reconcile([{ ...current, issue: 1, behind: true }], first.data, 2, undefined, list),
+    first,
+  );
+  list.completed.add(99);
+  assert.equal(development(list, [], 3).length, 2);
+  list.reserved.add(2);
+  assert.deepEqual(
+    development(list, first.data.tasks, 4).map((t) => t.issue),
+    [4],
+  );
+});
+test('worker readback fences duplicate ownership, resource conflicts and superseded work', () => {
+  const list = {
+    issues: [planned(1), planned(2), planned(3, 'test/**')],
+    reserved: new Set<number>(),
+    completed: new Set<number>(),
+  };
+  const empty = { tasks: [], requests: [] };
+  const now = Date.now();
+  const tasks = development(list, [], now);
+  const request = {
+    action: 'claim',
+    actor: 'worker',
+    attempt: 0,
+    evidence: '',
+    request: 'first',
+    task: tasks[0]!.id,
+  };
+  const first = reconcile([], empty, now, request, list);
+  assert.throws(() =>
+    reconcile([], first.data, now + 1, { ...request, request: 'second', task: tasks[1]!.id }, list),
+  );
+  const snapshot = {
+    ...first.data,
+    version: 1,
+    summary: { available: tasks.map((t) => t.id), unavailable: [], rows: [] },
+  };
+  assert.throws(() => readState(snapshot));
+  assert.throws(() => readState({ ...snapshot, adopted: true }));
+  const data = readState({ ...snapshot, adopted: true, adoption: { actor: 230938498, run: 42 } });
+  assert.equal(confirmed(data, request.task, 1).owner, 'worker');
+  assert.throws(() => confirmed(data, request.task, 0));
+  assert.equal(select(data, request.task), undefined);
+  assert.equal(available(tasks[2]!, data.tasks, list.issues, now), true);
+  list.issues[0]!.labels = ['agent:in-progress', 'risk:normal'];
+  assert.equal(development(list, data.tasks, now)[0]?.owner, 'worker');
+  list.issues[0]!.body += '\nchanged';
+  assert.throws(() =>
+    reconcile(
+      [],
+      data,
+      now + 2,
+      { ...request, action: 'heartbeat', attempt: 1, request: 'third' },
+      list,
+    ),
+  );
+});
+test('verification, technical failure and exhausted reruns have separate actions', () => {
+  assert.equal(planDelivery({ ...current, verification: true }, [], 1).actor, 'verify');
+  assert.equal(admitted({ ...current, verification: true }, current.head, true), false);
+  assert.equal(
+    planDelivery({ ...current, ci: 'investigate', reviewed: false }, [], 1).actor,
+    'investigate',
+  );
+  assert.equal(
+    planDelivery({ ...current, ci: 'infrastructure', runAttempt: 3 }, [], 1).phase,
+    'infrastructure_blocked',
+  );
+  assert.equal(planDelivery({ ...current, risk: 'unknown' }, [], 1).phase, 'paused');
+  assert.equal(planDelivery({ ...current, ci: 'pending', reviewed: false }, [], 1).tasks.length, 0);
+});
+test('delivery has one writer, no queue selector and no branch code in reconciliation', () => {
+  const read = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+  const workflow = read('.github/workflows/agent-delivery.yml');
+  assert.match(workflow, /ref: dev/u);
+  assert.match(workflow, /workflow_run:/u);
+  assert.match(workflow, /schedule:/u);
+  assert.doesNotMatch(workflow, /pull_request_target|COSPACE_DELIVERY/u);
+  assert.equal(
+    existsSync(new URL('../.github/workflows/agent-batch-advance.yml', import.meta.url)),
+    false,
+  );
+  for (const name of ['approval', 'pr-guard', 'batch', 'queue', 'delivery-cli']) {
+    assert.doesNotMatch(
+      read('scripts/agent/' + name + '.mts'),
+      /agent:(queued|syncing|merge-ready|awaiting-approval)|COSPACE_DELIVERY|promoteQueue/u,
+    );
+  }
+});
+import { refreshable } from '../scripts/agent/refresh-guard.mts';
+test('guard refresh never replays a previous base, a later success, or a second failure', () => {
+  const { pr, head, base } = current;
+  const run = {
+    id: 1,
+    head_sha: head,
+    event: 'pull_request',
+    pull_requests: [{ number: pr, head: { sha: head }, base: { sha: base } }],
+    conclusion: 'failure',
+    run_attempt: 1,
+  };
+  assert.equal(refreshable([run], pr, head, base), 1);
+  assert.equal(refreshable([run], pr, head, 'f'.repeat(40)), undefined);
+  assert.equal(
+    refreshable([run, { ...run, id: 2, conclusion: 'success' }], pr, head, base),
+    undefined,
+  );
+  assert.equal(refreshable([{ ...run, run_attempt: 2 }], pr, head, base), undefined);
+});
+test('a verification receipt allows audit on just its candidate', () => {
+  const obs = { ...current, verification: true, reviewed: false };
+  const verify = planDelivery(obs, [], 1).tasks[0]!;
+  const lease = transact(verify, 'worker', 'claim', 0, 2);
+  const done = transact(
+    lease,
+    'worker',
+    'complete',
+    1,
+    3,
+    'https://github.com/example/project/issues/13',
+  );
+  assert.equal(planDelivery(obs, [done], 4).actor, 'audit');
+  assert.equal(planDelivery({ ...obs, reviewed: true }, [done], 5).phase, 'eligible');
+  assert.equal(planDelivery({ ...obs, base: 'e'.repeat(40) }, [done], 6).actor, 'verify');
+});
+
+test('the state writer is isolated behind read-only preflight and maintainer approval', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/agent-delivery.yml', import.meta.url),
+    'utf8',
+  );
+  const writer = workflow.indexOf('  reconcile:\n');
+  const before = workflow.slice(0, writer);
+  assert.match(before, /  preflight:\n/u);
+  assert.doesNotMatch(before, /secrets\.|create-github-app-token|actions: write/u);
+  assert.match(before, /environment: agent-human-approval/u);
+  assert.match(workflow.slice(writer), /environment: agent-delivery-writer/u);
+  assert.doesNotMatch(workflow, /secrets\.DELIVERY_WRITER_/u);
+  assert.match(workflow, /needs\.preflight\.outputs\.decision == 'write'/u);
+  assert.match(workflow, /needs\.authorize\.result == 'success'/u);
+  assert.ok(
+    workflow.indexOf('delivery-cli.mts authorize') <
+      workflow.indexOf('actions/create-github-app-token'),
+  );
+});
+
+import { preflight, requireDecision } from '../scripts/agent/delivery-authorization.mts';
+test('before adoption automatic events wait, workers cannot adopt, and authorization is run-specific', () => {
+  const ledger = { tasks: [], requests: [] };
+  const env = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_ACTOR: 'hanfang5057-byte',
+    GITHUB_ACTOR_ID: '230938498',
+    GITHUB_TRIGGERING_ACTOR: 'hanfang5057-byte',
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_REF: 'refs/heads/dev',
+    GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_RUN_ID: '123',
+    DELIVERY_ACTION: 'adopt',
+  };
+  for (const event of ['schedule', 'workflow_run', 'push', 'issues']) {
+    assert.equal(preflight(ledger, { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: event }), 'wait');
+    assert.throws(() => preflight(ledger, { ...env, GITHUB_EVENT_NAME: event }));
+  }
+  for (const patch of [
+    { GITHUB_ACTOR: 'worker' },
+    { GITHUB_ACTOR_ID: '10' },
+    { GITHUB_TRIGGERING_ACTOR: 'worker' },
+    { GITHUB_RUN_ATTEMPT: '2' },
+    { GITHUB_REF: 'refs/heads/main' },
+  ])
+    assert.throws(() => preflight(ledger, { ...env, ...patch }));
+  assert.equal(preflight(ledger, env), 'adopt');
+  const decision = {
+    state: 'approved',
+    environments: [{ name: 'agent-human-approval' }],
+    user: { id: 230938498, login: 'hanfang5057-byte' },
+  };
+  for (const invalid of [
+    [],
+    [decision, decision],
+    [{ ...decision, state: 'rejected' }],
+    [{ ...decision, user: { id: 10 } }],
+    [{ ...decision, environments: [] }],
+  ])
+    assert.throws(() => requireDecision(env, () => invalid));
+  assert.deepEqual(
+    requireDecision(env, (path) => {
+      assert.equal(path, 'actions/runs/123/approvals');
+      return [decision];
+    }),
+    { run: 123, actor: 230938498 },
+  );
+  assert.equal(
+    preflight(
+      { ...ledger, adopted: true, adoption: { run: 123, actor: 230938498 } },
+      { GITHUB_ACTIONS: 'true', DELIVERY_ACTION: 'claim' },
+    ),
+    'write',
   );
 });

@@ -4,6 +4,7 @@ import { REQUIRED_CHECKS } from './queue.mts';
 
 /** Facts read from GitHub for one same-repository PR against dev. */
 export interface Observation {
+  issue?: number;
   pr: number;
   head: string;
   base: string;
@@ -11,16 +12,19 @@ export interface Observation {
   risk: string;
   hold: boolean;
   dependencies: number[];
+  verification?: boolean;
   ci: 'passed' | 'pending' | 'investigate' | 'infrastructure' | 'missing';
   run: number;
+  runAttempt?: number;
   reviewed: boolean;
   approved: boolean;
   behind: boolean;
   conflict: boolean;
 }
-const kinds = ['sync', 'audit', 'investigate', 'retry_ci', 'repair'] as const;
+const kinds = ['develop', 'verify', 'sync', 'audit', 'investigate', 'retry_ci', 'repair'] as const;
 type Kind = (typeof kinds)[number];
 export interface Task {
+  issue?: number;
   pr: number;
   head: string;
   failures: number;
@@ -46,7 +50,8 @@ export function readTask(value: unknown): Task {
   const kind = kinds.find((k) => k === row.kind);
   if (!kind || !/^[a-f0-9]{64}$/u.test(string(row.id))) throw Error('Invalid task');
   return {
-    pr: numberId(row.pr),
+    pr: kind === 'develop' && row.pr === 0 ? 0 : numberId(row.pr),
+    ...(kind === 'develop' || row.issue !== undefined ? { issue: numberId(row.issue) } : {}),
     head: sha(row.head),
     failures: integer(row.failures),
     id: string(row.id),
@@ -109,14 +114,27 @@ export function transact(
       failures: task.failures + 1,
       result: task.failures >= 2 ? 'blocked' : '',
     };
-  if (action === 'defect' && ['audit', 'investigate'].includes(task.kind))
+  if (action === 'defect' && ['audit', 'verify', 'investigate'].includes(task.kind))
     return { ...task, result: 'defect', evidence };
   if (action !== 'complete') throw Error('Invalid action');
   return { ...task, result: 'complete', evidence };
 }
 export function fingerprint(o: Observation) {
   return createHash('sha256')
-    .update(JSON.stringify([1, o.pr, o.head, o.base, o.candidate, o.risk, o.dependencies, o.hold]))
+    .update(
+      JSON.stringify([
+        2,
+        o.issue,
+        o.verification,
+        o.pr,
+        o.head,
+        o.base,
+        o.candidate,
+        o.risk,
+        o.dependencies,
+        o.hold,
+      ]),
+    )
     .digest('hex');
 }
 /** Recompute from current facts. Task results alone can never grant clearance. */
@@ -124,11 +142,16 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
   const revision = fingerprint(o);
   const tasks: Task[] = [];
   function enqueue(kind: Kind) {
-    const key = [revision, kind, kind === 'retry_ci' || kind === 'investigate' ? o.run : 0];
+    const key = [
+      revision,
+      kind,
+      kind === 'retry_ci' || kind === 'investigate' ? [o.run, o.runAttempt] : 0,
+    ];
     const id = createHash('sha256').update(JSON.stringify(key)).digest('hex');
     const old = previous.find((t) => t.id === id && t.kind === kind);
     tasks.push(
       old ?? {
+        ...(o.issue ? { issue: o.issue } : {}),
         pr: o.pr,
         head: o.head,
         failures: 0,
@@ -152,11 +175,21 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
   tasks.push(...defects);
   if (o.hold) return state('paused', 'manual_or_draft', 'maintainer');
   if (o.dependencies.length) return state('waiting_dependencies', 'dependency_open', 'coordinator');
+  if (o.risk === 'unknown') return state('paused', 'missing_risk', 'maintainer');
   if (o.conflict || defects.length) enqueue('repair');
   else {
     if (o.behind) enqueue('sync');
-    if (!o.behind && !o.reviewed) enqueue('audit');
+    if (!o.behind && o.verification && o.ci === 'passed') enqueue('verify');
+    if (
+      !o.behind &&
+      !o.reviewed &&
+      o.ci === 'passed' &&
+      !tasks.some((t) => t.kind === 'verify' && t.result !== 'complete')
+    )
+      enqueue('audit');
     if (!o.behind && o.ci === 'investigate') enqueue('investigate');
+    if (!o.behind && o.ci === 'infrastructure' && (o.runAttempt ?? 0) >= 3)
+      return state('infrastructure_blocked', 'retry_exhausted', 'operator');
     if (!o.behind && (o.ci === 'infrastructure' || o.ci === 'missing')) enqueue('retry_ci');
   }
   if (!tasks.some((t) => t.kind === 'repair') && tasks.some((t) => t.result === 'defect'))
@@ -174,7 +207,17 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
           : task.heartbeat
             ? 'running'
             : 'claimed';
-    return state(task.kind === 'repair' ? 'rework' : 'verifying', reason, task.kind);
+    return state(
+      task.kind === 'repair'
+        ? 'rework'
+        : task.kind === 'sync'
+          ? 'syncing'
+          : task.kind === 'investigate'
+            ? 'investigating'
+            : 'verifying',
+      reason,
+      task.kind,
+    );
   }
   if (o.behind || o.conflict || !o.candidate || o.ci !== 'passed' || !o.reviewed)
     return state('verifying', 'waiting_for_evidence', 'coordinator');
