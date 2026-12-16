@@ -75,7 +75,7 @@ function item(value: unknown) {
     'reviewing',
     'failed',
     'deferred',
-    'queued',
+    'reviewed',
     ...delivered,
   ]);
   const tests = choice(row.tests, outcomes);
@@ -96,7 +96,7 @@ function item(value: unknown) {
   ]);
   const reviewedHead = sha(row.reviewedHead);
   valid(!reviewedHead || Boolean(pr));
-  if (delivered.includes(state) || state === 'queued')
+  if (delivered.includes(state) || state === 'reviewed')
     valid(Boolean(reviewedHead) && tests === 'pass' && ci === 'pass');
   if (state === 'reviewing') valid(Boolean(pr) && ci === 'pass');
   if (state === 'waiting') valid(Boolean(pr) && ci === 'waiting');

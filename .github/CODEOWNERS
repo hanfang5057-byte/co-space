@@ -50,3 +50,5 @@ packages/agent-contract/  @hanfang5057-byte
 /apps/cospace-companion/tests/contract.rs  @hanfang5057-byte
 /.agents/skills/  @hanfang5057-byte
 /test/agent-batch.test.ts  @hanfang5057-byte
+/test/agent-delivery.test.ts  @hanfang5057-byte
+/test/agent-approval.test.ts  @hanfang5057-byte

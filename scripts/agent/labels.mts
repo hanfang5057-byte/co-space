@@ -30,22 +30,12 @@ export const AGENT_LABELS: readonly AgentLabel[] = [
     description: 'The agent cannot proceed; needs a human decision.',
   },
   { name: 'agent:pr-open', color: '5319e7', description: 'The agent opened a PR for review.' },
-  { name: 'agent:review', color: 'fbca04', description: 'Ready for the reviewer agent.' },
   {
-    name: 'agent:queued',
-    color: '1d76db',
-    description: 'Review passed; waiting for its turn in the delivery queue.',
-  },
-  {
-    name: 'agent:syncing',
-    color: '5319e7',
-    description: 'Delivery head is behind dev and must be synchronized before approval.',
-  },
-  {
-    name: 'agent:awaiting-approval',
+    name: 'agent:verify',
     color: 'fbca04',
-    description: 'Delivery head is waiting for the maintainer approval decision.',
+    description: 'Explicit host verification required before audit.',
   },
+  { name: 'agent:review', color: 'fbca04', description: 'Ready for the reviewer agent.' },
   {
     name: 'agent:changes-requested',
     color: 'd93f0b',
@@ -60,11 +50,6 @@ export const AGENT_LABELS: readonly AgentLabel[] = [
     name: 'agent:batch',
     color: '5319e7',
     description: 'Manually started batch. Human merge only.',
-  },
-  {
-    name: 'agent:merge-ready',
-    color: '0e8a16',
-    description: 'Reviewed head awaiting human merge.',
   },
   { name: 'risk:low', color: 'c2e0c6', description: 'Low risk.' },
   { name: 'risk:normal', color: 'fbca04', description: 'Normal risk.' },
