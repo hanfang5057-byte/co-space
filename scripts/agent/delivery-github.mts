@@ -320,7 +320,7 @@ export function github(repo: string, binary: string, execute = run) {
         return [];
       }
     };
-    const gate = approvalRuns
+    const selectedGate = approvalRuns
       .map((run) => ({ run, links: linksFor(run) }))
       .filter(
         ({ run, links }) =>
@@ -332,7 +332,9 @@ export function github(repo: string, binary: string, execute = run) {
               record(link.base).sha === base,
           ),
       )
-      .sort((a, b) => numberId(b.run.id) - numberId(a.run.id))[0]?.run;
+      .sort((a, b) => numberId(b.run.id) - numberId(a.run.id))[0];
+    const gate = selectedGate?.run;
+    const gateLinks = selectedGate?.links ?? [];
     // Label and body edits cancel and restart the approval workflow, so one
     // head can expose several approval check runs. Keep only the check run
     // that belongs to the latest gate run's check suite.
@@ -372,7 +374,7 @@ export function github(repo: string, binary: string, execute = run) {
       approval?.conclusion === 'success' &&
       risk !== 'unknown' &&
       gate?.conclusion === 'success' &&
-      rows(gate.pull_requests).some(
+      gateLinks.some(
         (link) =>
           link.number === pr && record(link.base).sha === base && record(link.head).sha === head,
       );

@@ -142,6 +142,8 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.match(workflow, /REQUIRED" != "true" \] && \[ "\$REQUIRED" != "false"/u);
   assert.match(workflow, /true\|false\) ;;/u);
   assert.match(workflow, /native == 'true'|NATIVE" = "true"/u);
+  assert.match(workflow, /commits\/\$BASE_SHA/u);
+  assert.match(workflow, /submitted_at >= \$baseTime/u);
   assert.match(workflow, /! -f scripts\/agent\/approval\.mts/u);
   assert.doesNotMatch(workflow, /npm publish|gh release|tcb hosting/u);
 });

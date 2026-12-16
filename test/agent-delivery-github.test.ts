@@ -21,6 +21,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     base,
     baseTime: '2026-01-01T00:00:00Z',
     gateEvent: 'pull_request',
+    emptyGateLinks: false,
     evidenceHead: head,
     evidenceBase: base,
     evidenceState: 'complete' as 'complete' | 'human',
@@ -89,13 +90,15 @@ function fixture(overrides: Record<string, unknown> = {}) {
     run_attempt: 1,
     status: 'completed',
     conclusion: state.gateConclusion,
-    pull_requests: [
-      {
-        number: pr,
-        base: { sha: state.gateBase },
-        head: { sha: state.gateHead },
-      },
-    ],
+    pull_requests: state.emptyGateLinks
+      ? []
+      : [
+          {
+            number: pr,
+            base: { sha: state.gateBase },
+            head: { sha: state.gateHead },
+          },
+        ],
   };
   const ciRun = {
     id: 12,
@@ -157,6 +160,10 @@ function fixture(overrides: Record<string, unknown> = {}) {
       const event = /event=([^&]+)/u.exec(path)?.[1] ?? '';
       return JSON.stringify({ workflow_runs: event === state.gateEvent ? [gate] : [] });
     }
+    if (path.includes('/check-suites/333'))
+      return JSON.stringify({
+        pull_requests: [{ number: pr, base: { sha: state.base }, head: { sha: state.head } }],
+      });
     if (path.includes('/actions/runs/21/approvals'))
       return JSON.stringify([
         state.envApproved
@@ -324,4 +331,12 @@ test('an old native approval does not bind to an advanced base with the same hea
   assert.equal(observation.approved, false);
   assert.equal(advanced.client.admission(pr, head, true), false);
   assert.equal(planDelivery(observation, [], Date.now()).reason, 'approval_required');
+});
+
+test('a review-triggered run without direct PR links resolves its suite links', () => {
+  const { client, state } = fixture({
+    gateEvent: 'pull_request_review',
+    emptyGateLinks: true,
+  });
+  assert.equal(client.admission(pr, state.head, true), true);
 });
