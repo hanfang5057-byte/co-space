@@ -651,6 +651,7 @@ function readinessFixture() {
     const path = args.at(-1) ?? '';
     const workflow = {
       id: 5,
+      check_suite_id: 777,
       head_sha: head,
       event: 'pull_request',
       run_attempt: 1,
@@ -672,10 +673,12 @@ function readinessFixture() {
       return JSON.stringify({
         check_runs: [
           {
+            id: 1,
             name: 'Check human approval',
             head_sha: head,
             app: { slug: 'github-actions' },
             conclusion: 'success',
+            check_suite: { id: 777 },
           },
         ],
       });
