@@ -77,10 +77,7 @@ export function repositoryFromGit(cwd: string, exec: Exec = execute) {
   return match[1];
 }
 
-export function devConfig(
-  env: NodeJS.ProcessEnv = process.env,
-  repository = env.COSPACE_REPOSITORY || DEV_REPOSITORY,
-): DevIdentityConfig {
+function devIdentityBase(env: NodeJS.ProcessEnv, repository: string) {
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repository)) throw new Error('Invalid repository');
   const appRaw = env.COSPACE_ISSUE_AGENT_APP_ID ?? String(DEV_APP.id);
   const appId = numberId(Number(appRaw));
@@ -92,6 +89,14 @@ export function devConfig(
     env.COSPACE_ISSUE_AGENT_INSTALLATION_ID ??
     (repository === DEV_REPOSITORY ? String(DEV_APP.installationId) : '');
   const installationId = numberId(Number(installationRaw));
+  return { appId, installationId, repository };
+}
+
+export function devConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  repository = env.COSPACE_REPOSITORY || DEV_REPOSITORY,
+): DevIdentityConfig {
+  const base = devIdentityBase(env, repository);
   const key = (
     env.COSPACE_ISSUE_AGENT_PRIVATE_KEY ??
     (env.COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE
@@ -107,7 +112,7 @@ export function devConfig(
   } catch {
     throw new Error('Invalid cospace-issue-agent private key');
   }
-  return { appId, installationId, privateKey: key, repository };
+  return { ...base, privateKey: key };
 }
 
 function base64url(value: string | Buffer) {
@@ -155,16 +160,23 @@ export class DevIdentity {
   private readonly exec: Exec;
   private readonly now: () => number;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly tokenFile?: string;
   private cached?: TokenState;
 
   constructor(
     config: DevIdentityConfig,
-    options: { exec?: Exec; now?: () => number; env?: NodeJS.ProcessEnv } = {},
+    options: {
+      exec?: Exec;
+      now?: () => number;
+      env?: NodeJS.ProcessEnv;
+      tokenFile?: string;
+    } = {},
   ) {
     this.config = config;
     this.exec = options.exec ?? execute;
     this.now = options.now ?? Date.now;
     this.env = options.env ?? process.env;
+    this.tokenFile = options.tokenFile;
   }
 
   actor() {
@@ -177,6 +189,10 @@ export class DevIdentity {
 
   /** Mint with the App key, narrowing the installation token to this repository and permissions. */
   private mint() {
+    if (!this.config.privateKey)
+      throw new Error(
+        'Signing key is held by the supervisor; task processes only receive a token file',
+      );
     const jwt = this.jwt();
     const env = secretFreeEnv(this.env, jwt);
     const raw = this.exec(
@@ -213,6 +229,26 @@ export class DevIdentity {
 
   /** Return a live token, refreshing with the same App identity before it expires. */
   token() {
+    if (this.tokenFile) {
+      let data: Record<string, unknown>;
+      try {
+        data = record(JSON.parse(readFileSync(this.tokenFile, 'utf8')));
+      } catch {
+        throw new Error('Task credential file is unreadable; ask the supervisor to refresh it');
+      }
+      const token = string(data.token);
+      const expiresAt =
+        typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(string(data.expiresAt));
+      if (!token || !Number.isFinite(expiresAt) || expiresAt <= this.now())
+        throw new Error('Task credential expired; ask the supervisor to refresh it');
+      this.cached = {
+        token,
+        expiresAt,
+        appId: this.config.appId,
+        installationId: this.config.installationId,
+      };
+      return token;
+    }
     const margin = 5 * 60 * 1000;
     if (this.cached && this.cached.expiresAt - margin > this.now()) return this.cached.token;
     return this.mint().token;
@@ -404,9 +440,14 @@ export function devIdentity(
   const env = options.env ?? process.env;
   const repository =
     env.COSPACE_REPOSITORY ?? repositoryFromGit(options.cwd ?? process.cwd(), options.exec);
-  return new DevIdentity(devConfig(env, repository), {
+  const tokenFile = env.COSPACE_DEV_TOKEN_FILE;
+  const config = tokenFile
+    ? { ...devIdentityBase(env, repository), privateKey: '' }
+    : devConfig(env, repository);
+  return new DevIdentity(config, {
     ...(options.exec ? { exec: options.exec } : {}),
     ...(options.now ? { now: options.now } : {}),
+    ...(tokenFile ? { tokenFile } : {}),
     env,
   });
 }
