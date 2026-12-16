@@ -1,4 +1,4 @@
-import { agentRole, reviewedHead } from './pr-guard.mts';
+import { agentRole, reviewedHead } from './pr-rules.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 
 interface Pull {
