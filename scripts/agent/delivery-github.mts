@@ -203,10 +203,6 @@ export function github(repo: string, binary: string, execute = run) {
       if (latest.status === 'completed' && ci === 'pending') ci = 'infrastructure';
     }
     const checks = api('commits/' + head + '/check-runs?filter=latest&per_page=100');
-    const approvals = rows(checks.check_runs).filter(
-      (c) =>
-        c.name === APPROVAL_CHECK && c.head_sha === head && record(c.app).slug === 'github-actions',
-    );
     const approvalRuns = rows(
       api(
         'actions/workflows/agent-approval.yml/runs?event=pull_request&head_sha=' +
@@ -219,6 +215,21 @@ export function github(repo: string, binary: string, execute = run) {
         (r) => r.head_sha === head && rows(r.pull_requests).some((link) => link.number === pr),
       )
       .sort((a, b) => numberId(b.id) - numberId(a.id))[0];
+    // Label and body edits cancel and restart the approval workflow, so one
+    // head can expose several approval check runs. Keep only the check run
+    // that belongs to the latest gate run's check suite.
+    const gateSuite = gate ? numberId(gate.check_suite_id) : 0;
+    const approvals = rows(checks.check_runs)
+      .filter(
+        (c) =>
+          c.name === APPROVAL_CHECK &&
+          c.head_sha === head &&
+          record(c.app).slug === 'github-actions' &&
+          gateSuite !== 0 &&
+          numberId(record(c.check_suite).id) === gateSuite,
+      )
+      .sort((a, b) => numberId(b.id) - numberId(a.id));
+    const approval = approvals[0];
     let human = true;
     if ((risk === 'protected' || risk === 'high') && gate?.conclusion === 'success') {
       const decisions = list('actions/runs/' + numberId(gate.id) + '/approvals').filter((d) =>
@@ -231,8 +242,7 @@ export function github(repo: string, binary: string, execute = run) {
     }
     const approved =
       human &&
-      approvals.length === 1 &&
-      approvals[0]?.conclusion === 'success' &&
+      approval?.conclusion === 'success' &&
       risk !== 'unknown' &&
       gate?.conclusion === 'success' &&
       rows(gate.pull_requests).some((link) => link.number === pr && record(link.base).sha === base);

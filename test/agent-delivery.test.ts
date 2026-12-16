@@ -82,7 +82,7 @@ test('four exact successful jobs required, no rework for infrastructure or queue
   );
 });
 import { reconcile } from '../scripts/agent/delivery-cli.mts';
-import { admitted } from '../scripts/agent/delivery-github.mts';
+import { admitted, github } from '../scripts/agent/delivery-github.mts';
 import { evaluatePullRequest } from '../scripts/agent/pr-guard.mts';
 test('native admission is bound to the reviewed revision and retains the environment gate', () => {
   const pr = {
@@ -112,6 +112,62 @@ test('native admission is bound to the reviewed revision and retains the environ
     assert.equal(admitted({ ...current, ...patch }, current.head, false), false);
   }
   assert.equal(admitted(current, 'f'.repeat(40), true), false);
+});
+
+test('approval evidence follows the latest gate suite after concurrent reruns', () => {
+  const head = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const ciRun = {
+    id: 12,
+    head_sha: head,
+    event: 'pull_request',
+    run_attempt: 1,
+    status: 'completed',
+    conclusion: 'success',
+    pull_requests: [{ number: 42, base: { sha: base }, head: { sha: head } }],
+  };
+  const gate = {
+    id: 21,
+    check_suite_id: 333,
+    head_sha: head,
+    event: 'pull_request',
+    status: 'completed',
+    conclusion: 'success',
+    pull_requests: [{ number: 42, base: { sha: base }, head: { sha: head } }],
+  };
+  const approval = (id: number, suite: number, conclusion: string) => ({
+    id,
+    name: 'Check human approval',
+    head_sha: head,
+    app: { slug: 'github-actions' },
+    conclusion,
+    check_suite: { id: suite },
+  });
+  const execute = (_binary: string, args: string[]) => {
+    const path = args.at(-1) ?? '';
+    if (path.includes('/files?'))
+      return JSON.stringify([[{ filename: 'packages/review-core/src/kernel.ts' }]]);
+    if (path.includes('actions/workflows/ci.yml/runs?'))
+      return JSON.stringify({ workflow_runs: [ciRun] });
+    if (path.includes('/attempts/'))
+      return JSON.stringify({
+        total_count: REQUIRED_CHECKS.length,
+        jobs: REQUIRED_CHECKS.map((name) => ({ name, conclusion: 'success' })),
+      });
+    if (path.includes('/check-runs?'))
+      return JSON.stringify({
+        check_runs: [
+          approval(1, 111, 'success'),
+          approval(2, 222, 'cancelled'),
+          approval(3, 333, 'success'),
+        ],
+      });
+    if (path.includes('actions/workflows/agent-approval.yml/runs?'))
+      return JSON.stringify({ workflow_runs: [gate] });
+    throw new Error('Unexpected operation ' + args.join(' '));
+  };
+  const client = github('owner/project', 'gh', execute);
+  assert.equal(client.standaloneAdmission(42, head, base, ['risk:normal'], 1), true);
 });
 test('dispatch retries are idempotent, defects have evidence, stale reports fail', () => {
   const first = { ...current, reviewed: false };
