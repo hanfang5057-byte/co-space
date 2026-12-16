@@ -223,12 +223,13 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
   if (o.dependencies.length) return state('waiting_dependencies', 'dependency_open', 'coordinator');
   if (o.risk === 'unknown') return state('paused', 'missing_risk', 'maintainer');
   const requested = o.changesRequested;
-  const repair = Boolean(o.conflict || defects.length || requested);
+  const currentFeedback = requested?.commitId === o.head ? requested : undefined;
+  const repair = Boolean(o.conflict || defects.length || currentFeedback);
   if (repair) {
     enqueue(
       'repair',
-      requested ? ['review', requested.id, requested.commitId] : 0,
-      requested ? feedbackText(requested) : '',
+      currentFeedback ? ['review', currentFeedback.id, currentFeedback.commitId] : 0,
+      currentFeedback ? feedbackText(currentFeedback) : '',
     );
   } else {
     if (o.behind) enqueue('sync');
@@ -258,8 +259,8 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
           : task.heartbeat
             ? 'running'
             : 'claimed';
-    const blockers = requested
-      ? [feedbackText(requested)]
+    const blockers = currentFeedback
+      ? [feedbackText(currentFeedback)]
       : detection.problems.length
         ? [...detection.problems]
         : [task.kind === 'repair' ? 'Repair is required' : 'Waiting for ' + task.kind];
@@ -313,6 +314,11 @@ export function planDelivery(o: Observation, previous: Task[], now: number) {
     );
   }
   const human = detection.human.map((item) => `${item.owner}: ${item.missing}`);
+  if (requested && requested.commitId !== o.head)
+    return state('awaiting_decision', 're_review_required', 'maintainer', [
+      `Review #${requested.id} requested changes on an earlier head; re-verify the new push and wait for maintainer re-review`,
+      ...human,
+    ]);
   if (detection.state === 'human_pending' && !o.approved)
     return state('awaiting_decision', 'human_acceptance', 'maintainer', human);
   if (requiresHumanDecision(o)) {

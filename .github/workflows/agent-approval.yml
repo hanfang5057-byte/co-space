@@ -146,16 +146,17 @@ jobs:
           test "$(jq -r '.base.sha' <<< "$current")" = "$BASE_SHA"
           test "$(jq -r '.state' <<< "$current")" = "open"
           if [ "$NATIVE" = "true" ]; then
+            base_time="$(gh api "repos/$REPO/commits/$BASE_SHA" --jq '.commit.committer.date')"
             gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews?per_page=100" > "$RUNNER_TEMP/reviews.json"
-            jq -e --arg head "$HEAD_SHA" '
+            jq -e --arg head "$HEAD_SHA" --arg baseTime "$base_time" '
               (add // [])
               | map(select(.user.id == 230938498))
               | map(select(.state != "DISMISSED" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED")))
               | sort_by([.submitted_at, .id])
               | last
-              | (.state == "APPROVED" and .commit_id == $head)
+              | (.state == "APPROVED" and .commit_id == $head and .submitted_at >= $baseTime)
             ' "$RUNNER_TEMP/reviews.json" > /dev/null
-            echo "Native maintainer approval recorded for $HEAD_SHA."
+            echo "Native maintainer approval recorded for $HEAD_SHA and baseline $BASE_SHA."
             exit 0
           fi
           # A successful environment job alone does not prove anyone approved.

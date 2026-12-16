@@ -19,6 +19,8 @@ function fixture(overrides: Record<string, unknown> = {}) {
     labels: ['risk:normal'],
     head,
     base,
+    baseTime: '2026-01-01T00:00:00Z',
+    gateEvent: 'pull_request',
     evidenceHead: head,
     evidenceBase: base,
     evidenceState: 'complete' as 'complete' | 'human',
@@ -126,7 +128,11 @@ function fixture(overrides: Record<string, unknown> = {}) {
         labels: [],
         body: 'Priority: p1\nWrite-Scope: []\nExclusive-Resources: []',
       });
-    if (path.includes('/commits/dev')) return JSON.stringify({ sha: state.base });
+    if (path.includes('/commits/dev'))
+      return JSON.stringify({
+        sha: state.base,
+        commit: { committer: { date: state.baseTime } },
+      });
     if (path.includes('/actions/workflows/ci.yml/runs'))
       return JSON.stringify({ workflow_runs: [ciRun] });
     if (path.includes('/attempts/'))
@@ -147,8 +153,10 @@ function fixture(overrides: Record<string, unknown> = {}) {
           },
         ],
       });
-    if (path.includes('/actions/workflows/agent-approval.yml/runs'))
-      return JSON.stringify({ workflow_runs: [gate] });
+    if (path.includes('/actions/workflows/agent-approval.yml/runs')) {
+      const event = /event=([^&]+)/u.exec(path)?.[1] ?? '';
+      return JSON.stringify({ workflow_runs: event === state.gateEvent ? [gate] : [] });
+    }
     if (path.includes('/actions/runs/21/approvals'))
       return JSON.stringify([
         state.envApproved
@@ -292,4 +300,28 @@ test('human acceptance evidence requires a human decision but keeps personal PRs
     envApproved: false,
   });
   assert.equal(personalRejected.client.admission(pr, head, true), false);
+});
+
+test('a review-triggered native approval advances without editing the PR', () => {
+  const { client, state } = fixture({ gateEvent: 'pull_request_review' });
+  assert.equal(client.admission(pr, state.head, true), true);
+  const observation = client.observe(pr);
+  assert.equal(observation.approved, true);
+  assert.equal(planDelivery(observation, [], Date.now()).phase, 'eligible');
+});
+
+test('an old native approval does not bind to an advanced base with the same head', () => {
+  const nextBase = 'e'.repeat(40);
+  const advanced = fixture({
+    base: nextBase,
+    evidenceBase: nextBase,
+    baseTime: '2026-01-03T00:00:00Z',
+    gateBase: nextBase,
+    gateHead: head,
+  });
+  const observation = advanced.client.observe(pr);
+  assert.equal(observation.evidence?.state, 'complete');
+  assert.equal(observation.approved, false);
+  assert.equal(advanced.client.admission(pr, head, true), false);
+  assert.equal(planDelivery(observation, [], Date.now()).reason, 'approval_required');
 });

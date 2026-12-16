@@ -572,7 +572,14 @@ test('maintainer request changes creates an actionable repair task and blocks me
   );
   assert.equal(admitted({ ...obs, approved: true }, current.head, false), false);
   const nextHead = { ...obs, head: 'd'.repeat(40), approved: false };
-  assert.equal(planDelivery(nextHead, plan.tasks, 3).phase, 'rework');
+  const afterPush = planDelivery(nextHead, plan.tasks, 3);
+  assert.equal(afterPush.phase, 'awaiting_decision');
+  assert.equal(afterPush.reason, 're_review_required');
+  assert.equal(
+    afterPush.tasks.some((entry) => entry.kind === 'repair'),
+    false,
+  );
+  assert.ok(afterPush.blockers.some((blocker) => blocker.includes('earlier head')));
 });
 
 test('the state writer is isolated behind read-only preflight and maintainer approval', () => {

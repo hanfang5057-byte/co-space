@@ -38,7 +38,7 @@ export interface PullReview {
   submittedAt: string;
 }
 /** Only maintainer reviews count; issue comments and labels never become approval. */
-export function reviewState(reviews: PullReview[], head: string) {
+export function reviewState(reviews: PullReview[], head: string, baseTime = '') {
   const ordered = reviews
     .filter(
       (review) =>
@@ -50,7 +50,12 @@ export function reviewState(reviews: PullReview[], head: string) {
   const latest = [...ordered].reverse()[0];
   let nativeApproved = false;
   let changesRequested: ReviewFeedback | undefined;
-  if (latest?.state === 'APPROVED' && latest.commitId === head) nativeApproved = true;
+  if (
+    latest?.state === 'APPROVED' &&
+    latest.commitId === head &&
+    (!baseTime || latest.submittedAt >= baseTime)
+  )
+    nativeApproved = true;
   if (latest?.state === 'CHANGES_REQUESTED') {
     changesRequested = {
       id: latest.id,
@@ -95,7 +100,9 @@ export function github(repo: string, binary: string, execute = run) {
   function readSnapshot(pr: number): Observation {
     const path = 'pulls/' + numberId(pr);
     const p = api(path);
-    const base = sha(api('commits/dev').sha);
+    const dev = api('commits/dev');
+    const base = sha(dev.sha);
+    const baseTime = string(record(record(dev.commit).committer).date ?? '');
     const head = sha(record(p.head).sha);
     const body = string(p.body ?? '');
     const author = string(record(p.user).login);
@@ -131,7 +138,7 @@ export function github(repo: string, binary: string, execute = run) {
       });
     });
     const evidence = assessEvidence(body, { pr, head, base });
-    const review = readReview(pr, head, author);
+    const review = readReview(pr, head, author, baseTime);
     const { ci, approved, risk, runId, runAttempt } = checksFor(
       pr,
       head,
@@ -191,7 +198,7 @@ export function github(repo: string, binary: string, execute = run) {
     };
   }
   /** Only actual maintainer reviews count; comments and labels never become approval. */
-  function readReview(pr: number, head: string, author: string) {
+  function readReview(pr: number, head: string, author: string, baseTime: string) {
     const nativeMode = Boolean(agentRole(author));
     const reviews: PullReview[] = list('pulls/' + pr + '/reviews?per_page=100').map((review) => ({
       id: numberId(review.id),
@@ -202,7 +209,7 @@ export function github(repo: string, binary: string, execute = run) {
       userId: numberId(record(review.user).id),
       submittedAt: string(review.submitted_at ?? ''),
     }));
-    const state = reviewState(reviews, head);
+    const state = reviewState(reviews, head, baseTime);
     if (state.changesRequested) {
       state.changesRequested.comments = list('pulls/' + pr + '/comments?per_page=100')
         .filter((comment) => comment.pull_request_review_id === state.changesRequested?.id)
@@ -292,25 +299,40 @@ export function github(repo: string, binary: string, execute = run) {
       if (latest.status === 'completed' && ci === 'pending') ci = 'infrastructure';
     }
     const checks = api('commits/' + head + '/check-runs?filter=latest&per_page=100');
-    const approvalRuns = rows(
-      api(
-        'actions/workflows/agent-approval.yml/runs?event=pull_request&head_sha=' +
-          head +
-          '&per_page=100',
-      ).workflow_runs,
+    const approvalRuns = ['pull_request', 'pull_request_review'].flatMap((event) =>
+      rows(
+        api(
+          'actions/workflows/agent-approval.yml/runs?event=' +
+            event +
+            '&head_sha=' +
+            head +
+            '&per_page=100',
+        ).workflow_runs,
+      ),
     );
+    const linksFor = (run: Record<string, unknown>) => {
+      const direct = Array.isArray(run.pull_requests) ? run.pull_requests.map(record) : [];
+      if (direct.length || typeof run.check_suite_id !== 'number') return direct;
+      try {
+        const suite = api('check-suites/' + numberId(run.check_suite_id));
+        return Array.isArray(suite.pull_requests) ? suite.pull_requests.map(record) : [];
+      } catch {
+        return [];
+      }
+    };
     const gate = approvalRuns
+      .map((run) => ({ run, links: linksFor(run) }))
       .filter(
-        (r) =>
-          r.head_sha === head &&
-          rows(r.pull_requests).some(
+        ({ run, links }) =>
+          run.head_sha === head &&
+          links.some(
             (link) =>
               link.number === pr &&
               record(link.head).sha === head &&
               record(link.base).sha === base,
           ),
       )
-      .sort((a, b) => numberId(b.id) - numberId(a.id))[0];
+      .sort((a, b) => numberId(b.run.id) - numberId(a.run.id))[0]?.run;
     // Label and body edits cancel and restart the approval workflow, so one
     // head can expose several approval check runs. Keep only the check run
     // that belongs to the latest gate run's check suite.
