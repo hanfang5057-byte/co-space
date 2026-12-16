@@ -38,7 +38,7 @@ export interface PullReview {
   submittedAt: string;
 }
 /** Only maintainer reviews count; issue comments and labels never become approval. */
-export function reviewState(reviews: PullReview[], head: string, baseTime = '') {
+export function reviewState(reviews: PullReview[], head: string) {
   const ordered = reviews
     .filter(
       (review) =>
@@ -50,12 +50,7 @@ export function reviewState(reviews: PullReview[], head: string, baseTime = '') 
   const latest = [...ordered].reverse()[0];
   let nativeApproved = false;
   let changesRequested: ReviewFeedback | undefined;
-  if (
-    latest?.state === 'APPROVED' &&
-    latest.commitId === head &&
-    (!baseTime || latest.submittedAt >= baseTime)
-  )
-    nativeApproved = true;
+  if (latest?.state === 'APPROVED' && latest.commitId === head) nativeApproved = true;
   if (latest?.state === 'CHANGES_REQUESTED') {
     changesRequested = {
       id: latest.id,
@@ -100,9 +95,7 @@ export function github(repo: string, binary: string, execute = run) {
   function readSnapshot(pr: number): Observation {
     const path = 'pulls/' + numberId(pr);
     const p = api(path);
-    const dev = api('commits/dev');
-    const base = sha(dev.sha);
-    const baseTime = string(record(record(dev.commit).committer).date ?? '');
+    const base = sha(api('commits/dev').sha);
     const head = sha(record(p.head).sha);
     const body = string(p.body ?? '');
     const author = string(record(p.user).login);
@@ -138,7 +131,7 @@ export function github(repo: string, binary: string, execute = run) {
       });
     });
     const evidence = assessEvidence(body, { pr, head, base });
-    const review = readReview(pr, head, author, baseTime);
+    const review = readReview(pr, head, author);
     const { ci, approved, risk, runId, runAttempt } = checksFor(
       pr,
       head,
@@ -198,7 +191,7 @@ export function github(repo: string, binary: string, execute = run) {
     };
   }
   /** Only actual maintainer reviews count; comments and labels never become approval. */
-  function readReview(pr: number, head: string, author: string, baseTime: string) {
+  function readReview(pr: number, head: string, author: string) {
     const nativeMode = Boolean(agentRole(author));
     const reviews: PullReview[] = list('pulls/' + pr + '/reviews?per_page=100').map((review) => ({
       id: numberId(review.id),
@@ -209,7 +202,7 @@ export function github(repo: string, binary: string, execute = run) {
       userId: numberId(record(review.user).id),
       submittedAt: string(review.submitted_at ?? ''),
     }));
-    const state = reviewState(reviews, head, baseTime);
+    const state = reviewState(reviews, head);
     if (state.changesRequested) {
       state.changesRequested.comments = list('pulls/' + pr + '/comments?per_page=100')
         .filter((comment) => comment.pull_request_review_id === state.changesRequested?.id)
@@ -224,6 +217,7 @@ export function github(repo: string, binary: string, execute = run) {
     return {
       nativeMode,
       nativeApproved: state.nativeApproved,
+      ...(state.nativeApproved && state.latest ? { approvedReviewId: state.latest.id } : {}),
       ...(state.changesRequested ? { changesRequested: state.changesRequested } : {}),
     };
   }
@@ -237,7 +231,12 @@ export function github(repo: string, binary: string, execute = run) {
     standalone: boolean,
     author = '',
     humanAcceptance = false,
-    review?: { nativeMode: boolean; nativeApproved: boolean; changesRequested?: ReviewFeedback },
+    review?: {
+      nativeMode: boolean;
+      nativeApproved: boolean;
+      approvedReviewId?: number;
+      changesRequested?: ReviewFeedback;
+    },
   ) {
     const path = 'pulls/' + pr;
     const files = list(path + '/files?per_page=100');
@@ -354,10 +353,69 @@ export function github(repo: string, binary: string, execute = run) {
       )
       .sort((a, b) => numberId(b.id) - numberId(a.id));
     const approval = approvals[0];
+    interface ApprovalRecord {
+      base: string;
+      mode: 'native' | 'env';
+      review?: number;
+      run: number;
+    }
+    const approvalRecord = (): ApprovalRecord | undefined => {
+      const name = 'cospace-approval/pr-' + pr;
+      const check = rows(checks.check_runs)
+        .filter(
+          (c) =>
+            c.name === name &&
+            c.head_sha === head &&
+            record(c.app).slug === 'github-actions' &&
+            c.conclusion === 'success',
+        )
+        .sort((a, b) => numberId(b.id) - numberId(a.id))[0];
+      if (!check) return undefined;
+      const output = record(check.output);
+      const title = typeof output.title === 'string' ? output.title : '';
+      const fields = new Map<string, string>();
+      for (const part of title.split(';')) {
+        const index = part.indexOf('=');
+        if (index > 0) fields.set(part.slice(0, index), part.slice(index + 1));
+      }
+      const baseValue = fields.get('base') ?? '';
+      const mode = fields.get('mode');
+      const runRaw = fields.get('run') ?? '';
+      const reviewRaw = fields.get('review');
+      if (!/^[a-f0-9]{40}$/u.test(baseValue) || (mode !== 'native' && mode !== 'env'))
+        return undefined;
+      if (!/^\d+$/u.test(runRaw)) return undefined;
+      const review = reviewRaw && /^\d+$/u.test(reviewRaw) ? Number(reviewRaw) : undefined;
+      if (mode === 'native' && !review) return undefined;
+      return {
+        base: baseValue,
+        mode,
+        ...(review ? { review } : {}),
+        run: Number(runRaw),
+      };
+    };
     let human = true;
     if (decisionRequired && gate?.conclusion === 'success') {
+      const recorded = approvalRecord();
       if (nativeMode) {
-        human = Boolean(review?.nativeApproved);
+        const reviewRun = recorded
+          ? approvalRuns.find(
+              (run) =>
+                numberId(run.id) === recorded.run &&
+                run.event === 'pull_request_review' &&
+                run.conclusion === 'success' &&
+                run.head_sha === head,
+            )
+          : undefined;
+        human = Boolean(
+          review?.nativeApproved &&
+          review.approvedReviewId !== undefined &&
+          recorded &&
+          recorded.mode === 'native' &&
+          recorded.base === base &&
+          recorded.review === review.approvedReviewId &&
+          reviewRun,
+        );
       } else {
         const decisions = list('actions/runs/' + numberId(gate.id) + '/approvals').filter((d) =>
           rows(d.environments).some((e) => e.name === 'agent-human-approval'),
@@ -365,7 +423,13 @@ export function github(repo: string, binary: string, execute = run) {
         human =
           decisions.length === 1 &&
           decisions[0]?.state === 'approved' &&
-          record(decisions[0].user).id === 230938498;
+          record(decisions[0].user).id === 230938498 &&
+          Boolean(
+            recorded &&
+            recorded.mode === 'env' &&
+            recorded.base === base &&
+            recorded.run === numberId(gate.id),
+          );
       }
     } else if (decisionRequired) {
       human = false;

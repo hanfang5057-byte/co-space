@@ -116,7 +116,10 @@ test('the approval gate waits on a protected environment and fails closed', () =
   );
 
   assert.match(workflow, /^ {2}contents: read\n {2}pull-requests: read$/m);
-  assert.doesNotMatch(workflow, /^ +\w+: write$/m);
+  assert.deepEqual(
+    [...new Set([...workflow.matchAll(/^ +\w+: (write)$/gm)].map((match) => match[0].trim()))],
+    ['checks: write'],
+  );
   assert.doesNotMatch(workflow, /secrets\./u);
   assert.match(workflow, /group: agent-approval-\$\{\{ github\.event\.pull_request\.number \}\}/u);
   assert.match(workflow, /cancel-in-progress: true/u);
@@ -142,8 +145,9 @@ test('the approval gate waits on a protected environment and fails closed', () =
   assert.match(workflow, /REQUIRED" != "true" \] && \[ "\$REQUIRED" != "false"/u);
   assert.match(workflow, /true\|false\) ;;/u);
   assert.match(workflow, /native == 'true'|NATIVE" = "true"/u);
-  assert.match(workflow, /commits\/\$BASE_SHA/u);
-  assert.match(workflow, /submitted_at >= \$baseTime/u);
+  assert.match(workflow, /cospace-approval\/pr-/u);
+  assert.match(workflow, /check-runs/u);
+  assert.match(workflow, /base=\$BASE_SHA/u);
   assert.match(workflow, /! -f scripts\/agent\/approval\.mts/u);
   assert.doesNotMatch(workflow, /npm publish|gh release|tcb hosting/u);
 });

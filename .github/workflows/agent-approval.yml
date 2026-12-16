@@ -120,6 +120,12 @@ jobs:
     environment: ${{ needs.classify.outputs.required == 'true' && needs.classify.outputs.native != 'true' && 'agent-human-approval' || 'agent-ordinary' }}
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - name: Fail closed unless the current head is approved
         env:
@@ -131,6 +137,11 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          REVIEW_STATE: ${{ github.event.review.state }}
+          REVIEW_ID: ${{ github.event.review.id }}
+          REVIEW_COMMIT: ${{ github.event.review.commit_id }}
+          REVIEW_USER_ID: ${{ github.event.review.user.id }}
         run: |
           if [ "$CLASSIFY" != "success" ]; then
             echo "Approval requirement was not classified; refusing to pass." >&2
@@ -145,18 +156,73 @@ jobs:
           test "$(jq -r '.head.sha' <<< "$current")" = "$HEAD_SHA"
           test "$(jq -r '.base.sha' <<< "$current")" = "$BASE_SHA"
           test "$(jq -r '.state' <<< "$current")" = "open"
+          approval_name="cospace-approval/pr-$PR"
+          write_record() {
+            jq -n --arg name "$approval_name" --arg head "$HEAD_SHA" --arg title "$1" \
+              --arg summary "Persisted approval record for PR #$PR at head $HEAD_SHA against base $BASE_SHA." \
+              '{name:$name,head_sha:$head,status:"completed",conclusion:"success",output:{title:$title,summary:$summary}}' \
+              | gh api --method POST "repos/$REPO/check-runs" --input - >/dev/null
+          }
           if [ "$NATIVE" = "true" ]; then
-            base_time="$(gh api "repos/$REPO/commits/$BASE_SHA" --jq '.commit.committer.date')"
             gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews?per_page=100" > "$RUNNER_TEMP/reviews.json"
-            jq -e --arg head "$HEAD_SHA" --arg baseTime "$base_time" '
+            latest_id="$(jq -r '
               (add // [])
               | map(select(.user.id == 230938498))
               | map(select(.state != "DISMISSED" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED")))
               | sort_by([.submitted_at, .id])
-              | last
-              | (.state == "APPROVED" and .commit_id == $head and .submitted_at >= $baseTime)
-            ' "$RUNNER_TEMP/reviews.json" > /dev/null
-            echo "Native maintainer approval recorded for $HEAD_SHA and baseline $BASE_SHA."
+              | last | .id // empty
+            ' "$RUNNER_TEMP/reviews.json")"
+            latest_state="$(jq -r '
+              (add // [])
+              | map(select(.user.id == 230938498))
+              | map(select(.state != "DISMISSED" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED")))
+              | sort_by([.submitted_at, .id])
+              | last | .state // empty
+            ' "$RUNNER_TEMP/reviews.json")"
+            latest_commit="$(jq -r '
+              (add // [])
+              | map(select(.user.id == 230938498))
+              | map(select(.state != "DISMISSED" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED")))
+              | sort_by([.submitted_at, .id])
+              | last | .commit_id // empty
+            ' "$RUNNER_TEMP/reviews.json")"
+            if [ "$EVENT_NAME" = "pull_request_review" ] && [ "$REVIEW_STATE" = "APPROVED" ] \
+              && [ "$REVIEW_USER_ID" = "230938498" ] && [ "$REVIEW_COMMIT" = "$HEAD_SHA" ] \
+              && [ "$REVIEW_ID" = "$latest_id" ] && [ "$latest_state" = "APPROVED" ] \
+              && [ "$latest_commit" = "$HEAD_SHA" ]; then
+              write_record "base=$BASE_SHA;mode=native;review=$REVIEW_ID;run=$GITHUB_RUN_ID"
+              echo "Native maintainer approval record written for $HEAD_SHA and baseline $BASE_SHA."
+              exit 0
+            fi
+            gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=latest&per_page=100" > "$RUNNER_TEMP/check-runs.json"
+            title="$(jq -r --arg name "$approval_name" --arg head "$HEAD_SHA" '
+              [.check_runs[] | select(.name == $name and .head_sha == $head and .conclusion == "success" and .app.slug == "github-actions")]
+              | sort_by(.id) | last | .output.title // empty
+            ' "$RUNNER_TEMP/check-runs.json")"
+            rec_base=""; rec_mode=""; rec_review=""; rec_run=""
+            IFS=';' read -r -a parts <<< "$title"
+            for part in "${parts[@]}"; do
+              case "$part" in
+                base=*) rec_base="${part#base=}" ;;
+                mode=*) rec_mode="${part#mode=}" ;;
+                review=*) rec_review="${part#review=}" ;;
+                run=*) rec_run="${part#run=}" ;;
+              esac
+            done
+            test "$rec_base" = "$BASE_SHA"
+            test "$rec_mode" = "native"
+            test "$rec_review" = "$latest_id"
+            test "$latest_state" = "APPROVED"
+            test "$latest_commit" = "$HEAD_SHA"
+            case "$rec_run" in ''|*[!0-9]*) exit 1 ;; esac
+            gh api "repos/$REPO/actions/runs/$rec_run" > "$RUNNER_TEMP/approval-run.json"
+            jq -e --arg head "$HEAD_SHA" '
+              .name == "Agent approval gate" and
+              .event == "pull_request_review" and
+              .head_sha == $head and
+              .conclusion == "success"
+            ' "$RUNNER_TEMP/approval-run.json" > /dev/null
+            echo "Native maintainer approval record verified for $HEAD_SHA and baseline $BASE_SHA."
             exit 0
           fi
           # A successful environment job alone does not prove anyone approved.
@@ -167,4 +233,5 @@ jobs:
               length == 1 and .[0].state == "approved" and
               .[0].user.id == 230938498 and .[0].user.login == "hanfang5057-byte")
           ' "$RUNNER_TEMP/decisions.json" > /dev/null
-          echo "Human approval recorded for $HEAD_SHA."
+          write_record "base=$BASE_SHA;mode=env;run=$GITHUB_RUN_ID"
+          echo "Human approval recorded for $HEAD_SHA and baseline $BASE_SHA."

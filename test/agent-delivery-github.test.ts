@@ -22,6 +22,10 @@ function fixture(overrides: Record<string, unknown> = {}) {
     baseTime: '2026-01-01T00:00:00Z',
     gateEvent: 'pull_request_review',
     emptyGateLinks: false,
+    recordBase: base,
+    recordMode: '',
+    recordReview: 1,
+    recordRun: 21,
     evidenceHead: head,
     evidenceBase: base,
     evidenceState: 'complete' as 'complete' | 'human',
@@ -86,7 +90,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     id: 21,
     check_suite_id: 333,
     head_sha: state.gateHead,
-    event: 'pull_request',
+    event: state.gateEvent,
     run_attempt: 1,
     status: 'completed',
     conclusion: state.gateConclusion,
@@ -109,6 +113,12 @@ function fixture(overrides: Record<string, unknown> = {}) {
     conclusion: state.ciConclusion === 'cancelled' ? 'cancelled' : 'completed',
     pull_requests: [{ number: pr, base: { sha: state.base }, head: { sha: state.head } }],
   };
+  const recordMode =
+    state.recordMode || (state.author.startsWith('cospace-issue-agent') ? 'native' : 'env');
+  const recordTitle =
+    recordMode === 'native'
+      ? `base=${state.recordBase};mode=native;review=${state.recordReview};run=${state.recordRun}`
+      : `base=${state.recordBase};mode=env;run=${state.recordRun}`;
   const execute = (_binary: string, args: string[]) => {
     const joined = args.join(' ');
     const path = args.find((arg) => arg.startsWith('repos/' + repo + '/')) ?? '';
@@ -153,6 +163,15 @@ function fixture(overrides: Record<string, unknown> = {}) {
             app: { slug: 'github-actions' },
             conclusion: state.approvalConclusion,
             check_suite: { id: 333 },
+          },
+          {
+            id: 4,
+            name: 'cospace-approval/pr-' + pr,
+            head_sha: state.head,
+            app: { slug: 'github-actions' },
+            conclusion: 'success',
+            check_suite: { id: 444 },
+            output: { title: recordTitle, summary: 'approval record' },
           },
         ],
       });
@@ -324,15 +343,39 @@ test('an old native approval does not bind to an advanced base with the same hea
   const advanced = fixture({
     base: nextBase,
     evidenceBase: nextBase,
-    baseTime: '2026-01-03T00:00:00Z',
+    // The new base commit is older than the review timestamp; base identity
+    // must come from the persisted approval record, not timestamps.
+    baseTime: '2025-12-31T00:00:00Z',
     gateBase: nextBase,
     gateHead: head,
+    recordBase: base,
   });
   const observation = advanced.client.observe(pr);
   assert.equal(observation.evidence?.state, 'complete');
   assert.equal(observation.approved, false);
   assert.equal(advanced.client.admission(pr, head, true), false);
   assert.equal(planDelivery(observation, [], Date.now()).reason, 'approval_required');
+
+  const reapproved = fixture({
+    base: nextBase,
+    evidenceBase: nextBase,
+    baseTime: '2025-12-31T00:00:00Z',
+    gateBase: nextBase,
+    gateHead: head,
+    recordBase: nextBase,
+    recordReview: 2,
+    reviews: [
+      {
+        id: 2,
+        state: 'APPROVED',
+        commit_id: head,
+        user: { id: 230938498, login: 'hanfang5057-byte' },
+        body: '',
+        submitted_at: '2026-01-04T00:00:00Z',
+      },
+    ],
+  });
+  assert.equal(reapproved.client.admission(pr, head, true), true);
 });
 
 test('a review-triggered run without direct PR links resolves its suite links', () => {
