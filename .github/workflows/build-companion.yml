@@ -257,9 +257,9 @@ jobs:
           for file in "$assets"/*; do
             verified=false
             for attempt in 1 2 3 4 5 6; do
-              if gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
-                --signer-workflow "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/build-companion.yml" \
-                --source-digest "$GITHUB_SHA" --source-ref refs/heads/main >/dev/null 2>&1; then
+              if node scripts/verify-release-provenance.mts "$file" \
+                "$GITHUB_REPOSITORY" .github/workflows/build-companion.yml \
+                refs/heads/main "$GITHUB_SHA" >/dev/null 2>&1; then
                 verified=true
                 break
               fi

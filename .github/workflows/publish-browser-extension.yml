@@ -85,9 +85,9 @@ jobs:
           node -e 'const m=require(process.argv[1]);for(const a of m.assets)console.log(a.name)' \
             "$candidate/release-candidate.json" > "$RUNNER_TEMP/extension-assets.txt"
           while IFS= read -r asset; do
-            gh attestation verify "$candidate/$asset" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/prepare-browser-extension.yml" \
-              --source-digest "$RELEASE_COMMIT" --source-ref refs/heads/main
+            node scripts/verify-release-provenance.mts "$candidate/$asset" \
+              "$GITHUB_REPOSITORY" .github/workflows/prepare-browser-extension.yml \
+              refs/heads/main "$RELEASE_COMMIT"
           done < "$RUNNER_TEMP/extension-assets.txt"
       - name: Check whether this approved candidate was already submitted
         id: release
