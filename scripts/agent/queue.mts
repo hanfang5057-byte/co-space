@@ -196,6 +196,8 @@ export interface MergeBlocker {
   message: string;
 }
 export interface MergeSnapshot {
+  /** Only an explicitly identified standalone PR can omit the batch receipt. */
+  standalone?: boolean;
   number: number;
   state: string;
   merged: boolean;
@@ -264,7 +266,7 @@ export function mergeReadiness(
     snapshot.mergeState !== 'CLEAN'
   )
     add('blocked', 'GitHub reports merge state ' + snapshot.mergeState + '.');
-  if (!reviewedHead(snapshot.body, snapshot.head))
+  if (!snapshot.standalone && !reviewedHead(snapshot.body, snapshot.head))
     add('review', 'The current head has no valid batch review receipt.');
   if (snapshot.reviewDecision === 'CHANGES_REQUESTED')
     add('changes', 'A reviewer requested changes.');

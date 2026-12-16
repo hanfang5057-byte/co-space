@@ -109,7 +109,9 @@ export function reviewedHead(body: string, head: string) {
 }
 
 /** Batch PRs use the reviewed `codex/issue-*` branch shape and a review receipt. */
-export function isBatchPullRequest(input: PullRequestGuardInput) {
+export function isBatchPullRequest(
+  input: Pick<PullRequestGuardInput, 'branch' | 'labels' | 'body'>,
+) {
   return (
     input.branch?.startsWith('codex/issue-') === true ||
     input.labels.some((label) => ['agent:batch', 'agent:deferred'].includes(label)) ||

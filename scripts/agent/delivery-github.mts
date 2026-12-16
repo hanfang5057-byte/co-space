@@ -23,14 +23,14 @@ function rows(input: unknown) {
   return input.map(record);
 }
 /** Read-only GitHub adapter. Never executes code from an observed branch. */
-export function github(repo: string, binary: string) {
+export function github(repo: string, binary: string, execute = run) {
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repo)) throw Error('Invalid repository');
   function api(path: string) {
-    return record(JSON.parse(run(binary, ['api', 'repos/' + repo + '/' + path])));
+    return record(JSON.parse(execute(binary, ['api', 'repos/' + repo + '/' + path])));
   }
   function list(path: string) {
     const pages: unknown = JSON.parse(
-      run(binary, ['api', '--paginate', '--slurp', 'repos/' + repo + '/' + path]),
+      execute(binary, ['api', '--paginate', '--slurp', 'repos/' + repo + '/' + path]),
     );
     if (!Array.isArray(pages)) throw Error('Invalid pages');
     return pages.flatMap(rows);
@@ -85,8 +85,75 @@ export function github(repo: string, binary: string) {
         );
       });
     });
+    const { ci, approved, risk, runId, runAttempt } = checksFor(
+      pr,
+      head,
+      base,
+      labels,
+      p.changed_files,
+      false,
+    );
+    const after = api(path);
+    if (
+      record(after.head).sha !== head ||
+      sha(api('commits/dev').sha) !== base ||
+      after.state !== 'open' ||
+      after.body !== p.body ||
+      after.draft !== p.draft ||
+      names(after.labels).join() !== names(p.labels).join()
+    )
+      throw new SnapshotChanged('PR changed during observation');
+    return {
+      pr,
+      base,
+      head,
+      issue,
+      verification: labels.includes('agent:verify'),
+      risk,
+      dependencies: unmet,
+      run: runId,
+      runAttempt,
+      ci,
+      approved,
+      candidate:
+        after.mergeable === true && after.merge_commit_sha ? sha(after.merge_commit_sha) : '',
+      hold:
+        linked.state !== 'open' ||
+        after.auto_merge != null ||
+        after.draft !== false ||
+        labels.some((l) =>
+          [
+            'do-not-merge',
+            'needs-human',
+            'agent:blocked',
+            'agent:deferred',
+            'release:pending',
+          ].includes(l),
+        ),
+      behind: after.mergeable_state === 'behind' || record(after.base).sha !== base,
+      conflict:
+        labels.includes('agent:changes-requested') ||
+        labels.includes('agent:conflict') ||
+        after.mergeable === false ||
+        after.mergeable_state === 'dirty',
+      reviewed:
+        reviewedHead(body, head) &&
+        body.includes('**reviewedBase**\n' + base) &&
+        !labels.includes('agent:changes-requested'),
+    };
+  }
+  /** Verify CI and environment decisions against the same PR and revision. */
+  function checksFor(
+    pr: number,
+    head: string,
+    base: string,
+    labels: string[],
+    changedFiles: unknown,
+    standalone: boolean,
+  ) {
+    const path = 'pulls/' + pr;
     const files = list(path + '/files?per_page=100');
-    if (files.length !== p.changed_files) throw Error('Incomplete paths');
+    if (files.length !== changedFiles) throw Error('Incomplete paths');
     const protectedPath = files.some(
       (f) =>
         isProtectedPath(string(f.filename)) ||
@@ -100,7 +167,9 @@ export function github(repo: string, binary: string) {
           ? 'normal'
           : labels.includes('risk:low')
             ? 'low'
-            : 'unknown';
+            : standalone
+              ? 'normal'
+              : 'unknown';
     const runs = rows(
       api('actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + head + '&per_page=100')
         .workflow_runs,
@@ -167,61 +236,25 @@ export function github(repo: string, binary: string) {
       risk !== 'unknown' &&
       gate?.conclusion === 'success' &&
       rows(gate.pull_requests).some((link) => link.number === pr && record(link.base).sha === base);
-    const after = api(path);
-    if (
-      record(after.head).sha !== head ||
-      sha(api('commits/dev').sha) !== base ||
-      after.state !== 'open' ||
-      after.body !== p.body ||
-      after.draft !== p.draft ||
-      names(after.labels).join() !== names(p.labels).join()
-    )
-      throw new SnapshotChanged('PR changed during observation');
-    return {
-      pr,
-      base,
-      head,
-      issue,
-      verification: labels.includes('agent:verify'),
-      risk,
-      dependencies: unmet,
-      run: runId,
-      runAttempt: latest ? numberId(latest.run_attempt) : 0,
-      ci,
-      approved,
-      candidate:
-        after.mergeable === true && after.merge_commit_sha ? sha(after.merge_commit_sha) : '',
-      hold:
-        linked.state !== 'open' ||
-        after.auto_merge != null ||
-        after.draft !== false ||
-        labels.some((l) =>
-          [
-            'do-not-merge',
-            'needs-human',
-            'agent:blocked',
-            'agent:deferred',
-            'release:pending',
-          ].includes(l),
-        ),
-      behind: after.mergeable_state === 'behind' || record(after.base).sha !== base,
-      conflict:
-        labels.includes('agent:changes-requested') ||
-        labels.includes('agent:conflict') ||
-        after.mergeable === false ||
-        after.mergeable_state === 'dirty',
-      reviewed:
-        reviewedHead(body, head) &&
-        body.includes('**reviewedBase**\n' + base) &&
-        !labels.includes('agent:changes-requested'),
-    };
+
+    return { ci, approved, risk, runId, runAttempt: latest ? numberId(latest.run_attempt) : 0 };
+  }
+  function standaloneAdmission(
+    pr: number,
+    head: string,
+    base: string,
+    labels: string[],
+    changedFiles: unknown,
+  ) {
+    const evidence = checksFor(pr, sha(head), sha(base), labels, changedFiles, true);
+    return evidence.ci === 'passed' && evidence.approved;
   }
   function admission(pr: number, head: string, requireApproval: boolean) {
     const observed = observe(pr);
     if (observed.head !== head) return false;
     const data = decode(
       JSON.parse(
-        run(binary, [
+        execute(binary, [
           'api',
           'repos/' + repo + '/contents/delivery.json?ref=cospace-delivery-state',
           '-H',
@@ -243,7 +276,7 @@ export function github(repo: string, binary: string) {
       )
     );
   }
-  return { pulls, observe, admission, list, api };
+  return { pulls, observe, admission, standaloneAdmission, list, api };
 }
 
 /** Independent PR admission. The separate protected environment still decides approval. */

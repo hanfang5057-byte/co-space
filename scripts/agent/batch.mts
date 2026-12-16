@@ -1,4 +1,4 @@
-import { reviewedHead } from './pr-guard.mts';
+import { reviewedHead, isBatchPullRequest, agentRole } from './pr-guard.mts';
 import { github } from './delivery-github.mts';
 import { decode } from './delivery-store.mts';
 import { planDelivery } from './delivery.mts';
@@ -316,6 +316,13 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
     const links = parseClosingIssueNumbers(body);
     let issueLabels: string[] = [];
     if (links.length === 1) issueLabels = names(api('issues/' + links[0]).labels);
+    const branchName = text(branch.ref);
+    const standalone =
+      links.length === 0 &&
+      !isBatchPullRequest({ branch: branchName, labels, body }) &&
+      !labels.some((l) => l.startsWith('agent:')) &&
+      !agentRole(text(record(row.user).login)) &&
+      !body.includes('<!-- cospace-review');
     const current = detail(pr);
     const [owner, name] = full.split('/');
     if (!owner || !name) throw new Error('Invalid repository');
@@ -347,7 +354,11 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       (node) => record(node).isResolved === false,
     ).length;
     return {
+      row,
+      full,
+      branchName,
       snapshot: {
+        standalone,
         number: pr,
         state: string(row.state).toUpperCase(),
         merged: row.merged === true,
@@ -371,20 +382,59 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
 
   function readiness(pr: number) {
     if (!Number.isSafeInteger(pr) || pr < 1) throw new Error('Invalid pull request');
-    const { snapshot, link, managed } = readinessSnapshot(pr);
-    const admission =
-      adapters.admission?.(pr, snapshot.head) ??
-      github(
-        gh('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'),
-        'gh',
-      ).admission(pr, snapshot.head, true);
+    const { snapshot, link, managed, row, full, branchName } = readinessSnapshot(pr);
+    const links = parseClosingIssueNumbers(snapshot.body);
+    const standalone = snapshot.standalone;
+    const linked = links.length === 1 && branchName === 'codex/issue-' + links[0];
+    const client = github(full, 'gh', transport.run);
+    let admission = false;
+    if (
+      standalone &&
+      snapshot.base === 'dev' &&
+      snapshot.sameRepo &&
+      snapshot.state === 'OPEN' &&
+      row.auto_merge == null &&
+      row.draft === false &&
+      record(row.head).sha === snapshot.head
+    ) {
+      const base = text(record(row.base).sha);
+      admission = client.standaloneAdmission(
+        pr,
+        snapshot.head,
+        base,
+        [...snapshot.labels, ...snapshot.issueLabels],
+        row.changed_files,
+      );
+      const after = api('pulls/' + pr);
+      admission =
+        admission &&
+        record(after.head).sha === snapshot.head &&
+        record(after.base).sha === base &&
+        record(after.head).ref === branchName &&
+        record(after.base).ref === snapshot.base &&
+        after.state === 'open' &&
+        after.draft === false &&
+        after.auto_merge == null &&
+        after.body === row.body &&
+        names(after.labels).join() === snapshot.labels.join();
+    } else if (
+      !standalone &&
+      managed &&
+      linked &&
+      snapshot.state === 'OPEN' &&
+      snapshot.sameRepo &&
+      snapshot.base === 'dev'
+    ) {
+      admission =
+        adapters.admission?.(pr, snapshot.head) ?? client.admission(pr, snapshot.head, true);
+    }
     const result = mergeReadiness(snapshot, admission);
-    if (parseClosingIssueNumbers(snapshot.body).length !== 1)
+    if (!standalone && !linked)
       result.blockers.unshift({
         code: 'link',
-        message: 'The pull request must close exactly one issue.',
+        message: 'Check the closing issue and branch identity.',
       });
-    if (!managed)
+    if (!standalone && !managed)
       result.blockers.unshift({
         code: 'unmanaged',
         message: 'The pull request has no agent:batch label.',

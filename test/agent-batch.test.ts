@@ -626,12 +626,19 @@ test('a behind head syncs once, records the decision and stops on conflict, race
 
 function readinessFixture() {
   const head = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
   const green = [
     ...REQUIRED_CHECKS.map((name) => ({ name, conclusion: 'SUCCESS' })),
     { name: 'Check agent PR contract', conclusion: 'SUCCESS' },
     { name: 'Check human approval', conclusion: 'SUCCESS' },
   ];
   const state = {
+    branch: 'codex/issue-42',
+    body: 'Closes #42\n\n<!-- cospace-reviewed ' + head + ' -->',
+    approved: true,
+    moved: false,
+    ci: true,
+    green,
     draft: false,
     merged: false,
     prState: 'open',
@@ -641,19 +648,64 @@ function readinessFixture() {
   };
   const run = (bin: string, args: string[]) => {
     assert.equal(bin, 'gh');
+    const path = args.at(-1) ?? '';
+    const workflow = {
+      id: 5,
+      head_sha: head,
+      event: 'pull_request',
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'success',
+      pull_requests: [{ number: 88, base: { sha: base }, head: { sha: head } }],
+    };
+    if (path.includes('/files?')) return JSON.stringify([[{ filename: 'AGENTS.md' }]]);
+    if (path.includes('actions/workflows/')) return JSON.stringify({ workflow_runs: [workflow] });
+    if (path.includes('/attempts/'))
+      return JSON.stringify({
+        total_count: 4,
+        jobs: REQUIRED_CHECKS.map((name) => ({
+          name,
+          conclusion: state.ci ? 'success' : 'failure',
+        })),
+      });
+    if (path.includes('/check-runs?'))
+      return JSON.stringify({
+        check_runs: [
+          {
+            name: 'Check human approval',
+            head_sha: head,
+            app: { slug: 'github-actions' },
+            conclusion: 'success',
+          },
+        ],
+      });
+    if (path.endsWith('/approvals'))
+      return JSON.stringify([
+        state.approved
+          ? [
+              {
+                state: 'approved',
+                user: { id: 230938498 },
+                environments: [{ name: 'agent-human-approval' }],
+              },
+            ]
+          : [],
+      ]);
     if (args[0] === 'api' && args[1]?.includes('/pulls/88'))
       return JSON.stringify({
         number: 88,
         state: state.prState,
         merged: state.merged,
         draft: state.draft,
-        base: { ref: 'dev', repo: { full_name: 'owner/project' } },
+        user: { login: 'owner' },
+        changed_files: 1,
+        base: { sha: base, ref: 'dev', repo: { full_name: 'owner/project' } },
         head: {
-          ref: 'codex/issue-42',
+          ref: state.branch,
           sha: head,
           repo: { full_name: 'owner/project' },
         },
-        body: 'Closes #42\n\n<!-- cospace-reviewed ' + head + ' -->',
+        body: state.body,
         labels: state.labels.map((name) => ({ name })),
       });
     if (args[0] === 'api' && args[1] === 'graphql')
@@ -670,7 +722,7 @@ function readinessFixture() {
       return JSON.stringify({ labels: [{ name: 'agent:pr-open' }] });
     if (args[0] === 'pr' && args[1] === 'view')
       return JSON.stringify({
-        headRefOid: head,
+        headRefOid: state.moved ? 'f'.repeat(40) : head,
         mergeable: 'MERGEABLE',
         mergeStateStatus: state.mergeState,
         reviewDecision: '',
@@ -707,7 +759,7 @@ test('readiness answers the draft CLEAN case and every blocking dimension', () =
   state.merged = true;
   assert.deepEqual(
     read().blockers.map((blocker) => blocker.code),
-    ['merged'],
+    ['merged', 'delivery'],
   );
   state.prState = 'open';
   state.merged = false;
@@ -724,6 +776,41 @@ test('readiness answers the draft CLEAN case and every blocking dimension', () =
   );
 });
 
+test('standalone readiness checks the protected environment, current CI and exact head without a batch issue', () => {
+  const { cmd, state } = readinessFixture();
+  state.branch = 'codex/unified-delivery';
+  state.body = 'Integration';
+  state.labels = [];
+  const ready = () => (cmd(['readiness', '88']) as { ready: boolean }).ready;
+  assert.equal(ready(), true);
+  state.approved = false;
+  assert.equal(ready(), false);
+  state.approved = true;
+  state.ci = false;
+  assert.equal(ready(), false);
+  state.ci = true;
+  state.moved = true;
+  assert.equal(ready(), false);
+  state.moved = false;
+  state.unresolved = 1;
+  assert.equal(ready(), false);
+  state.unresolved = 0;
+  state.green.pop();
+  assert.equal(ready(), false);
+});
+test('incomplete batch identity cannot fall through to standalone admission', () => {
+  const { cmd, state } = readinessFixture();
+  state.labels = [];
+  state.body = 'Integration';
+  const ready = () => (cmd(['readiness', '88']) as { ready: boolean }).ready;
+  assert.equal(ready(), false);
+  state.branch = 'feature';
+  state.labels = ['agent:batch'];
+  assert.equal(ready(), false);
+  state.labels = [];
+  state.body = 'Integration\n<!-- cospace-reviewed ' + 'a'.repeat(40) + ' -->';
+  assert.equal(ready(), false);
+});
 test('report totals accumulate across retries and freeze at finish', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
   const dir = mkdtempSync(join(tmpdir(), 'batch-clock-'));
