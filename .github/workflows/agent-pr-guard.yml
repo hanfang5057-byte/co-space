@@ -9,6 +9,9 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  checks: read
+  issues: read
   pull-requests: read
 
 jobs:

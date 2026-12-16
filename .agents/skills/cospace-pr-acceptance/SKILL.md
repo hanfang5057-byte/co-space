@@ -7,7 +7,7 @@ Use the trusted checkout's [AGENTS.md](../../../AGENTS.md), [acceptance CLI](../
 
 ## Select once
 
-Confirm the repository and account. Honor explicit PR numbers, URLs, filters and limits. Otherwise snapshot all open PRs targeting dev with label `agent:merge-ready` in hanfang5057-byte/co-space. Paginate, deduplicate and record each number, head SHA and base SHA. Report an empty queue directly. For a preview return only the selection. Flag inaccessible, closed, draft or wrong-base items individually and continue.
+Confirm the repository and account. Honor explicit PR numbers, URLs, filters and limits. Otherwise snapshot all open PRs targeting dev whose current delivery phase is `eligible` in `npm run -s agent -- status` in hanfang5057-byte/co-space. Paginate, deduplicate and record each number, head SHA and base SHA. Report an empty queue directly. For a preview return only the selection. Flag inaccessible, closed, draft or wrong-base items individually and continue.
 
 Independent reviews may run in parallel using at most three read-only/acceptance workers when the host supports subagents. Assign each PR once with its pinned revisions, resource list and these instructions. Workers accept only their assigned PR and return evidence to the coordinator without further delegation. Workers may not post to GitHub or touch another PR's files. The coordinator owns the final cross-PR comparison and live recheck.
 
@@ -41,4 +41,4 @@ Lead with actionable findings by severity, linking to the affected lines at the 
 - **待人工审批** when only a required human decision or its dependent gate remains.
 - **可人工合并** when acceptance, tests, CI and all applicable gates are verified for the current head.
 
-Include totals and the [human queue](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+label%3Aagent%3Amerge-ready). State which checks, hosts or manual scenarios remain unverified. This report is advice only; never approve, enable auto-merge, merge, publish or write to GitHub.
+Include totals and the [open PRs](https://github.com/hanfang5057-byte/co-space/pulls?q=is%3Apr+is%3Aopen+base%3Adev). State which checks, hosts or manual scenarios remain unverified. This report is advice only; never approve, enable auto-merge, merge, publish or write to GitHub.

@@ -1,4 +1,4 @@
-import { agentRole, deliveryState, reviewedHead } from './pr-guard.mts';
+import { agentRole, reviewedHead } from './pr-guard.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 
 interface Pull {
@@ -122,9 +122,7 @@ export function plan(
         !parseClosingIssueNumbers(pr.body).includes(id)
       )
         return [];
-      // A reviewed pull request waiting in the delivery queue is not ready for
-      // another review pass. Only a stale receipt or a revision sends it back.
-      if (deliveryState(pr.labels) && !pr.stale && !has(pr.labels, revision)) return [];
+      if (reviewedHead(pr.body, pr.head) && !pr.stale && !has(pr.labels, revision)) return [];
       return [
         {
           issue: id,
@@ -198,6 +196,8 @@ export interface MergeBlocker {
   message: string;
 }
 export interface MergeSnapshot {
+  /** Only an explicitly identified standalone PR can omit the batch receipt. */
+  standalone?: boolean;
   number: number;
   state: string;
   merged: boolean;
@@ -220,7 +220,10 @@ export interface MergeSnapshot {
  * prove is a blocker, including an unknown merge state, a stale receipt, a
  * superseded check, an unresolved discussion or a blocking label.
  */
-export function mergeReadiness(snapshot: MergeSnapshot): {
+export function mergeReadiness(
+  snapshot: MergeSnapshot,
+  admission?: boolean,
+): {
   ready: boolean;
   blockers: MergeBlocker[];
 } {
@@ -263,21 +266,17 @@ export function mergeReadiness(snapshot: MergeSnapshot): {
     snapshot.mergeState !== 'CLEAN'
   )
     add('blocked', 'GitHub reports merge state ' + snapshot.mergeState + '.');
-  if (!reviewedHead(snapshot.body, snapshot.head))
+  if (!snapshot.standalone && !reviewedHead(snapshot.body, snapshot.head))
     add('review', 'The current head has no valid batch review receipt.');
   if (snapshot.reviewDecision === 'CHANGES_REQUESTED')
     add('changes', 'A reviewer requested changes.');
   else if (snapshot.reviewDecision === 'REVIEW_REQUIRED')
     add('review-required', 'A required human review is still missing.');
-  if (
-    !snapshot.labels.includes('agent:awaiting-approval') &&
-    !snapshot.labels.includes('agent:merge-ready')
-  )
-    add('queue', 'The pull request is not the delivery head; wait for the queue.');
+  if (!admission) add('delivery', 'Current delivery evidence is missing.');
   const checks = latestChecks(snapshot.checks);
   for (const name of REQUIRED_CHECKS) {
     const check = checks.find((entry) => entry.name === name);
-    if (!check || !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(check.conclusion))
+    if (!check || check.conclusion !== 'SUCCESS')
       add(
         'checks',
         'Required check is not passing: ' + name + ' (' + (check?.conclusion ?? 'missing') + ').',
@@ -339,21 +338,6 @@ export function repairState(reason: string, attempt: number) {
     : reason === 'conflict'
       ? 'agent:conflict'
       : 'agent:changes-requested';
-}
-
-/** Deterministic delivery order: priority first, then the stable pull number. */
-export function queueOrder(
-  a: { number: number; priority: number },
-  b: { number: number; priority: number },
-) {
-  return a.priority - b.priority || a.number - b.number;
-}
-
-/** The first eligible queued pull request, independent of input order. */
-export function selectQueueHead<T extends { number: number; priority: number; eligible: boolean }>(
-  rows: readonly T[],
-): T | undefined {
-  return [...rows].filter((row) => row.eligible).sort(queueOrder)[0];
 }
 
 /** Canonical branch shared by planning and local worktree management. */
