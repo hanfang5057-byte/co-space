@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { decode } from './delivery-store.mts';
 import { numberId, record, run, string } from './github.mts';
 import type { Task } from './delivery.mts';
+import { canonicalActor, devIdentity, type DevIdentity } from './identity.mts';
 
 /** Only a confirmed writer receipt can authorize work. */
 export function readState(raw: unknown) {
@@ -20,10 +21,10 @@ export function readState(raw: unknown) {
   const unavailable = summary.unavailable.map(numberId);
   return { ...data, summary, rows: summary.rows.map(record), available, unavailable };
 }
-function state() {
+function state(identity: DevIdentity) {
   return readState(
     JSON.parse(
-      run('gh', [
+      identity.gh([
         'api',
         'repos/{owner}/{repo}/contents/delivery.json?ref=cospace-delivery-state',
         '-H',
@@ -55,42 +56,34 @@ export function confirmed(data: ReturnType<typeof readState>, id: string, attemp
     throw Error('Lease no longer active');
   return job;
 }
-async function send(job: Task, action: string, evidence = '') {
+async function send(identity: DevIdentity, job: Task, action: string, evidence = '') {
   const request = randomUUID();
-  run('gh', [
-    'workflow',
-    'run',
-    'agent-delivery.yml',
-    '--ref',
-    'dev',
-    '-f',
-    'action=' + action,
-    '-f',
-    'task=' + job.id,
-    '-f',
-    'attempt=' + job.attempt,
-    '-f',
-    'request=' + request,
-    '-f',
-    'evidence=' + evidence,
-  ]);
+  identity.dispatchDelivery({
+    action,
+    task: job.id,
+    attempt: String(job.attempt),
+    request,
+    evidence,
+  });
   const until = Date.now() + 240000;
   while (Date.now() < until) {
     await delay(5000);
-    const current = state();
+    const current = state(identity);
     for (const key of current.requests) {
       const fields: unknown = JSON.parse(key);
       if (
         !Array.isArray(fields) ||
+        !string(fields[1]) ||
         fields[1] !== request ||
         fields[2] !== action ||
         fields[3] !== job.id ||
         fields[4] !== job.attempt
       )
         continue;
+      if (canonicalActor(string(fields[0])) !== identity.actor()) continue;
       if (action === 'claim' || action === 'heartbeat') {
         const result = confirmed(current, job.id, job.attempt + Number(action === 'claim'));
-        if (result.owner !== fields[0]) throw Error('Owner mismatch');
+        if (result.owner !== identity.actor()) throw Error('Owner mismatch');
         return result;
       }
       return current.tasks.find((t) => t.id === job.id);
@@ -98,15 +91,15 @@ async function send(job: Task, action: string, evidence = '') {
   }
   throw Error('Unconfirmed command. Inspect state and the Actions run before retrying.');
 }
-function ensure(job: Task) {
+function ensure(identity: DevIdentity, job: Task) {
   const issue = String(numberId(job.issue));
-  run('git', ['fetch', 'origin', '--prune']);
+  identity.fetch(process.cwd());
   return JSON.parse(
     run(process.execPath, ['scripts/agent/worktree.mts', 'ensure', issue]),
   ) as unknown;
 }
 /** Run only a command explicitly supplied by the local operator, never issue text. */
-async function supervise(job: Task, command: string[]) {
+async function supervise(identity: DevIdentity, job: Task, command: string[]) {
   const [file, ...args] = command;
   if (!file) throw Error('Expected local command');
   const child = spawn(file, args, {
@@ -115,7 +108,7 @@ async function supervise(job: Task, command: string[]) {
       ...process.env,
       COSPACE_TASK: job.id,
       COSPACE_ATTEMPT: String(job.attempt),
-      COSPACE_WORKER: job.owner,
+      COSPACE_WORKER: identity.actor(),
     },
   });
   const stopped = new Promise<number>((resolve, reject) => {
@@ -131,7 +124,7 @@ async function supervise(job: Task, command: string[]) {
       ]);
       timer.abort();
       if (code !== undefined) return { job, code };
-      await send(job, 'heartbeat');
+      await send(identity, job, 'heartbeat');
     }
   } catch (error) {
     child.kill();
@@ -151,7 +144,8 @@ async function main(args: string[]) {
     );
     return;
   }
-  const data = state();
+  const identity = devIdentity({ cwd: process.cwd() });
+  const data = state(identity);
   if (action === 'status') return { ...data.summary, tasks: data.tasks };
   if (action === 'inspect') {
     const pr = numberId(Number(id));
@@ -169,13 +163,13 @@ async function main(args: string[]) {
     if (!next) throw Error('No available task');
     if (args.length > 2 && (attempt !== '--' || !evidence))
       throw Error('Expected work ID -- COMMAND');
-    const job = await send(next, 'claim');
+    const job = await send(identity, next, 'claim');
     if (!job) throw Error('Claim retired');
     try {
       const tree = ['sync', 'audit', 'repair', 'verify', 'develop'].includes(job.kind)
-        ? ensure(job)
+        ? ensure(identity, job)
         : undefined;
-      confirmed(state(), job.id, job.attempt);
+      confirmed(state(identity), job.id, job.attempt);
       if (job.kind === 'retry_ci') {
         const row = data.rows.find((r) => r.pr === job.pr);
         const observation = record(row?.observation);
@@ -186,7 +180,7 @@ async function main(args: string[]) {
         ) {
           const runId = String(numberId(observation.run));
           const latest = record(
-            JSON.parse(run('gh', ['api', 'repos/{owner}/{repo}/actions/runs/' + runId])),
+            JSON.parse(identity.gh(['api', 'repos/{owner}/{repo}/actions/runs/' + runId])),
           );
           if (
             latest.head_sha !== job.head ||
@@ -195,14 +189,14 @@ async function main(args: string[]) {
             latest.event !== 'pull_request'
           )
             throw Error('CI changed');
-          run('gh', ['run', 'rerun', runId]);
+          identity.gh(['run', 'rerun', runId]);
           return { action: 'rerun', runId };
         }
       }
       if (job.kind === 'sync') {
         process.env.COSPACE_TASK = job.id;
         process.env.COSPACE_ATTEMPT = String(job.attempt);
-        process.env.COSPACE_WORKER = job.owner;
+        process.env.COSPACE_WORKER = identity.actor();
         const result = record(
           JSON.parse(
             run(process.execPath, [
@@ -214,20 +208,14 @@ async function main(args: string[]) {
             ]),
           ),
         );
-        if (result.action !== 'synced') await send(job, 'release');
+        if (result.action !== 'synced') await send(identity, job, 'release');
         return result;
       }
       if (job.kind === 'develop' && record(tree).pr !== null) throw Error('PR already exists');
       if (job.kind === 'develop') {
-        const labels = run('gh', [
-          'issue',
-          'view',
-          String(job.issue),
-          '--json',
-          'labels',
-          '--jq',
-          '.labels[].name',
-        ]).split('\n');
+        const labels = identity
+          .gh(['issue', 'view', String(job.issue), '--json', 'labels', '--jq', '.labels[].name'])
+          .split('\n');
         if (!labels.includes('agent:in-progress'))
           run(process.execPath, [
             'scripts/agent/batch.mts',
@@ -238,39 +226,33 @@ async function main(args: string[]) {
           ]);
       }
       if (attempt === '--') {
-        const supervised = await supervise(job, args.slice(3));
+        const supervised = await supervise(identity, job, args.slice(3));
         process.exitCode = supervised.code;
         return supervised;
       }
       return { job, tree };
     } catch (error) {
       if (
-        state().tasks.some(
+        state(identity).tasks.some(
           (t) => t.id === job.id && t.owner === job.owner && t.attempt === job.attempt && !t.result,
         )
       )
-        await send(job, 'release');
+        await send(identity, job, 'release');
       throw error;
     }
   }
   if (action === 'pass' && id && evidence) {
     const job = confirmed(data, id, numberId(Number(attempt)));
     if (job.kind !== 'audit') throw Error('Expected audit task');
-    const current = await send(job, 'heartbeat');
+    const current = await send(identity, job, 'heartbeat');
     if (!current) throw Error('Retired audit');
     process.env.COSPACE_TASK = job.id;
     process.env.COSPACE_ATTEMPT = String(job.attempt);
-    process.env.COSPACE_WORKER = job.owner;
+    process.env.COSPACE_WORKER = identity.actor();
     const target = [String(numberId(job.issue)), String(job.pr), job.head];
-    const labels = run('gh', [
-      'pr',
-      'view',
-      String(job.pr),
-      '--json',
-      'labels',
-      '--jq',
-      '.labels[].name',
-    ]).split('\n');
+    const labels = identity
+      .gh(['pr', 'view', String(job.pr), '--json', 'labels', '--jq', '.labels[].name'])
+      .split('\n');
     if (!labels.includes('agent:review'))
       run(process.execPath, ['scripts/agent/batch.mts', 'submit', ...target]);
     return {
@@ -283,7 +265,7 @@ async function main(args: string[]) {
   const job = confirmed(data, id, numberId(Number(attempt)));
   if (!['heartbeat', 'release'].includes(action) && !evidence)
     throw Error('Expected GitHub evidence');
-  return (await send(job, action, evidence)) ?? { retired: true };
+  return (await send(identity, job, action, evidence)) ?? { retired: true };
 }
 if (import.meta.main) {
   const result = await main(process.argv.slice(2));

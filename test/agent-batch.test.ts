@@ -393,6 +393,10 @@ function queueFixture() {
       if (pullMatch) {
         const row = prs.find((entry) => entry.number === Number(pullMatch[1]));
         if (!row) throw new Error('Missing pull request');
+        if (args.includes('PATCH')) {
+          const patch = option('-f');
+          if (patch.startsWith('body=')) row.body = patch.slice('body='.length);
+        }
         return JSON.stringify({
           ...row,
           state: 'open',
@@ -594,8 +598,8 @@ test('a behind head syncs once, records the decision and stops on conflict, race
   store.command([id, 'event', '1', 'submitted', '201', head]);
   assert.deepEqual(cmd(['sync', '1', '201', head, '--report', id]), outcome);
   assert.equal(decodeReport(store.command([id])).items[0]?.submittedHead, outcome.head);
-  assert.ok(pull.labels.includes('agent:review'));
-  assert.ok(!pull.labels.includes('agent:pr-open'));
+  assert.ok(pull.labels.includes('agent:pr-open'));
+  assert.ok(!pull.labels.includes('agent:review'));
   assert.match(pull.comments.at(-1) ?? '', /cospace-sync/u);
   assert.match(pull.comments.at(-1) ?? '', /review scope is auto/u);
 
@@ -854,4 +858,47 @@ test('report totals accumulate across retries and freeze at finish', (t) => {
   const summary = store.command([id, 'summary']);
   t.mock.timers.tick(100);
   assert.equal(store.command([id, 'summary']), summary);
+});
+
+test('development evidence submission binds the PR, head and base without an audit label', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'evidence-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { transport, addIssue, addPull } = queueFixture();
+  addIssue(1, 1, ['agent:pr-open', 'risk:normal']);
+  const pull = addPull(201, 1, 'agent:pr-open');
+  const file = join(dir, 'evidence.json');
+  writeFileSync(
+    file,
+    JSON.stringify({
+      acceptance: [{ criterion: 'works', status: 'passed', evidence: 'case passes' }],
+      tests: [{ name: 'unit', status: 'passed', command: 'npm test' }],
+      uncovered: [],
+      risks: ['none'],
+    }),
+  );
+  const cmd = batchClient(
+    { run: transport.run, pages: (_bin: string, route: string) => transport.page('gh', route) },
+    {
+      readEvidence: (_issue, head) => ({
+        head,
+        base: 'd'.repeat(40),
+        patch: 'e'.repeat(64),
+        files: ['test/sample.test.ts'],
+      }),
+    },
+  );
+  const result = cmd(['evidence', '1', '201', pull.head, file]) as {
+    action: string;
+    state: string;
+    head: string;
+    base: string;
+  };
+  assert.equal(result.action, 'evidence');
+  assert.equal(result.state, 'complete');
+  assert.equal(result.head, pull.head);
+  assert.equal(result.base, '0'.repeat(40));
+  assert.match(pull.body, /<!-- cospace-evidence-start -->/u);
+  assert.match(pull.body, /"head": "/u);
+  assert.ok(pull.labels.includes('agent:pr-open'));
+  assert.ok(!pull.labels.includes('agent:review'));
 });

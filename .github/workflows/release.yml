@@ -14,8 +14,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  authorize:
+    name: Require maintainer dispatch
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Reject non-maintainer dispatch
+        env:
+          ACTOR_ID: ${{ github.actor_id }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [ "$ACTOR_ID" != "230938498" ] || [ "$TRIGGERING_ACTOR" != "hanfang5057-byte" ]; then
+            echo "::error::Only the maintainer may dispatch this release workflow."
+            exit 1
+          fi
   promote:
     name: Verify dev and promote to main
+    needs: authorize
     runs-on: ubuntu-latest
     outputs:
       dev_sha: ${{ steps.inputs.outputs.dev_sha }}

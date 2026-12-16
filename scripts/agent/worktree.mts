@@ -8,37 +8,29 @@ import { numberId, record, string } from './github.mts';
 import { isProtectedPath, reviewedHead } from './pr-guard.mts';
 import { issueBranch } from './queue.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
+import { devIdentity } from './identity.mts';
 
 function command(cwd: string, bin: string, ...args: string[]) {
   return execFileSync(bin, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 function pulls(cwd: string, branch: string): unknown {
-  const repo = 'hanfang5057-byte/co-space';
-  const url = command(cwd, 'git', 'remote', 'get-url', 'origin')
-    .trim()
-    .replace(/\.git$/u, '');
-  if (
-    !['https://github.com/', 'git@github.com:', 'ssh://git@github.com/'].some(
-      (prefix) => url === prefix + repo,
-    )
-  )
-    throw new Error('wrong-origin');
-  return JSON.parse(
-    command(
-      cwd,
-      'gh',
+  const identity = devIdentity({ cwd });
+  const raw = identity.gh(
+    [
       'pr',
       'list',
       '--repo',
-      repo,
+      identity.config.repository,
       '--head',
       branch,
       '--state',
       'all',
       '--json',
       'number,headRefName,headRefOid,baseRefName,isCrossRepository,body,state,mergeCommit',
-    ),
+    ],
+    { cwd },
   );
+  return JSON.parse(raw) as unknown;
 }
 function requireSafe(ok: boolean, reason: string) {
   if (!ok) throw new Error(reason);
@@ -212,6 +204,7 @@ export function syncIssueBranch(
   issue: number,
   expectedHead: string,
   refresh: () => void = () => {},
+  remote?: (cwd: string, args: string[]) => string,
 ): SyncResult {
   const branch = issueBranch(issue);
   const primary = realpathSync(cwd);
@@ -326,8 +319,12 @@ export function syncIssueBranch(
   refresh();
   if (ref(remoteRef) !== expectedHead || ref(devRef) !== dev)
     return { action: 'race', previousHead: expectedHead, base };
-  at('push', 'origin', 'HEAD:' + localRef);
-  const pushed = git('ls-remote', '--heads', 'origin', branch).split('\t')[0]?.trim();
+  if (remote) remote(target, ['push', 'origin', 'HEAD:' + localRef]);
+  else at('push', 'origin', 'HEAD:' + localRef);
+  const remoteText = remote
+    ? remote(primary, ['ls-remote', '--heads', 'origin', branch])
+    : git('ls-remote', '--heads', 'origin', branch);
+  const pushed = remoteText.split('\t')[0]?.trim();
   requireSafe(pushed === merged, 'push-failed');
   return {
     action: 'synced',
@@ -502,7 +499,7 @@ if (import.meta.main) {
     if (action === 'sweep') {
       requireSafe(!flag && !extra.length && (id === undefined || id === '--apply'), 'usage');
       const cwd = process.cwd();
-      if (id === '--apply') command(cwd, 'git', 'fetch', 'origin', '--prune');
+      if (id === '--apply') devIdentity({ cwd }).fetch(cwd);
       console.log(
         JSON.stringify(sweepMerged(cwd, join(homedir(), '.codex', 'worktrees'), id === '--apply')),
       );

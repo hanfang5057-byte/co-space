@@ -5,6 +5,7 @@ import { github } from './delivery-github.mts';
 import { storage, type Ledger } from './delivery-store.mts';
 import { sha, planDelivery, transact, type Observation } from './delivery.mts';
 import { numberId } from './github.mts';
+import { canonicalActor } from './identity.mts';
 
 /** Apply one authenticated workflow command against freshly observed revisions. */
 export function reconcile(
@@ -104,7 +105,7 @@ function main() {
   const command =
     apply && action && action !== 'reconcile' && action !== 'adopt'
       ? {
-          actor: env.GITHUB_ACTOR ?? '',
+          actor: canonicalActor(env.GITHUB_ACTOR ?? ''),
           action,
           task: env.DELIVERY_TASK ?? '',
           attempt: Number(env.DELIVERY_ATTEMPT),

@@ -1,7 +1,16 @@
 import { reviewedHead, isBatchPullRequest, agentRole } from './pr-guard.mts';
 import { github } from './delivery-github.mts';
 import { decode } from './delivery-store.mts';
-import { planDelivery } from './delivery.mts';
+import { planDelivery, sha } from './delivery.mts';
+import { devIdentity, identityTransport } from './identity.mts';
+import {
+  assessEvidence,
+  carryForwardEvidence,
+  completeEvidence,
+  evidenceFromBody,
+  withEvidence,
+  type EvidenceAssessment,
+} from './evidence.mts';
 import {
   conflict,
   executorSlots,
@@ -17,7 +26,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { names, numberId, pages, record, run, string } from './github.mts';
+import { names, numberId, record, run, string } from './github.mts';
 import {
   dependencies,
   latestChecks,
@@ -126,11 +135,31 @@ export interface BatchAdapters {
 const worktreeRoot = () => join(homedir(), '.codex', 'worktrees');
 
 /** The command, sync, evidence and merge adapters are replaceable for tests. */
-export function batchClient(transport = { run, pages }, adapters: BatchAdapters = {}) {
+export function batchClient(
+  transportInput?: {
+    run: (bin: string, args: string[]) => string;
+    pages: (bin: string, route: string, previewOnly?: boolean) => Record<string, unknown>[];
+  },
+  adapters: BatchAdapters = {},
+) {
+  const transport =
+    transportInput ??
+    (identityTransport(devIdentity({ cwd: primaryCheckout() })) as unknown as {
+      run: (bin: string, args: string[]) => string;
+      pages: (bin: string, route: string, previewOnly?: boolean) => Record<string, unknown>[];
+    });
+  const identity = (transport as unknown as { identity?: ReturnType<typeof devIdentity> }).identity;
   const sync =
     adapters.sync ??
     ((issue: number, head: string, refresh: () => void) =>
-      syncIssueBranch(primaryCheckout(), worktreeRoot(), issue, head, refresh));
+      syncIssueBranch(
+        primaryCheckout(),
+        worktreeRoot(),
+        issue,
+        head,
+        refresh,
+        identity ? (cwd, args) => identity.git(args, { cwd }) : undefined,
+      ));
   const readEvidence =
     adapters.readEvidence ??
     ((issue: number, head: string, refresh: () => void) =>
@@ -200,6 +229,38 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       ),
     };
   }
+
+  function submitEvidence(
+    issue: number,
+    pr: number,
+    head: string,
+    input: unknown,
+    currentBody: string,
+    baseSha: string,
+  ) {
+    if (!/^[a-f0-9]{40}$/u.test(head)) throw new Error('Invalid head SHA');
+    const actual = readEvidence(issue, head, () => {
+      transport.run('git', ['fetch', 'origin', '--prune']);
+    });
+    if (actual.head !== head) throw new Error('Review evidence does not match the head');
+    const evidence = completeEvidence(input, { pr, head, base: baseSha, patch: actual.patch });
+    const updated = withEvidence(currentBody, evidence);
+    const assessment = assessEvidence(updated, { pr, head, base: baseSha });
+    if (assessment.state !== 'complete' && assessment.state !== 'human_pending')
+      throw new Error(assessment.problems.join('; ') || 'Incomplete evidence');
+    api('pulls/' + pr, '-X', 'PATCH', '-f', 'body=' + updated);
+    const fresh = api('pulls/' + pr);
+    if (
+      record(fresh.head).sha !== head ||
+      fresh.body !== updated ||
+      fresh.state !== 'open' ||
+      fresh.auto_merge != null ||
+      fresh.draft !== false
+    )
+      throw new Error('Evidence invalidated');
+    return assessment;
+  }
+
   function candidates(limit: number, focus?: Set<number>, previewOnly = false) {
     const issues = transport
       .pages('gh', 'issues?state=open', previewOnly)
@@ -243,11 +304,13 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
           row.draft !== false ||
           !head.repo ||
           text(record(head.repo).full_name) !== text(record(record(row.base).repo).full_name);
+        const evidencePresent =
+          reviewedHead(body, sha) || body.includes('<!-- cospace-evidence-start -->');
         const stale =
           !draft &&
           (!focus || relevant.some((i) => head.ref === 'codex/issue-' + i.number)) &&
           labels.includes('agent:pr-open') &&
-          (!reviewedHead(body, sha) || detail(number).status !== 'review');
+          (!evidencePresent || detail(number).status !== 'review');
         return {
           number,
           labels,
@@ -777,16 +840,72 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
       throw new Error('Missing claim');
     const risk = issue.labels.filter((label) => label.startsWith('risk:'));
     if (action === 'submit') {
+      const evidenceFile = round && round !== '--report' ? round : '';
+      const baseSha = evidenceFile ? sha(record(base).sha) : '';
+      let submitted: EvidenceAssessment | undefined;
+      if (evidenceFile) {
+        submitted = submitEvidence(
+          id,
+          pr,
+          head,
+          JSON.parse(readFileSync(evidenceFile, 'utf8')),
+          body,
+          baseSha,
+        );
+      }
+      if (submitted) {
+        move(pr, labels, 'agent:pr-open', ['agent:batch', ...risk]);
+        move(id, issue.labels, 'agent:pr-open');
+        event('submitted', String(pr), head);
+        return { action: 'submit', pr, head, base: baseSha, evidence: submitted.state };
+      }
+      // Legacy audit flow without delivery evidence; new work always supplies evidence.
       move(pr, labels, 'agent:review', ['agent:batch', ...risk]);
       move(id, issue.labels, 'agent:pr-open');
       event('submitted', String(pr), head);
       return 'review';
     }
-    if (!labels.includes('agent:batch')) throw new Error('Unmanaged PR');
+    if (action === 'evidence') {
+      if (!round || round === '--report') {
+        return reviewEvidence(
+          primaryCheckout(),
+          join(homedir(), '.codex', 'worktrees'),
+          id,
+          head,
+          () => {
+            transport.run('git', ['fetch', 'origin', '--prune']);
+          },
+        );
+      }
+      const baseSha = sha(record(base).sha);
+      const evidence = submitEvidence(
+        id,
+        pr,
+        head,
+        JSON.parse(readFileSync(round, 'utf8')),
+        body,
+        baseSha,
+      );
+      move(pr, labels, 'agent:pr-open', ['agent:batch', ...risk]);
+      if (entry) event('submitted', String(pr), head);
+      return {
+        action: 'evidence',
+        pr,
+        head,
+        base: baseSha,
+        state: evidence.state,
+        human: evidence.human,
+      };
+    }
+    if (!labels.includes('agent:batch') && action !== 'submit') throw new Error('Unmanaged PR');
     if (action === 'sync') {
       if (adapters.checkSync) adapters.checkSync(pr, head);
       else {
-        const observation = github(string(record(base.repo).full_name), 'gh').observe(pr);
+        const observation = github(
+          string(record(base.repo).full_name),
+          'gh',
+          transport.run,
+        ).observe(pr);
         const ledger = decode(
           JSON.parse(
             gh(
@@ -824,13 +943,45 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
         return result;
       }
       if (result.action === 'synced') {
+        let carried = '';
+        if (
+          result.head &&
+          result.base &&
+          result.patch &&
+          result.previousPatch &&
+          result.patch === result.previousPatch &&
+          result.patchChanged === false &&
+          result.scope !== 'full'
+        ) {
+          const oldBase = typeof record(base).sha === 'string' ? sha(record(base).sha) : '';
+          const previous = evidenceFromBody(body, {
+            pr,
+            head,
+            base: oldBase,
+          });
+          if (previous) {
+            const rebound = carryForwardEvidence(previous, {
+              pr,
+              head: result.head,
+              base: result.base,
+              patch: result.patch,
+            });
+            if (rebound) {
+              const updated = withEvidence(body, rebound);
+              api('pulls/' + pr, '-X', 'PATCH', '-f', 'body=' + updated);
+              carried = rebound.head;
+            }
+          }
+        }
         const fresh = api('pulls/' + pr);
+        if (record(fresh.head).sha !== result.head || fresh.body === undefined)
+          throw new Error('Head moved during sync');
         if (entry) {
           if (!result.head || record(fresh.head).sha !== result.head)
             throw new Error('Head moved during sync');
           event('submitted', String(pr), result.head);
         }
-        move(pr, names(fresh.labels), 'agent:review', [
+        move(pr, names(fresh.labels), 'agent:pr-open', [
           'agent:batch',
           ...issue.labels.filter((label) => label.startsWith('risk:')),
         ]);
@@ -850,7 +1001,11 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
             (result.patchChanged ? 'changed' : 'identical') +
             '; review scope is ' +
             result.scope +
-            '. The previous review receipt and approval are invalid.\n\n' +
+            '. The previous review receipt and approval are invalid.' +
+            (carried
+              ? '\n\nDelivery evidence with the identical patch was carried to the new head/base; no new test run was claimed.'
+              : '') +
+            '\n\n' +
             '<!-- cospace-sync ' +
             [result.previousHead, result.head, result.base, result.patch, result.scope].join(' ') +
             ' -->',
@@ -871,17 +1026,6 @@ export function batchClient(transport = { run, pages }, adapters: BatchAdapters 
         );
       }
       return result;
-    }
-    if (action === 'evidence') {
-      return reviewEvidence(
-        primaryCheckout(),
-        join(homedir(), '.codex', 'worktrees'),
-        id,
-        head,
-        () => {
-          transport.run('git', ['fetch', 'origin', '--prune']);
-        },
-      );
     }
     if (action === 'defer' || action === 'repair') {
       const state =
@@ -996,7 +1140,7 @@ if (import.meta.main) {
       const attempt = Number(claim ? args[3] : process.env.COSPACE_ATTEMPT);
       const ledger = decode(
         JSON.parse(
-          run('gh', [
+          identityTransport(devIdentity({ cwd: process.cwd() })).run('gh', [
             'api',
             'repos/{owner}/{repo}/contents/delivery.json?ref=cospace-delivery-state',
             '-H',
