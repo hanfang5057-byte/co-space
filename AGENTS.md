@@ -59,10 +59,16 @@ Use `packages/diagnostics/`. Emit named events with stable error codes, validate
 
 DSH uses its host logger. Browser diagnostics stay in a bounded memory buffer until the user chooses to copy/export validated events. MCP stdout is reserved for protocol frames; diagnostics use stderr where available. Do not claim host or platform support without testing it in that host/platform.
 
-## Manual issue batches
+## Local changes
 
-- Use [cospace-issue](.agents/skills/cospace-issue/SKILL.md) for issue intake and [cospace-batch](.agents/skills/cospace-batch/SKILL.md) in a separate manually started session. Other hosts can follow [the same protocol](docs/agent-automation.md).
-- Only claim eligible planned issues. Use one worktree and one `codex/issue-N` branch per issue, one PR to dev with a standalone `Closes #N`. Never target main.
-- Automatically test, review, repair and recheck. Use `npm run agent -- status` and claim tasks with `npm run agent -- work ID`. Independent PRs can progress concurrently. Only the human merges, even for ordinary changes. Never approve, set `human-approved`, enable auto-merge or bypass branch rules.
-- Keep protected changes and high risk work subject to final maintainer approval. Issues enter `release:pending` after human merge and close after successful promotion. Trackers remain manual.
-- Before prompting a merge, run `node scripts/agent/batch.mts readiness P`; only `ready: true` permits the prompt, and unknown or partial state never does. The delivery workflow reconciles all open work after dev changes. Recheck live evidence before each handoff.
+- Use ordinary Git credentials, a normal branch, and focused local checks for your
+  change. Commit and push that branch without any repository-specific bot,
+  delivery state, evidence record, or label workflow.
+- Open a pull request manually when review or a protected branch is needed.
+  Describe what changed and which checks ran. CI supplies technical feedback;
+  there is no automated test-and-repair or readiness bot.
+- Maintainers review and merge manually. Never enable auto-merge or bypass
+  branch protection. Release promotion and publishing remain explicit
+  maintainer-directed workflows described in the
+  [release runbook](docs/releasing.md); they do not update issue labels or
+  close issues.

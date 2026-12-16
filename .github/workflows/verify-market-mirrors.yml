@@ -1,4 +1,4 @@
-name: Verify market mirrors
+name: "Market: Verify mirrors"
 
 on:
   push:

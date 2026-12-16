@@ -31,7 +31,7 @@ release record. A cancelled job without a summary cannot authorize publication.
 3. Prepare each product's version change from current `dev` and land it there.
    Choose the version commands from the table below. They synchronize the
    version marker and the corresponding product files.
-4. From `dev`, manually dispatch [Promote and publish release](../.github/workflows/release.yml).
+4. From `dev`, manually dispatch [Release: Promote and publish](../.github/workflows/release.yml).
    It verifies the current `dev` SHA, creates its snapshot PR, waits for
    **Verify workspace (ubuntu-latest, Node 24)**, and squash-merges into `main`.
    Use the workflow's snapshot PR.
@@ -40,17 +40,18 @@ release record. A cancelled job without a summary cannot authorize publication.
    Bring any exceptional change on `main` back to `dev` separately before the
    next promotion.
 
-Agent-maintained issues enter `release:pending` when their PR merges to `dev`.
-The final promotion job checks the exact dev and main snapshots and closes only included issues after promotion and required publishing succeed. Protected or host-specific work stays open until its manual
-verification is complete. Tracking issues stay manual.
+Releases do not add labels or change issue state. Close related issues manually
+after promotion and the required publishing checks succeed, and after any
+host-specific verification is complete. Tracking issues stay open until their
+remaining work is done.
 
 ## Product publishers
 
 | Product | Version marker and commands | Publisher |
 | --- | --- | --- |
-| DSH plugin | [release/npm-version.json](../release/npm-version.json), `npm run bump:dsh` or `npm run version:dsh -- <version>`, then `npm run check:dsh-version` | [Publish DSH plugin](../.github/workflows/publish-dsh.yml) runs when the marker changes on `main`. Promotion waits for this publisher. |
-| Browser extension | [release/browser-extension-version.json](../release/browser-extension-version.json), `npm run bump:browser-extension` or `npm run version:browser-extension -- <version>`, then `npm run check:browser-extension-version` | Manually dispatch [Publish CoSpace Browser Extension](../.github/workflows/publish-browser-extension.yml) from `main`. It requires the Rust Companion end-to-end acceptance before submitting the verified ZIP. |
-| Rust Companion | [release/agent-co-space-version.json](../release/agent-co-space-version.json), `npm run bump:browser-companion` or `npm run version:browser-companion -- <version>`, then `npm run check:browser-companion-version` | [Build browser Companion assets](../.github/workflows/build-companion.yml) runs on manual dispatch or on a push to `release/companion-*`. It publishes immutable GitHub Release assets under `browser-companion-v<version>`. Deploy those assets using the [EdgeOne Makers runbook](edgeone-makers-deployment.md). |
+| DSH plugin | [release/npm-version.json](../release/npm-version.json), `npm run bump:dsh` or `npm run version:dsh -- <version>`, then `npm run check:dsh-version` | [Release: DSH plugin](../.github/workflows/publish-dsh.yml) runs when the marker changes on `main`. Promotion waits for this publisher. |
+| Browser extension | [release/browser-extension-version.json](../release/browser-extension-version.json), `npm run bump:browser-extension` or `npm run version:browser-extension -- <version>`, then `npm run check:browser-extension-version` | Manually dispatch [Release: Browser extension](../.github/workflows/publish-browser-extension.yml) from `main`. It requires the Rust Companion end-to-end acceptance before submitting the verified ZIP. |
+| Rust Companion | [release/agent-co-space-version.json](../release/agent-co-space-version.json), `npm run bump:browser-companion` or `npm run version:browser-companion -- <version>`, then `npm run check:browser-companion-version` | [Release: Companion assets](../.github/workflows/build-companion.yml) runs on manual dispatch or on a push to `release/companion-*`. It publishes immutable GitHub Release assets under `browser-companion-v<version>`. Deploy those assets using the [EdgeOne Makers runbook](edgeone-makers-deployment.md). |
 
 The DSH host compatibility floor has its own commands. Use
 `npm run set:dsh-floor -- <version>` or `npm run set:dsh-floor -- --installed`

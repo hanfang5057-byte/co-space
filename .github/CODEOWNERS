@@ -1,4 +1,4 @@
-# Human approval is required for automation, release and contract surfaces.
+# Human review is required for release and contract surfaces.
 # All merges are manual. Sensitive changes also require owner review.
 .github/                          @hanfang5057-byte
 release/                          @hanfang5057-byte
@@ -6,7 +6,6 @@ install/                          @hanfang5057-byte
 docs/releasing.md                 @hanfang5057-byte
 apps/cospace-companion/contract/  @hanfang5057-byte
 apps/cospace-companion/skill/     @hanfang5057-byte
-scripts/agent/                    @hanfang5057-byte
 scripts/publish-*                 @hanfang5057-byte
 scripts/*release*                 @hanfang5057-byte
 scripts/check-*                    @hanfang5057-byte
@@ -21,7 +20,6 @@ scripts/lib/                       @hanfang5057-byte
 /package-lock.json                @hanfang5057-byte
 /tsconfig.json                    @hanfang5057-byte
 /packages/review-core/tsconfig.json @hanfang5057-byte
-/test/agent-pr-guard.test.ts       @hanfang5057-byte
 /test/architecture-dependencies.test.ts @hanfang5057-byte
 /test/kernel-purity.test.ts       @hanfang5057-byte
 /scripts/e2e-companion.mts         @hanfang5057-byte
@@ -37,12 +35,8 @@ packages/agent-contract/  @hanfang5057-byte
 /scripts/companion-contract.mts  @hanfang5057-byte
 /scripts/site-install-policy.mts  @hanfang5057-byte
 /scripts/sync-install-commands.mts  @hanfang5057-byte
-/docs/agent-prompts.md  @hanfang5057-byte
-/docs/agent-automation.md  @hanfang5057-byte
 /adapters/dsh/server/user.ts  @hanfang5057-byte
 /adapters/dsh/server/local-space.ts  @hanfang5057-byte
-/test/agent-release-issues.test.ts  @hanfang5057-byte
-/test/agent-queue.test.ts  @hanfang5057-byte
 /adapters/dsh/index.ts  @hanfang5057-byte
 /packages/transport-http/http-handler.ts  @hanfang5057-byte
 /packages/host-api/src/index.ts  @hanfang5057-byte

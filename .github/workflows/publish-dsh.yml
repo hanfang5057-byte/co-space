@@ -1,4 +1,4 @@
-name: Publish DSH plugin
+name: "Release: DSH plugin"
 
 on:
   push:

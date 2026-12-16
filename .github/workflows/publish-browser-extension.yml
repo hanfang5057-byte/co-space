@@ -1,4 +1,4 @@
-name: Publish CoSpace Browser Extension
+name: "Release: Browser extension"
 
 # Uploads are manual while the first Chrome Web Store listing is under review: a
 # second upload of the version that is already pending would collide with the

@@ -146,7 +146,7 @@ async function loadRelease(repository: string, tag: string): Promise<Release> {
   const response = await request(url, `read release ${tag}`);
   if (response.status === 404)
     throw new Error(
-      `Release ${tag} was not found in ${repository} (HTTP 404). Publish it with the "Build browser Companion assets" workflow, or pass --base with a mirror that serves the release assets.`,
+      `Release ${tag} was not found in ${repository} (HTTP 404). Publish it with the "Release: Companion assets" workflow, or pass --base with a mirror that serves the release assets.`,
     );
   if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
   const payload: unknown = JSON.parse(await response.text());
