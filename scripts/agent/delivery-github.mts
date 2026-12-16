@@ -299,7 +299,11 @@ export function github(repo: string, binary: string, execute = run) {
       if (latest.status === 'completed' && ci === 'pending') ci = 'infrastructure';
     }
     const checks = api('commits/' + head + '/check-runs?filter=latest&per_page=100');
-    const approvalRuns = ['pull_request', 'pull_request_review'].flatMap((event) =>
+    const decisionRequired = risk === 'protected' || risk === 'high' || humanAcceptance;
+    const nativeMode = Boolean(review?.nativeMode ?? agentRole(author));
+    const approvalEvents =
+      nativeMode && decisionRequired ? ['pull_request_review'] : ['pull_request'];
+    const approvalRuns = approvalEvents.flatMap((event) =>
       rows(
         api(
           'actions/workflows/agent-approval.yml/runs?event=' +
@@ -350,8 +354,6 @@ export function github(repo: string, binary: string, execute = run) {
       )
       .sort((a, b) => numberId(b.id) - numberId(a.id));
     const approval = approvals[0];
-    const decisionRequired = risk === 'protected' || risk === 'high' || humanAcceptance;
-    const nativeMode = Boolean(review?.nativeMode ?? agentRole(author));
     let human = true;
     if (decisionRequired && gate?.conclusion === 'success') {
       if (nativeMode) {

@@ -20,7 +20,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     head,
     base,
     baseTime: '2026-01-01T00:00:00Z',
-    gateEvent: 'pull_request',
+    gateEvent: 'pull_request_review',
     emptyGateLinks: false,
     evidenceHead: head,
     evidenceBase: base,
@@ -296,6 +296,7 @@ test('human acceptance evidence requires a human decision but keeps personal PRs
     files: ['packages/review-core/src/kernel.ts'],
     labels: ['risk:high'],
     reviews: [],
+    gateEvent: 'pull_request',
     envApproved: true,
   });
   assert.equal(personal.client.admission(pr, head, true), true);
@@ -304,6 +305,7 @@ test('human acceptance evidence requires a human decision but keeps personal PRs
     files: ['packages/review-core/src/kernel.ts'],
     labels: ['risk:high'],
     reviews: [],
+    gateEvent: 'pull_request',
     envApproved: false,
   });
   assert.equal(personalRejected.client.admission(pr, head, true), false);
@@ -339,4 +341,11 @@ test('a review-triggered run without direct PR links resolves its suite links', 
     emptyGateLinks: true,
   });
   assert.equal(client.admission(pr, state.head, true), true);
+});
+
+test('a metadata-triggered gate run cannot replace the native review decision', () => {
+  const metadata = fixture({ gateEvent: 'pull_request' });
+  assert.equal(metadata.client.admission(pr, head, true), false);
+  const observation = metadata.client.observe(pr);
+  assert.equal(observation.approved, false);
 });
