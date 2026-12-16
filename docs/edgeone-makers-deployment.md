@@ -4,7 +4,7 @@
 
 ## 1. 准备发布产物
 
-先发布与 [Companion 版本标记](../release/agent-co-space-version.json)一致的 `browser-companion-v<version>` GitHub Release。按[发布手册](releasing.md#product-publishers)运行 [Build browser Companion assets](../.github/workflows/build-companion.yml)，并在 Actions 中确认成功。Release 包含五个平台的归档、SHA-256 校验文件、安装清单、skill 和签名更新元数据。
+先发布与 [Companion 版本标记](../release/agent-co-space-version.json)一致的 `browser-companion-v<version>` GitHub Release。按[发布手册](releasing.md#product-publishers)运行 [Release: Companion assets](../.github/workflows/build-companion.yml)，并在 Actions 中确认成功。Release 包含五个平台的归档、SHA-256 校验文件、安装清单、skill 和签名更新元数据。
 
 Makers 使用 [fetch-companion-assets.mts](../scripts/fetch-companion-assets.mts) 下载与当前版本标记一致的资产。默认访问 GitHub API 和 Release 下载地址。网络出口受限时，可在有网络的环境构建后上传静态产物，或用 `--base https://<镜像>/<tag>` 指向包含同一套 Release 文件的镜像。
 

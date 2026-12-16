@@ -1,4 +1,4 @@
-name: Build browser Companion assets
+name: "Release: Companion assets"
 
 # Builds the Rust CoSpace Companion for every supported target, turns the
 # binaries into the versioned static assets the site serves, and publishes them

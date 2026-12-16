@@ -22,7 +22,6 @@ export const requiredInputs = [
   'apps/site/privacy-entry.tsx',
   'apps/site/render-entry.tsx',
   'scripts/acceptance.mts',
-  'scripts/agent/batch.mts',
   'scripts/companion-contract.mts',
   'test/fixtures/mcp-stdio-entry.ts',
   'test/fixtures/review-data.cts',

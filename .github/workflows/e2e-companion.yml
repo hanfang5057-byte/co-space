@@ -1,4 +1,4 @@
-name: End-to-end Companion
+name: "CI: Companion end-to-end"
 
 on:
   workflow_call:

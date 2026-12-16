@@ -8,7 +8,6 @@
     ".": {
       "entry": [
         "scripts/*.{mts,mjs}",
-        "scripts/agent/*.mts",
         "test/**/*.test.{ts,tsx,mts}",
         "test/fixtures/**/*.{ts,tsx,mts,cts}",
         "apps/site/site-entry.tsx!",

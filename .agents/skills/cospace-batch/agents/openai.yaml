@@ -1,6 +1,0 @@
-interface:
-  display_name: "CoSpace batch"
-  short_description: "Run the CoSpace batch workflow on demand"
-  default_prompt: "Use $cospace-batch for this CoSpace request."
-policy:
-  allow_implicit_invocation: false
