@@ -1,6 +1,6 @@
 import { createPrivateKey, createSign } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { numberId, record, string } from './github.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 
@@ -52,6 +52,7 @@ export interface DevIdentityConfig {
   appId: number;
   installationId: number;
   privateKey: string;
+  privateKeyPath?: string;
   repository: string;
 }
 
@@ -97,10 +98,14 @@ export function devConfig(
   repository = env.COSPACE_REPOSITORY || DEV_REPOSITORY,
 ): DevIdentityConfig {
   const base = devIdentityBase(env, repository);
+  let keyPath: string | undefined;
   const key = (
     env.COSPACE_ISSUE_AGENT_PRIVATE_KEY ??
     (env.COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE
-      ? readFileSync(env.COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE, 'utf8')
+      ? (() => {
+          keyPath = realpathSync(env.COSPACE_ISSUE_AGENT_PRIVATE_KEY_FILE);
+          return readFileSync(keyPath, 'utf8');
+        })()
       : '')
   ).trim();
   if (!key)
@@ -112,7 +117,7 @@ export function devConfig(
   } catch {
     throw new Error('Invalid cospace-issue-agent private key');
   }
-  return { ...base, privateKey: key };
+  return { ...base, privateKey: key, ...(keyPath ? { privateKeyPath: keyPath } : {}) };
 }
 
 function base64url(value: string | Buffer) {
@@ -434,6 +439,69 @@ export class DevIdentity {
 }
 
 /** Build the production development identity for a checkout. */
+function findExecutable(name: string) {
+  if (process.env.COSPACE_BWRAP && existsSync(process.env.COSPACE_BWRAP))
+    return process.env.COSPACE_BWRAP;
+  for (const dir of (process.env.PATH ?? '').split(':')) {
+    if (!dir) continue;
+    const candidate = dir + '/' + name;
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** Run the task under an OS boundary that cannot read the supervisor's signing key. */
+export function sandboxedCommand(
+  file: string,
+  args: string[],
+  secretPaths: string[],
+  platform = process.platform,
+) {
+  const secrets = [
+    ...new Set(secretPaths.map((path) => (existsSync(path) ? realpathSync(path) : path))),
+  ];
+  if (platform === 'darwin') {
+    if (!existsSync('/usr/bin/sandbox-exec'))
+      throw new Error(
+        'macOS sandbox-exec is unavailable; refusing to run a task with signing credentials',
+      );
+    const rules = secrets
+      .map(
+        (path) =>
+          `(deny file-read* (literal "${path.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"))`,
+      )
+      .join(' ');
+    const profile = `(version 1) (allow default) (deny process-info*) ${rules}`;
+    return { command: '/usr/bin/sandbox-exec', args: ['-p', profile, file, ...args] };
+  }
+  if (platform === 'linux') {
+    const bwrap = findExecutable('bwrap');
+    if (!bwrap)
+      throw new Error('bubblewrap is unavailable; refusing to run a task with signing credentials');
+    return {
+      command: bwrap,
+      args: [
+        '--dev-bind',
+        '/',
+        '/',
+        '--unshare-pid',
+        '--proc',
+        '/proc',
+        ...secrets.flatMap((path) => ['--ro-bind', '/dev/null', path]),
+        '--die-with-parent',
+        '--',
+        file,
+        ...args,
+      ],
+    };
+  }
+  throw new Error(
+    'No OS sandbox is available on ' +
+      platform +
+      '; refusing to run a task with signing credentials',
+  );
+}
+
 export function devIdentity(
   options: { cwd?: string; env?: NodeJS.ProcessEnv; exec?: Exec; now?: () => number } = {},
 ) {

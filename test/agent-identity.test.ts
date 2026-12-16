@@ -535,3 +535,55 @@ test('task identity reads only the short-lived token file and cannot sign', () =
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('task sandbox cannot read the supervisor signing key file', async (t) => {
+  const { supervise } = await import('../scripts/agent/worker.mts');
+  const { sandboxedCommand } = await import('../scripts/agent/identity.mts');
+  const dir = mkdtempSync(join(tmpdir(), 'task-sandbox-'));
+  const secret = join(dir, 'key.pem');
+  const output = join(dir, 'result.json');
+  writeFileSync(secret, 'PRIVATE KEY MATERIAL');
+  try {
+    try {
+      sandboxedCommand(process.execPath, ['-e', ''], [secret]);
+    } catch {
+      t.skip('OS sandbox is unavailable in this environment');
+      return;
+    }
+    const expiresAt = Date.now() + 3600_000;
+    const identity = {
+      config: {
+        appId: DEV_APP.id,
+        installationId: DEV_APP.installationId,
+        repository,
+        privateKey: '',
+        privateKeyPath: secret,
+      },
+      actor: () => DEV_APP.login,
+      token: () => 'short-task-token',
+      lastTokenState: () => ({
+        token: 'short-task-token',
+        expiresAt,
+        appId: DEV_APP.id,
+        installationId: DEV_APP.installationId,
+      }),
+    } as unknown as DevIdentity;
+    const result = await supervise(identity, { id: 'task-sandbox', attempt: 1 } as never, [
+      process.execPath,
+      '-e',
+      'const fs=require("node:fs"); let read=false; try { fs.readFileSync(process.argv[1]); read=true; } catch {} fs.writeFileSync(process.argv[2], JSON.stringify({read, env: {key: process.env.COSPACE_ISSUE_AGENT_PRIVATE_KEY, gh: process.env.GH_TOKEN}}));',
+      secret,
+      output,
+    ]);
+    assert.equal(result.code, 0);
+    const observed = JSON.parse(readFileSync(output, 'utf8')) as {
+      read: boolean;
+      env: { key?: string; gh?: string };
+    };
+    assert.equal(observed.read, false);
+    assert.equal(observed.env.key, undefined);
+    assert.equal(observed.env.gh, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

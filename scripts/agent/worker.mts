@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { decode } from './delivery-store.mts';
 import { numberId, record, run, string } from './github.mts';
 import type { Task } from './delivery.mts';
-import { canonicalActor, devIdentity, type DevIdentity } from './identity.mts';
+import { canonicalActor, devIdentity, sandboxedCommand, type DevIdentity } from './identity.mts';
 
 /** Only a confirmed writer receipt can authorize work. */
 export function readState(raw: unknown) {
@@ -162,7 +162,10 @@ export async function supervise(identity: DevIdentity, job: Task, command: strin
   let child: ReturnType<typeof spawn> | undefined;
   try {
     writeTaskToken(tokenFile, identity);
-    child = spawn(file, args, {
+    const sandboxed = sandboxedCommand(file, args, [
+      ...(identity.config.privateKeyPath ? [identity.config.privateKeyPath] : []),
+    ]);
+    child = spawn(sandboxed.command, sandboxed.args, {
       stdio: 'inherit',
       env: taskEnvironment(process.env, {
         actor: identity.actor(),
