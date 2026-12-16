@@ -4,11 +4,8 @@ import {
   latestChecks,
   mergeReadiness,
   nextRole,
-  plan,
   REQUIRED_CHECKS,
   queueAction,
-  queueOrder,
-  selectQueueHead,
 } from '../scripts/agent/queue.mts';
 const issue = { number: 42, labels: ['agent:in-progress'], updated: 0, assigned: false };
 const pr = {
@@ -43,50 +40,6 @@ test('only one role can select a PR even with stale flow labels', () => {
   assert.equal(queueAction(issue, [pr, pr], 7200001, false), 'blocked');
 });
 
-test('reviewed delivery states wait for the queue instead of another review', () => {
-  const ready = { number: 42, body: '', labels: ['agent:pr-open'], updated: 0, assigned: false };
-  const reviewed = {
-    number: 7,
-    branch: 'codex/issue-42',
-    body: 'Closes #42',
-    labels: ['agent:batch', 'agent:queued'],
-    head: 'a'.repeat(40),
-    author: 'owner',
-    draft: false,
-    stale: false,
-  };
-  for (const state of [
-    'agent:queued',
-    'agent:syncing',
-    'agent:awaiting-approval',
-    'agent:merge-ready',
-  ])
-    assert.deepEqual(
-      plan([ready], [{ ...reviewed, labels: ['agent:batch', state] }], new Set(), 0, 1),
-      [],
-    );
-  const revised = {
-    ...reviewed,
-    labels: ['agent:batch', 'agent:queued', 'agent:changes-requested'],
-  };
-  assert.equal(plan([ready], [revised], new Set(), 0, 1)[0]?.action, 'repair');
-});
-
-test('queue order is priority then the stable pull number and skips ineligible rows', () => {
-  const rows = [
-    { number: 30, priority: 2, eligible: true },
-    { number: 8, priority: 1, eligible: false },
-    { number: 20, priority: 1, eligible: true },
-    { number: 9, priority: 1, eligible: true },
-  ];
-  assert.deepEqual(
-    [...rows].sort(queueOrder).map((row) => row.number),
-    [8, 9, 20, 30],
-  );
-  assert.equal(selectQueueHead(rows)?.number, 9);
-  assert.equal(selectQueueHead(rows.map((row) => ({ ...row, eligible: false }))), undefined);
-});
-
 test('merge readiness requires a real, current and fully green pull request', () => {
   const head = 'a'.repeat(40);
   const at = '2026-01-01T00:00:00Z';
@@ -99,7 +52,7 @@ test('merge readiness requires a real, current and fully green pull request', ()
     sameRepo: true,
     head,
     body: 'Closes #42\n\n<!-- cospace-reviewed ' + head + ' -->',
-    labels: ['agent:batch', 'agent:merge-ready'],
+    labels: ['agent:batch', 'agent:pr-open'],
     issueLabels: ['agent:pr-open'],
     mergeable: 'MERGEABLE',
     mergeState: 'CLEAN',
@@ -111,9 +64,9 @@ test('merge readiness requires a real, current and fully green pull request', ()
     ],
     unresolvedDiscussions: 0,
   };
-  assert.deepEqual(mergeReadiness(ready), { ready: true, blockers: [] });
+  assert.deepEqual(mergeReadiness(ready, true), { ready: true, blockers: [] });
   const codes = (patch: Partial<typeof ready>) =>
-    mergeReadiness({ ...ready, ...patch }).blockers.map((blocker) => blocker.code);
+    mergeReadiness({ ...ready, ...patch }, true).blockers.map((blocker) => blocker.code);
 
   assert.deepEqual(codes({ draft: true }), ['draft']);
   assert.deepEqual(codes({ mergeState: 'BEHIND' }), ['behind']);
@@ -129,10 +82,7 @@ test('merge readiness requires a real, current and fully green pull request', ()
   assert.deepEqual(codes({ reviewDecision: 'CHANGES_REQUESTED' }), ['changes']);
   assert.deepEqual(codes({ reviewDecision: 'REVIEW_REQUIRED' }), ['review-required']);
   assert.deepEqual(codes({ unresolvedDiscussions: 2 }), ['discussion']);
-  assert.deepEqual(codes({ labels: ['agent:batch', 'agent:merge-ready', 'needs-human'] }), [
-    'label',
-  ]);
-  assert.deepEqual(codes({ labels: ['agent:batch', 'agent:queued'] }), ['queue']);
+  assert.deepEqual(codes({ labels: ['agent:batch', 'agent:pr-open', 'needs-human'] }), ['label']);
   assert.deepEqual(codes({ issueLabels: ['release:pending'] }), ['label']);
   assert.deepEqual(
     codes({
