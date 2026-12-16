@@ -1,6 +1,6 @@
 import { decode } from './delivery-store.mts';
 import { names, numberId, record, run, string } from './github.mts';
-import { isProtectedPath, reviewedHead } from './pr-guard.mts';
+import { isProtectedPath, reviewedHead } from './pr-rules.mts';
 import { dependencies, APPROVAL_CHECK } from './queue.mts';
 import { parseClosingIssueNumbers } from './release-issues.mts';
 import { planDelivery, classifyJobs, sha, type Observation } from './delivery.mts';

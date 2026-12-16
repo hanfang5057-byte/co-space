@@ -355,3 +355,31 @@ test('contract CLI accepts pending approval but still blocks forbidden labels', 
     assert.ok(blocked.stderr.includes(label));
   }
 });
+
+test('contract CLI loads batch admission without a module import cycle', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'contract-cycle-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'pr.json');
+  writeFileSync(
+    file,
+    JSON.stringify({
+      baseRefName: 'dev',
+      body: 'Closes #42',
+      files: [{ path: 'AGENTS.md' }],
+      author: { login: 'cospace-issue-agent[bot]' },
+      title: 'Check batch admission loading',
+      additions: 1,
+      deletions: 0,
+      headRefOid: 'a'.repeat(40),
+      headRefName: 'codex/issue-42',
+      labels: [{ name: 'agent:batch' }],
+    }),
+  );
+  const result = spawnSync(process.execPath, ['scripts/agent/pr-guard.mts', file], {
+    encoding: 'utf8',
+    env: { ...process.env, REPO: '', PR: '' },
+  });
+  assert.notEqual(result.status, 13, result.stderr);
+  assert.doesNotMatch(result.stderr, /unsettled top-level await/u);
+  assert.match(result.stderr, /Invalid repository/u);
+});
