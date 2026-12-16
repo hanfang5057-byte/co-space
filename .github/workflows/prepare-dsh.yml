@@ -1,0 +1,187 @@
+name: "Prepare: DSH candidate"
+
+# Manually builds and verifies the final DSH npm tarball on the current main
+# commit. It stores a draft release and never publishes npm or a Git tag.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: prepare-dsh
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Read the release version
+        id: version
+        shell: bash
+        run: |
+          version="$(node -p "require('./release/npm-version.json').version")"
+          tag="$(node scripts/release-manifest.mts tag dsh "$version")"
+          if git tag --list "$tag" "v$version" | grep -q .; then
+            echo "::error::Version $version already has a release tag; advance the version before preparing."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Reuse a complete existing candidate
+        id: candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+          if ! gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            exit 0
+          fi
+          release="$(gh release view "$TAG" --json isDraft,targetCommitish,url)"
+          is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release")"
+          target="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(r.targetCommitish)" "$release")"
+          if [ "$is_draft" != "true" ] || [ "$target" != "$GITHUB_SHA" ]; then
+            echo "::error::Release $TAG already exists but is not a draft for $GITHUB_SHA."
+            exit 1
+          fi
+          verify="$RUNNER_TEMP/existing-dsh-candidate"
+          rm -rf "$verify"
+          gh release download "$TAG" --dir "$verify" --clobber
+          if [ ! -f "$verify/release-candidate.json" ]; then
+            echo "::error::Draft $TAG is incomplete (missing release-candidate.json). Remove it explicitly before preparing again."
+            exit 1
+          fi
+          node scripts/release-manifest.mts verify \
+            --manifest "$verify/release-candidate.json" --assets-dir "$verify" \
+            --product dsh --version "$VERSION" --tag "$TAG" --commit "$GITHUB_SHA"
+          echo "Candidate $TAG already exists for this commit; nothing will be rebuilt."
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+      - name: Install npm with Trusted Publishing support
+        if: steps.candidate.outputs.exists != 'true'
+        run: npm install --global npm@12.2.3
+      - run: npm ci
+        if: steps.candidate.outputs.exists != 'true'
+      - run: npm run check
+        if: steps.candidate.outputs.exists != 'true'
+      - run: npm run check:dsh-version
+        if: steps.candidate.outputs.exists != 'true'
+      - run: npm run pack:dsh
+        if: steps.candidate.outputs.exists != 'true'
+      - name: Verify staged package versions and the registry destination
+        if: steps.candidate.outputs.exists != 'true'
+        id: registry
+        shell: bash
+        env:
+          NPM_PACKAGE: dsh-plugin-space
+          NPM_VERSION: ${{ steps.version.outputs.version }}
+          NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
+        run: |
+          version="$NPM_VERSION"
+          staged="$(node -p "require('./adapters/dsh/dist/package.json').version")"
+          manifest="$(node -p "require('./adapters/dsh/package.json').version")"
+          if [ "$version" != "$staged" ] || [ "$version" != "$manifest" ]; then
+            echo "::error::Version sources disagree: release=$version staged=$staged package=$manifest"
+            exit 1
+          fi
+          node scripts/npm-release.mts prepare
+      - name: Require a version that has not already been published
+        if: steps.candidate.outputs.exists != 'true' && steps.registry.outputs.publish != 'true'
+        run: |
+          echo "::error::This version is already published or cannot be newly published; prepare the next version."
+          exit 1
+      - name: Select the pinned DSH source for release acceptance
+        if: steps.candidate.outputs.exists != 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: bb6cdc38265d7e445b9ae6e18ff025cc918a9b87
+          path: .acceptance-dsh
+          persist-credentials: false
+      - name: Verify the DSH seams before accepting the candidate
+        if: steps.candidate.outputs.exists != 'true'
+        timeout-minutes: 10
+        env:
+          COSPACE_DSH_INSTALL: ${{ github.workspace }}/.acceptance-dsh
+          NPM_TARBALL: artifacts/npm-packages/dsh-plugin-space-${{ steps.version.outputs.version }}.tgz
+        run: node scripts/check-scope.mts release dsh "$NPM_TARBALL"
+      - name: Stage and attest candidate bytes
+        if: steps.candidate.outputs.exists != 'true'
+        id: staged
+        shell: bash
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          assets="$RUNNER_TEMP/dsh-candidate"
+          rm -rf "$assets"
+          mkdir -p "$assets"
+          asset_name="dsh-plugin-space-v$version.tgz"
+          cp "artifacts/npm-packages/dsh-plugin-space-$version.tgz" "$assets/$asset_name"
+          (cd "$assets" && sha256sum "$asset_name" > "$asset_name.sha256")
+          args=()
+          for file in "$assets"/*; do args+=(--asset "$file"); done
+          node scripts/release-manifest.mts create \
+            --product dsh --version "$version" --commit "$GITHUB_SHA" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --output "$assets/release-candidate.json" \
+            --check "npm run check" --check "npm run check:dsh-version" \
+            --check "npm run pack:dsh" --check "npm run check:scope -- release dsh" \
+            "${args[@]}"
+          echo "assets=$assets" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        if: steps.candidate.outputs.exists != 'true'
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dsh-candidate/*
+      - name: Verify candidate provenance before storing it
+        if: steps.candidate.outputs.exists != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSETS: ${{ steps.staged.outputs.assets }}
+        run: |
+          for file in "$ASSETS"/*; do
+            verified=false
+            for attempt in 1 2 3 4 5 6; do
+              if gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/prepare-dsh.yml" \
+                --source-digest "$GITHUB_SHA" --source-ref refs/heads/main >/dev/null 2>&1; then
+                verified=true
+                break
+              fi
+              sleep 10
+            done
+            if [ "$verified" != "true" ]; then
+              echo "::error::Could not verify provenance for $file."
+              exit 1
+            fi
+          done
+      - name: Store the immutable candidate in a draft release
+        if: steps.candidate.outputs.exists != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ASSETS: ${{ steps.staged.outputs.assets }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Draft $TAG appeared after preparation started; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+            --title "DSH plugin $VERSION - release candidate" \
+            --notes "Prepared from $GITHUB_SHA. Push the protected tag dsh-v$VERSION to publish these exact bytes." \
+            "$ASSETS"/*

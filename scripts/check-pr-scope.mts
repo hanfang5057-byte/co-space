@@ -51,7 +51,9 @@ const extension: CheckPaths = {
   files: [
     '.github/workflows/build-companion.yml',
     '.github/workflows/e2e-companion.yml',
+    '.github/workflows/prepare-browser-extension.yml',
     '.github/workflows/publish-browser-extension.yml',
+    '.github/workflows/publish-companion.yml',
     'apps/agent-co-space/native-host-config.ts',
     'assets/cospace-icon.svg',
     'release/agent-co-space-version.json',

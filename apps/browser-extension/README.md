@@ -100,9 +100,12 @@ the marker and synchronizes the extension manifest, private package metadata
 and generated runtime module. Later, run `npm run bump:browser-extension` to
 advance its patch version, or use the version command to set it explicitly.
 Check it with `npm run check:browser-extension-version`. The marker on `main`
-enables the manual publishing workflow. The Companion has a separate version
-marker at `release/agent-co-space-version.json` and ships as GitHub Release
-binaries through `build-companion.yml`. The workflow submits to Chrome Web Store.
+selects the version built by the manual candidate-preparation workflow. Creating
+the protected `extension-v<version>` tag approves that exact prepared ZIP; a
+separate manual release run submits it to Chrome Web Store. The Companion has a
+separate version marker at `release/agent-co-space-version.json` and uses the
+same candidate-then-tag flow for its GitHub Release binaries. See the
+[release runbook](../../docs/releasing.md).
 
 ### Upgrade compatibility
 

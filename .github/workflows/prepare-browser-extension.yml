@@ -1,0 +1,184 @@
+name: "Prepare: Browser extension candidate"
+
+# Builds and accepts the extension once, then stores the final ZIP in a draft
+# Release. Creating a protected extension-v* tag approves that candidate, but a
+# separate manual step remains responsible for submitting it to Chrome Web Store.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: prepare-browser-extension
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      exists: ${{ steps.check.outputs.exists }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check for an existing complete candidate
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./release/browser-extension-version.json').version")"
+          tag="$(node scripts/release-manifest.mts tag extension "$version")"
+          if git tag --list "$tag" "browser-extension-v$version" | grep -q .; then
+            echo "::error::Version $version already has a release tag; advance the version before preparing."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+          if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            exit 0
+          fi
+          release="$(gh release view "$tag" --json isDraft,targetCommitish)"
+          is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release")"
+          target="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(r.targetCommitish)" "$release")"
+          if [ "$is_draft" != "true" ] || [ "$target" != "$GITHUB_SHA" ]; then
+            echo "::error::Release $tag already exists but is not a draft for $GITHUB_SHA."
+            exit 1
+          fi
+          verify="$RUNNER_TEMP/existing-extension-candidate"
+          rm -rf "$verify"
+          gh release download "$tag" --dir "$verify" --clobber
+          if [ ! -f "$verify/release-candidate.json" ]; then
+            echo "::error::Draft $tag is incomplete. Remove it explicitly before preparing again."
+            exit 1
+          fi
+          node scripts/release-manifest.mts verify \
+            --manifest "$verify/release-candidate.json" --assets-dir "$verify" \
+            --product extension --version "$version" --tag "$tag" --commit "$GITHUB_SHA"
+          echo "Candidate $tag already exists for this commit; nothing will be rebuilt."
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+
+  acceptance:
+    name: Accept the extension with the Rust Companion
+    needs: preflight
+    if: needs.preflight.outputs.exists != 'true'
+    uses: ./.github/workflows/e2e-companion.yml
+
+  candidate:
+    name: Store the verified extension candidate
+    needs: [preflight, acceptance]
+    if: needs.preflight.outputs.exists != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run check
+      - run: npm run check:browser-extension-version
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: accepted-extension
+          path: apps/browser-extension/dist
+      - name: Verify and stage the exact accepted ZIP
+        shell: bash
+        env:
+          ACCEPTED_SHA: ${{ needs.acceptance.outputs.archive }}
+        run: |
+          version="${{ needs.preflight.outputs.version }}"
+          archive="apps/browser-extension/dist/cospace-browser-extension.zip"
+          if [ ! -s "$archive" ]; then
+            echo "::error::The accepted extension archive is missing or empty."
+            exit 1
+          fi
+          test -n "$ACCEPTED_SHA"
+          test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$ACCEPTED_SHA"
+          unzip -t "$archive"
+          package_dir="$RUNNER_TEMP/extension-package"
+          rm -rf "$package_dir"
+          mkdir -p "$package_dir"
+          unzip -q "$archive" -d "$package_dir"
+          node scripts/verify-extension-package.mts "$package_dir" --store
+          unzip -p "$archive" manifest.json > "$RUNNER_TEMP/browser-extension-manifest.json"
+          manifest_version="$(node -p "require(process.env.RUNNER_TEMP + '/browser-extension-manifest.json').version")"
+          if [ "$version" != "$manifest_version" ]; then
+            echo "::error::Release marker $version does not match packaged manifest $manifest_version."
+            exit 1
+          fi
+          stage="$RUNNER_TEMP/extension-candidate"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          asset_name="cospace-browser-extension-v$version.zip"
+          cp "$archive" "$stage/$asset_name"
+          (cd "$stage" && sha256sum "$asset_name" > "$asset_name.sha256")
+          args=()
+          for file in "$stage"/*; do args+=(--asset "$file"); done
+          node scripts/release-manifest.mts create \
+            --product extension --version "$version" --commit "$GITHUB_SHA" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --output "$stage/release-candidate.json" \
+            --check "npm run check" --check "npm run check:browser-extension-version" \
+            --check "Rust Companion end-to-end extension acceptance" \
+            --check "verify-extension-package --store" \
+            "${args[@]}"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            ${{ runner.temp }}/extension-candidate/*
+      - name: Verify candidate provenance before storing it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets="$RUNNER_TEMP/extension-candidate"
+          for file in "$assets"/*; do
+            verified=false
+            for attempt in 1 2 3 4 5 6; do
+              if gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/prepare-browser-extension.yml" \
+                --source-digest "$GITHUB_SHA" --source-ref refs/heads/main >/dev/null 2>&1; then
+                verified=true
+                break
+              fi
+              sleep 10
+            done
+            if [ "$verified" != "true" ]; then
+              echo "::error::Could not verify provenance for $file."
+              exit 1
+            fi
+          done
+      - name: Store the immutable candidate in a draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          assets="$RUNNER_TEMP/extension-candidate"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Draft $TAG appeared after preparation started; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+            --title "CoSpace Browser Extension $VERSION - release candidate" \
+            --notes "Prepared from $GITHUB_SHA. Create the protected tag extension-v$VERSION to approve this exact ZIP; store submission remains manual." \
+            "$assets"/*

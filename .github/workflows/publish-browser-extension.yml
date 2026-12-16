@@ -1,63 +1,110 @@
 name: "Release: Browser extension"
 
-# Uploads are manual while the first Chrome Web Store listing is under review: a
-# second upload of the version that is already pending would collide with the
-# submission the maintainer made in the dashboard. Restore the push trigger (and
-# the `publish-extension` job in release.yml) once the item is live and automated
-# submissions can be trusted again.
+# A protected extension-v* tag approves an already prepared candidate. Store
+# submission remains manual because the listing is still in its first review and
+# a second upload of a pending version would collide.
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing protected extension-v<version> tag to submit
+        required: true
+        type: string
 
 permissions:
-  contents: read
+  contents: write
+  attestations: read
 
 concurrency:
-  group: publish-browser-extension
+  group: submit-browser-extension
   cancel-in-progress: false
 
 jobs:
-  # The release marker opts the product into publishing. A manual run without
-  # that marker stays neutral instead of failing on missing version surfaces.
-  preflight:
-    name: Check release intent
-    runs-on: ubuntu-latest
-    outputs:
-      present: ${{ steps.marker.outputs.present }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-      - id: marker
-        shell: bash
-        run: echo "present=$([ -f release/browser-extension-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-  acceptance:
-    name: Verify extension with Rust Companion
-    needs: preflight
-    if: needs.preflight.outputs.present == 'true'
-    uses: ./.github/workflows/e2e-companion.yml
-  publish:
-    name: Build and publish browser extension release
-    needs: acceptance
+  submit:
+    name: Submit the approved extension candidate
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: chrome-web-store
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           fetch-depth: 0
-      - name: Require main release ref
-        shell: bash
-        run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Browser extension releases are only allowed from main (received $GITHUB_REF)."
-            exit 1
-          fi
+          persist-credentials: false
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Verify the protected approval tag and release marker
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$REQUESTED_TAG"
+          parsed="$(node scripts/release-manifest.mts parse-tag "$tag")"
+          product="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).product)" "$parsed")"
+          version="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).version)" "$parsed")"
+          if [ "$product" != "extension" ]; then
+            echo "::error::$tag is not a browser-extension release tag."
+            exit 1
+          fi
+          marker="$(node -p "require('./release/browser-extension-version.json').version")"
+          if [ "$marker" != "$version" ]; then
+            echo "::error::release/browser-extension-version.json is $marker, not $version."
+            exit 1
+          fi
+          if [ "$(git cat-file -t "refs/tags/$tag" 2>/dev/null)" != "tag" ]; then
+            echo "::error::Approval tag $tag does not exist as an annotated tag. Prepare, review, and push the protected tag first."
+            exit 1
+          fi
+          commit="$(git rev-parse "$tag^{commit}")"
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$tag points to $commit, which is not reachable from main."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Download the approved ZIP and verify its bytes and provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.version.outputs.commit }}
+        run: |
+          candidate="$RUNNER_TEMP/extension-candidate"
+          rm -rf "$candidate"
+          mkdir -p "$candidate"
+          gh release download "$TAG" --dir "$candidate" --clobber
+          node scripts/release-manifest.mts verify \
+            --manifest "$candidate/release-candidate.json" --assets-dir "$candidate" \
+            --product extension --version "$VERSION" --tag "$TAG" --commit "$RELEASE_COMMIT"
+          node -e 'const m=require(process.argv[1]);for(const a of m.assets)console.log(a.name)' \
+            "$candidate/release-candidate.json" > "$RUNNER_TEMP/extension-assets.txt"
+          while IFS= read -r asset; do
+            gh attestation verify "$candidate/$asset" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/prepare-browser-extension.yml" \
+              --source-digest "$RELEASE_COMMIT" --source-ref refs/heads/main
+          done < "$RUNNER_TEMP/extension-assets.txt"
+      - name: Check whether this approved candidate was already submitted
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          release="$(gh release view "$TAG" --json isDraft,assets)"
+          draft="$(node -e "const r=JSON.parse(process.argv[1]);process.stdout.write(String(r.isDraft))" "$release")"
+          receipt="$(node -e "const r=JSON.parse(process.argv[1]);process.stdout.write(String(r.assets.some(a=>a.name==='store-submission.json')))" "$release")"
+          pending=false
+          if [ "$draft" = "true" ] && [ "$receipt" != "true" ]; then pending=true; fi
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
       - name: Validate Chrome Web Store configuration
+        if: steps.release.outputs.pending == 'true'
         env:
           CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
@@ -65,144 +112,49 @@ jobs:
           CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
           CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
         run: node scripts/publish-chrome-web-store.mts validate
-      - run: npm ci
-      - run: npm run check
-      - run: npm run check:browser-extension-version
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
-        with:
-          name: accepted-extension
-          path: apps/browser-extension/dist
-      - name: Prepare and verify extension asset
-        id: release
-        env:
-          ACCEPTED_SHA: ${{ needs.acceptance.outputs.archive }}
-        shell: bash
-        run: |
-          version="$(node -p "require('./release/browser-extension-version.json').version")"
-          tag="browser-extension-v$version"
-          archive="apps/browser-extension/dist/cospace-browser-extension.zip"
-          if [ ! -s "$archive" ]; then
-            echo "::error::The extension archive is missing or empty: $archive"
-            exit 1
-          fi
-          test -n "$ACCEPTED_SHA" && test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$ACCEPTED_SHA" || exit 1
-          unzip -t "$archive"
-          package_dir="$RUNNER_TEMP/extension-package"
-          rm -rf "$package_dir"
-          mkdir -p "$package_dir"
-          unzip -q "$archive" -d "$package_dir"
-          node scripts/verify-extension-package.mts "$package_dir" --store
-          unzip -p "$archive" manifest.json > "$RUNNER_TEMP/browser-extension-manifest.json"
-          manifest_version="$(node -p "require(process.env.RUNNER_TEMP + '/browser-extension-manifest.json').version")"
-          if [ "$version" != "$manifest_version" ]; then
-            echo "::error::Release intent $version does not match packaged manifest $manifest_version."
-            exit 1
-          fi
-
-          asset_name="cospace-browser-extension-v$version.zip"
-          cp "$archive" "$RUNNER_TEMP/$asset_name"
-          (cd "$RUNNER_TEMP" && sha256sum "$asset_name" > "$asset_name.sha256")
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "asset_name=$asset_name" >> "$GITHUB_OUTPUT"
-      - name: Create immutable release tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
-        shell: bash
-        run: |
-          gh auth setup-git
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git show-ref --verify --quiet "refs/tags/$TAG"; then
-            tag_commit="$(git rev-parse "$TAG^{commit}")"
-            if [ "$tag_commit" != "$GITHUB_SHA" ]; then
-              echo "::error::Tag $TAG already points to $tag_commit, not this workflow commit $GITHUB_SHA. Refusing to move or reuse it. Re-run the original workflow run to resume that release."
-              exit 1
-            fi
-            echo "Tag $TAG already points to this workflow commit."
-          else
-            git tag -a "$TAG" -m "CoSpace Browser Extension $VERSION" "$GITHUB_SHA"
-            git push origin "refs/tags/$TAG"
-          fi
-      - name: Create or converge GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
-          ASSET_NAME: ${{ steps.release.outputs.asset_name }}
-          REPOSITORY: ${{ github.repository }}
-        shell: bash
-        run: |
-          zip_asset="$RUNNER_TEMP/$ASSET_NAME"
-          checksum_asset="$zip_asset.sha256"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; verifying it without replacing published assets."
-          else
-            gh release create "$TAG" \
-              --draft \
-              --verify-tag \
-              --title "CoSpace Browser Extension $VERSION" \
-              --generate-notes
-          fi
-
-          release_json="$(gh release view "$TAG" --json isDraft,assets)"
-          is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release_json")"
-          asset_names="$(node -e "const r=JSON.parse(process.argv[1]); for (const a of r.assets) console.log(a.name)" "$release_json")"
-          verify_dir="$RUNNER_TEMP/release-assets"
-          mkdir -p "$verify_dir"
-
-          for asset in "$ASSET_NAME" "$ASSET_NAME.sha256"; do
-            if printf '%s\n' "$asset_names" | grep -Fxq "$asset"; then
-              gh release download "$TAG" --pattern "$asset" --dir "$verify_dir" --clobber
-              source_asset="$checksum_asset"
-              if [ "$asset" = "$ASSET_NAME" ]; then
-                source_asset="$zip_asset"
-              fi
-              expected="$(sha256sum "$source_asset" | awk '{print $1}')"
-              actual="$(sha256sum "$verify_dir/$asset" | awk '{print $1}')"
-              if [ "$expected" != "$actual" ]; then
-                echo "::error::Existing release asset $asset has different contents. Refusing to replace it."
-                exit 1
-              fi
-            elif [ "$is_draft" = "true" ]; then
-              source_asset="$checksum_asset"
-              if [ "$asset" = "$ASSET_NAME" ]; then
-                source_asset="$zip_asset"
-              fi
-              gh release upload "$TAG" "$source_asset"
-            else
-              echo "::error::Published release $TAG is missing asset $asset; refusing to mutate a published release."
-              exit 1
-            fi
-          done
-
-      - name: Submit extension to Chrome Web Store
+      - name: Submit the exact approved ZIP to Chrome Web Store
+        if: steps.release.outputs.pending == 'true'
         env:
           CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
           CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
           CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
           CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
-          ASSET_NAME: ${{ steps.release.outputs.asset_name }}
-        run: node scripts/publish-chrome-web-store.mts publish "$RUNNER_TEMP/$ASSET_NAME"
-      - name: Publish GitHub Release after store submission
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/publish-chrome-web-store.mts publish "$RUNNER_TEMP/extension-candidate/cospace-browser-extension-v$VERSION.zip"
+      - name: Record the successful store submission on the draft Release
+        if: steps.release.outputs.pending == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release.outputs.tag }}
-          REPOSITORY: ${{ github.repository }}
-        shell: bash
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          release_json="$(gh release view "$TAG" --repo "$REPOSITORY" --json databaseId,isDraft)"
+          receipt="$RUNNER_TEMP/store-submission.json"
+          zip="$RUNNER_TEMP/extension-candidate/cospace-browser-extension-v$VERSION.zip"
+          node -e "const fs=require('fs');fs.writeFileSync(process.argv[1],JSON.stringify({tag:process.argv[2],version:process.argv[3],zipSha256:process.argv[4],submittedAt:new Date().toISOString()},null,2)+'\\n')" \
+            "$receipt" "$TAG" "$VERSION" "$(sha256sum "$zip" | cut -d' ' -f1)"
+          gh release upload "$TAG" "$receipt"
+      - name: Publish the existing draft Release after store submission
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          release_json="$(gh release view "$TAG" --json databaseId,isDraft)"
           release_id="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.databaseId))" "$release_json")"
           is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release_json")"
           if [ "$is_draft" = "true" ]; then
-            gh api "repos/$REPOSITORY/releases/$release_id" -X PATCH -F draft=false >/dev/null
+            prerelease=false
+            case "$VERSION" in *-*) prerelease=true ;; esac
+            gh api "repos/$REPOSITORY/releases/$release_id" -X PATCH \
+              -F draft=false -F prerelease="$prerelease" >/dev/null
           fi
           final_draft="$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq '.isDraft')"
           if [ "$final_draft" != "false" ]; then
             echo "::error::GitHub Release $TAG did not become public."
             exit 1
           fi
-          echo "Published https://github.com/$REPOSITORY/releases/tag/$TAG"
+          echo "Submitted the approved extension and published https://github.com/$REPOSITORY/releases/tag/$TAG"
