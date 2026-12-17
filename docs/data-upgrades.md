@@ -134,6 +134,19 @@ the canonical form.
 - A row that cannot be decoded is never skipped by `listDocuments` or treated
   as an absent document. Backups still preserve it verbatim and the explicit
   repair flow remains the way to discard it.
+- A send's `commentIds`/`comments` are an immutable historical snapshot. After
+  a completed send, deleting one of the recipient comments is legal and the
+  surviving snapshot keeps its original recipient list. That list is not a
+  live foreign key.
+- Delivery and Agent processing are independent. A comment processed after a
+  `failed` or `unknown` delivery keeps that delivery result; the comment
+  lifecycle becomes `processed` without overwriting `send.status`. A replay of
+  `finishSend` is idempotent for the lifecycle and does not downgrade a
+  processed comment back to its delivery state.
+- Before SQLite or IndexedDB commits a current transaction result, the shared
+  strict validator checks the modified domain objects without running history
+  alias normalization. An invalid mutation aborts the whole transaction before
+  revision, operation replay record, or change event is written.
 - Reading a normalized value again, or reopening after its next write, produces
   the same business data. See the
   [decoder tests](../packages/review-core/test/domain-decoder.test.ts) and the

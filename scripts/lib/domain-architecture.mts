@@ -8,6 +8,7 @@ import {
 
 const MODEL_FILE = 'packages/review-core/src/model.ts';
 const DECODER_FILE = 'packages/review-core/src/domain-decoder.ts';
+const WRITE_VALIDATOR_FILE = 'packages/review-core/src/domain-write-validation.ts';
 
 /**
  * Current persistence-boundary modules. Legacy relational services are not in
@@ -18,17 +19,61 @@ export const DOMAIN_STORAGE_BOUNDARY_FILES = [
   'packages/storage-sqlite/src/kernel-records.ts',
   'packages/storage-sqlite/src/kernel-state.ts',
   'packages/storage-sqlite/src/kernel-migration.ts',
+  'packages/storage-sqlite/src/data-layout.ts',
+  'packages/storage-sqlite/src/data-state.ts',
   'packages/storage-sqlite/src/review-storage.ts',
   'packages/storage-indexeddb/records.ts',
   'packages/storage-indexeddb/index.ts',
   'packages/storage-indexeddb/backup.ts',
+  'packages/storage-indexeddb/backup-export.ts',
   'packages/storage-indexeddb/backup-restore.ts',
+  'packages/storage-indexeddb/errors.ts',
+  'packages/storage-indexeddb/fingerprint.ts',
+  'packages/storage-indexeddb/idb.ts',
+  'packages/storage-indexeddb/operations.ts',
   'packages/storage-indexeddb/placements.ts',
 ] as const;
 
-const requiredDecoders: Readonly<Record<string, readonly string[]>> = {
-  'packages/storage-sqlite/src/kernel-records.ts': ['decodeReviewDocument', 'decodeReviewTreeNode'],
-  'packages/storage-indexeddb/records.ts': ['decodeReviewDocument'],
+/** Retired SQLite relational services, kept only for migration fixtures. */
+export const LEGACY_DOMAIN_STORAGE_FILES = [
+  'packages/storage-sqlite/src/collaboration-store.ts',
+  'packages/storage-sqlite/src/comments.ts',
+  'packages/storage-sqlite/src/review-core.ts',
+  'packages/storage-sqlite/src/space-repository.ts',
+  'packages/storage-sqlite/src/space-service.ts',
+  'packages/storage-sqlite/src/migrations/backup.ts',
+  'packages/storage-sqlite/src/migrations/collaboration.ts',
+  'packages/storage-sqlite/src/migrations/index.ts',
+  'packages/storage-sqlite/src/migrations/schema.ts',
+] as const;
+
+const requiredSharedCalls: Readonly<
+  Record<string, readonly { moduleFile: string; functions: readonly string[] }[]>
+> = {
+  'packages/storage-sqlite/src/kernel-records.ts': [
+    { moduleFile: DECODER_FILE, functions: ['decodeReviewDocument', 'decodeReviewTreeNode'] },
+  ],
+  'packages/storage-sqlite/src/review-storage.ts': [
+    {
+      moduleFile: WRITE_VALIDATOR_FILE,
+      functions: ['assertWritableReviewDocument', 'assertWritableReviewTree'],
+    },
+  ],
+  'packages/storage-sqlite/src/kernel-state.ts': [
+    {
+      moduleFile: WRITE_VALIDATOR_FILE,
+      functions: ['assertWritableReviewDocument', 'assertWritableReviewTreeNode'],
+    },
+  ],
+  'packages/storage-indexeddb/records.ts': [
+    { moduleFile: DECODER_FILE, functions: ['decodeReviewDocument'] },
+  ],
+  'packages/storage-indexeddb/index.ts': [
+    {
+      moduleFile: WRITE_VALIDATOR_FILE,
+      functions: ['assertWritableReviewDocument', 'assertWritableReviewTree'],
+    },
+  ],
 };
 
 const normalize = (value: string): string => path.resolve(value).replaceAll('\\', '/');
@@ -85,7 +130,8 @@ function typeNodeUsesDomainModel(
  * - declare a local type guard for a Review Kernel model type;
  * - assert an unknown value directly into a Review Kernel model type; or
  * - omit a call to the shared decoder from the modules that turn persisted
- *   payloads into domain values.
+ *   payloads into domain values; or
+ * - omit the shared strict write validator from the two transaction boundaries.
  *
  * The checks run over TypeScript symbols resolved from the workspace, so an
  * alias, imported rename, or differently named helper cannot hide a bypass.
@@ -97,25 +143,43 @@ export function assertDomainStorageArchitecture(
   const program = createTypeScriptSourceProgram(files, root);
   const checker = program.getTypeChecker();
   const modelFile = MODEL_FILE;
-  const decoderFile = DECODER_FILE;
+  const registeredStorageFiles = new Set<string>([
+    ...DOMAIN_STORAGE_BOUNDARY_FILES,
+    ...LEGACY_DOMAIN_STORAGE_FILES,
+  ]);
+  for (const source of files) {
+    const normalized = path.relative(root, path.resolve(root, source.file)).replaceAll('\\', '/');
+    if (
+      (normalized.startsWith('packages/storage-indexeddb/') ||
+        normalized.startsWith('packages/storage-sqlite/src/')) &&
+      !registeredStorageFiles.has(normalized)
+    )
+      assert.fail(
+        `${normalized} is a new storage module; register it for domain architecture review`,
+      );
+  }
 
   const resolvedSymbol = (symbol: ts.Symbol | undefined): ts.Symbol | undefined =>
     symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0
       ? checker.getAliasedSymbol(symbol)
       : symbol;
-  const isDecoderSymbol = (symbol: ts.Symbol | undefined): boolean => {
+  const sharedCallKey = (symbol: ts.Symbol | undefined): string | null => {
     const resolved = resolvedSymbol(symbol);
-    return Boolean(
-      resolved?.declarations?.some((declaration) =>
-        isWorkspaceFile(declaration.getSourceFile().fileName, decoderFile),
-      ),
-    );
+    if (!resolved) return null;
+    for (const moduleFile of [DECODER_FILE, WRITE_VALIDATOR_FILE])
+      if (
+        resolved.declarations?.some((declaration) =>
+          isWorkspaceFile(declaration.getSourceFile().fileName, moduleFile),
+        )
+      )
+        return `${moduleFile}:${resolved.getName()}`;
+    return null;
   };
 
   for (const file of DOMAIN_STORAGE_BOUNDARY_FILES) {
     const sourceFile = program.getSourceFile(path.resolve(root, file));
     assert.ok(sourceFile, `missing domain storage boundary: ${file}`);
-    const calledDecoders = new Set<string>();
+    const calledShared = new Set<string>();
 
     const visit = (node: ts.Node): void => {
       if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node))
@@ -138,19 +202,18 @@ export function assertDomainStorageArchitecture(
           ts.isIdentifier(node.expression) || ts.isPropertyAccessExpression(node.expression)
             ? checker.getSymbolAtLocation(node.expression)
             : undefined;
-        if (isDecoderSymbol(symbol)) {
-          const resolved = resolvedSymbol(symbol);
-          if (resolved) calledDecoders.add(resolved.getName());
-        }
+        const key = sharedCallKey(symbol);
+        if (key) calledShared.add(key);
       }
       ts.forEachChild(node, visit);
     };
     visit(sourceFile);
 
-    for (const decoder of requiredDecoders[file] ?? [])
-      assert.ok(
-        calledDecoders.has(decoder),
-        `${file} must call the shared ${decoder} in its persistence path`,
-      );
+    for (const requirement of requiredSharedCalls[file] ?? [])
+      for (const name of requirement.functions)
+        assert.ok(
+          calledShared.has(`${requirement.moduleFile}:${name}`),
+          `${file} must call the shared ${name} in its persistence path`,
+        );
   }
 }

@@ -9,6 +9,7 @@ import type {
 } from './model.ts';
 import { createReviewId } from './id.ts';
 import { requiredAt } from './required-at.ts';
+import { assertCommentStateInvariants } from './domain-invariants.ts';
 
 interface CommentSelectionInput {
   quote: unknown;
@@ -53,6 +54,7 @@ export function createComment(
     },
     createdAt: createdAt(),
   };
+  assertCommentStateInvariants(comment, `comments[${comments.length}]`);
   comments.push(comment);
   return { id: document.id, comments: comments.length, comment };
 }
@@ -248,6 +250,7 @@ export function linkSuggestionsToComment(
     updatedAt,
   };
   comment.processing = processing;
+  assertCommentStateInvariants(comment);
   return { commentId, suggestionIds: merged, replay };
 }
 
@@ -336,6 +339,7 @@ export function prepareCommentSend(
       comments,
       error: null,
     };
+    assertCommentStateInvariants(comment);
   }
   return { requestId: operationId, sessionId, comments, status: 'sending' };
 }
@@ -368,6 +372,7 @@ export function finishCommentSend(
   for (const comment of selected) {
     const send = comment.send;
     if (!send) return fail('SEND_CONFLICT', 'Send state is incomplete');
+    const wasProcessed = comment.status === 'processed';
     const sessionId = send.sessionId;
     if (status === 'sent') {
       if (typeof sessionId !== 'string') return fail('SEND_CONFLICT', 'Send session is missing');
@@ -399,7 +404,8 @@ export function finishCommentSend(
         error: normalizedError,
       };
     }
-    comment.status = status;
+    comment.status = wasProcessed ? 'processed' : status;
+    assertCommentStateInvariants(comment);
   }
   return { requestId: operationId, status };
 }
@@ -410,7 +416,8 @@ export function recoverInterruptedCommentSends(document: ReviewDocument): number
   let recovered = 0;
   for (const comment of document.comments)
     if (comment.status === 'sending' || comment.send?.status === 'sending') {
-      comment.status = 'unknown';
+      const wasProcessed = comment.status === 'processed';
+      comment.status = wasProcessed ? 'processed' : 'unknown';
       if (comment.send)
         comment.send = {
           status: 'unknown',
@@ -420,6 +427,7 @@ export function recoverInterruptedCommentSends(document: ReviewDocument): number
           comments: comment.send.comments,
           error: 'interrupted',
         };
+      assertCommentStateInvariants(comment);
       recovered++;
     }
   return recovered;

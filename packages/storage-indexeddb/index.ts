@@ -5,6 +5,7 @@ import type {
   SaveInstructionsInput,
   TreeTransactionScope,
 } from '@cospace/review-core';
+import { assertWritableReviewDocument, assertWritableReviewTree } from '@cospace/review-core';
 import { estimateBackup, exportBackupChunks, exportBackupText } from './backup-export.ts';
 import { restoreBackupParts, restoreBackupText } from './backup-restore.ts';
 import {
@@ -348,6 +349,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           )
             fail('VERSION_CONFLICT', 'Document changed');
           result = mutate(doc);
+          assertWritableReviewDocument(doc);
           doc.revision = (doc.revision ?? doc.version) + 1;
           docs.put(stored(doc));
           placements.put(placementOf(doc));
@@ -538,6 +540,9 @@ export class IndexedDbReviewStorage implements ReviewStorage {
             treeRevision: revision,
           };
           result = mutate(tree);
+          assertWritableReviewTree(tree, {
+            completeDocuments: scope === undefined || full,
+          });
           const next = new Map(tree.documents.map((item) => [item.id, item]));
           const nextNodes = new Map(
             tree.nodes.flatMap((node) =>

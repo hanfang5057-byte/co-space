@@ -15,6 +15,10 @@ import {
   type Suggestion,
 } from './model.ts';
 import { resolveCommentAnchor } from './comments.ts';
+import {
+  commentStateInvariantViolations,
+  reviewDocumentInvariantViolations,
+} from './domain-invariants.ts';
 
 /**
  * The only decoder for persisted review-domain data.
@@ -45,7 +49,6 @@ interface CommentDecodeContext {
   documentId: string;
   content: string;
   version: number;
-  suggestionIds: ReadonlySet<string>;
 }
 
 function fails(path: string, message: string): never {
@@ -204,7 +207,6 @@ export function decodeCommentProcessingState(
   value: unknown,
   commentStatus: CommentStatus,
   topLevelSuggestionIds: unknown,
-  knownSuggestionIds: ReadonlySet<string>,
   path = 'processing',
 ): CommentProcessingState {
   const raw = value === undefined ? {} : record(value, path);
@@ -221,8 +223,6 @@ export function decodeCommentProcessingState(
   if (topIds && nestedIds && !sameStrings(topIds, nestedIds))
     fails(path, 'Conflicting suggestion ID fields');
   const suggestionIds = nestedIds ?? topIds ?? [];
-  for (const id of suggestionIds)
-    if (!knownSuggestionIds.has(id)) fails(`${path}.suggestionIds`, 'Unknown suggestion reference');
   const explicitStatus = has(raw, 'status');
   const status: CommentProcessingStatus = explicitStatus
     ? enumValue(raw.status, COMMENT_PROCESSING_STATUSES, `${path}.status`)
@@ -446,13 +446,8 @@ export function decodeReviewComment(
     raw.processing,
     status,
     raw.suggestionIds,
-    context.suggestionIds,
     `${path}.processing`,
   );
-  if ((status === 'processed') !== (processing.status === 'processed'))
-    fails(`${path}.processing`, 'Processing state conflicts with the comment lifecycle');
-  if (processing.status === 'needs_clarification' && status !== 'pending')
-    fails(`${path}.processing`, 'Clarification conflicts with the comment lifecycle');
   const requestId =
     raw.requestId === undefined ? undefined : nonEmptyText(raw.requestId, `${path}.requestId`);
   let send: CommentSendState | undefined;
@@ -482,21 +477,11 @@ export function decodeReviewComment(
       error: null,
     };
   }
-  if (send) {
-    const compatible =
-      (send.status === 'sending' && status === 'sending') ||
-      (send.status === 'sent' && (status === 'sent' || status === 'processed')) ||
-      (send.status === 'failed' && status === 'failed') ||
-      (send.status === 'unknown' && status === 'unknown');
-    if (!compatible) fails(`${path}.send`, 'Delivery state conflicts with the comment lifecycle');
-  } else if (['sending', 'sent', 'failed', 'unknown'].includes(status)) {
-    fails(`${path}.send`, 'A delivery lifecycle requires its send state');
-  }
   const createdAt =
     raw.createdAt === undefined || raw.createdAt === null
       ? null
       : text(raw.createdAt, `${path}.createdAt`);
-  return {
+  const comment: ReviewComment = {
     id,
     docId,
     quote,
@@ -509,6 +494,9 @@ export function decodeReviewComment(
     ...(send === undefined ? {} : { send }),
     createdAt,
   };
+  const violation = commentStateInvariantViolations(comment, path)[0];
+  if (violation) fails(violation.path, violation.message);
+  return comment;
 }
 
 const DOCUMENT_KEYS = new Set([
@@ -548,31 +536,10 @@ export function decodeReviewDocument(value: unknown, path = 'document'): ReviewD
   const suggestions = recordArray(raw.suggestions, `${path}.suggestions`).map((item, index) =>
     decodeSuggestion(item, `${path}.suggestions[${index}]`),
   );
-  const suggestionIds = new Set(suggestions.map((item) => item.id));
-  if (suggestionIds.size !== suggestions.length)
-    fails(`${path}.suggestions`, 'Duplicate suggestion IDs');
   const rawComments = recordArray(raw.comments, `${path}.comments`);
   const comments = rawComments.map((item, index) =>
-    decodeReviewComment(
-      item,
-      { documentId: id, content, version, suggestionIds },
-      `${path}.comments[${index}]`,
-    ),
+    decodeReviewComment(item, { documentId: id, content, version }, `${path}.comments[${index}]`),
   );
-  const commentIds = new Set(comments.map((item) => item.id));
-  if (commentIds.size !== comments.length) fails(`${path}.comments`, 'Duplicate comment IDs');
-  for (const [index, comment] of comments.entries()) {
-    if (!comment.send) continue;
-    for (const referenced of comment.send.commentIds)
-      if (!commentIds.has(referenced))
-        fails(`${path}.comments[${index}].send.commentIds`, 'Unknown comment reference');
-  }
-  for (const [operationId, group] of groupByOperation(comments)) {
-    const first = group[0];
-    if (!first) continue;
-    if (group.some((comment) => JSON.stringify(comment.send) !== JSON.stringify(first.send)))
-      fails(`${path}.comments`, `Conflicting send state for ${operationId}`);
-  }
   const parentId =
     raw.parentId === undefined || raw.parentId === null
       ? null
@@ -580,7 +547,7 @@ export function decodeReviewDocument(value: unknown, path = 'document'): ReviewD
   const sortOrder = optionalNonNegativeInteger(raw.sortOrder, `${path}.sortOrder`) ?? 0;
   const createdAt = nullableText(raw.createdAt, `${path}.createdAt`);
   const updatedAt = nullableText(raw.updatedAt, `${path}.updatedAt`);
-  return {
+  const document: ReviewDocument = {
     id,
     title,
     content,
@@ -593,17 +560,9 @@ export function decodeReviewDocument(value: unknown, path = 'document'): ReviewD
     createdAt,
     updatedAt,
   };
-}
-
-function groupByOperation(comments: readonly ReviewComment[]): Map<string, ReviewComment[]> {
-  const groups = new Map<string, ReviewComment[]>();
-  for (const comment of comments) {
-    if (!comment.send) continue;
-    const group = groups.get(comment.send.operationId);
-    if (group) group.push(comment);
-    else groups.set(comment.send.operationId, [comment]);
-  }
-  return groups;
+  const violation = reviewDocumentInvariantViolations(document)[0];
+  if (violation) fails(`${path}.${violation.path}`, violation.message);
+  return document;
 }
 
 const FOLDER_KEYS = new Set([
@@ -676,4 +635,158 @@ export function tryDecodeReviewDocument(value: unknown): ReviewDocument | null {
     if (error instanceof ReviewDomainDecodeError) return null;
     throw error;
   }
+}
+
+const CANONICAL_DOCUMENT_KEYS = new Set([
+  'id',
+  'title',
+  'content',
+  'version',
+  'revision',
+  'suggestions',
+  'comments',
+  'parentId',
+  'sortOrder',
+  'createdAt',
+  'updatedAt',
+]);
+const CANONICAL_COMMENT_KEYS = new Set([
+  'id',
+  'docId',
+  'quote',
+  'body',
+  'status',
+  'anchor',
+  'contextBefore',
+  'contextAfter',
+  'processing',
+  'send',
+  'createdAt',
+]);
+const CANONICAL_PROCESSING_KEYS = new Set([
+  'status',
+  'suggestionIds',
+  'reason',
+  'operationId',
+  'updatedAt',
+]);
+const CANONICAL_SEND_KEYS = new Set([
+  'status',
+  'operationId',
+  'sessionId',
+  'commentIds',
+  'comments',
+  'error',
+]);
+const CANONICAL_SEND_SUMMARY_KEYS = new Set(['id', 'docId', 'quote', 'body', 'anchor', 'stale']);
+const CANONICAL_FOLDER_KEYS = new Set([
+  'id',
+  'kind',
+  'parentId',
+  'name',
+  'sortOrder',
+  'createdAt',
+  'updatedAt',
+]);
+const CANONICAL_DOCUMENT_NODE_KEYS = new Set([
+  'id',
+  'kind',
+  'documentId',
+  'parentId',
+  'sortOrder',
+  'createdAt',
+  'updatedAt',
+]);
+
+function requireCanonicalFields(raw: UnknownRecord, fields: readonly string[], path: string): void {
+  for (const field of fields)
+    if (!has(raw, field)) fails(`${path}.${field}`, 'Missing canonical field');
+}
+
+function assertCanonicalSendShape(value: unknown, path: string): void {
+  const raw = record(value, path);
+  onlyKeys(raw, CANONICAL_SEND_KEYS, path);
+  requireCanonicalFields(
+    raw,
+    ['status', 'operationId', 'sessionId', 'commentIds', 'comments', 'error'],
+    path,
+  );
+  for (const [index, item] of recordArray(raw.comments, `${path}.comments`).entries()) {
+    const summary = record(item, `${path}.comments[${index}]`);
+    onlyKeys(summary, CANONICAL_SEND_SUMMARY_KEYS, `${path}.comments[${index}]`);
+    requireCanonicalFields(
+      summary,
+      ['id', 'docId', 'quote', 'body', 'anchor', 'stale'],
+      `${path}.comments[${index}]`,
+    );
+  }
+}
+
+/**
+ * Validate the current canonical object shape without historical aliases.
+ *
+ * The decoder below still performs all field validation and domain invariant
+ * checks. This preflight only distinguishes canonical application writes from
+ * compatibility reads: legacy spellings and omitted required fields are
+ * rejected instead of being normalized back into a plausible object.
+ */
+export function decodeCanonicalReviewDocument(value: unknown, path = 'document'): ReviewDocument {
+  const raw = record(value, path);
+  onlyKeys(raw, CANONICAL_DOCUMENT_KEYS, path);
+  requireCanonicalFields(
+    raw,
+    ['id', 'title', 'content', 'version', 'suggestions', 'comments'],
+    path,
+  );
+  for (const [index, item] of recordArray(raw.comments, `${path}.comments`).entries()) {
+    const commentPath = `${path}.comments[${index}]`;
+    const comment = record(item, commentPath);
+    onlyKeys(comment, CANONICAL_COMMENT_KEYS, commentPath);
+    requireCanonicalFields(
+      comment,
+      [
+        'id',
+        'docId',
+        'quote',
+        'body',
+        'status',
+        'anchor',
+        'contextBefore',
+        'contextAfter',
+        'processing',
+        'createdAt',
+      ],
+      commentPath,
+    );
+    const processing = record(comment.processing, `${commentPath}.processing`);
+    onlyKeys(processing, CANONICAL_PROCESSING_KEYS, `${commentPath}.processing`);
+    requireCanonicalFields(
+      processing,
+      ['status', 'suggestionIds', 'reason', 'operationId', 'updatedAt'],
+      `${commentPath}.processing`,
+    );
+    if (comment.send !== undefined) assertCanonicalSendShape(comment.send, `${commentPath}.send`);
+  }
+  return decodeReviewDocument(raw, path);
+}
+
+/** Validate a canonical tree node without accepting historical spare columns. */
+export function decodeCanonicalReviewTreeNode(value: unknown, path = 'node'): ReviewTreeNode {
+  const raw = record(value, path);
+  if (raw.kind === 'folder') {
+    onlyKeys(raw, CANONICAL_FOLDER_KEYS, path);
+    requireCanonicalFields(
+      raw,
+      ['id', 'kind', 'parentId', 'name', 'sortOrder', 'createdAt', 'updatedAt'],
+      path,
+    );
+  } else if (raw.kind === 'document') {
+    onlyKeys(raw, CANONICAL_DOCUMENT_NODE_KEYS, path);
+    requireCanonicalFields(
+      raw,
+      ['id', 'kind', 'documentId', 'parentId', 'sortOrder', 'createdAt', 'updatedAt'],
+      path,
+    );
+  }
+  return decodeReviewTreeNode(raw, path);
 }

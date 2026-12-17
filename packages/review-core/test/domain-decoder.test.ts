@@ -140,7 +140,17 @@ test('the document decoder rejects wrong types, unknown enums and missing nested
       decodeReviewDocument({
         ...document,
         comments: [
-          { ...comment, processing: { ...pendingProcessing, suggestionIds: ['missing'] } },
+          {
+            ...comment,
+            status: 'processed',
+            processing: {
+              status: 'processed',
+              suggestionIds: ['missing'],
+              reason: null,
+              operationId: null,
+              updatedAt: null,
+            },
+          },
         ],
       }),
     decodePath('document.comments[0].processing.suggestionIds'),
@@ -328,6 +338,15 @@ test('send states require the information owned by each delivery outcome', () =>
   );
   assert.throws(
     () =>
+      decodeCommentSendState(
+        { ...sending, comments: [{ ...sendSummary, docId: 'other-document' }] },
+        context,
+        comment.id,
+      ),
+    decodePath('send.comments[0].docId'),
+  );
+  assert.throws(
+    () =>
       decodeCommentSendState({ ...sending, status: 'sent', error: 'late' }, context, comment.id),
     decodePath('send.error'),
   );
@@ -414,6 +433,41 @@ test('lifecycle, delivery and processing dimensions reject contradictory combina
   });
   assert.equal(sentThenProcessed.comments[0]?.send?.status, 'sent');
   assert.equal(sentThenProcessed.comments[0]?.processing.status, 'processed');
+});
+
+test('processed comments retain every resolved delivery outcome as independent history', () => {
+  const sendBase = {
+    operationId: 'send-1',
+    sessionId: 'session-1',
+    commentIds: [comment.id],
+    comments: [sendSummary],
+  };
+  for (const [status, error] of [
+    ['sent', null],
+    ['failed', 'delivery failed'],
+    ['unknown', 'delivery unknown'],
+  ] as const) {
+    const parsed = decodeReviewDocument({
+      ...document,
+      comments: [
+        {
+          ...comment,
+          status: 'processed',
+          processing: {
+            status: 'processed',
+            suggestionIds: [suggestion.id],
+            reason: null,
+            operationId: 'processed-1',
+            updatedAt: 'now',
+          },
+          send: { ...sendBase, status, error },
+        },
+      ],
+    });
+    assert.equal(parsed.comments[0]?.status, 'processed');
+    assert.equal(parsed.comments[0]?.send?.status, status);
+    assert.equal(parsed.comments[0]?.processing.status, 'processed');
+  }
 });
 
 test('historical requestId without a send record becomes an explicit recovery state', () => {

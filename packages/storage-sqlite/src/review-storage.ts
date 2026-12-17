@@ -2,7 +2,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { REVIEW_STORAGE_CONTRACT, assertReviewStorage } from '@cospace/review-core';
+import {
+  assertReviewStorage,
+  assertWritableReviewDocument,
+  assertWritableReviewTree,
+  REVIEW_STORAGE_CONTRACT,
+} from '@cospace/review-core';
 import { safeErrorCode, safeFaultDomain } from '@cospace/diagnostics';
 import type {
   ReviewDocument,
@@ -381,6 +386,7 @@ export class SqliteReviewStorage implements ReviewStorage {
           fail('VERSION_CONFLICT', 'Document changed');
         const result = mutate(document);
         if (document.id !== id) fail('INVALID_INPUT', 'Document ID cannot be changed');
+        assertWritableReviewDocument(document);
         document.revision = (document.revision ?? document.version ?? 0) + 1;
         this.db
           .prepare('UPDATE review_kernel_documents SET payload=? WHERE id=?')
@@ -453,10 +459,7 @@ export class SqliteReviewStorage implements ReviewStorage {
         // the same commit; the storage owns this invariant, not the caller.
         const instructions = state.instructions ?? {};
         for (const id of removed.keys()) delete instructions[`doc:${id}`];
-        if (removed.size) this.#expireDocumentOperations(removed);
-        state.treeRevision += 1;
-        if (scoped) this.#syncScopedTree(state, nodes);
-        else {
+        if (!scoped) {
           const placements = new Map(
             state.nodes.flatMap((node) =>
               node.kind === 'document' ? [[node.documentId, node] as const] : [],
@@ -469,8 +472,12 @@ export class SqliteReviewStorage implements ReviewStorage {
               document.sortOrder = node.sortOrder;
             }
           }
-          syncKernelTree(this.db, state, documents, nodes);
         }
+        assertWritableReviewTree(state, { completeDocuments: !scoped });
+        if (removed.size) this.#expireDocumentOperations(removed);
+        state.treeRevision += 1;
+        if (scoped) this.#syncScopedTree(state, nodes);
+        else syncKernelTree(this.db, state, documents, nodes);
         syncKernelInstructions(this.db, instructions, previousInstructions);
         const documentsChanged: NonNullable<ChangeSet['documentsChanged']> = [];
         for (const document of state.documents) {

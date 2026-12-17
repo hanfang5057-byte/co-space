@@ -74,6 +74,36 @@ function unvalidatedDocument(value: unknown): ReviewDocument {
   );
 });
 
+test('removing the strict write validator from a transaction boundary is rejected', async () => {
+  const files = await boundarySources();
+  const mutated = changed(files, 'packages/storage-sqlite/src/review-storage.ts', (source) => {
+    assert.ok(source.includes('assertWritableReviewDocument(document);'));
+    return source.replace('assertWritableReviewDocument(document);', 'void document;');
+  });
+  assert.throws(
+    () => assertDomainStorageArchitecture(mutated, root),
+    /must call the shared assertWritableReviewDocument/u,
+  );
+});
+
+test('a new unregistered storage module cannot silently join the persistence boundary', async () => {
+  const files = await boundarySources();
+  assert.throws(
+    () =>
+      assertDomainStorageArchitecture(
+        [
+          ...files,
+          {
+            file: 'packages/storage-indexeddb/unregistered.ts',
+            source: 'export const bypass = true;\n',
+          },
+        ],
+        root,
+      ),
+    /new storage module; register it for domain architecture review/u,
+  );
+});
+
 test('storage-format records remain writable without bypassing domain validation', async () => {
   const files = await boundarySources();
   const mutated = changed(

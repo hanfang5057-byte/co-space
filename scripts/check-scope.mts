@@ -20,7 +20,7 @@ const scopes: Record<string, string[]> = {
   storage: [
     moduleTests('packages/{storage-sqlite,storage-indexeddb,profile}'),
     rootTests(
-      '{review-storage-*,sqlite-*,indexeddb-*,profile-*,*migration*,*autoupgrade*,migrate-data,domain-storage-*}',
+      '{review-storage-*,sqlite-*,indexeddb-*,profile-*,*migration*,*autoupgrade*,migrate-data,domain-storage-*,domain-invariant-*}',
     ),
   ],
   migration: [

@@ -2,10 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createDependencyCheck, moduleSource } from './lib/architecture-dependencies.mts';
-import {
-  assertDomainStorageArchitecture,
-  DOMAIN_STORAGE_BOUNDARY_FILES,
-} from './lib/domain-architecture.mts';
+import { assertDomainStorageArchitecture } from './lib/domain-architecture.mts';
 import { assertKernelPurity } from './lib/kernel-purity.mts';
 import { assertReviewApiArchitecture } from './lib/review-api-architecture.mts';
 import { assertTypedServiceArchitecture } from './lib/typed-service-architecture.mts';
@@ -76,12 +73,15 @@ const typedServiceSources = (
 )
   .flat()
   .filter(([file]) => /\.(?:[cm]?ts)$/u.test(file));
-const domainStorageSources = await Promise.all(
-  DOMAIN_STORAGE_BOUNDARY_FILES.map(async (file) => {
-    const source = await readFile(path.join(root, file), 'utf8');
-    return { file, source };
-  }),
-);
+const domainStorageSources = (
+  await Promise.all([
+    sourceFiles('packages/storage-sqlite/src'),
+    sourceFiles('packages/storage-indexeddb'),
+  ])
+)
+  .flat()
+  .filter(([file]) => /\.(?:[cm]?ts)$/u.test(file))
+  .map(([file, source]) => ({ file, source }));
 assertDomainStorageArchitecture(domainStorageSources, root);
 assertTypedServiceArchitecture(
   typedServiceSources.map(([file, source]) => ({

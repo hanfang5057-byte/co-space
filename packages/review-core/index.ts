@@ -45,10 +45,26 @@ export {
   decodeCommentAnchor,
   decodeCommentProcessingState,
   decodeCommentSendState,
+  decodeCanonicalReviewDocument,
+  decodeCanonicalReviewTreeNode,
   decodeReviewComment,
   decodeReviewDocument,
   decodeReviewTreeNode,
   decodeSuggestion,
   tryDecodeReviewDocument,
 } from './src/domain-decoder.ts';
+export {
+  ReviewDomainInvariantError,
+  assertCommentStateInvariants,
+  assertReviewDocumentInvariants,
+  assertReviewTreeInvariants,
+  commentStateInvariantViolations,
+  reviewDocumentInvariantViolations,
+  reviewTreeInvariantViolations,
+} from './src/domain-invariants.ts';
+export {
+  assertWritableReviewDocument,
+  assertWritableReviewTreeNode,
+  assertWritableReviewTree,
+} from './src/domain-write-validation.ts';
 export type * from './src/model.ts';

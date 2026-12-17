@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import type { ReviewDocument, ReviewTree, ReviewTreeNode } from '@cospace/review-core';
+import { assertWritableReviewDocument, assertWritableReviewTreeNode } from '@cospace/review-core';
 import { decodeKernelState, isNonNegativeInteger } from './kernel-records.ts';
 
 /** Persisted kernel aggregate: the tree, the instruction sheet, and a format version. */
@@ -178,6 +179,12 @@ export function installKernelRows(
     validated = decodeKernelState(state);
   } catch {
     return fail('DATA_MIGRATION_INVALID', 'Source review state is invalid');
+  }
+  try {
+    for (const document of validated.documents) assertWritableReviewDocument(document);
+    for (const node of validated.nodes) assertWritableReviewTreeNode(node);
+  } catch {
+    return fail('DATA_MIGRATION_INVALID', 'Source review state is not canonical');
   }
   if (
     new Set(validated.documents.map(({ id }) => id)).size !== validated.documents.length ||
