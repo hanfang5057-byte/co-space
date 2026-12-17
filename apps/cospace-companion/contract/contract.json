@@ -1249,7 +1249,7 @@
           "content": [
             {
               "type": "text",
-              "text": "{\"id\":\"doc-1\",\"title\":\"Doc One\",\"content\":\"Hello world\\nSecond line\\n\",\"version\":3,\"revision\":7,\"suggestions\":[{\"id\":\"sug-1\",\"status\":\"pending\",\"baseVersion\":3,\"from\":0,\"to\":5,\"expected\":\"Hello\",\"replacement\":\"Hi\",\"order\":0,\"before\":\"\",\"after\":\"\",\"author\":\"agent\",\"createdAt\":\"2026-01-01T00:00:00.000Z\"}],\"comments\":[{\"id\":\"c-1\",\"docId\":\"doc-1\",\"quote\":\"world\",\"body\":\"Please improve\",\"anchor\":{\"from\":6,\"to\":11},\"resolved\":false,\"status\":\"pending\",\"stale\":false}],\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-02T00:00:00.000Z\",\"collaboration\":{\"instructions\":\"instructions:global\\n\\ninstructions:document\"},\"reference\":\"space:doc-1\"}"
+              "text": "{\"id\":\"doc-1\",\"title\":\"Doc One\",\"content\":\"Hello world\\nSecond line\\n\",\"version\":3,\"revision\":7,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-02T00:00:00.000Z\",\"suggestions\":[{\"id\":\"sug-1\",\"status\":\"pending\",\"baseVersion\":3,\"from\":0,\"to\":5,\"expected\":\"Hello\",\"replacement\":\"Hi\",\"order\":0,\"before\":\"\",\"after\":\"\",\"author\":\"agent\",\"createdAt\":\"2026-01-01T00:00:00.000Z\"}],\"comments\":[{\"id\":\"c-1\",\"docId\":\"doc-1\",\"quote\":\"world\",\"body\":\"Please improve\",\"anchor\":{\"from\":6,\"to\":11,\"version\":3},\"resolved\":false,\"status\":\"pending\",\"stale\":false}],\"collaboration\":{\"instructions\":\"instructions:global\\n\\ninstructions:document\"},\"reference\":\"space:doc-1\"}"
             }
           ],
           "structuredContent": {
@@ -1258,6 +1258,8 @@
             "content": "Hello world\nSecond line\n",
             "version": 3,
             "revision": 7,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-02T00:00:00.000Z",
             "suggestions": [
               {
                 "id": "sug-1",
@@ -1282,15 +1284,14 @@
                 "body": "Please improve",
                 "anchor": {
                   "from": 6,
-                  "to": 11
+                  "to": 11,
+                  "version": 3
                 },
                 "resolved": false,
                 "status": "pending",
                 "stale": false
               }
             ],
-            "createdAt": "2026-01-01T00:00:00.000Z",
-            "updatedAt": "2026-01-02T00:00:00.000Z",
             "collaboration": {
               "instructions": "instructions:global\n\ninstructions:document"
             },
@@ -1353,12 +1354,13 @@
           "content": [
             {
               "type": "text",
-              "text": "{\"id\":\"doc-2\",\"title\":\"New\",\"version\":1,\"revision\":1,\"reference\":\"space:doc-2\",\"path\":\"项目/周报\",\"parentId\":\"f-2\"}"
+              "text": "{\"id\":\"doc-2\",\"title\":\"New\",\"content\":\"# Hi\\n\\n\",\"version\":1,\"revision\":1,\"reference\":\"space:doc-2\",\"path\":\"项目/周报\",\"parentId\":\"f-2\"}"
             }
           ],
           "structuredContent": {
             "id": "doc-2",
             "title": "New",
+            "content": "# Hi\n\n",
             "version": 1,
             "revision": 1,
             "reference": "space:doc-2",
@@ -1387,12 +1389,13 @@
           "content": [
             {
               "type": "text",
-              "text": "{\"id\":\"doc-2\",\"title\":\"New\",\"version\":1,\"revision\":1,\"reference\":\"space:doc-2\",\"path\":\"项目\",\"parentId\":\"f-1\"}"
+              "text": "{\"id\":\"doc-2\",\"title\":\"New\",\"content\":\"# Hi\\n\\n\",\"version\":1,\"revision\":1,\"reference\":\"space:doc-2\",\"path\":\"项目\",\"parentId\":\"f-1\"}"
             }
           ],
           "structuredContent": {
             "id": "doc-2",
             "title": "New",
+            "content": "# Hi\n\n",
             "version": 1,
             "revision": 1,
             "reference": "space:doc-2",
@@ -1461,7 +1464,7 @@
           "content": [
             {
               "type": "text",
-              "text": "{\"docId\":\"doc-1\",\"version\":3,\"total\":1,\"pending\":1,\"items\":[{\"id\":\"c-1\",\"docId\":\"doc-1\",\"quote\":\"world\",\"body\":\"Please improve\",\"anchor\":{\"from\":6,\"to\":11},\"resolved\":false,\"status\":\"pending\",\"stale\":false}],\"reference\":\"space:doc-1\"}"
+              "text": "{\"docId\":\"doc-1\",\"version\":3,\"total\":1,\"pending\":1,\"items\":[{\"id\":\"c-1\",\"docId\":\"doc-1\",\"quote\":\"world\",\"body\":\"Please improve\",\"anchor\":{\"from\":6,\"to\":11,\"version\":3},\"resolved\":false,\"status\":\"pending\",\"stale\":false}],\"reference\":\"space:doc-1\"}"
             }
           ],
           "structuredContent": {
@@ -1477,7 +1480,8 @@
                 "body": "Please improve",
                 "anchor": {
                   "from": 6,
-                  "to": 11
+                  "to": 11,
+                  "version": 3
                 },
                 "resolved": false,
                 "status": "pending",

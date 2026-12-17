@@ -39,7 +39,7 @@ export interface HttpResponse {
 
 /**
  * Build one JSON POST handler for the review API.
- * @param {{ dispatch: (method: string, args: Record<string, unknown>, peer?: unknown) => Promise<unknown> }} api - facade from `createHostApi`.
+ * @param {{ dispatchRaw: (method: unknown, args?: unknown, peer?: unknown) => Promise<unknown> }} api - validated raw boundary from `createHostApi`.
  * @param {{ token?: string; sameOriginGuard?: boolean; diagnostics?: DiagnosticLogger }} [options]
  * @param {string} [options.token] - local session token carriers check per request.
  * @param {boolean} [options.sameOriginGuard=true] - reject requests whose `Origin`
@@ -55,7 +55,7 @@ export interface HttpResponse {
  */
 export function createHttpHandler(
   api: {
-    dispatch: (method: string, args: Record<string, unknown>, peer?: unknown) => Promise<unknown>;
+    dispatchRaw: (method: unknown, args?: unknown, peer?: unknown) => Promise<unknown>;
   },
   {
     token,
@@ -146,7 +146,7 @@ export function createHttpHandler(
       }
       operation = safeOperation(parsed.method);
       operationId = validRequestId(args.operationId) ? args.operationId : undefined;
-      const result = await api.dispatch(parsed.method, args, peer);
+      const result = await api.dispatchRaw(parsed.method, args, peer);
       const resultRecord = result && typeof result === 'object' ? result : null;
       const resultStatus =
         resultRecord && 'status' in resultRecord ? resultRecord.status : undefined;

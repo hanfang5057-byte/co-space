@@ -3,7 +3,12 @@ import { createServiceState } from './service-state.ts';
 import { DraftGuardContext, ServiceBlockedContext } from './service-context.ts';
 import { errorText } from './locale.ts';
 import { themeRootProps } from './theme/index.ts';
-import type { AdapterBridge } from '../../adapter-contract/src/index.ts';
+import type {
+  AdapterBridge,
+  ReviewApiMethod,
+  ReviewApiRequestMap,
+  ReviewApiResultMap,
+} from '../../adapter-contract/src/index.ts';
 import type { DraftGuard } from './service-context.ts';
 
 type Translator = (key: string, vars?: Record<string, string | number>) => string;
@@ -13,17 +18,12 @@ interface ServiceStatus {
 }
 type GateAdapter = AdapterBridge & { theme?: { tokens?: Record<string, string> } };
 const windowDraftGuards = new Set<DraftGuard>();
-const probeCore = async (request: (...args: unknown[]) => Promise<unknown>) => {
+const probeCore = async (request: AdapterBridge['reviewApi']['request']) => {
   const snapshot = await request('getTreeSnapshot', {});
-  const tree =
-    snapshot !== null && typeof snapshot === 'object'
-      ? (snapshot as { nodes?: unknown; documents?: unknown; treeRevision?: unknown })
-      : null;
   if (
-    !tree ||
-    !Array.isArray(tree.nodes) ||
-    !Array.isArray(tree.documents) ||
-    !Number.isSafeInteger(tree.treeRevision)
+    !Array.isArray(snapshot.nodes) ||
+    !Array.isArray(snapshot.documents) ||
+    !Number.isSafeInteger(snapshot.treeRevision)
   )
     throw Object.assign(new Error('Invalid review core response'), { code: 'INTERNAL_ERROR' });
 };
@@ -63,8 +63,7 @@ export function ServiceGate({
   useEffect(() => {
     setStatus({ phase: 'loading', error: null });
     const state = createServiceState(
-      (...args: unknown[]) => request(args[0] as never, args[1] as never, args[2] as never),
-      probeCore,
+      () => probeCore(request),
       (next: ServiceStatus) => {
         setStatus(next);
         if (next.phase === 'ready') setHasOpened(true);
@@ -78,16 +77,20 @@ export function ServiceGate({
     };
   }, [request]);
   const guardedRequest = useCallback(
-    (method: never, args?: never) =>
-      controller.current?.run(method, args) ??
-      Promise.reject(
-        Object.assign(new Error('Review core is not ready'), { code: 'SERVICE_STOPPING' }),
-      ),
+    async <K extends ReviewApiMethod>(
+      method: K,
+      args: ReviewApiRequestMap[K],
+      options?: { signal?: AbortSignal },
+    ): Promise<ReviewApiResultMap[K]> => {
+      const current = controller.current;
+      if (!current)
+        throw Object.assign(new Error('Review core is not ready'), { code: 'SERVICE_STOPPING' });
+      return current.run(() => request(method, args, options));
+    },
     [],
   );
   const guardedAdapter = useMemo(
-    () =>
-      ({ ...adapter, reviewApi: { ...adapter.reviewApi, request: guardedRequest } }) as GateAdapter,
+    () => ({ ...adapter, reviewApi: { ...adapter.reviewApi, request: guardedRequest } }),
     [adapter, guardedRequest],
   );
   useEffect(() => {

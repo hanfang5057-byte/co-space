@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createDependencyCheck, moduleSource } from './lib/architecture-dependencies.mts';
 import { assertKernelPurity } from './lib/kernel-purity.mts';
+import { assertReviewApiArchitecture } from './lib/review-api-architecture.mts';
 import {
   HOST_CAPABILITIES,
   resolveAdapterCapabilities,
@@ -50,6 +51,21 @@ async function sourceFiles(relative: string): Promise<Array<[string, string]>> {
   );
 }
 
+const reviewApiSources = (
+  await Promise.all([
+    sourceFiles('packages/adapter-contract/src'),
+    sourceFiles('packages/host-api/src'),
+    sourceFiles('packages/review-ui/src'),
+    sourceFiles('packages/transport-http'),
+    sourceFiles('apps/browser-extension'),
+    sourceFiles('adapters/dsh'),
+  ])
+).flat();
+assertReviewApiArchitecture(
+  reviewApiSources.map(([file, source]) => ({ file: file.replaceAll('\\', '/'), source })),
+  root,
+);
+
 const rootManifestValue = await readJson('package.json');
 if (
   !isRecord(rootManifestValue) ||
@@ -83,7 +99,8 @@ const [dshEntry, dshRuntime, browserWorker, sqliteStorage, indexedDbStorage] = a
   readFile(path.join(root, 'packages/storage-indexeddb/index.ts'), 'utf8'),
 ]);
 assert.match(dshEntry, /createToolSpecs\(runtime\.kernel/);
-assert.match(dshEntry, /registerReviewCard\(ctx,\s*\{\s*space:\s*runtime\.kernel/);
+assert.match(dshEntry, /registerReviewCard\(ctx,\s*\{\s*space:\s*\{/);
+assert.match(dshEntry, /runtime\.kernel\.decideBatch/);
 assert.match(
   await readFile(path.join(root, 'adapters/dsh/client/index.tsx'), 'utf8'),
   /reviewApi\s*:\s*createReviewApi/,

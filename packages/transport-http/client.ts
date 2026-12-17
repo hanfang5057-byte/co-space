@@ -1,6 +1,12 @@
 /** Browser transport to the CoSpace Host HTTP route; every surface shares it. */
 import { COSPACE_API_PATH, COSPACE_EVENTS_PATH } from './http-handler.ts';
 import {
+  isReviewApiMethod,
+  validateReviewApiArgs,
+  validateReviewApiResult,
+  validateReviewChangeEvent,
+} from '../adapter-contract/src/index.ts';
+import {
   safeErrorCode,
   safeFaultDomain,
   safeOperation,
@@ -67,52 +73,6 @@ interface ChangeSubscription {
   listener: (event: ReviewChangeEvent) => void;
   onStatus?: (status: ConnectionState) => void;
 }
-function parseChangeEvent(value: unknown): ReviewChangeEvent | null {
-  if (!isRecord(value) || typeof value.type !== 'string') return null;
-  const cursor = value.cursor;
-  const runtimeId = value.runtimeId;
-  if (
-    (cursor !== undefined &&
-      (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0)) ||
-    (runtimeId !== undefined && typeof runtimeId !== 'string')
-  )
-    return null;
-  const common = {
-    ...(cursor !== undefined ? { cursor } : {}),
-    ...(runtimeId !== undefined ? { runtimeId } : {}),
-  };
-  if (value.type === 'ready' || value.type === 'reset') return { type: value.type, ...common };
-  if (value.type === 'changed') {
-    if (
-      typeof value.documentId !== 'string' ||
-      value.documentId.length === 0 ||
-      (value.revision !== undefined &&
-        (typeof value.revision !== 'number' ||
-          !Number.isSafeInteger(value.revision) ||
-          value.revision < 0)) ||
-      (value.kinds !== undefined &&
-        (!Array.isArray(value.kinds) || !value.kinds.every((kind) => typeof kind === 'string'))) ||
-      (value.deleted !== undefined && typeof value.deleted !== 'boolean')
-    )
-      return null;
-    return {
-      type: 'changed',
-      documentId: value.documentId,
-      ...(value.revision !== undefined ? { revision: value.revision } : {}),
-      ...(value.kinds !== undefined ? { kinds: [...value.kinds] } : {}),
-      ...(value.deleted !== undefined ? { deleted: value.deleted } : {}),
-      ...common,
-    };
-  }
-  if (
-    value.type === 'tree.changed' &&
-    typeof value.treeRevision === 'number' &&
-    Number.isSafeInteger(value.treeRevision) &&
-    value.treeRevision >= 0
-  )
-    return { type: 'tree.changed', treeRevision: value.treeRevision, ...common };
-  return null;
-}
 const changeSubscribers = new Set<ChangeSubscription>();
 let changeController: AbortController | null = null;
 let reconnectTask: Promise<void> | null = null;
@@ -153,7 +113,7 @@ if (changeChannel)
       data.state === 'disconnected'
     )
       setConnectionState(data.state, false);
-    const event = parseChangeEvent(data.event);
+    const event = validateReviewChangeEvent(data.event);
     if (event) {
       if (event.runtimeId && eventRuntimeId && event.runtimeId !== eventRuntimeId) lastCursor = 0;
       if (event.runtimeId) eventRuntimeId = event.runtimeId;
@@ -207,7 +167,7 @@ async function consumeEvents(signal: AbortSignal): Promise<void> {
           }
           if (!isRecord(payload)) continue;
           if (type === 'ready') {
-            const event = parseChangeEvent({ type, ...payload });
+            const event = validateReviewChangeEvent({ type, ...payload });
             if (!event) continue;
             const changedRuntime = Boolean(eventRuntimeId && event.runtimeId !== eventRuntimeId);
             if (changedRuntime) {
@@ -223,7 +183,7 @@ async function consumeEvents(signal: AbortSignal): Promise<void> {
             if (changeChannel && canShareConnection())
               changeChannel.postMessage({ source: 'cospace', event });
           } else if (type === 'reset') {
-            const event = parseChangeEvent({ type, ...payload });
+            const event = validateReviewChangeEvent({ type, ...payload });
             if (!event) continue;
             lastCursor = event.cursor ?? 0;
             publishChange(event);
@@ -239,7 +199,7 @@ async function consumeEvents(signal: AbortSignal): Promise<void> {
               // The Host names document events `document.changed`; other
               // transports use the contract's `changed`. Normalize before
               // parsing so both feeds reach subscribers.
-              const event = parseChangeEvent({
+              const event = validateReviewChangeEvent({
                 ...payload,
                 type: type === 'tree.changed' ? 'tree.changed' : 'changed',
                 cursor,
@@ -358,6 +318,8 @@ export async function api(
 ): Promise<unknown> {
   const requestId = newRequestId();
   const started = performance.now();
+  const reviewMethod = isReviewApiMethod(method) ? method : null;
+  const requestArgs = reviewMethod ? validateReviewApiArgs(reviewMethod, args) : args;
   const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
   let response;
   try {
@@ -367,7 +329,7 @@ export async function api(
         'content-type': 'application/json',
         ...(requestId ? { 'x-cospace-request-id': requestId } : {}),
       },
-      body: JSON.stringify({ method, args }),
+      body: JSON.stringify({ method, args: requestArgs }),
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
@@ -441,7 +403,9 @@ export async function api(
     });
     throw Object.assign(new Error('Request failed'), { code: 'REQUEST_FAILED', requestId });
   }
-  const result = envelope?.result;
+  const result = reviewMethod
+    ? validateReviewApiResult(reviewMethod, envelope?.result)
+    : envelope?.result;
   const resultRecord = isRecord(result) ? result : undefined;
   if (resultRecord?.status === 'conflicted' || resultRecord?.status === 'already_decided')
     browserDiagnostic('request.complete', {

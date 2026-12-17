@@ -28,8 +28,7 @@ export const isFatalServiceError = (error: unknown): boolean => {
 // Only a successful explicit probe can unlock the surface. In-flight requests
 // from before a failure cannot accidentally clear it.
 export function createServiceState(
-  request: (...args: unknown[]) => Promise<unknown>,
-  probe: (request: (...args: unknown[]) => Promise<unknown>) => Promise<unknown>,
+  probe: () => Promise<unknown>,
   notify: (state: { phase: 'loading' | 'ready' | 'checking' | 'failed'; error: unknown }) => void,
 ) {
   let phase: 'loading' | 'ready' | 'checking' | 'failed' = 'loading';
@@ -39,11 +38,11 @@ export function createServiceState(
   const publish = () => {
     if (!disposed) notify({ phase, error });
   };
-  const run = async (...args: unknown[]) => {
+  const run = async <T>(operation: () => Promise<T>): Promise<T> => {
     if (phase !== 'ready')
       throw Object.assign(new Error('Service is not ready'), { code: 'SERVICE_STOPPING' });
     try {
-      return await request(...args);
+      return await operation();
     } catch (failure: unknown) {
       if (isFatalServiceError(failure)) {
         revision++;
@@ -60,7 +59,7 @@ export function createServiceState(
     phase = 'checking';
     publish();
     try {
-      await probe(request);
+      await probe();
       if (!disposed && revision === started) {
         phase = 'ready';
         error = null;

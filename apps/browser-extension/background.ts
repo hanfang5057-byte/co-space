@@ -1,5 +1,4 @@
 import { translateExtension } from './i18n.ts';
-import { createId } from '@cospace/id';
 import { compatibleCompanionVersion, hasExclusiveAccess } from './bridge-access.ts';
 import { setToolbarStatus } from './toolbar-status.ts';
 import { parseExtensionRequest } from './messages.ts';
@@ -20,7 +19,6 @@ import {
   assertReviewApiMethod,
   createReviewApi,
   validateReviewApiArgs,
-  validateReviewApiResult,
 } from '../../packages/adapter-contract/src/index.ts';
 import type {
   ReviewApiMethod,
@@ -54,8 +52,7 @@ const reviewApi = createReviewApi({
   request: async <K extends ReviewApiMethod>(
     method: K,
     args: ReviewApiRequestMap[K],
-  ): Promise<ReviewApiResultMap[K]> =>
-    validateReviewApiResult(method, await dispatchReviewApi(reviewKernel, method, args)),
+  ): Promise<ReviewApiResultMap[K]> => dispatchReviewApi(reviewKernel, method, args),
 });
 function responseErrorCode(error: unknown): string {
   const code = safeErrorCode(error);
@@ -367,10 +364,9 @@ async function dispatchNativeRequest(method: string, args: unknown): Promise<unk
   const input = args.args;
   switch (args.method) {
     case 'readCollaboration':
-      return {
-        global: null,
-        document: await reviewKernel.readInstructions('document', args.args.docId),
-      };
+      return reviewApi
+        .request('readCollaboration', validateReviewApiArgs('readCollaboration', input))
+        .then((result) => ({ global: null, document: result.document }));
     case 'saveInstructions':
       if (input.scope !== 'document')
         throw Object.assign(new Error('Invalid document scope'), { code: 'FORBIDDEN' });
@@ -672,26 +668,31 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
         result = await reviewStorage.restoreBackupText(message.backupText);
         await broadcast({ type: 'review-change', event: { type: 'reset' } });
       } else if (message.type === 'read-document')
-        result = await reviewKernel.readReviewDocument(message.id);
+        result = await reviewApi.request('readDocument', { docId: message.id });
       else if (message.type === 'decide') {
-        const decision = await reviewKernel.decide({
+        result = await reviewApi.request('decide', {
           docId: message.id,
           revision: message.revision,
           operationId: message.operationId,
           suggestionId: String(message.suggestionId),
           decision: message.decision,
         });
-        result = { ...decision, document: await reviewKernel.readReviewDocument(message.id) };
-      } else if (message.type === 'comment')
-        result = await reviewKernel.createComment({
+      } else if (message.type === 'comment') {
+        const current = await reviewApi.request('readDocument', { docId: message.id });
+        if (!current)
+          throw Object.assign(new Error('Document not found'), {
+            code: 'DOCUMENT_NOT_FOUND',
+            faultDomain: 'core',
+          });
+        result = await reviewApi.request('createComment', {
           docId: message.id,
           revision: message.revision,
-          operationId: message.operationId || createId(),
           quote: message.quote,
           body: message.text,
-          anchor: message.anchor,
+          anchor: { ...message.anchor, version: message.anchor.version ?? current.version },
+          ...(message.operationId ? { operationId: message.operationId } : {}),
         });
-      else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
+      } else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
       else if (message.type === 'sessions')
         result = { sessions: getActiveMcpRuntimeStatuses(), lastSession: await readLastSession() };
       else if (message.type === 'agents') result = await queryAgents();

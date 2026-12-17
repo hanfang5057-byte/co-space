@@ -38,9 +38,13 @@ fn bridge_result(method: &str, arguments: &[Value]) -> Result<Value, (String, St
             ],
         })),
         "readReviewDocument" => Ok(document()),
-        "createDocument" => {
-            Ok(json!({ "id": "doc-2", "title": "New", "version": 1, "revision": 1 }))
-        }
+        "createDocument" => Ok(json!({
+            "id": "doc-2",
+            "title": "New",
+            "content": "# Hi\n\n",
+            "version": 1,
+            "revision": 1,
+        })),
         "listSuggestions" => Ok(json!({
             "id": "doc-1",
             "suggestions": document()["suggestions"].clone(),
@@ -65,6 +69,8 @@ fn document() -> Value {
         "content": "Hello world\nSecond line\n",
         "version": 3,
         "revision": 7,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-02T00:00:00.000Z",
         "suggestions": [{
             "id": "sug-1",
             "status": "pending",
@@ -85,12 +91,10 @@ fn document() -> Value {
             "docId": "doc-1",
             "quote": "world",
             "body": "Please improve",
-            "anchor": { "from": 6, "to": 11 },
+            "anchor": { "from": 6, "to": 11, "version": 3 },
             "resolved": null,
             "stale": false,
         }],
-        "createdAt": "2026-01-01T00:00:00.000Z",
-        "updatedAt": "2026-01-02T00:00:00.000Z",
     })
 }
 
