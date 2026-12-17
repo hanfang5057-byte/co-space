@@ -156,17 +156,38 @@ interface DraftOwner extends SessionOwner {
   readonly draftId: number;
 }
 
+type IntentOwner =
+  | { readonly kind: 'draft'; readonly draftId: number }
+  | { readonly kind: 'operation'; readonly token: number };
+
 interface IntentRecord {
   readonly docId: string;
   readonly fingerprint: string;
   readonly operationId: string;
-  readonly owner: number;
+  readonly owner: IntentOwner;
 }
 
 interface IntentClaim {
   readonly mapKey: string;
   readonly operationId: string;
-  readonly owner: number;
+  readonly owner: IntentOwner;
+}
+
+function draftIntentOwner(draftId: number): IntentOwner {
+  return { kind: 'draft', draftId };
+}
+
+function operationIntentOwner(token: number): IntentOwner {
+  return { kind: 'operation', token };
+}
+
+function sameIntentOwner(left: IntentOwner, right: IntentOwner): boolean {
+  switch (left.kind) {
+    case 'draft':
+      return right.kind === 'draft' && left.draftId === right.draftId;
+    case 'operation':
+      return right.kind === 'operation' && left.token === right.token;
+  }
 }
 
 const defaultTimers: SessionTimerSet = {
@@ -259,14 +280,14 @@ export function createDocumentSessionController(
     key: string,
     docId: string,
     fingerprint: string,
-    owner: number,
+    owner: IntentOwner,
   ): IntentClaim {
     // The intent identity includes operation kind, document and normalized
     // request parameters, so unrelated intents never share or clear an id.
     const mapKey = `${key}\u0000${docId}\u0000${fingerprint}`;
     const prior = intents.get(mapKey);
     if (prior) {
-      if (prior.owner !== owner) intents.set(mapKey, { ...prior, owner });
+      if (!sameIntentOwner(prior.owner, owner)) intents.set(mapKey, { ...prior, owner });
       return { mapKey, operationId: prior.operationId, owner };
     }
     const operationId = requestId();
@@ -276,17 +297,22 @@ export function createDocumentSessionController(
 
   function releaseIntent(claim: IntentClaim): void {
     const prior = intents.get(claim.mapKey);
-    if (prior && prior.operationId === claim.operationId && prior.owner === claim.owner)
+    if (
+      prior &&
+      prior.operationId === claim.operationId &&
+      sameIntentOwner(prior.owner, claim.owner)
+    )
       intents.delete(claim.mapKey);
   }
 
   function rejectIntent(claim: IntentClaim): void {
     const prior = intents.get(claim.mapKey);
-    if (prior && prior.owner === claim.owner) intents.delete(claim.mapKey);
+    if (prior && sameIntentOwner(prior.owner, claim.owner)) intents.delete(claim.mapKey);
   }
 
-  function rejectIntentsOwnedBy(owner: number): void {
-    for (const [mapKey, record] of intents) if (record.owner === owner) intents.delete(mapKey);
+  function rejectIntentsOwnedBy(owner: IntentOwner): void {
+    for (const [mapKey, record] of intents)
+      if (sameIntentOwner(record.owner, owner)) intents.delete(mapKey);
   }
 
   function resetInFlight(): void {
@@ -339,7 +365,7 @@ export function createDocumentSessionController(
         return await run(token);
       } catch (error) {
         if (!disposed) {
-          if (!keepsIntentAfterFailure(error)) rejectIntentsOwnedBy(token);
+          if (!keepsIntentAfterFailure(error)) rejectIntentsOwnedBy(operationIntentOwner(token));
           if (state.operations.active[key] === token)
             commit(setSessionErrorState(state, toSessionError(error)));
         }
@@ -514,7 +540,7 @@ export function createDocumentSessionController(
         saveKey,
         docId,
         `${docId}|${draft.baseVersion}|${content}`,
-        draftId,
+        draftIntentOwner(draftId),
       );
       const operationId = claim.operationId;
       commit(beginDraftSave(state, { draftId, content, operationId }));
@@ -667,7 +693,7 @@ export function createDocumentSessionController(
       if (!ownsSession(owner)) return null;
       if (state.load.status !== 'ready' || state.load.document.id !== docId)
         throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
-      const claim = claimIntent(key, docId, fingerprint, token);
+      const claim = claimIntent(key, docId, fingerprint, operationIntentOwner(token));
       const result = await review.request('decide', {
         docId,
         suggestionId,
@@ -710,7 +736,7 @@ export function createDocumentSessionController(
       if (!ownsSession(owner)) return null;
       if (state.load.status !== 'ready' || state.load.document.id !== docId)
         throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
-      const claim = claimIntent(key, docId, fingerprint, token);
+      const claim = claimIntent(key, docId, fingerprint, operationIntentOwner(token));
       const created = await review.request('createComment', {
         docId,
         quote: input.quote,
@@ -736,7 +762,7 @@ export function createDocumentSessionController(
       if (!ownsSession(owner)) return false;
       if (state.load.status !== 'ready' || state.load.document.id !== docId)
         throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
-      const claim = claimIntent(key, docId, fingerprint, token);
+      const claim = claimIntent(key, docId, fingerprint, operationIntentOwner(token));
       await review.request('deleteComment', {
         docId,
         commentId,
@@ -754,7 +780,7 @@ export function createDocumentSessionController(
     const key = 'send';
     const existing = inFlight.get(key);
     if (existing) return existing.promise as Promise<unknown | null>;
-    return runOperation(key, async () => {
+    return runOperation(key, async (token) => {
       const env = options.getEnvironment();
       const owner = currentOwner();
       if (!owner) throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
@@ -765,6 +791,9 @@ export function createDocumentSessionController(
       const ids = loadedDocument.comments
         .filter((item) => ['pending', 'failed', 'unknown'].includes(item.status))
         .map((item) => item.id);
+      const initialStatuses = new Map(
+        ids.map((id) => [id, loadedDocument.comments.find((item) => item.id === id)?.status]),
+      );
       if (ids.length === 0)
         throw sessionError('COMMENT_NOT_SENDABLE', 'No pending comments to send');
       const target = env.conversation;
@@ -801,7 +830,12 @@ export function createDocumentSessionController(
       if (!target || typeof target.send !== 'function')
         throw sessionError('SESSION_UNAVAILABLE', 'Conversation send is unavailable');
       const targetSessionId = mode === 'current' ? env.sessionId : undefined;
-      const operationId = requestId();
+      const claim = claimIntent(
+        key,
+        docId,
+        JSON.stringify([docId, mode, env.sessionId ?? null, ids]),
+        operationIntentOwner(token),
+      );
       let result: Awaited<ReturnType<NonNullable<ConversationBridge['send']>>> | undefined;
       let failed = false;
       let failure: unknown;
@@ -816,14 +850,35 @@ export function createDocumentSessionController(
                 createConversation: true,
                 ...(env.sessionId ? { excludeConversationId: env.sessionId } : {}),
               }),
-          requestId: operationId,
+          requestId: claim.operationId,
         });
       } catch (error) {
         failed = true;
         failure = error;
       }
-      if (ownsSession(owner)) await refreshAfterMutation(owner);
-      if (failed) throw failure;
+      if (failed) {
+        if (ownsSession(owner)) await refreshAfterMutation(owner);
+        const current = state.load.status === 'ready' ? state.load.document : null;
+        if (ownsSession(owner) && current) {
+          const confirmed = ids.every((id) => {
+            const status = current.comments.find((item) => item.id === id)?.status;
+            if (status === undefined) return true;
+            return (
+              status !== 'pending' && status !== 'failed' && status !== initialStatuses.get(id)
+            );
+          });
+          if (confirmed) {
+            // The reload reached a server-recorded delivery outcome (sent,
+            // sending, or confirmed unknown). The transport failure is settled.
+            releaseIntent(claim);
+            return null;
+          }
+        }
+        throw failure;
+      }
+      releaseIntent(claim);
+      if (!ownsSession(owner)) return null;
+      await refreshAfterMutation(owner);
       if (!ownsSession(owner)) return null;
       if (
         !targetSessionId &&

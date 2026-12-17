@@ -371,3 +371,438 @@ test('a real kernel replays an uncertain comment retry without duplicates and su
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('a lost send response with a failed reload reuses the original intent and does not create another conversation', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-send-intent-'));
+  const services = createServices(home);
+  let prompts = 0;
+  let sessionCreations = 0;
+  const host = createHostApi({
+    kernel: services.kernel,
+    prompt: async () => {
+      prompts += 1;
+      return { accepted: true };
+    },
+    resolveTarget: async () => {
+      sessionCreations += 1;
+      return { sessionId: `session-${sessionCreations}`, created: true };
+    },
+  });
+  try {
+    const created = await host.dispatch('createDocument', {
+      content: 'hello world',
+      operationId: 'seed-doc',
+    });
+    const docId = created.id;
+    const comment = await host.dispatch('createComment', {
+      docId,
+      quote: 'hello',
+      body: 'please revise',
+      anchor: { from: 0, to: 5, version: 0 },
+      operationId: 'seed-comment',
+    });
+    let failNextRead = false;
+    let dropNextSendResponse = false;
+    const seenSendIds: string[] = [];
+    let uiId = 0;
+    const environment: DocumentSessionEnvironment = {
+      sessionId: null,
+      canCopy: false,
+      canSend: true,
+      canCreate: true,
+      conversation: {
+        canCreate: true,
+        send: async (request) => {
+          seenSendIds.push(request.requestId);
+          const result = await host.dispatch('sendComments', {
+            docId: request.documentId,
+            commentIds: request.commentIds,
+            ...(request.conversationId ? { sessionId: request.conversationId } : {}),
+            ...(request.createConversation ? { forceNew: true } : {}),
+            ...(request.excludeConversationId
+              ? { newSessionFrom: request.excludeConversationId }
+              : {}),
+            operationId: request.requestId,
+          });
+          if (dropNextSendResponse) {
+            dropNextSendResponse = false;
+            throw Object.assign(new Error('response lost'), { code: 'REQUEST_FAILED' });
+          }
+          return {
+            requestId: result.requestId,
+            status: result.status,
+            ...(result.sessionId ? { conversationId: result.sessionId } : {}),
+            ...(result.createdSession ? { createdConversation: true } : {}),
+          };
+        },
+      },
+    };
+    const request = async <K extends ReviewApiMethod>(
+      method: K,
+      args: ReviewApiRequestMap[K],
+      _options?: { signal?: AbortSignal },
+    ): Promise<ReviewApiResultMap[K]> => {
+      if (method === 'readDocument' && failNextRead) {
+        failNextRead = false;
+        throw Object.assign(new Error('refresh failed'), { code: 'REQUEST_FAILED' });
+      }
+      return host.dispatch(method, args);
+    };
+    const controller = createDocumentSessionController({
+      review: createReviewApi({ request }),
+      getEnvironment: () => environment,
+      requestId: () => `ui-${++uiId}`,
+      autosaveDelayMs: 0,
+    });
+    try {
+      await controller.openDocument(docId);
+      failNextRead = true;
+      dropNextSendResponse = true;
+      assert.equal(await controller.sendComments('new'), null);
+      assert.equal(controller.getSnapshot().lastError?.code, 'REQUEST_FAILED');
+      assert.equal(controller.getSnapshot().syncError?.code, 'REQUEST_FAILED');
+      assert.equal(selectComments(controller.getSnapshot())[0]?.status, 'pending');
+      assert.equal(services.space.readDocument(docId)?.comments[0]?.status, 'sent');
+      assert.equal(prompts, 1);
+      assert.equal(sessionCreations, 1);
+
+      // The client still sees the old pending snapshot and retries explicitly.
+      const retried = (await controller.sendComments('new')) as {
+        requestId?: string;
+        status?: string;
+      } | null;
+      assert.equal(retried?.status, 'sent');
+      assert.equal(seenSendIds.length, 2);
+      assert.equal(seenSendIds[1], seenSendIds[0]);
+      assert.equal(retried?.requestId, seenSendIds[0]);
+      assert.equal(prompts, 1, 'the host replays the recorded send without prompting again');
+      assert.equal(sessionCreations, 1, 'the replay must not create another conversation');
+      assert.equal(selectComments(controller.getSnapshot())[0]?.status, 'sent');
+      assert.equal(controller.getSnapshot().lastError, null);
+      assert.equal(controller.getSnapshot().syncError, null);
+      assert.equal(services.space.readDocument(docId)?.comments[0]?.status, 'sent');
+      assert.equal(comment.id.length > 0, true);
+    } finally {
+      controller.dispose();
+    }
+  } finally {
+    host.close();
+    services.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a lost send response confirmed by a successful reload is not reported as a failure', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-send-reconciled-'));
+  const services = createServices(home);
+  let prompts = 0;
+  const host = createHostApi({
+    kernel: services.kernel,
+    prompt: async () => {
+      prompts += 1;
+      return { accepted: true };
+    },
+    resolveTarget: async () => ({ sessionId: 'session-1', created: true }),
+  });
+  try {
+    const created = await host.dispatch('createDocument', {
+      content: 'hello world',
+      operationId: 'seed-doc',
+    });
+    const docId = created.id;
+    await host.dispatch('createComment', {
+      docId,
+      quote: 'hello',
+      body: 'please revise',
+      anchor: { from: 0, to: 5, version: 0 },
+      operationId: 'seed-comment',
+    });
+    let dropSendResponse = false;
+    let sendCalls = 0;
+    let uiId = 0;
+    const environment: DocumentSessionEnvironment = {
+      sessionId: null,
+      canCopy: false,
+      canSend: true,
+      canCreate: true,
+      conversation: {
+        canCreate: true,
+        send: async (request) => {
+          sendCalls += 1;
+          const result = await host.dispatch('sendComments', {
+            docId: request.documentId,
+            commentIds: request.commentIds,
+            ...(request.conversationId ? { sessionId: request.conversationId } : {}),
+            ...(request.createConversation ? { forceNew: true } : {}),
+            operationId: request.requestId,
+          });
+          if (dropSendResponse) {
+            dropSendResponse = false;
+            throw Object.assign(new Error('response lost'), { code: 'REQUEST_FAILED' });
+          }
+          return {
+            requestId: result.requestId,
+            status: result.status,
+            ...(result.sessionId ? { conversationId: result.sessionId } : {}),
+            ...(result.createdSession ? { createdConversation: true } : {}),
+          };
+        },
+      },
+    };
+    const controller = createDocumentSessionController({
+      review: createReviewApi({ request: (method, args) => host.dispatch(method, args) }),
+      getEnvironment: () => environment,
+      requestId: () => `ui-${++uiId}`,
+      autosaveDelayMs: 0,
+    });
+    try {
+      await controller.openDocument(docId);
+      dropSendResponse = true;
+      assert.equal(await controller.sendComments('new'), null);
+      assert.equal(selectComments(controller.getSnapshot())[0]?.status, 'sent');
+      assert.equal(controller.getSnapshot().lastError, null);
+      assert.equal(controller.getSnapshot().syncError, null);
+      assert.equal(prompts, 1);
+      assert.equal(sendCalls, 1);
+      // A repeated send has no pending comments and must not reach the host again.
+      assert.equal(await controller.sendComments('new'), null);
+      assert.equal(sendCalls, 1);
+      assert.equal(prompts, 1);
+    } finally {
+      controller.dispose();
+    }
+  } finally {
+    host.close();
+    services.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a confirmed unknown delivery stays explicitly retryable with a new send intent', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-send-unknown-'));
+  const services = createServices(home);
+  let promptCalls = 0;
+  let rejectPrompt = true;
+  const host = createHostApi({
+    kernel: services.kernel,
+    prompt: async () => {
+      promptCalls += 1;
+      if (rejectPrompt) throw new Error('host prompt failed');
+      return { accepted: true };
+    },
+    resolveTarget: async () => ({ sessionId: 'session-1', created: true }),
+  });
+  try {
+    const created = await host.dispatch('createDocument', {
+      content: 'hello world',
+      operationId: 'seed-doc',
+    });
+    const docId = created.id;
+    await host.dispatch('createComment', {
+      docId,
+      quote: 'hello',
+      body: 'please revise',
+      anchor: { from: 0, to: 5, version: 0 },
+      operationId: 'seed-comment',
+    });
+    const ids: string[] = [];
+    let uiId = 0;
+    const environment: DocumentSessionEnvironment = {
+      sessionId: null,
+      canCopy: false,
+      canSend: true,
+      canCreate: true,
+      conversation: {
+        canCreate: true,
+        send: async (request) => {
+          ids.push(request.requestId);
+          const result = await host.dispatch('sendComments', {
+            docId: request.documentId,
+            commentIds: request.commentIds,
+            ...(request.conversationId ? { sessionId: request.conversationId } : {}),
+            ...(request.createConversation ? { forceNew: true } : {}),
+            operationId: request.requestId,
+          });
+          return {
+            requestId: result.requestId,
+            status: result.status,
+            ...(result.sessionId ? { conversationId: result.sessionId } : {}),
+            ...(result.createdSession ? { createdConversation: true } : {}),
+          };
+        },
+      },
+    };
+    const controller = createDocumentSessionController({
+      review: createReviewApi({ request: (method, args) => host.dispatch(method, args) }),
+      getEnvironment: () => environment,
+      requestId: () => `ui-${++uiId}`,
+      autosaveDelayMs: 0,
+    });
+    try {
+      await controller.openDocument(docId);
+      const first = (await controller.sendComments('new')) as {
+        requestId?: string;
+        status?: string;
+        conversationId?: string;
+      } | null;
+      assert.equal(first?.status, 'unknown');
+      assert.equal(selectComments(controller.getSnapshot())[0]?.status, 'unknown');
+      assert.equal(controller.getSnapshot().lastError, null);
+      assert.equal(promptCalls, 1);
+      assert.equal(services.space.readDocument(docId)?.comments[0]?.status, 'unknown');
+
+      // The host has now confirmed the unknown delivery and the created session.
+      environment.sessionId = first?.conversationId ?? 'session-1';
+      rejectPrompt = false;
+      const retried = (await controller.sendComments('current')) as {
+        requestId?: string;
+        status?: string;
+      } | null;
+      assert.equal(retried?.status, 'sent');
+      assert.equal(ids.length, 2);
+      assert.notEqual(
+        ids[1],
+        ids[0],
+        'a confirmed unknown delivery retry is a new explicit intent',
+      );
+      assert.equal(promptCalls, 2, 'the explicit retry prompts once after confirmed unknown');
+      assert.equal(selectComments(controller.getSnapshot())[0]?.status, 'sent');
+      assert.equal(controller.getSnapshot().lastError, null);
+    } finally {
+      controller.dispose();
+    }
+  } finally {
+    host.close();
+    services.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a lost response whose host outcome is confirmed unknown replays once, then retries as a new intent', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-send-unknown-lost-'));
+  const services = createServices(home);
+  let promptCalls = 0;
+  let acceptPrompt = false;
+  let sessionCreations = 0;
+  const host = createHostApi({
+    kernel: services.kernel,
+    prompt: async () => {
+      promptCalls += 1;
+      if (!acceptPrompt) throw new Error('host prompt failed');
+      return { accepted: true };
+    },
+    resolveTarget: async () => {
+      sessionCreations += 1;
+      return { sessionId: `session-${sessionCreations}`, created: true };
+    },
+  });
+  try {
+    const created = await host.dispatch('createDocument', {
+      content: 'hello world',
+      operationId: 'seed-doc',
+    });
+    const docId = created.id;
+    await host.dispatch('createComment', {
+      docId,
+      quote: 'hello',
+      body: 'please revise',
+      anchor: { from: 0, to: 5, version: 0 },
+      operationId: 'seed-comment',
+    });
+    let failNextRead = false;
+    let dropNextSendResponse = false;
+    const sendIds: string[] = [];
+    let uiId = 0;
+    const environment: DocumentSessionEnvironment = {
+      sessionId: null,
+      canCopy: false,
+      canSend: true,
+      canCreate: true,
+      conversation: {
+        canCreate: true,
+        send: async (request) => {
+          sendIds.push(request.requestId);
+          const result = await host.dispatch('sendComments', {
+            docId: request.documentId,
+            commentIds: request.commentIds,
+            ...(request.conversationId ? { sessionId: request.conversationId } : {}),
+            ...(request.createConversation ? { forceNew: true } : {}),
+            operationId: request.requestId,
+          });
+          if (dropNextSendResponse) {
+            dropNextSendResponse = false;
+            throw Object.assign(new Error('response lost'), { code: 'REQUEST_FAILED' });
+          }
+          return {
+            requestId: result.requestId,
+            status: result.status,
+            ...(result.sessionId ? { conversationId: result.sessionId } : {}),
+            ...(result.createdSession ? { createdConversation: true } : {}),
+          };
+        },
+      },
+    };
+    const controller = createDocumentSessionController({
+      review: createReviewApi({
+        request: async (method, args) => {
+          if (method === 'readDocument' && failNextRead) {
+            failNextRead = false;
+            throw Object.assign(new Error('refresh failed'), { code: 'REQUEST_FAILED' });
+          }
+          return host.dispatch(method, args);
+        },
+      }),
+      getEnvironment: () => environment,
+      requestId: () => `ui-${++uiId}`,
+      autosaveDelayMs: 0,
+    });
+    try {
+      await controller.openDocument(docId);
+      failNextRead = true;
+      dropNextSendResponse = true;
+      assert.equal(await controller.sendComments('new'), null);
+      // Client only knows its transport failed; the server has recorded unknown.
+      assert.equal(controller.getSnapshot().lastError?.code, 'REQUEST_FAILED');
+      assert.equal(selectComments(controller.getSnapshot())[0]?.status, 'pending');
+      assert.equal(services.space.readDocument(docId)?.comments[0]?.status, 'unknown');
+      assert.equal(promptCalls, 1);
+      assert.equal(sessionCreations, 1);
+
+      // Same client intent: the original operation replays the recorded unknown
+      // result without prompting or creating another conversation.
+      const replayed = (await controller.sendComments('new')) as {
+        requestId?: string;
+        status?: string;
+        conversationId?: string;
+      } | null;
+      assert.equal(replayed?.status, 'unknown');
+      assert.equal(sendIds[1], sendIds[0]);
+      assert.equal(promptCalls, 1);
+      assert.equal(sessionCreations, 1);
+      assert.equal(selectComments(controller.getSnapshot())[0]?.status, 'unknown');
+      assert.equal(controller.getSnapshot().lastError, null);
+      assert.equal(controller.getSnapshot().syncError, null);
+
+      // The delivery is now confirmed unknown, so explicit retry uses a new
+      // operation id and the Phase 3 explicit retry path.
+      environment.sessionId = replayed?.conversationId ?? 'session-1';
+      acceptPrompt = true;
+      const explicit = (await controller.sendComments('current')) as {
+        requestId?: string;
+        status?: string;
+      } | null;
+      assert.equal(explicit?.status, 'sent');
+      assert.notEqual(sendIds[2], sendIds[0]);
+      assert.equal(promptCalls, 2);
+      assert.equal(sessionCreations, 1);
+      assert.equal(selectComments(controller.getSnapshot())[0]?.status, 'sent');
+      assert.equal(services.space.readDocument(docId)?.comments[0]?.status, 'sent');
+    } finally {
+      controller.dispose();
+    }
+  } finally {
+    host.close();
+    services.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

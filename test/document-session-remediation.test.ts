@@ -619,3 +619,56 @@ test('a stale discard reload failure cannot update the replacement session error
   assert.equal(controller.getSnapshot().syncError, null);
   controller.dispose();
 });
+
+test('a draft owner and an operation owner with the same number cannot clear each other intent', async () => {
+  const server = new FakeReviewServer();
+  const docA = documentFixture({ id: 'doc-a', version: 0, revision: 1, content: 'A' });
+  const docB = documentFixture({ id: 'doc-b', version: 0, revision: 1, content: 'B' });
+  server.on('readDocument', (args) => read(args.docId === 'doc-a' ? docA : docB));
+  const saveIds: string[] = [];
+  const saveAttempts: Array<Deferred<{ id: string; version: number; content: string }>> = [];
+  server.on('updateDocument', (input) => {
+    saveIds.push(input.operationId);
+    const next = deferred<{ id: string; version: number; content: string }>();
+    saveAttempts.push(next);
+    return next.promise;
+  });
+  const decideIds: string[] = [];
+  server.on('decide', (input) => {
+    decideIds.push(input.operationId);
+    throw Object.assign(new Error('version conflict'), { code: 'VERSION_CONFLICT' });
+  });
+  const controller = makeController(server);
+  await controller.openDocument('doc-a');
+  // First draft gets id 1; its save intent stays uncertain after the failure.
+  assert.equal(controller.startEditing(), true);
+  controller.updateDraft('same draft content');
+  const firstSave = controller.saveDraft();
+  await microtasks();
+  assert.equal(saveAttempts.length, 1);
+  saveAttempts[0]!.reject(Object.assign(new Error('timeout'), { code: 'REQUEST_FAILED' }));
+  await assert.rejects(firstSave, /timeout/);
+  assert.equal(saveIds[0], 'op-1');
+
+  // The first ordinary operation gets operation token 1, colliding with draft 1.
+  await controller.openDocument('doc-b');
+  await controller.decide('suggestion-1', 'accept');
+  assert.equal(decideIds.length, 1);
+  assert.equal(controller.getSnapshot().lastError?.code, 'VERSION_CONFLICT');
+
+  // Reopen A with a replacement draft (id 2) and retry the same save intent.
+  await controller.openDocument('doc-a');
+  assert.equal(controller.startEditing(), true);
+  controller.updateDraft('same draft content');
+  const retry = controller.saveDraft();
+  await microtasks();
+  assert.equal(saveAttempts.length, 2);
+  assert.equal(
+    saveIds[1],
+    saveIds[0],
+    'a definite business failure must not clear an unrelated draft save intent',
+  );
+  saveAttempts[1]!.resolve({ id: 'doc-a', version: 1, content: 'same draft content' });
+  assert.equal(await retry, true);
+  controller.dispose();
+});

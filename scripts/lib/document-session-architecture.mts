@@ -59,6 +59,9 @@ const DOM_GLOBALS = new Set([
 
 const DOM_DECLARATION =
   /(?:^|[\\/])(?:lib\.(?:dom|webworker)(?:\.[^\\/]+)?\.d\.ts|@types[\\/]chrome[\\/].*\.d\.ts)$/u;
+const HOST_ROOT_DECLARATION =
+  /(?:^|[\\/])(?:lib\.[^\\/]+\.d\.ts|@types[\\/]chrome[\\/].*\.d\.ts)$/u;
+const HOST_GLOBAL_ROOTS = new Set(['globalThis', 'window', 'self', 'global']);
 
 function isExpressionIdentifier(node: ts.Identifier): boolean {
   const parent = node.parent;
@@ -90,13 +93,65 @@ export function hostGlobalAccessViolations(
   const sourceFile = program.getSourceFile(path.resolve(root, normalizedFile));
   if (!sourceFile) throw new Error(`Unable to resolve source file for architecture check: ${file}`);
   const violations = new Set<string>();
+  const stripExpression = (expression: ts.Expression): ts.Expression => {
+    let current = expression;
+    while (
+      ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isNonNullExpression(current) ||
+      ts.isTypeAssertionExpression(current)
+    )
+      current = current.expression;
+    return current;
+  };
+  const resolveSymbol = (identifier: ts.Identifier) => {
+    const symbol = checker.getSymbolAtLocation(identifier);
+    return symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0
+      ? checker.getAliasedSymbol(symbol)
+      : symbol;
+  };
+  const isHostRootIdentifier = (identifier: ts.Identifier): boolean => {
+    if (!HOST_GLOBAL_ROOTS.has(identifier.text)) return false;
+    const declarations = resolveSymbol(identifier)?.declarations ?? [];
+    return (
+      declarations.length === 0 ||
+      declarations.every((declaration) =>
+        HOST_ROOT_DECLARATION.test(declaration.getSourceFile().fileName.replaceAll('\\', '/')),
+      )
+    );
+  };
+  const hostRootIdentifier = (expression: ts.Expression): ts.Identifier | null => {
+    let current = stripExpression(expression);
+    while (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current))
+      current = stripExpression(current.expression);
+    return ts.isIdentifier(current) && isHostRootIdentifier(current) ? current : null;
+  };
+  const addBindingViolations = (pattern: ts.BindingPattern): void => {
+    if (ts.isObjectBindingPattern(pattern)) {
+      for (const element of pattern.elements) {
+        const propertyName = element.propertyName;
+        if (propertyName && ts.isIdentifier(propertyName) && DOM_GLOBALS.has(propertyName.text))
+          violations.add(propertyName.text);
+        if (propertyName && ts.isStringLiteral(propertyName) && DOM_GLOBALS.has(propertyName.text))
+          violations.add(propertyName.text);
+        if (
+          !element.propertyName &&
+          ts.isIdentifier(element.name) &&
+          DOM_GLOBALS.has(element.name.text)
+        )
+          violations.add(element.name.text);
+        if (ts.isObjectBindingPattern(element.name)) addBindingViolations(element.name);
+      }
+    } else if (ts.isArrayBindingPattern(pattern)) {
+      for (const element of pattern.elements)
+        if (ts.isBindingElement(element) && ts.isObjectBindingPattern(element.name))
+          addBindingViolations(element.name);
+    }
+  };
   const visit = (node: ts.Node): void => {
     if (ts.isIdentifier(node) && DOM_GLOBALS.has(node.text) && isExpressionIdentifier(node)) {
-      const symbol = checker.getSymbolAtLocation(node);
-      const resolved =
-        symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0
-          ? checker.getAliasedSymbol(symbol)
-          : symbol;
+      const resolved = resolveSymbol(node);
       const declarations = resolved?.declarations ?? [];
       const hostGlobal =
         declarations.length === 0 ||
@@ -105,6 +160,28 @@ export function hostGlobalAccessViolations(
         );
       if (hostGlobal) violations.add(node.text);
     }
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      DOM_GLOBALS.has(node.name.text) &&
+      hostRootIdentifier(node.expression)
+    )
+      violations.add(node.name.text);
+    if (ts.isElementAccessExpression(node) && node.argumentExpression) {
+      const argument = stripExpression(node.argumentExpression);
+      if (
+        (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument)) &&
+        DOM_GLOBALS.has(argument.text) &&
+        hostRootIdentifier(node.expression)
+      )
+        violations.add(argument.text);
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer &&
+      ts.isObjectBindingPattern(node.name) &&
+      hostRootIdentifier(node.initializer)
+    )
+      addBindingViolations(node.name);
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);

@@ -164,3 +164,30 @@ test('published snapshots reject mutation at compile time and at runtime', () =>
   assert.equal(selectDocument(snapshot), null);
   assert.equal(document.id, 'doc-1');
 });
+
+test('host globals remain rejected through globalThis property and computed access', async () => {
+  const source = await readFile(path.join(root, DOCUMENT_SESSION_CONTROLLER_FILE), 'utf8');
+  const viaGlobalThis = `${source}
+export function leak() {
+  return [
+    globalThis.document,
+    globalThis.localStorage,
+    globalThis.indexedDB,
+    globalThis.window,
+    globalThis['navigator'],
+  ];
+}
+`;
+  assert.deepEqual(
+    hostGlobalAccessViolations(DOCUMENT_SESSION_CONTROLLER_FILE, viaGlobalThis).sort(),
+    ['document', 'indexedDB', 'localStorage', 'navigator', 'window'],
+  );
+  assert.deepEqual(
+    hostGlobalAccessViolations(
+      DOCUMENT_SESSION_CONTROLLER_FILE,
+      "const globalThis = { document: 'local' }; export const value = globalThis.document;\n",
+    ),
+    [],
+    'a locally shadowed globalThis is not a host access',
+  );
+});
