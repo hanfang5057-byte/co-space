@@ -3,7 +3,11 @@ import {
   decodeCanonicalReviewTreeNode,
   ReviewDomainDecodeError,
 } from './domain-decoder.ts';
-import { assertReviewTreeInvariants, ReviewDomainInvariantError } from './domain-invariants.ts';
+import {
+  assertReviewTreeInvariants,
+  assertTreeRevision,
+  ReviewDomainInvariantError,
+} from './domain-invariants.ts';
 import type { ReviewDocument, ReviewTree, ReviewTreeNode } from './model.ts';
 
 function invalidDomainState(error: unknown, fallbackPath: string): never {
@@ -45,7 +49,7 @@ export function assertWritableReviewTreeNode(value: unknown): asserts value is R
  * set is complete, while only the documents that command can affect were read.
  */
 export function assertWritableReviewTree(
-  tree: Pick<ReviewTree, 'documents' | 'nodes'>,
+  tree: Pick<ReviewTree, 'documents' | 'nodes' | 'treeRevision'>,
   { completeDocuments = true }: { completeDocuments?: boolean } = {},
 ): void {
   if (
@@ -55,6 +59,7 @@ export function assertWritableReviewTree(
     !Array.isArray(tree.nodes)
   )
     throw new ReviewDomainInvariantError('tree', 'Expected a review tree');
+  assertTreeRevision(tree.treeRevision);
   for (const document of tree.documents) assertWritableReviewDocument(document);
   for (const node of tree.nodes) assertWritableReviewTreeNode(node);
   assertReviewTreeInvariants(tree, { completeDocuments });

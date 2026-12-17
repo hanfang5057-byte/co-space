@@ -143,10 +143,17 @@ the canonical form.
   lifecycle becomes `processed` without overwriting `send.status`. A replay of
   `finishSend` is idempotent for the lifecycle and does not downgrade a
   processed comment back to its delivery state.
-- Before SQLite or IndexedDB commits a current transaction result, the shared
-  strict validator checks the modified domain objects without running history
-  alias normalization. An invalid mutation aborts the whole transaction before
-  revision, operation replay record, or change event is written.
+- Before SQLite or IndexedDB commits a current transaction result, it finishes
+  revision, treeRevision and placement updates, then the shared strict
+  validator parses the final objects in canonical mode. That mode shares the
+  field/type parser and invariants with historical reads but does not accept
+  historical aliases, default missing required fields, infer empty contexts,
+  or coerce empty parent IDs. An invalid mutation or overflowing revision
+  aborts the whole transaction before data, operation replay record, or
+  change event is written; no domain field changes after validation.
+- Historical decoding still derives a comment's context window from its
+  anchor only when both context fields are absent. An explicitly stored empty
+  string is a value, not missing data, so canonical writes can preserve it.
 - Reading a normalized value again, or reopening after its next write, produces
   the same business data. See the
   [decoder tests](../packages/review-core/test/domain-decoder.test.ts) and the

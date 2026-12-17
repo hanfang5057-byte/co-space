@@ -56,8 +56,13 @@ export const canonical = (value: unknown): ReviewDocument | null => {
 
 /** Convert a document into its stored row without losing the legacy fields. */
 export const stored = (doc: ReviewDocument): StoredDocument => {
-  const { content, version, ...rest } = doc;
-  return { ...rest, body: content, version, revision: doc.revision ?? 0 };
+  const { content, version, revision, ...rest } = doc;
+  return {
+    ...rest,
+    body: content,
+    version,
+    ...(revision === undefined ? {} : { revision }),
+  };
 };
 
 /** Capture a document before a tree mutator can change it in place. */

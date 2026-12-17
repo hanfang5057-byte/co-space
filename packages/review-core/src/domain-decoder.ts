@@ -45,6 +45,7 @@ export class ReviewDomainDecodeError extends Error {
 }
 
 type UnknownRecord = Record<string, unknown>;
+type DecodeMode = 'historical' | 'canonical';
 interface CommentDecodeContext {
   documentId: string;
   content: string;
@@ -110,6 +111,16 @@ const sameStrings = (left: readonly string[], right: readonly string[]): boolean
   left.length === right.length && left.every((value) => right.includes(value));
 const sameAlias = (left: unknown, right: unknown): boolean =>
   left === undefined || right === undefined || left === right;
+const contextFor = (content: string, from: number, to: number) => ({
+  before: content.slice(0, from).slice(-32),
+  after: content.slice(to, to + 32),
+});
+function optionalParentId(value: unknown, path: string, canonical: boolean): string | null {
+  if (value === undefined || value === null) return null;
+  const parentId = text(value, path);
+  if (canonical && parentId === '') fails(path, 'Canonical parent ID cannot be empty');
+  return canonical ? parentId : parentId || null;
+}
 
 const SUGGESTION_KEYS = new Set([
   'id',
@@ -208,11 +219,21 @@ export function decodeCommentProcessingState(
   commentStatus: CommentStatus,
   topLevelSuggestionIds: unknown,
   path = 'processing',
+  mode: DecodeMode = 'historical',
 ): CommentProcessingState {
-  const raw = value === undefined ? {} : record(value, path);
-  onlyKeys(raw, PROCESSING_KEYS, path);
-  if (has(raw, 'suggestions'))
+  const canonical = mode === 'canonical';
+  const raw = !canonical && value === undefined ? {} : record(value, path);
+  onlyKeys(raw, canonical ? CANONICAL_PROCESSING_KEYS : PROCESSING_KEYS, path);
+  if (canonical)
+    requireCanonicalFields(
+      raw,
+      ['status', 'suggestionIds', 'reason', 'operationId', 'updatedAt'],
+      path,
+    );
+  if (!canonical && has(raw, 'suggestions'))
     historicalProcessingSuggestions(raw.suggestions, `${path}.suggestions`);
+  if (canonical && topLevelSuggestionIds !== undefined)
+    fails('suggestionIds', 'Historical suggestion alias is not allowed');
   const topIds =
     topLevelSuggestionIds === undefined
       ? undefined
@@ -226,9 +247,11 @@ export function decodeCommentProcessingState(
   const explicitStatus = has(raw, 'status');
   const status: CommentProcessingStatus = explicitStatus
     ? enumValue(raw.status, COMMENT_PROCESSING_STATUSES, `${path}.status`)
-    : commentStatus === 'processed'
-      ? 'processed'
-      : 'pending';
+    : canonical
+      ? fails(`${path}.status`, 'Missing canonical field')
+      : commentStatus === 'processed'
+        ? 'processed'
+        : 'pending';
   const reason = nullableText(raw.reason, `${path}.reason`);
   const operationId = nullableText(raw.operationId, `${path}.operationId`);
   const updatedAt = nullableText(raw.updatedAt, `${path}.updatedAt`);
@@ -265,9 +288,13 @@ function sendSummary(
   value: unknown,
   context: CommentDecodeContext,
   path: string,
+  mode: DecodeMode = 'historical',
 ): CommentSendSummary {
+  const canonical = mode === 'canonical';
   const raw = record(value, path);
-  onlyKeys(raw, SEND_SUMMARY_KEYS, path);
+  onlyKeys(raw, canonical ? CANONICAL_SEND_SUMMARY_KEYS : SEND_SUMMARY_KEYS, path);
+  if (canonical)
+    requireCanonicalFields(raw, ['id', 'docId', 'quote', 'body', 'anchor', 'stale'], path);
   const id = nonEmptyText(raw.id, `${path}.id`);
   const docId =
     raw.docId === undefined ? context.documentId : nonEmptyText(raw.docId, `${path}.docId`);
@@ -275,24 +302,27 @@ function sendSummary(
   const quote = text(raw.quote, `${path}.quote`);
   if (!quote) fails(`${path}.quote`, 'Expected non-empty quote');
   const body = raw.body === undefined ? undefined : text(raw.body, `${path}.body`);
-  const legacyText = optionalText(raw.text, `${path}.text`);
+  const legacyText = canonical ? undefined : optionalText(raw.text, `${path}.text`);
   if (body === undefined && legacyText === undefined)
     fails(`${path}.body`, 'A send summary body is required');
   if (body !== undefined && legacyText !== undefined && legacyText !== body)
     fails(`${path}.text`, 'Conflicts with body');
   let canonicalBody: string;
   if (body === undefined) {
+    if (canonical) return fails(`${path}.body`, 'A send summary body is required');
     if (legacyText === undefined) return fails(`${path}.body`, 'A send summary body is required');
     canonicalBody = legacyText;
   } else canonicalBody = body;
   const anchor = decodeCommentAnchor(raw.anchor, `${path}.anchor`);
   const stale =
     raw.stale === undefined
-      ? resolveCommentAnchor(
-          context.content,
-          { quote, anchor, contextBefore: '', contextAfter: '' },
-          context.version,
-        ) === null
+      ? canonical
+        ? fails(`${path}.stale`, 'Missing canonical field')
+        : resolveCommentAnchor(
+            context.content,
+            { quote, anchor, contextBefore: '', contextAfter: '' },
+            context.version,
+          ) === null
       : typeof raw.stale === 'boolean'
         ? raw.stale
         : fails(`${path}.stale`, 'Expected a boolean');
@@ -308,9 +338,17 @@ export function decodeCommentSendState(
   context: CommentDecodeContext,
   commentId: string,
   path = 'send',
+  mode: DecodeMode = 'historical',
 ): CommentSendState {
+  const canonical = mode === 'canonical';
   const raw = record(value, path);
-  onlyKeys(raw, SEND_KEYS, path);
+  onlyKeys(raw, canonical ? CANONICAL_SEND_KEYS : SEND_KEYS, path);
+  if (canonical)
+    requireCanonicalFields(
+      raw,
+      ['status', 'operationId', 'sessionId', 'commentIds', 'comments', 'error'],
+      path,
+    );
   const status = enumValue(raw.status, COMMENT_SEND_STATUSES, `${path}.status`);
   if (raw.docId !== undefined && raw.docId !== context.documentId)
     fails(`${path}.docId`, 'Belongs to another document');
@@ -325,7 +363,7 @@ export function decodeCommentSendState(
   if (!commentIds.includes(commentId))
     fails(`${path}.commentIds`, 'Must include the owning comment');
   const comments = recordArray(raw.comments, `${path}.comments`).map((item, index) =>
-    sendSummary(item, context, `${path}.comments[${index}]`),
+    sendSummary(item, context, `${path}.comments[${index}]`, mode),
   );
   if (comments.length !== commentIds.length)
     fails(`${path}.comments`, 'Must contain one summary per comment');
@@ -390,31 +428,59 @@ export function decodeReviewComment(
   value: unknown,
   context: CommentDecodeContext,
   path = 'comment',
+  mode: DecodeMode = 'historical',
 ): ReviewComment {
+  const canonical = mode === 'canonical';
   const raw = record(value, path);
-  onlyKeys(raw, COMMENT_KEYS, path);
+  onlyKeys(raw, canonical ? CANONICAL_COMMENT_KEYS : COMMENT_KEYS, path);
+  if (canonical)
+    requireCanonicalFields(
+      raw,
+      [
+        'id',
+        'docId',
+        'quote',
+        'body',
+        'status',
+        'anchor',
+        'contextBefore',
+        'contextAfter',
+        'processing',
+        'createdAt',
+      ],
+      path,
+    );
   const id = nonEmptyText(raw.id, `${path}.id`);
-  const docId =
-    raw.docId === undefined ? context.documentId : nonEmptyText(raw.docId, `${path}.docId`);
+  const docId = canonical
+    ? nonEmptyText(raw.docId, `${path}.docId`)
+    : raw.docId === undefined
+      ? context.documentId
+      : nonEmptyText(raw.docId, `${path}.docId`);
   if (docId !== context.documentId) fails(`${path}.docId`, 'Belongs to another document');
-  const body = raw.body === undefined ? undefined : text(raw.body, `${path}.body`);
-  const legacyText = optionalText(raw.text, `${path}.text`);
-  if (raw.body === undefined && legacyText === undefined)
-    fails(`${path}.body`, 'A comment body is required');
-  if (raw.body !== undefined && legacyText !== undefined && legacyText !== body)
-    fails(`${path}.text`, 'Conflicts with body');
   let canonicalBody: string;
-  if (body === undefined) {
-    if (legacyText === undefined) return fails(`${path}.body`, 'A comment body is required');
-    canonicalBody = legacyText;
-  } else canonicalBody = body;
+  if (canonical) {
+    canonicalBody = text(raw.body, `${path}.body`);
+  } else {
+    const body = raw.body === undefined ? undefined : text(raw.body, `${path}.body`);
+    const legacyText = optionalText(raw.text, `${path}.text`);
+    if (raw.body === undefined && legacyText === undefined)
+      fails(`${path}.body`, 'A comment body is required');
+    if (raw.body !== undefined && legacyText !== undefined && legacyText !== body)
+      fails(`${path}.text`, 'Conflicts with body');
+    if (body === undefined) {
+      if (legacyText === undefined) return fails(`${path}.body`, 'A comment body is required');
+      canonicalBody = legacyText;
+    } else canonicalBody = body;
+  }
   if (!canonicalBody.trim() || canonicalBody.length > 4000)
     fails(`${path}.body`, 'Comment body is empty or too long');
   const quote = text(raw.quote, `${path}.quote`);
   if (!quote || quote.length > 4000) fails(`${path}.quote`, 'Comment quote is empty or too long');
   let status = enumValue(raw.status, LIFECYCLE_STATUSES, `${path}.status`);
   let anchor: CommentAnchor;
-  if (raw.anchor !== undefined) {
+  if (canonical) {
+    anchor = decodeCommentAnchor(raw.anchor, `${path}.anchor`);
+  } else if (raw.anchor !== undefined) {
     anchor = decodeCommentAnchor(raw.anchor, `${path}.anchor`);
     if (!sameAlias(raw.from, anchor.from)) fails(`${path}.from`, 'Conflicts with anchor');
     if (!sameAlias(raw.to, anchor.to)) fails(`${path}.to`, 'Conflicts with anchor');
@@ -428,31 +494,48 @@ export function decodeReviewComment(
       `${path}.anchor`,
     );
   }
-  const camelBefore = optionalText(raw.contextBefore, `${path}.contextBefore`);
-  const snakeBefore = optionalText(raw.context_before, `${path}.context_before`);
-  if (!sameAlias(camelBefore, snakeBefore))
-    fails(`${path}.context_before`, 'Conflicts with contextBefore');
-  const camelAfter = optionalText(raw.contextAfter, `${path}.contextAfter`);
-  const snakeAfter = optionalText(raw.context_after, `${path}.context_after`);
-  if (!sameAlias(camelAfter, snakeAfter))
-    fails(`${path}.context_after`, 'Conflicts with contextAfter');
-  let contextBefore = camelBefore ?? snakeBefore ?? '';
-  let contextAfter = camelAfter ?? snakeAfter ?? '';
-  if (!contextBefore && !contextAfter && context.content.slice(anchor.from, anchor.to) === quote) {
-    contextBefore = context.content.slice(0, anchor.from).slice(-32);
-    contextAfter = context.content.slice(anchor.to, anchor.to + 32);
+  let contextBefore: string;
+  let contextAfter: string;
+  if (canonical) {
+    contextBefore = text(raw.contextBefore, `${path}.contextBefore`);
+    contextAfter = text(raw.contextAfter, `${path}.contextAfter`);
+  } else {
+    const camelBefore = optionalText(raw.contextBefore, `${path}.contextBefore`);
+    const snakeBefore = optionalText(raw.context_before, `${path}.context_before`);
+    if (!sameAlias(camelBefore, snakeBefore))
+      fails(`${path}.context_before`, 'Conflicts with contextBefore');
+    const camelAfter = optionalText(raw.contextAfter, `${path}.contextAfter`);
+    const snakeAfter = optionalText(raw.context_after, `${path}.context_after`);
+    if (!sameAlias(camelAfter, snakeAfter))
+      fails(`${path}.context_after`, 'Conflicts with contextAfter');
+    contextBefore = camelBefore ?? snakeBefore ?? '';
+    contextAfter = camelAfter ?? snakeAfter ?? '';
+    const contextProvided =
+      raw.contextBefore !== undefined ||
+      raw.context_before !== undefined ||
+      raw.contextAfter !== undefined ||
+      raw.context_after !== undefined;
+    if (!contextProvided && context.content.slice(anchor.from, anchor.to) === quote) {
+      const inferred = contextFor(context.content, anchor.from, anchor.to);
+      contextBefore = inferred.before;
+      contextAfter = inferred.after;
+    }
   }
   const processing = decodeCommentProcessingState(
     raw.processing,
     status,
     raw.suggestionIds,
     `${path}.processing`,
+    mode,
   );
-  const requestId =
-    raw.requestId === undefined ? undefined : nonEmptyText(raw.requestId, `${path}.requestId`);
+  const requestId = canonical
+    ? undefined
+    : raw.requestId === undefined
+      ? undefined
+      : nonEmptyText(raw.requestId, `${path}.requestId`);
   let send: CommentSendState | undefined;
   if (raw.send !== undefined) {
-    send = decodeCommentSendState(raw.send, context, id, `${path}.send`);
+    send = decodeCommentSendState(raw.send, context, id, `${path}.send`, mode);
     if (requestId !== undefined && requestId !== send.operationId)
       fails(`${path}.requestId`, 'Conflicts with send.operationId');
   } else if (requestId !== undefined) {
@@ -521,29 +604,46 @@ const DOCUMENT_KEYS = new Set([
  * (`editable`) are accepted and dropped because they are recomputed from the
  * parsed document.
  */
-export function decodeReviewDocument(value: unknown, path = 'document'): ReviewDocument {
+export function decodeReviewDocument(
+  value: unknown,
+  path = 'document',
+  mode: DecodeMode = 'historical',
+): ReviewDocument {
+  const canonical = mode === 'canonical';
   const raw = record(value, path);
-  onlyKeys(raw, DOCUMENT_KEYS, path);
+  onlyKeys(raw, canonical ? CANONICAL_DOCUMENT_KEYS : DOCUMENT_KEYS, path);
+  if (canonical)
+    requireCanonicalFields(
+      raw,
+      ['id', 'title', 'content', 'version', 'suggestions', 'comments'],
+      path,
+    );
   const id = nonEmptyText(raw.id, `${path}.id`);
   const title = text(raw.title, `${path}.title`);
   const content = text(raw.content, `${path}.content`);
   const explicitRevision = optionalNonNegativeInteger(raw.revision, `${path}.revision`);
-  const version =
-    raw.version === undefined
+  const version = canonical
+    ? nonNegativeInteger(raw.version, `${path}.version`)
+    : raw.version === undefined
       ? (explicitRevision ?? fails(`${path}.version`, 'Document version is required'))
       : nonNegativeInteger(raw.version, `${path}.version`);
+  // `revision` is an optional current field. Its absent representation has
+  // always meant "the document version"; that is a documented optional-field
+  // rule, not a historical alias or fallback for a missing required field.
   const revision = explicitRevision ?? version;
   const suggestions = recordArray(raw.suggestions, `${path}.suggestions`).map((item, index) =>
     decodeSuggestion(item, `${path}.suggestions[${index}]`),
   );
   const rawComments = recordArray(raw.comments, `${path}.comments`);
   const comments = rawComments.map((item, index) =>
-    decodeReviewComment(item, { documentId: id, content, version }, `${path}.comments[${index}]`),
+    decodeReviewComment(
+      item,
+      { documentId: id, content, version },
+      `${path}.comments[${index}]`,
+      mode,
+    ),
   );
-  const parentId =
-    raw.parentId === undefined || raw.parentId === null
-      ? null
-      : text(raw.parentId, `${path}.parentId`) || null;
+  const parentId = optionalParentId(raw.parentId, `${path}.parentId`, canonical);
   const sortOrder = optionalNonNegativeInteger(raw.sortOrder, `${path}.sortOrder`) ?? 0;
   const createdAt = nullableText(raw.createdAt, `${path}.createdAt`);
   const updatedAt = nullableText(raw.updatedAt, `${path}.updatedAt`);
@@ -587,41 +687,64 @@ const DOCUMENT_NODE_KEYS = new Set([
 ]);
 
 /** Decode the discriminated tree-node union and discard legacy spare columns. */
-export function decodeReviewTreeNode(value: unknown, path = 'node'): ReviewTreeNode {
+export function decodeReviewTreeNode(
+  value: unknown,
+  path = 'node',
+  mode: DecodeMode = 'historical',
+): ReviewTreeNode {
+  const canonical = mode === 'canonical';
   const raw = record(value, path);
   const kind = raw.kind;
   if (kind === 'folder') {
-    onlyKeys(raw, FOLDER_KEYS, path);
+    onlyKeys(raw, canonical ? CANONICAL_FOLDER_KEYS : FOLDER_KEYS, path);
+    if (canonical)
+      requireCanonicalFields(
+        raw,
+        ['id', 'kind', 'parentId', 'name', 'sortOrder', 'createdAt', 'updatedAt'],
+        path,
+      );
     if (raw.documentId !== undefined && raw.documentId !== null)
       fails(`${path}.documentId`, 'A folder cannot carry a document ID');
     return {
       id: nonEmptyText(raw.id, `${path}.id`),
       kind: 'folder',
-      parentId:
-        raw.parentId === undefined || raw.parentId === null
-          ? null
-          : text(raw.parentId, `${path}.parentId`) || null,
+      parentId: optionalParentId(raw.parentId, `${path}.parentId`, canonical),
       name: text(raw.name, `${path}.name`),
-      sortOrder: optionalNonNegativeInteger(raw.sortOrder, `${path}.sortOrder`) ?? 0,
-      createdAt: optionalText(raw.createdAt, `${path}.createdAt`) ?? '',
-      updatedAt: optionalText(raw.updatedAt, `${path}.updatedAt`) ?? '',
+      sortOrder: canonical
+        ? nonNegativeInteger(raw.sortOrder, `${path}.sortOrder`)
+        : (optionalNonNegativeInteger(raw.sortOrder, `${path}.sortOrder`) ?? 0),
+      createdAt: canonical
+        ? text(raw.createdAt, `${path}.createdAt`)
+        : (optionalText(raw.createdAt, `${path}.createdAt`) ?? ''),
+      updatedAt: canonical
+        ? text(raw.updatedAt, `${path}.updatedAt`)
+        : (optionalText(raw.updatedAt, `${path}.updatedAt`) ?? ''),
     };
   }
   if (kind === 'document') {
-    onlyKeys(raw, DOCUMENT_NODE_KEYS, path);
+    onlyKeys(raw, canonical ? CANONICAL_DOCUMENT_NODE_KEYS : DOCUMENT_NODE_KEYS, path);
+    if (canonical)
+      requireCanonicalFields(
+        raw,
+        ['id', 'kind', 'documentId', 'parentId', 'sortOrder', 'createdAt', 'updatedAt'],
+        path,
+      );
     if (raw.name !== undefined && raw.name !== null)
       fails(`${path}.name`, 'A document node cannot carry a folder name');
     return {
       id: nonEmptyText(raw.id, `${path}.id`),
       kind: 'document',
       documentId: nonEmptyText(raw.documentId, `${path}.documentId`),
-      parentId:
-        raw.parentId === undefined || raw.parentId === null
-          ? null
-          : text(raw.parentId, `${path}.parentId`) || null,
-      sortOrder: optionalNonNegativeInteger(raw.sortOrder, `${path}.sortOrder`) ?? 0,
-      createdAt: optionalText(raw.createdAt, `${path}.createdAt`) ?? '',
-      updatedAt: optionalText(raw.updatedAt, `${path}.updatedAt`) ?? '',
+      parentId: optionalParentId(raw.parentId, `${path}.parentId`, canonical),
+      sortOrder: canonical
+        ? nonNegativeInteger(raw.sortOrder, `${path}.sortOrder`)
+        : (optionalNonNegativeInteger(raw.sortOrder, `${path}.sortOrder`) ?? 0),
+      createdAt: canonical
+        ? text(raw.createdAt, `${path}.createdAt`)
+        : (optionalText(raw.createdAt, `${path}.createdAt`) ?? ''),
+      updatedAt: canonical
+        ? text(raw.updatedAt, `${path}.updatedAt`)
+        : (optionalText(raw.updatedAt, `${path}.updatedAt`) ?? ''),
     };
   }
   return fails(`${path}.kind`, 'Unknown tree node kind');
@@ -703,90 +826,18 @@ function requireCanonicalFields(raw: UnknownRecord, fields: readonly string[], p
     if (!has(raw, field)) fails(`${path}.${field}`, 'Missing canonical field');
 }
 
-function assertCanonicalSendShape(value: unknown, path: string): void {
-  const raw = record(value, path);
-  onlyKeys(raw, CANONICAL_SEND_KEYS, path);
-  requireCanonicalFields(
-    raw,
-    ['status', 'operationId', 'sessionId', 'commentIds', 'comments', 'error'],
-    path,
-  );
-  for (const [index, item] of recordArray(raw.comments, `${path}.comments`).entries()) {
-    const summary = record(item, `${path}.comments[${index}]`);
-    onlyKeys(summary, CANONICAL_SEND_SUMMARY_KEYS, `${path}.comments[${index}]`);
-    requireCanonicalFields(
-      summary,
-      ['id', 'docId', 'quote', 'body', 'anchor', 'stale'],
-      `${path}.comments[${index}]`,
-    );
-  }
-}
-
 /**
- * Validate the current canonical object shape without historical aliases.
+ * Decode current canonical data without historical aliases or fallbacks.
  *
- * The decoder below still performs all field validation and domain invariant
- * checks. This preflight only distinguishes canonical application writes from
- * compatibility reads: legacy spellings and omitted required fields are
- * rejected instead of being normalized back into a plausible object.
+ * This is the same shared parser used for historical reads, invoked in its
+ * canonical mode. Required fields and type rules stay in one place; only the
+ * explicitly documented historical compatibility branches are disabled.
  */
 export function decodeCanonicalReviewDocument(value: unknown, path = 'document'): ReviewDocument {
-  const raw = record(value, path);
-  onlyKeys(raw, CANONICAL_DOCUMENT_KEYS, path);
-  requireCanonicalFields(
-    raw,
-    ['id', 'title', 'content', 'version', 'suggestions', 'comments'],
-    path,
-  );
-  for (const [index, item] of recordArray(raw.comments, `${path}.comments`).entries()) {
-    const commentPath = `${path}.comments[${index}]`;
-    const comment = record(item, commentPath);
-    onlyKeys(comment, CANONICAL_COMMENT_KEYS, commentPath);
-    requireCanonicalFields(
-      comment,
-      [
-        'id',
-        'docId',
-        'quote',
-        'body',
-        'status',
-        'anchor',
-        'contextBefore',
-        'contextAfter',
-        'processing',
-        'createdAt',
-      ],
-      commentPath,
-    );
-    const processing = record(comment.processing, `${commentPath}.processing`);
-    onlyKeys(processing, CANONICAL_PROCESSING_KEYS, `${commentPath}.processing`);
-    requireCanonicalFields(
-      processing,
-      ['status', 'suggestionIds', 'reason', 'operationId', 'updatedAt'],
-      `${commentPath}.processing`,
-    );
-    if (comment.send !== undefined) assertCanonicalSendShape(comment.send, `${commentPath}.send`);
-  }
-  return decodeReviewDocument(raw, path);
+  return decodeReviewDocument(value, path, 'canonical');
 }
 
-/** Validate a canonical tree node without accepting historical spare columns. */
+/** Decode a canonical tree node without accepting historical spare columns. */
 export function decodeCanonicalReviewTreeNode(value: unknown, path = 'node'): ReviewTreeNode {
-  const raw = record(value, path);
-  if (raw.kind === 'folder') {
-    onlyKeys(raw, CANONICAL_FOLDER_KEYS, path);
-    requireCanonicalFields(
-      raw,
-      ['id', 'kind', 'parentId', 'name', 'sortOrder', 'createdAt', 'updatedAt'],
-      path,
-    );
-  } else if (raw.kind === 'document') {
-    onlyKeys(raw, CANONICAL_DOCUMENT_NODE_KEYS, path);
-    requireCanonicalFields(
-      raw,
-      ['id', 'kind', 'documentId', 'parentId', 'sortOrder', 'createdAt', 'updatedAt'],
-      path,
-    );
-  }
-  return decodeReviewTreeNode(raw, path);
+  return decodeReviewTreeNode(value, path, 'canonical');
 }

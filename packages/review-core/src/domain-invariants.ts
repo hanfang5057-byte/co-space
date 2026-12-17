@@ -31,6 +31,21 @@ export class ReviewDomainInvariantError extends Error {
   }
 }
 
+function treeRevisionViolation(value: unknown): ReviewDomainInvariantViolation | undefined {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+    return {
+      path: 'treeRevision',
+      message: 'Expected a non-negative safe integer tree revision',
+    };
+  return undefined;
+}
+
+/** Assert the persisted directory revision still fits the safe integer range. */
+export function assertTreeRevision(value: unknown): asserts value is number {
+  const violation = treeRevisionViolation(value);
+  if (violation) throw new ReviewDomainInvariantError(violation.path, violation.message);
+}
+
 type CommentState = Pick<ReviewComment, 'id' | 'status' | 'processing' | 'send'>;
 
 /**
@@ -134,10 +149,14 @@ export function reviewDocumentInvariantViolations(
  * to false and validate only the nodes and loaded documents they touched.
  */
 export function reviewTreeInvariantViolations(
-  tree: Pick<ReviewTree, 'documents' | 'nodes'>,
+  tree: Pick<ReviewTree, 'documents' | 'nodes'> & { treeRevision?: unknown },
   { completeDocuments = true }: { completeDocuments?: boolean } = {},
 ): ReviewDomainInvariantViolation[] {
   const violations: ReviewDomainInvariantViolation[] = [];
+  if (tree.treeRevision !== undefined) {
+    const revisionViolation = treeRevisionViolation(tree.treeRevision);
+    if (revisionViolation) violations.push(revisionViolation);
+  }
   const nodes = new Map<string, ReviewTreeNode>();
   const documentNodes = new Map<string, ReviewTreeNode>();
   for (const node of tree.nodes) {

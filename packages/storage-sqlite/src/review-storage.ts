@@ -386,8 +386,8 @@ export class SqliteReviewStorage implements ReviewStorage {
           fail('VERSION_CONFLICT', 'Document changed');
         const result = mutate(document);
         if (document.id !== id) fail('INVALID_INPUT', 'Document ID cannot be changed');
-        assertWritableReviewDocument(document);
         document.revision = (document.revision ?? document.version ?? 0) + 1;
+        assertWritableReviewDocument(document);
         this.db
           .prepare('UPDATE review_kernel_documents SET payload=? WHERE id=?')
           .run(JSON.stringify(document), id);
@@ -459,23 +459,21 @@ export class SqliteReviewStorage implements ReviewStorage {
         // the same commit; the storage owns this invariant, not the caller.
         const instructions = state.instructions ?? {};
         for (const id of removed.keys()) delete instructions[`doc:${id}`];
-        if (!scoped) {
-          const placements = new Map(
-            state.nodes.flatMap((node) =>
-              node.kind === 'document' ? [[node.documentId, node] as const] : [],
-            ),
-          );
-          for (const document of state.documents) {
-            const node = placements.get(document.id);
-            if (node) {
-              document.parentId = node.parentId;
-              document.sortOrder = node.sortOrder;
-            }
+        const placements = new Map(
+          state.nodes.flatMap((node) =>
+            node.kind === 'document' ? [[node.documentId, node] as const] : [],
+          ),
+        );
+        for (const document of state.documents) {
+          const node = placements.get(document.id);
+          if (node) {
+            document.parentId = node.parentId;
+            document.sortOrder = node.sortOrder;
           }
         }
+        state.treeRevision += 1;
         assertWritableReviewTree(state, { completeDocuments: !scoped });
         if (removed.size) this.#expireDocumentOperations(removed);
-        state.treeRevision += 1;
         if (scoped) this.#syncScopedTree(state, nodes);
         else syncKernelTree(this.db, state, documents, nodes);
         syncKernelInstructions(this.db, instructions, previousInstructions);
@@ -566,20 +564,10 @@ export class SqliteReviewStorage implements ReviewStorage {
         continue;
       }
       if (prior.parentId === node.parentId && prior.sortOrder === node.sortOrder) continue;
-      const current = document ?? this.#rowDocument(id);
-      if (!current) return fail('UNSUPPORTED_SCHEMA', 'A moved document could not be read.');
-      current.parentId = node.parentId;
-      current.sortOrder = node.sortOrder;
-      update.run(JSON.stringify(current), id);
+      if (!document) return fail('UNSUPPORTED_SCHEMA', 'A moved document could not be read.');
+      update.run(JSON.stringify(document), id);
     }
     syncKernelNodes(this.db, state.treeRevision, state.nodes, nodes);
-  }
-
-  #rowDocument(id: string): ReviewDocument | null {
-    const row = this.db
-      .prepare('SELECT id,payload FROM review_kernel_documents WHERE id=?')
-      .get(id) as { id: string; payload: string } | undefined;
-    return row ? this.#document(row) : null;
   }
 
   #expireDocumentOperations(removed: ReadonlyMap<string, ReviewDocument>) {

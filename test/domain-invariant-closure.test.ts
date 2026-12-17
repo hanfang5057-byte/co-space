@@ -3,7 +3,7 @@ import type { ReviewDocument, ReviewTreeNode } from '../packages/review-core/ind
 import { ReviewKernel } from '../packages/review-core/index.ts';
 import { IndexedDbReviewStorage } from '../packages/storage-indexeddb/index.ts';
 import { SqliteReviewStorage } from '../packages/storage-sqlite/src/review-storage.ts';
-import { withBackends } from './support/storage.ts';
+import { seedStoredTreeRevision, withBackends } from './support/storage.ts';
 import type { StorageHarness } from './support/storage.ts';
 
 async function createDocument(harness: StorageHarness, operationId = 'create-doc') {
@@ -261,6 +261,12 @@ withBackends(
         'missing canonical context',
         (draft: ReviewDocument) => {
           Reflect.deleteProperty(draft.comments[0]!, 'contextAfter');
+        },
+      ],
+      [
+        'empty canonical parent ID',
+        (draft: ReviewDocument) => {
+          draft.parentId = '';
         },
       ],
     ] as const) {
@@ -617,3 +623,153 @@ withBackends('invalid tree node mutations are rejected before persistence', asyn
   assert.deepEqual(await harness.storage.readTree(), beforeTree);
   assert.equal((await harness.storage.readDocument(document.id))?.id, document.id);
 });
+
+withBackends(
+  'a document revision increment beyond the safe integer boundary rolls back atomically',
+  async (harness) => {
+    const document = await createDocument(harness, 'create-revision-boundary');
+    const initial = await harness.storage.readDocument(document.id);
+    assert.ok(initial);
+    const boundary = await harness.storage.transactDocument(
+      document.id,
+      initial.revision,
+      'seed-revision-boundary',
+      { operation: 'seed-revision-boundary' },
+      (draft: ReviewDocument) => {
+        draft.revision = Number.MAX_SAFE_INTEGER - 1;
+        return { ok: true };
+      },
+    );
+    assert.equal((boundary as { revision?: number }).revision, Number.MAX_SAFE_INTEGER);
+    const atBoundary = await harness.storage.readDocument(document.id);
+    assert.equal(atBoundary?.revision, Number.MAX_SAFE_INTEGER);
+    const before = await harness.snapshot();
+    const changes = harness.changes.length;
+
+    await assert.rejects(
+      async () =>
+        harness.storage.transactDocument(
+          document.id,
+          atBoundary!.revision,
+          'overflow-document-revision',
+          { operation: 'overflow-document-revision' },
+          (draft: ReviewDocument) => {
+            draft.title = 'must not persist';
+            return { ok: true };
+          },
+        ),
+      { code: 'INVALID_DOMAIN_STATE' },
+    );
+    assert.equal(await harness.snapshot(), before);
+    assert.equal(harness.changes.length, changes);
+    assert.deepEqual(await harness.storage.readDocument(document.id), atBoundary);
+  },
+);
+
+withBackends(
+  'a tree revision increment beyond the safe integer boundary rolls back atomically',
+  async (harness) => {
+    const document = await createDocument(harness, 'create-tree-revision-boundary');
+    await seedStoredTreeRevision(harness, Number.MAX_SAFE_INTEGER - 1);
+    const beforeBoundary = await harness.storage.readTree();
+    const boundary = await harness.storage.transactTree(
+      beforeBoundary.treeRevision,
+      'advance-tree-to-revision-boundary',
+      { operation: 'advance-tree-to-revision-boundary' },
+      (tree) => {
+        tree.documents[0]!.title = 'at boundary';
+        return { ok: true };
+      },
+    );
+    assert.equal((boundary as { treeRevision?: number }).treeRevision, Number.MAX_SAFE_INTEGER);
+    const atBoundary = await harness.storage.readTree();
+    assert.equal(atBoundary.treeRevision, Number.MAX_SAFE_INTEGER);
+    const documentAtBoundary = await harness.storage.readDocument(document.id);
+    assert.equal(documentAtBoundary?.title, 'at boundary');
+    const before = await harness.snapshot();
+    const changes = harness.changes.length;
+
+    await assert.rejects(
+      async () =>
+        harness.storage.transactTree(
+          atBoundary.treeRevision,
+          'overflow-tree-revision',
+          { operation: 'overflow-tree-revision' },
+          (tree) => {
+            tree.documents[0]!.title = 'must not persist';
+            return { ok: true };
+          },
+        ),
+      { code: 'INVALID_DOMAIN_STATE' },
+    );
+    assert.equal(await harness.snapshot(), before);
+    assert.equal(harness.changes.length, changes);
+    assert.deepEqual(await harness.storage.readTree(), atBoundary);
+    assert.deepEqual(await harness.storage.readDocument(document.id), documentAtBoundary);
+  },
+);
+
+withBackends(
+  'canonical explicit empty context and omitted optional fields survive write, read and reopen',
+  async (harness) => {
+    const document = await createDocument(harness, 'create-roundtrip-optional');
+    await createComment(harness, document.id, 'comment-roundtrip-optional');
+    const before = await harness.storage.readDocument(document.id);
+    assert.ok(before);
+    assert.equal(before.comments[0]?.contextAfter, 'def');
+
+    const written = await harness.storage.transactDocument(
+      document.id,
+      before.revision,
+      'roundtrip-optional-write',
+      { operation: 'roundtrip-optional-write' },
+      (draft: ReviewDocument) => {
+        draft.title = '';
+        draft.comments[0]!.contextBefore = '';
+        draft.comments[0]!.contextAfter = '';
+        draft.comments[0]!.createdAt = null;
+        delete draft.parentId;
+        delete draft.sortOrder;
+        delete draft.createdAt;
+        delete draft.updatedAt;
+        return { ok: true };
+      },
+    );
+    assert.equal((written as { revision?: number }).revision, before.revision! + 1);
+    const afterWrite = await harness.storage.readDocument(document.id);
+    assert.ok(afterWrite);
+    assert.equal(afterWrite.title, '');
+    assert.equal(afterWrite.parentId, null);
+    assert.equal(afterWrite.sortOrder, 0);
+    assert.equal(afterWrite.createdAt, null);
+    assert.equal(afterWrite.updatedAt, null);
+    assert.equal(afterWrite.comments[0]?.createdAt, null);
+    assert.equal(afterWrite.comments[0]?.contextBefore, '');
+    assert.equal(afterWrite.comments[0]?.contextAfter, '');
+    assert.deepEqual(afterWrite.comments[0]?.anchor, before.comments[0]?.anchor);
+    assert.deepEqual(await harness.storage.readDocument(document.id), afterWrite);
+
+    const restarted = reopenedKernel(harness);
+    try {
+      assert.deepEqual(await restarted.kernel.storage.readDocument(document.id), afterWrite);
+      await restarted.kernel.storage.transactDocument(
+        document.id,
+        afterWrite.revision,
+        'roundtrip-optional-rewrite',
+        { operation: 'roundtrip-optional-rewrite' },
+        () => undefined,
+      );
+      const rewritten = await restarted.kernel.storage.readDocument(document.id);
+      assert.equal(rewritten?.revision, afterWrite.revision! + 1);
+      assert.equal(rewritten?.title, afterWrite.title);
+      assert.equal(rewritten?.parentId, afterWrite.parentId);
+      assert.equal(rewritten?.sortOrder, afterWrite.sortOrder);
+      assert.equal(rewritten?.createdAt, afterWrite.createdAt);
+      assert.equal(rewritten?.updatedAt, afterWrite.updatedAt);
+      assert.deepEqual(rewritten?.comments, afterWrite.comments);
+      assert.deepEqual(rewritten?.suggestions, afterWrite.suggestions);
+    } finally {
+      restarted.close();
+    }
+  },
+);

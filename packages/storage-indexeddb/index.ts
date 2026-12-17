@@ -5,7 +5,11 @@ import type {
   SaveInstructionsInput,
   TreeTransactionScope,
 } from '@cospace/review-core';
-import { assertWritableReviewDocument, assertWritableReviewTree } from '@cospace/review-core';
+import {
+  assertTreeRevision,
+  assertWritableReviewDocument,
+  assertWritableReviewTree,
+} from '@cospace/review-core';
 import { estimateBackup, exportBackupChunks, exportBackupText } from './backup-export.ts';
 import { restoreBackupParts, restoreBackupText } from './backup-restore.ts';
 import {
@@ -278,10 +282,12 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           const revision = isNonNegativeInteger(revisionRow.result?.value)
             ? revisionRow.result.value
             : 0;
-          meta.put({ key: 'treeRevision', value: revision + 1 });
+          const nextTreeRevision = revision + 1;
+          assertTreeRevision(nextTreeRevision);
+          meta.put({ key: 'treeRevision', value: nextTreeRevision });
           discarded = unreadable.length;
           committed = {
-            treeRevision: revision + 1,
+            treeRevision: nextTreeRevision,
             documentsChanged: unreadable.map((id) => ({ id, revision: null, deleted: true })),
           };
         } catch (error) {
@@ -349,8 +355,8 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           )
             fail('VERSION_CONFLICT', 'Document changed');
           result = mutate(doc);
-          assertWritableReviewDocument(doc);
           doc.revision = (doc.revision ?? doc.version) + 1;
+          assertWritableReviewDocument(doc);
           docs.put(stored(doc));
           placements.put(placementOf(doc));
           committed = { documentsChanged: [{ id, revision: doc.revision }] };
@@ -540,6 +546,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
             treeRevision: revision,
           };
           result = mutate(tree);
+          tree.treeRevision += 1;
           assertWritableReviewTree(tree, {
             completeDocuments: scope === undefined || full,
           });
@@ -583,16 +590,16 @@ export class IndexedDbReviewStorage implements ReviewStorage {
               folders.put({
                 id: node.id,
                 name: node.name,
-                parentId: node.parentId || null,
-                sortOrder: node.sortOrder || 0,
-                createdAt: node.createdAt || new Date().toISOString(),
-                updatedAt: node.updatedAt || new Date().toISOString(),
+                parentId: node.parentId,
+                sortOrder: node.sortOrder,
+                createdAt: node.createdAt,
+                updatedAt: node.updatedAt,
               });
           }
           for (const id of oldFolders.keys()) folders.delete(id);
-          meta.put({ key: 'treeRevision', value: revision + 1 });
+          meta.put({ key: 'treeRevision', value: tree.treeRevision });
           if (result && typeof result === 'object' && !Array.isArray(result))
-            result = { ...result, treeRevision: revision + 1 };
+            result = { ...result, treeRevision: tree.treeRevision };
           // Remember which document a create produced so deleting it can drop the
           // retained payload. Folder results are not in `next` and stay out.
           const resultId =
@@ -615,7 +622,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
             if (!oldPlacements.has(id) || oldPlacements.get(id)?.revision !== document.revision)
               documentsChanged.push({ id, revision: document.revision ?? null });
           for (const id of removed) documentsChanged.push({ id, revision: null, deleted: true });
-          committed = { treeRevision: revision + 1, documentsChanged };
+          committed = { treeRevision: tree.treeRevision, documentsChanged };
         } catch (error) {
           abort(error);
         }

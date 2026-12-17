@@ -62,7 +62,7 @@ const requiredSharedCalls: Readonly<
   'packages/storage-sqlite/src/kernel-state.ts': [
     {
       moduleFile: WRITE_VALIDATOR_FILE,
-      functions: ['assertWritableReviewDocument', 'assertWritableReviewTreeNode'],
+      functions: ['assertWritableReviewTree'],
     },
   ],
   'packages/storage-indexeddb/records.ts': [

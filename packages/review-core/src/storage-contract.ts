@@ -6,10 +6,15 @@ import type { ReviewStorage } from './model.ts';
  * Required semantics:
  * - every persisted document, suggestion, comment, anchor, send state,
  *   processing state and tree node is produced by the shared domain decoder;
- * - after a transaction mutator runs, the affected current domain objects are
- *   validated against the same invariants before any row, revision, operation
- *   result or change event is committed; invalid writes roll back with
- *   `INVALID_DOMAIN_STATE`;
+ * - a transaction parses current data, runs its mutator, finishes revision,
+ *   treeRevision and placement updates, then validates the final canonical
+ *   domain objects before writing any row, operation result or change event.
+ *   Validation uses the shared parser's canonical mode: historical aliases,
+ *   fallback defaults and derivation are not accepted for current writes.
+ *   Nothing validates-then-changes a persisted domain field; invalid writes
+ *   roll back with `INVALID_DOMAIN_STATE`;
+ * - revision and treeRevision are non-negative safe integers, including after
+ *   their transaction increments;
  * - an unreadable row raises `UNSUPPORTED_SCHEMA` from reads instead of
  *   disappearing from a list or masquerading as an absent document;
  * - historical fields are converted in one compatibility boundary and

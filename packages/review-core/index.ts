@@ -58,6 +58,7 @@ export {
   assertCommentStateInvariants,
   assertReviewDocumentInvariants,
   assertReviewTreeInvariants,
+  assertTreeRevision,
   commentStateInvariantViolations,
   reviewDocumentInvariantViolations,
   reviewTreeInvariantViolations,

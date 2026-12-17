@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   assertCommentStateInvariants,
+  assertTreeRevision,
   commentStateInvariantViolations,
   reviewDocumentInvariantViolations,
   reviewTreeInvariantViolations,
@@ -204,8 +205,22 @@ test('tree invariants reject broken parents, cycles, duplicates and placement dr
   const tree = {
     documents: [{ ...baseDocument, parentId: 'folder-1', sortOrder: 0 }],
     nodes: [folder, documentNode],
+    treeRevision: 0,
   };
   assert.deepEqual(reviewTreeInvariantViolations(tree), []);
+  assert.ok(
+    reviewTreeInvariantViolations({
+      ...tree,
+      treeRevision: Number.MAX_SAFE_INTEGER + 1,
+    }).some((item) => item.path === 'treeRevision'),
+  );
+  assert.throws(
+    () => assertTreeRevision(Number.MAX_SAFE_INTEGER + 1),
+    (error: unknown) =>
+      error instanceof ReviewDomainInvariantError &&
+      error.code === 'INVALID_DOMAIN_STATE' &&
+      error.path === 'treeRevision',
+  );
   assert.ok(
     reviewTreeInvariantViolations({
       ...tree,

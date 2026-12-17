@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ReviewDomainDecodeError,
+  decodeCanonicalReviewDocument,
+  decodeCanonicalReviewTreeNode,
   decodeCommentSendState,
   decodeReviewComment,
   decodeReviewDocument,
@@ -485,6 +487,111 @@ test('historical requestId without a send record becomes an explicit recovery st
     error: null,
   });
   assert.deepEqual(decodeReviewDocument({ ...document, comments: [parsed] }).comments[0], parsed);
+});
+
+test('canonical validation preserves explicit empty context instead of historical inference', () => {
+  const explicitEmpty = {
+    ...document,
+    comments: [{ ...comment, contextBefore: '', contextAfter: '' }],
+  };
+  const parsed = decodeCanonicalReviewDocument(explicitEmpty);
+  assert.equal(parsed.comments[0]?.contextBefore, '');
+  assert.equal(parsed.comments[0]?.contextAfter, '');
+  assert.deepEqual(decodeCanonicalReviewDocument(parsed), parsed);
+  assert.equal(decodeReviewDocument(explicitEmpty).comments[0]?.contextAfter, '');
+
+  const withoutContext = {
+    ...document,
+    comments: [{ ...comment, contextBefore: undefined, contextAfter: undefined }],
+  };
+  const historical = decodeReviewDocument(withoutContext);
+  assert.equal(historical.comments[0]?.contextBefore, '');
+  assert.equal(historical.comments[0]?.contextAfter, 'def');
+  assert.throws(
+    () =>
+      decodeCanonicalReviewDocument({
+        ...explicitEmpty,
+        comments: [{ ...comment, contextAfter: undefined }],
+      }),
+    decodePath('document.comments[0].contextAfter'),
+  );
+});
+
+test('both decoder modes keep revisions in the safe integer range', () => {
+  assert.equal(
+    decodeReviewDocument({ ...document, revision: Number.MAX_SAFE_INTEGER }).revision,
+    Number.MAX_SAFE_INTEGER,
+  );
+  assert.equal(
+    decodeCanonicalReviewDocument({ ...document, revision: Number.MAX_SAFE_INTEGER }).revision,
+    Number.MAX_SAFE_INTEGER,
+  );
+  for (const revision of [Number.MAX_SAFE_INTEGER + 1, -1, 1.5, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => decodeReviewDocument({ ...document, revision }),
+      decodePath('document.revision'),
+    );
+    assert.throws(
+      () => decodeCanonicalReviewDocument({ ...document, revision }),
+      decodePath('document.revision'),
+    );
+  }
+});
+
+test('canonical decoding applies only the documented optional document-field defaults', () => {
+  const minimal = { ...document } as Record<string, unknown>;
+  delete minimal.revision;
+  delete minimal.parentId;
+  delete minimal.sortOrder;
+  delete minimal.createdAt;
+  delete minimal.updatedAt;
+  const canonical = decodeCanonicalReviewDocument(minimal);
+  assert.equal(canonical.revision, canonical.version);
+  assert.equal(canonical.parentId, null);
+  assert.equal(canonical.sortOrder, 0);
+  assert.equal(canonical.createdAt, null);
+  assert.equal(canonical.updatedAt, null);
+  assert.deepEqual(decodeReviewDocument(minimal), canonical);
+
+  const withoutVersion: Record<string, unknown> = { ...minimal, revision: 0 };
+  delete withoutVersion.version;
+  assert.throws(
+    () => decodeCanonicalReviewDocument(withoutVersion),
+    decodePath('document.version'),
+  );
+});
+
+test('canonical validation rejects historical parent-id coercion and missing state defaults', () => {
+  assert.throws(
+    () => decodeCanonicalReviewDocument({ ...document, parentId: '' }),
+    decodePath('document.parentId'),
+  );
+  assert.throws(
+    () =>
+      decodeCanonicalReviewDocument({
+        ...document,
+        comments: [
+          {
+            ...comment,
+            processing: { ...pendingProcessing, status: undefined },
+          },
+        ],
+      }),
+    decodePath('document.comments[0].processing.status'),
+  );
+  assert.throws(
+    () =>
+      decodeCanonicalReviewTreeNode({
+        id: 'folder-1',
+        kind: 'folder',
+        name: 'Folder',
+        parentId: '',
+        sortOrder: 0,
+        createdAt: '',
+        updatedAt: '',
+      }),
+    decodePath('node.parentId'),
+  );
 });
 
 test('suggestion and tree-node decoders own their discriminated shapes', () => {
