@@ -6,7 +6,59 @@
 
 实现提交：`a50ee1f`（本报告单独提交；最新 HEAD 见 `git log`）
 
+验收返修提交：`58ea0e5`（验收审计基线 `82aa1a5`，最新验证结果见第 0 节）
+
 范围：Review UI 客户端业务状态、文档会话生命周期、保存与评论/建议操作编排、Review API 变更事件同步、React 桥接、架构门禁与测试。未修改 Review API 契约、Schema Registry/Dispatcher、Typed Service Port、Canonical Domain Model、Domain Invariants/Decoder、SQLite/IndexedDB 存储与迁移、Rust Companion、MCP 协议、DSH/Extension 运行时架构，未引入新的状态管理框架或持久化格式。
+
+## 0. 验收返修（Phase 4 验收审计 82aa1a5）
+
+- 审计基线：`82aa1a56f7671c9f7e7d5c51c584af1c6c6746cd`
+- 返修实现提交：`58ea0e5` `fix(review-ui): harden Phase 4 session ownership, sync and watermarks`
+- 说明：第 1–15 节保留首轮 Phase 4 实现与验收记录；本节记录返修问题复现、修复与最新验证，冲突处以本节为准。
+
+### 0.1 复现证据与修复
+
+在修改生产代码前先新增 `test/document-session-remediation.test.ts`，在审计基线 `82aa1a5` 上首次运行 **12 项测试中 11 项失败**，复现了以下问题：
+
+1. **合法状态转换违反自身不变量（P1-1）。** `finishDraftSaveFailure(showError: true)` 产生 `status='error'` 且 `error!=null`；随后正常继续编辑时 `updateDraftState` 把状态改为 `unsaved/idle` 却保留 `save.error`，`sessionStateViolations` 报 `a save error requires the error save state`。`reconcileDraft` 的干净草稿采纳远端快照分支也把 `status` 改为 `idle` 而保留旧 `error`。
+   - 修复位置：`packages/review-ui/src/document-session-state.ts` 的 `updateDraftState`、`reconcileDraft`（现在离开 error 状态时同步清空 `save.error`）。
+   - 测试覆盖：显式失败后直接编辑、撤销回基础内容、失败后收到远端更新（脏/干净草稿）、失败后重试保存、`clearDraftSaveError` 后继续编辑；状态不变量保持严格不放宽。
+2. **上层异步操作缺少完整归属保护（P1-2）。** 基线中 `switchToReview` 只比较 `docId` 且忽略 `saveDraft` 的 boolean：A→B→A 后旧保存结束会关闭新 A 的草稿。`discardEditDraftAndReload` 的 catch 也没有 generation/draftId 保护，旧 reload 失败可能把错误写到新会话。
+   - 修复位置：`document-session-controller.ts` 增加 `SessionOwner`/`DraftOwner` + `currentOwner`/`ownsSession`/`ownsDraft` 共享检查；`runSaveLoop`/`switchToReview`/`discardEditDraftAndReload`/`decide`/`addComment`/`deleteComment`/`sendComments` 在每个 `await` 后验证 document + sessionGeneration + draftId/操作 token。`switchToReview` 检查 `saveDraft` 的 false 返回值，保存失败不关闭草稿；刷新失败不撤销本地模式切换与已提交保存。
+   - `runSaveLoop` 的 `showError` 改为每次保存 loop 自己的字段，避免旧循环使用新循环的全局错误显示状态；旧循环不再清空新循环的 `activeSave`。
+   - React 桥接：`addComment`/`sendComments` 捕获 `sessionGeneration` 并在 await 后同时比对文档与代际；`deleteComment` 只在当前代际返回成功后允许 UI 清理确认框；`SpaceDocumentView` 检查 `persistEdit` 返回 boolean，false 时拒绝导航/卸载；`SpaceReviewSurface` 删除确认只在成功时关闭。React 测试验证 Strict Mode 订阅释放和旧操作不会触达新 UI 状态。
+3. **业务提交成功与后续同步失败混淆（P1-3）。** 基线 `addComment`/`deleteComment`/无快照 `decide` 在 mutation 已提交后 `await reload`，refresh 失败进入 `runOperation` catch，把操作标为失败并可能清除 operationId，导致 UI 重试重复提交。
+   - 修复位置：快照新增 `syncError` 与 `selectSyncError`；`reload` 对 ready 文档刷新失败记录 `syncError` 后抛出；新增 `refreshAfterMutation(owner)` 只吸收同步失败。mutation 方法在服务端确认成功后先 `releaseIntent`，再刷新；刷新失败仍返回 `created` / `true` / `result`，不再设置业务 `lastError`。成功加载/变更响应、成功 mutation 快照或后续成功 reload 会清空 `syncError`；`dismissError` 同时清除业务错误与同步错误。
+   - UI：React hook 单独暴露 `syncError`，`SpaceApp`/`SpaceSidebar` 用独立 alert 显示“已保存但刷新失败”的本地化消息（新增 `error.syncFailed`，更新 `packages/locales/chrome-message-map.json` 并重新生成），不会把已提交评论显示为失败；`syncError` 与 `error` 分离。
+   - 测试：Controller 覆盖 createComment/deleteComment/decide 成功 + reload 失败、再次 reload 恢复且不重复 mutation/评论；React 浏览器测试验证已提交评论清空草稿、`error` 为空而 `syncError` 独立可见；真实 Kernel+Host API 集成测试验证提交成功但刷新失败后无重复评论。
+4. **operationId 生命周期与所有权缺口（P1-4）。** `runOperation` catch 直接 `intentIds.delete(key)`，旧会话请求的 catch 可删除新会话同 key 的 intent；文档切换直接清空 `intentIds` 丢失不确定结果的身份；`INVALID_RESPONSE` 被列为明确拒绝错误，但响应解析失败不代表服务端事务未提交。
+   - 修复位置：intent 记录升级为以 **操作 key + docId + 归一化请求参数 fingerprint** 为 map key 的 `IntentRecord`，并绑定 owner（operation token 或 draftId）；`claimIntent` 重试同一业务意图复用原 operationId，`releaseIntent`/`rejectIntent`/`rejectIntentsOwnedBy` 全部按 owner 校验，旧请求不能释放/拒绝新 owner 的身份。文档切换、重新打开文档不再清空 intent 记录；只有 dispose 清理。`INVALID_RESPONSE` 从明确拒绝集合移除（保留传输失败/超时的保守保留），明确拒绝仅保留可证明未提交错误；保存草稿也纳入同一 intent/owner 机制（`save:<docId>`，fingerprint 含 docId/baseVersion/content，owner=draftId）。
+   - 测试：`INVALID_RESPONSE` 后重试复用 ID；旧会话失败不影响新会话 intent；不确定决定跨文档切换并返回同一文档重试复用 ID；真实 Kernel 模拟响应丢失后重试同一 operationId 幂等重放、不产生重复评论。
+5. **保存成功后的权威版本水位（P1-5）。** 基线 `finishDraftSaveSuccess` 只更新草稿 baseVersion，不推进已加载文档快照；后续读取返回保存前的 version/revision 可回退已确认基线；`finishDraftSaveSuccess` 无条件清空 `remote`/`dismissedRemoteVersion`，可能丢失比保存结果更新的远端冲突。
+   - 修复位置：`DocumentSessionSnapshot` 新增单调 `versionWatermark`（不变量：非负、>= loaded document.version、>= draft.baseVersion）。`acceptDocumentSnapshot`/`acceptMutationSnapshot` 拒绝 `version < watermark` 的旧快照；`resetDraftFromDocument` 拒绝旧版本。`finishDraftSaveSuccess` 接受更新后的 `content`/可选 `revision`，以权威 `updateDocument` 返回内容更新 loaded document snapshot（当保存版本不低于已加载版本），并按版本保留 `remote`/`dismissedRemoteVersion`（仅当保存版本 >= 冲突版本才清除）；`acceptMutationSnapshot`/reload 响应同样推进/校验水位。`version`、`revision`、`treeRevision` 仍严格分离，仅 document.version 用于该水位，document.revision 用于快照单调性，treeRevision 留在目录树同步模块。
+   - 测试：保存成功后旧版本刷新被拒绝且状态保持已保存内容；保存响应晚于已收到的新远端版本时保留 remote 冲突与 watermark；保存期间继续编辑仍为 dirty 且保留远端冲突；保存成功后立即 `switchToReview` 关闭草稿并显示已保存内容；保存失败后远端更新/重试状态合法。
+6. **架构门禁治理（P2）。** `scripts/lib/document-session-architecture.mts` 不再依赖源码正则/文件级声明集合：
+   - 依赖白名单仍基于 AST `moduleDependencies`（Controller/state 禁止 React、storage、kernel、host runtime）。
+   - 宿主全局访问检测改为通过 `createTypeScriptSourceProgram` + TypeChecker 解析符号，区分当前作用域本地声明与 `lib.dom`/`@types/chrome` 全局；测试新增“同一文件一个函数本地 `document` 不得遮蔽另一个函数全局 `document`”。
+   - 移除 `createDocumentChangeSync(`/`review.request(` 等源码正则断言，改为检查模块依赖是否包含共享 change sync、typed adapter contract、state 转换模块，以及 state 导出不变量函数；行为与类型测试提供主要约束。
+7. **复杂度控制（P2）。** 新增少量共享归属/意图辅助函数替代每个方法重复判断；没有新增包、框架、持久化队列或协议字段。返修后 `document-session-state.ts` 772 行、`document-session-controller.ts` 936 行、`use-space-review.ts` 523 行；新增 `test/document-session-remediation.test.ts` 16 项回归测试。
+
+### 0.2 返修后实际验证
+
+- `npm run check`：**通过（EXIT:0）**，661 tests / 654 pass / 0 fail / 7 skipped（包含 TypeChecker、ESLint、Prettier、install commands、全部 Node 测试、check:copy）。
+- `npm run check:scope -- review-ui`：158 tests，全部通过（0 fail）。
+- 专项测试：`document-session-remediation.test.ts` 16 pass、`document-session-controller.test.ts` 21 pass、`document-session-state.test.ts` 7 pass、`document-session-architecture.test.ts` 4 pass、`document-session-host-integration.test.ts` 2 pass、`document-session-react.test.ts` 2 pass；现有 `space-review-send.test.ts` 4 pass、`space-review-document-switch.test.ts` 1 pass。
+- `npm run verify:architecture`、`npm run check:locales`、`npm run lint`、`npm run format:check`：通过。
+- `npm run build:browser-extension`、`npm run build:dsh`：通过。
+- `npm run test:companion`：通过（Rust 各 crate 0 failed）。
+- **Companion E2E 使用兼容 Chrome for Testing**：`COSPACE_E2E_CHROME="/Users/hanfang/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" npm run e2e:companion`：通过（EXIT:0，`e2e-report` status=`passed`，identity sha=`58ea0e5f025f5729d0ad75072f13fb41a0fd1071`，全部断言通过：MCP 创建/读取、Popup 打开、Sidebar 双向同步、建议与决定、离线与重连）。
+- `npm run check:coverage`：通过（EXIT:0），661 tests / 654 pass / 0 fail / 7 skipped；分支覆盖率：review-core 87.82%（floor 81.70%）、storage-indexeddb 82.18%（floor 80.80%）、storage-sqlite 74.09%（floor 73.80%）、transport-http 68.30%（floor 62.70%）、transport-mcp 79.46%（floor 74.20%）。
+
+### 0.3 剩余风险
+
+- 未修改 Review API/MCP 协议、Kernel 领域规则、存储或 Companion 实现；保留下来的设计边界与首轮报告第 14 节一致（无 OT/CRDT，冲突走“保留我的/加载最新”，发送 unknown 不自动重发）。
+- 同步失败不是立即无限自动重试：由既有 change-feed fallback/事件或显式 reload 重新同步；`syncError` 保留到下一次成功快照或用户关闭提示。
+- 旧请求的异步 `switchToReview`/保存/刷新在后端仍可能已提交（例如已发出的 update），客户端按 generation/draftId 忽略其 UI 与状态结果；这是现有网络语义，未引入服务端补偿事务。
 
 ## 1. 整改前实际问题及源码位置
 
@@ -187,7 +239,7 @@ Controller 不是全应用 Store：空间/目录树列表、标签页、主题�
 - `npm run test:companion`：通过（Rust Companion 测试套件全部通过；输出末尾各 crate `0 failed`）。
 - 完整 `npm run check` 包含 DSH、Chrome Extension、transport HTTP/MCP、Review API、storage 等全部 Node 测试并通过。
 - 双界面真实内核集成测试（上述 `document-session-host-integration`）通过；它不使用 Mock Review API，验证两个 Controller 共享真实 Kernel、Host API 与变更事件后的状态一致性。
-- 真实浏览器 Companion E2E：本机只有 branded Google Chrome（没有 Chrome for Testing/Chromium），`npm run e2e:companion` 在 `environment.setup` 等待 bridge socket 超时（`environment.register_host` 已通过），因此未能完成 live extension+Companion 场景。此为本机浏览器前置条件导致的未执行部分，不等同于代码断言失败；剩余风险见第 14 节。
+- 真实浏览器 Companion E2E（首轮）：本机仅有 branded Google Chrome 时在 `environment.setup` 等待 bridge socket 超时。返修阶段已找到 Playwright 缓存的 Chrome for Testing 并重新执行通过，详见第 0.2 节。
 
 ## 12. 实际执行命令与结果
 
