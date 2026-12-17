@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkCoverage, hasRuntimeCode } from '../scripts/lib/test-coverage.mts';
+import { hasRuntimeCode } from '../scripts/lib/runtime-coverage.mts';
+import { checkCoverage } from '../scripts/lib/test-coverage.mts';
 
 const core = 'packages/review-core/index.ts';
 const storage = 'packages/storage-sqlite/src/review-storage.ts';

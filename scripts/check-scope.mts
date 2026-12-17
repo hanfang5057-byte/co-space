@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { run } from 'node:test';
 import { spec, type TestEvent } from 'node:test/reporters';
-import { branchFloors, checkCoverage, hasRuntimeCode } from './lib/test-coverage.mts';
+import { branchFloors, checkCoverage } from './lib/test-coverage.mts';
 
 const testExtension = '.test.{ts,tsx,mts,cts,js,mjs,cjs}';
 const rootTests = (prefix: string) => `test/${prefix}${testExtension}`;
@@ -98,14 +98,15 @@ async function checkNode(
     name === undefined
       ? undefined
       : new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u');
-  const sources = measureCoverage
+  const runtimeCoverage = measureCoverage ? await import('./lib/runtime-coverage.mts') : undefined;
+  const sources = runtimeCoverage
     ? Object.keys(branchFloors)
         .flatMap((module) =>
           globSync(`packages/${module}/**/*.ts`, {
             exclude: ['**/test/**', '**/dist/**', '**/node_modules/**', '**/*.d.ts'],
           }).map(normalize),
         )
-        .filter((file) => hasRuntimeCode(readFileSync(file, 'utf8')))
+        .filter((file) => runtimeCoverage.hasRuntimeCode(readFileSync(file, 'utf8')))
         .sort()
     : [];
   const suite = run({
