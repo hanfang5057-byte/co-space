@@ -224,6 +224,7 @@
   "error.generic": "{message}",
   "error.genericAction": "操作失败，请重试。",
   "error.requestFailed": "请求失败",
+  "error.syncFailed": "更改已保存，但文档暂时无法刷新，稍后会自动重新同步。",
   "error.limitExceeded": "请求内容过大。",
   "error.methodNotFound": "该操作不受支持。",
   "error.hostOutdated": "宿主中的 CoSpace 插件与当前页面版本不一致，请重新加载 CoSpace 插件后刷新页面。",

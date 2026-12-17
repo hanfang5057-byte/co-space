@@ -224,6 +224,7 @@
   "error.generic": "{message}",
   "error.genericAction": "The operation failed. Try again.",
   "error.requestFailed": "Request failed",
+  "error.syncFailed": "The change was saved, but the document could not refresh. It will sync again.",
   "error.limitExceeded": "The request is too large.",
   "error.methodNotFound": "This operation is not supported.",
   "error.hostOutdated": "The CoSpace plugin in this host is older than this page. Reload the CoSpace plugin, then refresh the page.",

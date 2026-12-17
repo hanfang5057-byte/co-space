@@ -11,7 +11,7 @@ import {
   Send,
 } from 'lucide-react';
 import { SpaceDialog } from './SpaceDialog.tsx';
-import type { ReviewSendAdapter } from './use-comment-sending.ts';
+import type { ReviewSendAdapter } from './space-adapter.ts';
 import { defaultT } from './locale.ts';
 import type { ReviewController } from './use-space-review.ts';
 import type { Translator } from './locale.ts';

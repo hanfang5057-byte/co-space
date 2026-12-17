@@ -24,7 +24,6 @@ import {
 import { BRAND, brandIcon as cospaceIcon } from '../../brand/brand.ts';
 import { errorText, defaultT, errorHasCode } from './locale.ts';
 import { displayBuildVersion } from './build-version.ts';
-import { useDocumentChangeSync } from './use-document-change-sync.ts';
 import { sortHomeDocuments } from './home-documents.ts';
 import { useCurrentUser } from './current-user.ts';
 import { themeRootProps } from './theme/index.ts';
@@ -163,7 +162,6 @@ function SpaceAppContent({
   const treeDialogTitleId = useId(),
     treeDialogNameId = useId();
   const user = useCurrentUser(adapter.identity?.getCurrentUser);
-  const review = useSpaceReview(api, docId, sessionId, t, adapter, autoEditDocId);
   const draftGuards = useContext(DraftGuardContext);
   const translateNow = useRef(t);
   translateNow.current = t;
@@ -233,6 +231,14 @@ function SpaceAppContent({
     setTree({ treeRevision: snapshot.treeRevision || 0, nodes: snapshot.nodes || [] });
     return list;
   }, [call]);
+  const review = useSpaceReview(api, docId, sessionId, t, adapter, autoEditDocId, {
+    changeSync: true,
+    receiveChangesWhileHidden: adapter.receiveChangesWhileHidden,
+    onListRefresh: () => reloadDocs(),
+    onDocumentDeleted: () => {
+      void selectDocument(null);
+    },
+  });
   useEffect(() => {
     let cancelled = false;
     reloadDocs().catch((e) => {
@@ -260,20 +266,6 @@ function SpaceAppContent({
       ...Object.fromEntries(ancestors.map((id) => [id, true])),
     }));
   }, [docId, tree]);
-  // Document changes reach this surface through the shared controller, the same
-  // one every right-Sidebar tab mounts; the list refresh is authoritative here,
-  // so a document deleted under an open page closes the page view.
-  useDocumentChangeSync(adapter, {
-    docId,
-    revision: review.doc?.revision ?? null,
-    revisionRef: review.revisionRef,
-    reload: review.reload,
-    onListRefresh: reloadDocs,
-    receiveWhileHidden: adapter.receiveChangesWhileHidden,
-    onDeleted: () => {
-      void selectDocument(null);
-    },
-  });
   const createDocumentAt = async (parentId: string | null) => {
     if (draftGuards && !(await draftGuards.prepare())) {
       setError(t('service.unsavedChanges'));
@@ -885,9 +877,9 @@ function SpaceAppContent({
         </div>
       )}
       <SpaceAlertDialog
-        open={Boolean(error || review.error)}
+        open={Boolean(error || review.error || review.syncError)}
         title={t('dialog.errorTitle')}
-        description={error || review.error}
+        description={error || review.error || review.syncError}
         closeLabel={t('dialog.close')}
         confirmLabel={t('dialog.dismiss')}
         onClose={() => {

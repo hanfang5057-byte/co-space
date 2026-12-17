@@ -129,9 +129,9 @@ export function assertReviewApiArchitecture(
     'shared UI change sync may only request the two snapshot methods',
   );
   assert.match(
-    sourceOf('packages/review-ui/src/use-document-change-sync.ts'),
-    /request:\s*api\.request/u,
-    'the UI hook must pass the typed Review API request through unchanged',
+    sourceOf('packages/review-ui/src/document-session-controller.ts'),
+    /review\.request\(method,\s*args\)/u,
+    'the document session controller must pass the typed Review API request through unchanged',
   );
   assert.match(
     sourceOf('packages/review-ui/src/ServiceGate.tsx'),
@@ -148,7 +148,9 @@ export function assertReviewApiArchitecture(
     'packages/transport-http/client.ts',
     'adapters/dsh/index.ts',
     'apps/browser-extension/background.ts',
-    'packages/review-ui/src/use-document-change-sync.ts',
+    'packages/review-ui/src/document-session-controller.ts',
+    'packages/review-ui/src/document-session-state.ts',
+    'packages/review-ui/src/use-space-review.ts',
     'packages/review-ui/src/ServiceGate.tsx',
     'packages/review-ui/src/SpaceSidebar.tsx',
     'packages/review-ui/src/DocumentPreferences.tsx',

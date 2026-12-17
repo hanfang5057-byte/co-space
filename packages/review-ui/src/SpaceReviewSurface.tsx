@@ -454,8 +454,7 @@ export function SpaceReviewSurface({
   };
   const askDelete = (id: string) => setConfirmDelete(id);
   const doDelete = async (id: string) => {
-    await deleteComment(id);
-    setConfirmDelete(null);
+    if (await deleteComment(id)) setConfirmDelete(null);
   };
   const scrollToAnchor = (id: string) => {
     const comment = liveComments.find((item) => item.id === id);
@@ -637,7 +636,7 @@ export function SpaceReviewSurface({
               markdown={editInitialContent ?? doc.content}
               toolbarHostRef={dockEditorToolbar ? toolbarHostRef : null}
               editorRef={editorRef}
-              onChange={markEditDirty}
+              onChange={(markdown) => markEditDirty(markdown)}
               onEditorReady={restoreModeScroll}
               t={t}
               autoFocus={review.autoFocus}
