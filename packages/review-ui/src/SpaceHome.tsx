@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, FileText, Folder, Plus, Sparkles } from 'lucide-react';
-import type { ReviewDocument } from '@cospace/review-core';
+import type { ReviewDocument } from '@cospace/adapter-contract';
 import type { Translator } from './locale.ts';
 import { TrashIcon } from './ReviewControls.tsx';
 

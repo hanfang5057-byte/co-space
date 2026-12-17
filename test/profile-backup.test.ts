@@ -98,7 +98,11 @@ test('restoring keeps unreadable documents and reports how many were preserved',
     const targetStorage = storageOf(target.harness);
     const restored = await targetStorage.restoreBackupText(JSON.stringify(backup));
     assert.deepEqual(restored, { documents: 2, folders: 0, preserved: 1 });
-    assert.equal(await target.harness.kernel.readDocument('broken'), null);
+    // Invalid rows are preserved for explicit repair, never mistaken for an
+    // absent document. Both storage backends fail closed on a direct read.
+    await assert.rejects(() => target.harness.kernel.readDocument('broken'), {
+      code: 'UNSUPPORTED_SCHEMA',
+    });
     assert.ok(await target.harness.kernel.readDocument(valid.id));
 
     const integrity = await targetStorage.inspectIntegrity();

@@ -75,24 +75,28 @@ export function presentReviewDocument(document: ReviewDocument) {
     ),
     comments: document.comments.map((comment) => {
       const resolved = resolveCommentAnchor(document.content, comment, document.version);
-      const processing = comment.processing || {};
-      const suggestionIds = processing.suggestionIds || comment.suggestionIds || [];
+      const processing = comment.processing;
+      const suggestionIds = processing.suggestionIds;
       const suggestions = suggestionIds
         .map((id) => document.suggestions.find((item) => item.id === id))
         .filter((item): item is Suggestion => item !== undefined)
         .map((item) => ({ id: item.id, status: item.status }));
       return {
         ...comment,
-        body: comment.body || comment.text || '',
+        // Wire compatibility aliases are derived only here, at presentation,
+        // and never stored back into the authoritative domain object.
+        text: comment.body,
+        requestId: comment.send?.operationId,
+        suggestionIds,
         resolved,
         stale: resolved === null,
         processing: {
-          status: processing.status || (comment.status === 'processed' ? 'processed' : 'pending'),
+          status: processing.status,
           suggestionIds,
           suggestions,
-          reason: processing.reason || null,
-          operationId: processing.operationId || null,
-          updatedAt: processing.updatedAt || null,
+          reason: processing.reason,
+          operationId: processing.operationId,
+          updatedAt: processing.updatedAt,
         },
       };
     }),

@@ -1,5 +1,6 @@
 import type {
   CommentDocumentState,
+  CommentProcessingState,
   CommentSendState,
   ReviewComment,
   ReviewDocument,
@@ -14,20 +15,6 @@ interface CommentSelectionInput {
   body: unknown;
   anchor: { from: unknown; to: unknown; version?: unknown };
 }
-type CommentAnchorSource = Pick<ReviewComment, 'quote'> &
-  Partial<
-    Pick<
-      ReviewComment,
-      | 'anchor'
-      | 'from'
-      | 'to'
-      | 'docVersion'
-      | 'contextBefore'
-      | 'contextAfter'
-      | 'context_before'
-      | 'context_after'
-    >
-  >;
 
 const fail = (code: string, message: string): never => {
   throw Object.assign(new Error(message), { code, faultDomain: 'core' });
@@ -48,12 +35,11 @@ export function createComment(
   const resolved = validateCommentSelection(document, { ...input, anchor });
   const body = (input.body as string).trim();
   const quote = input.quote as string;
-  const comment = {
+  const comment: ReviewComment = {
     id: createId(),
     docId: document.id,
     quote,
     body,
-    text: body,
     anchor: { from: resolved.from, to: resolved.to, version: resolved.version },
     contextBefore: resolved.before,
     contextAfter: resolved.after,
@@ -61,7 +47,6 @@ export function createComment(
     processing: {
       status: 'pending' as const,
       suggestionIds: [],
-      suggestions: [],
       reason: null,
       operationId: null,
       updatedAt: null,
@@ -132,18 +117,14 @@ export function validateCommentSelection(
 
 export function resolveCommentAnchor(
   text: string,
-  comment: CommentAnchorSource,
+  comment: Pick<ReviewComment, 'quote' | 'anchor' | 'contextBefore' | 'contextAfter'>,
   version: number,
 ): { from: number; to: number } | null {
-  const anchor = comment.anchor || {
-    from: comment.from,
-    to: comment.to,
-    version: comment.docVersion,
-  };
+  const anchor = comment.anchor;
   if (typeof comment.quote !== 'string' || !comment.quote || !Number.isInteger(anchor.version))
     return null;
-  const before = comment.contextBefore ?? comment.context_before ?? '';
-  const after = comment.contextAfter ?? comment.context_after ?? '';
+  const before = comment.contextBefore;
+  const after = comment.contextAfter;
   if (anchor.version === version) {
     const from = anchor.from;
     const to = anchor.to;
@@ -254,28 +235,24 @@ export function linkSuggestionsToComment(
     fail('INVALID_INPUT', 'Comment suggestion IDs must be unique and non-empty');
   if (suggestionIds.some((id) => !document.suggestions.some((item) => item.id === id)))
     fail('SUGGESTION_NOT_FOUND', 'Suggestion does not belong to this document');
-  const prior = comment.processing || {};
-  const existing = prior.suggestionIds || comment.suggestionIds || [];
+  const existing = comment.processing.suggestionIds;
   const replay = suggestionIds.every((id) => existing.includes(id));
   const merged = [...new Set([...existing, ...suggestionIds])];
+  const firstSuggestion = requiredAt(merged, 0);
   comment.status = 'processed';
-  comment.suggestionIds = merged;
-  comment.processing = {
+  const processing: CommentProcessingState = {
     status: 'processed',
-    suggestionIds: merged,
-    suggestions: merged
-      .map((id) => document.suggestions.find((item) => item.id === id))
-      .filter((item): item is Suggestion => item !== undefined)
-      .map((item) => ({ id: item.id, status: item.status })),
+    suggestionIds: [firstSuggestion, ...merged.slice(1)],
     reason: null,
     operationId,
     updatedAt,
   };
+  comment.processing = processing;
   return { commentId, suggestionIds: merged, replay };
 }
 
 export function deleteComment(
-  document: Pick<ReviewDocument, 'id' | 'comments'>,
+  document: { id: string; comments: Array<Pick<ReviewComment, 'id' | 'status'>> },
   commentId: string,
 ) {
   if (!document || !Array.isArray(document.comments))
@@ -320,33 +297,19 @@ export function prepareCommentSend(
   if (existing.length) {
     const prior = requiredAt(existing, 0);
     if (
-      !prior.commentIds ||
       selected.length !== prior.commentIds.length ||
-      selected.some((comment) => !prior.commentIds?.includes(comment.id)) ||
+      selected.some((comment) => !prior.commentIds.includes(comment.id)) ||
       prior.sessionId !== sessionId
     )
       fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
     return {
       requestId: operationId,
       sessionId,
-      comments:
-        prior.comments ||
-        selected.map((comment) => ({
-          id: comment.id,
-          docId: document.id,
-          quote: comment.quote,
-          body: comment.body || comment.text || '',
-          anchor: comment.anchor,
-          stale: resolveCommentAnchor(document.content, comment, document.version) === null,
-        })),
-      status: prior.status || requiredAt(selected, 0).status,
+      comments: prior.comments,
+      status: prior.status,
     };
   }
-  if (
-    selected.some(
-      (comment) => comment.send?.operationId === operationId || comment.requestId === operationId,
-    )
-  )
+  if (selected.some((comment) => comment.send?.operationId === operationId))
     fail('OPERATION_ID_CONFLICT', 'Operation ID reused with different input');
   // `unknown` is retryable only through an explicit user action with a new
   // operation ID: the previous attempt may or may not have reached the host.
@@ -359,19 +322,19 @@ export function prepareCommentSend(
     id: comment.id,
     docId: document.id,
     quote: comment.quote,
-    body: comment.body || comment.text || '',
+    body: comment.body,
     anchor: comment.anchor,
     stale: resolveCommentAnchor(document.content, comment, document.version) === null,
   }));
   for (const comment of selected) {
     comment.status = 'sending';
-    comment.requestId = operationId;
     comment.send = {
       operationId,
       sessionId,
       status: 'sending',
       commentIds: [...commentIds],
       comments,
+      error: null,
     };
   }
   return { requestId: operationId, sessionId, comments, status: 'sending' };
@@ -393,7 +356,7 @@ export function finishCommentSend(
     !['sent', 'failed', 'unknown'].includes(status)
   )
     fail('INVALID_INPUT', 'Invalid comment send result');
-  const selected = document.comments.filter((comment) => comment.requestId === operationId);
+  const selected = document.comments.filter((comment) => comment.send?.operationId === operationId);
   if (!selected.length) fail('SEND_NOT_FOUND', 'Send not found');
   if (
     selected.some(
@@ -401,14 +364,42 @@ export function finishCommentSend(
     )
   )
     fail('SEND_CONFLICT', 'Send already resolved');
+  const normalizedError = error === null ? null : String(error).slice(0, 1000);
   for (const comment of selected) {
+    const send = comment.send;
+    if (!send) return fail('SEND_CONFLICT', 'Send state is incomplete');
+    const sessionId = send.sessionId;
+    if (status === 'sent') {
+      if (typeof sessionId !== 'string') return fail('SEND_CONFLICT', 'Send session is missing');
+      comment.send = {
+        status,
+        operationId,
+        sessionId,
+        commentIds: send.commentIds,
+        comments: send.comments,
+        error: null,
+      };
+    } else if (status === 'failed') {
+      if (typeof sessionId !== 'string') return fail('SEND_CONFLICT', 'Send session is missing');
+      comment.send = {
+        status,
+        operationId,
+        sessionId,
+        commentIds: send.commentIds,
+        comments: send.comments,
+        error: normalizedError,
+      };
+    } else {
+      comment.send = {
+        status: 'unknown',
+        operationId,
+        sessionId,
+        commentIds: send.commentIds,
+        comments: send.comments,
+        error: normalizedError,
+      };
+    }
     comment.status = status;
-    comment.send = {
-      ...comment.send,
-      operationId,
-      status,
-      error: error === null ? null : String(error).slice(0, 1000),
-    };
   }
   return { requestId: operationId, status };
 }
@@ -420,7 +411,15 @@ export function recoverInterruptedCommentSends(document: ReviewDocument): number
   for (const comment of document.comments)
     if (comment.status === 'sending' || comment.send?.status === 'sending') {
       comment.status = 'unknown';
-      if (comment.send) comment.send = { ...comment.send, status: 'unknown', error: 'interrupted' };
+      if (comment.send)
+        comment.send = {
+          status: 'unknown',
+          operationId: comment.send.operationId,
+          sessionId: comment.send.sessionId,
+          commentIds: comment.send.commentIds,
+          comments: comment.send.comments,
+          error: 'interrupted',
+        };
       recovered++;
     }
   return recovered;

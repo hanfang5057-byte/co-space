@@ -34,5 +34,21 @@ export {
 export { updateCollaborationInstructions } from './src/collaboration.ts';
 export { ReviewKernel } from './src/kernel.ts';
 export { REVIEW_STORAGE_CONTRACT, assertReviewStorage } from './src/storage-contract.ts';
-export { COMMENT_PROCESSING_STATUSES, COMMENT_STATUSES, SUGGESTION_STATUSES } from './src/model.ts';
+export {
+  COMMENT_PROCESSING_STATUSES,
+  COMMENT_SEND_STATUSES,
+  COMMENT_STATUSES,
+  SUGGESTION_STATUSES,
+} from './src/model.ts';
+export {
+  ReviewDomainDecodeError,
+  decodeCommentAnchor,
+  decodeCommentProcessingState,
+  decodeCommentSendState,
+  decodeReviewComment,
+  decodeReviewDocument,
+  decodeReviewTreeNode,
+  decodeSuggestion,
+  tryDecodeReviewDocument,
+} from './src/domain-decoder.ts';
 export type * from './src/model.ts';

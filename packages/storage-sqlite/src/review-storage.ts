@@ -19,7 +19,12 @@ import {
   syncKernelNodes,
   syncKernelTree,
 } from './kernel-state.ts';
-import { isPersistedDocument, isRecord, isTreeNode, readPayload } from './kernel-records.ts';
+import {
+  decodeReviewDocument,
+  decodeReviewTreeNode,
+  isRecord,
+  readPayload,
+} from './kernel-records.ts';
 import type { KernelState } from './kernel-state.ts';
 import { readDataState } from './data-state.ts';
 import { upgradeLegacyDatabase } from './kernel-migration.ts';
@@ -234,7 +239,7 @@ export class SqliteReviewStorage implements ReviewStorage {
   }
 
   #document(row: { id: string; payload: unknown }): ReviewDocument {
-    const document = readPayload(row.payload, isPersistedDocument);
+    const document = readPayload(row.payload, decodeReviewDocument);
     if (document.id !== row.id) fail('UNSUPPORTED_SCHEMA', 'Stored document ID is invalid');
     return document;
   }
@@ -335,7 +340,7 @@ export class SqliteReviewStorage implements ReviewStorage {
       return {
         documents: this.listDocuments(),
         nodes: this.#orderedRows('review_kernel_nodes').map(({ payload }) =>
-          readPayload(payload, isTreeNode),
+          readPayload(payload, decodeReviewTreeNode),
         ),
         treeRevision: readKernelTreeRevision(this.db),
       };
@@ -411,7 +416,7 @@ export class SqliteReviewStorage implements ReviewStorage {
         );
         const nodeRows = this.#orderedRows('review_kernel_nodes');
         const nodeDocumentCount = nodeRows.filter((row) => {
-          const node = readPayload(row.payload, isTreeNode);
+          const node = readPayload(row.payload, decodeReviewTreeNode);
           return node.kind === 'document';
         }).length;
         // A document without a node means a row was added outside this build;
@@ -432,7 +437,7 @@ export class SqliteReviewStorage implements ReviewStorage {
         }
         const state: ReviewTree = {
           documents: documents.map((row) => this.#document(row)),
-          nodes: nodes.map(({ payload }) => readPayload(payload, isTreeNode)),
+          nodes: nodes.map(({ payload }) => readPayload(payload, decodeReviewTreeNode)),
           instructions: Object.fromEntries(
             [...previousInstructions].map(([key, value]) => [key, JSON.parse(value)]),
           ),
@@ -494,7 +499,7 @@ export class SqliteReviewStorage implements ReviewStorage {
     if (scope.parents) {
       const parents = new Set(scope.parents.map((parent) => parent ?? null));
       for (const row of nodes) {
-        const node = readPayload(row.payload, isTreeNode);
+        const node = readPayload(row.payload, decodeReviewTreeNode);
         if (node.kind === 'document' && parents.has(node.parentId ?? null))
           wanted.add(node.documentId);
       }
@@ -522,7 +527,7 @@ export class SqliteReviewStorage implements ReviewStorage {
   ) {
     const oldNodes = new Map(
       nodes.flatMap((row) => {
-        const node = readPayload(row.payload, isTreeNode);
+        const node = readPayload(row.payload, decodeReviewTreeNode);
         return node.kind === 'document' ? [[node.documentId, node] as const] : [];
       }),
     );

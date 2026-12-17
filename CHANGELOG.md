@@ -4,6 +4,7 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+- Make the Review Kernel model the single owner of comment text, anchors, context, suggestion links and send/processing state. The shared domain decoder now validates both SQLite and IndexedDB records, rejects conflicting historical aliases, and normalizes legacy data on read and on the next write without a database version change. Both storage adapters pass the expanded shared contract suite; the compiler architecture gate blocks local domain type guards and unsafe assertions in the persistence boundary.
 - Replay a comment send without prompting the assistant a second time when two requests use the same operation ID. If delivery was uncertain, the user can explicitly retry with a new operation ID.
 - Store SQLite documents, directory nodes, and instructions in separate rows. A single-document edit uses its document ID and commits the replay result in the same transaction.
 - Upgrade both normalized and aggregate SQLite profiles on open. The plugin verifies a backup beside the database, installs the new layout atomically, and keeps the original data readable for recovery. The converter runs independently of the retired review services.

@@ -1,9 +1,15 @@
 import type { ReviewStorage } from './model.ts';
 
 /**
- * Review storage contract v4.
+ * Review storage contract v5.
  *
  * Required semantics:
+ * - every persisted document, suggestion, comment, anchor, send state,
+ *   processing state and tree node is produced by the shared domain decoder;
+ *   an unreadable row raises `UNSUPPORTED_SCHEMA` from reads and writes instead
+ *   of disappearing from a list;
+ * - historical fields are converted in one compatibility boundary and
+ *   conflicting aliases are rejected;
  * - a directory (tree) write refuses to run when any stored row cannot be
  *   parsed by the current rules, instead of rewriting a partial tree;
  * - deleting a document removes its document-scoped collaboration instructions
@@ -16,7 +22,7 @@ import type { ReviewStorage } from './model.ts';
  *   Their IDs stay reserved and replay reports `OPERATION_EXPIRED`.
  */
 export const REVIEW_STORAGE_CONTRACT = Object.freeze({
-  version: 4,
+  version: 5,
   methods: Object.freeze([
     'readDocument',
     'listDocuments',

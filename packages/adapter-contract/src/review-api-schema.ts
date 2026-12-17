@@ -418,6 +418,8 @@ export type ReviewApiResultMap = {
 
 export type ReviewDocumentSummary = z.output<typeof reviewDocumentSummarySchema>;
 export type ReviewDocument = z.output<typeof reviewDocumentSchema>;
+export type ReviewComment = z.output<typeof reviewCommentSchema>;
+export type ReviewSuggestion = z.output<typeof reviewSuggestionSchema>;
 export type ReviewTreeSnapshot = z.output<typeof reviewTreeSnapshotSchema>;
 export type ReviewCommentResult = z.output<typeof createCommentResultSchema>;
 export type ReviewInstructions = z.output<typeof reviewInstructionsSchema>;

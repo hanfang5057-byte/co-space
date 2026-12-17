@@ -19,20 +19,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
-  canEditDocument,
+  decodeReviewDocument,
+  decodeReviewTreeNode,
+  ReviewDomainDecodeError,
   documentTitle,
   normalizeSuggestionMetadata,
-  resolveCommentAnchor,
 } from '@cospace/review-core';
-import type {
-  CommentProcessingStatus,
-  CommentStatus,
-  ReviewComment,
-  ReviewDocument,
-  ReviewTreeNode,
-  Suggestion,
-  SuggestionStatus,
-} from '@cospace/review-core';
+import type { ReviewDocument, ReviewTreeNode } from '@cospace/review-core';
 import {
   initializeReviewKernelState,
   legacyTables,
@@ -41,7 +34,7 @@ import {
 } from './kernel-state.ts';
 import { readDataState } from './data-state.ts';
 import { DATA_LAYOUT_VERSION } from './data-layout.ts';
-import { isKernelState, readPayload } from './kernel-records.ts';
+import { decodeKernelState, readPayload } from './kernel-records.ts';
 import { migrateDatabase, REVIEW_SCHEMA } from './migrations/index.ts';
 
 /** Outcome of a migration attempt; `backup` is the retained pre-conversion copy. */
@@ -59,8 +52,6 @@ export interface KernelMigrationResult {
 type Row = Record<string, unknown>;
 
 const CONTEXT = 32;
-const COMMENT_STATUSES = new Set(['pending', 'sending', 'sent', 'failed', 'unknown', 'processed']);
-const SUGGESTION_STATUSES = new Set(['pending', 'accepted', 'rejected', 'conflicted']);
 
 const fail = (code: string, message: string): never => {
   throw Object.assign(new Error(message), { code, faultDomain: 'core' });
@@ -77,6 +68,16 @@ const integer = (value: unknown): number => {
     return fail('DATA_MIGRATION_INVALID', 'Expected an integer column');
   return value;
 };
+
+function decodeLegacy<T>(decode: () => T): T {
+  try {
+    return decode();
+  } catch (error: unknown) {
+    if (error instanceof ReviewDomainDecodeError)
+      return fail('DATA_MIGRATION_INVALID', 'Invalid legacy review data');
+    throw error;
+  }
+}
 const hasTable = (db: DatabaseSync, name: string): boolean =>
   Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
 const groupBy = <T>(rows: T[], key: (row: T) => string): Map<string, T[]> => {
@@ -175,8 +176,8 @@ function readInstructions(db: DatabaseSync): Record<string, unknown> {
   );
 }
 
-function readTree(db: DatabaseSync) {
-  if (!hasTable(db, 'space_nodes')) return { nodes: [] as ReviewTreeNode[], treeRevision: 0 };
+function readTree(db: DatabaseSync): { nodes: ReviewTreeNode[]; treeRevision: number } {
+  if (!hasTable(db, 'space_nodes')) return { nodes: [], treeRevision: 0 };
   const nodes = (
     db
       .prepare(
@@ -187,19 +188,21 @@ function readTree(db: DatabaseSync) {
     const raw = text(row.kind);
     if (raw !== 'folder' && raw !== 'document')
       return fail('DATA_MIGRATION_INVALID', 'Unknown tree node kind');
-    // Legacy rows carry both nullable columns on every node; the persisted
-    // shape keeps them so the converted state matches what the offline script
-    // produced, and the read-side validator ignores the spare key.
-    return {
-      id: text(row.id),
-      kind: raw,
-      parentId: optionalText(row.parent_id),
-      sortOrder: integer(row.sort_order),
-      name: optionalText(row.folder_name),
-      documentId: optionalText(row.document_id),
-      createdAt: text(row.created_at),
-      updatedAt: text(row.updated_at),
-    } as ReviewTreeNode;
+    // Legacy rows carry both nullable columns on every node; the shared
+    // decoder accepts the spare column and returns only the discriminated
+    // folder or document shape.
+    return decodeLegacy(() =>
+      decodeReviewTreeNode({
+        id: text(row.id),
+        kind: raw,
+        parentId: optionalText(row.parent_id),
+        sortOrder: integer(row.sort_order),
+        name: optionalText(row.folder_name),
+        documentId: optionalText(row.document_id),
+        createdAt: text(row.created_at),
+        updatedAt: text(row.updated_at),
+      }),
+    );
   });
   const revisionRow = hasTable(db, 'space_tree_meta')
     ? (db.prepare("SELECT value FROM space_tree_meta WHERE key='tree_revision'").get() as
@@ -237,8 +240,6 @@ function readDocuments(db: DatabaseSync): ReviewDocument[] {
   const sends = new Map(
     sendRows.map((row) => {
       const status = text(row.status);
-      if (!['sending', 'sent', 'failed', 'unknown'].includes(status))
-        fail('DATA_MIGRATION_INVALID', 'Unknown comment send state in source data');
       const comments = JSON.parse(text(row.payload)) as Array<Record<string, unknown>>;
       if (!Array.isArray(comments)) fail('DATA_MIGRATION_INVALID', 'Invalid comment send payload');
       return [
@@ -247,7 +248,7 @@ function readDocuments(db: DatabaseSync): ReviewDocument[] {
           operationId: text(row.id),
           sessionId: text(row.session_id),
           docId: text(row.doc_id),
-          status: status as CommentStatus,
+          status,
           commentIds: comments.map((comment) => String(comment.id)),
           comments,
         },
@@ -292,13 +293,11 @@ function readDocuments(db: DatabaseSync): ReviewDocument[] {
     const id = text(row.id);
     const content = text(row.content);
     const rows = suggestionsByDocument.get(id) ?? [];
-    const suggestions = rows.map((item): Suggestion => {
+    const suggestions = rows.map((item) => {
       const status = text(item.status);
-      if (!SUGGESTION_STATUSES.has(status))
-        return fail('DATA_MIGRATION_INVALID', 'Unknown suggestion status in source data');
       return {
         id: String(item.id),
-        status: status as SuggestionStatus,
+        status,
         baseVersion: integer(item.base_version),
         from: integer(item.from_pos),
         to: integer(item.to_pos),
@@ -310,10 +309,8 @@ function readDocuments(db: DatabaseSync): ReviewDocument[] {
         order: integer(item.created_order),
       };
     });
-    const comments = (commentsByDocument.get(id) ?? []).map((item): ReviewComment => {
+    const comments = (commentsByDocument.get(id) ?? []).map((item) => {
       const status = text(item.status);
-      if (!COMMENT_STATUSES.has(status))
-        return fail('DATA_MIGRATION_INVALID', 'Unknown comment status in source data');
       const quote = text(item.quote);
       const from = integer(item.from_pos);
       const to = integer(item.to_pos);
@@ -329,16 +326,10 @@ function readDocuments(db: DatabaseSync): ReviewDocument[] {
           contextAfter = window.after;
         }
       }
-      const resolved = resolveCommentAnchor(
-        content,
-        { quote, anchor: { from, to, version: anchorVersion }, contextBefore, contextAfter },
-        integer(row.version),
-      );
       const requestId = optionalText(item.request_id);
       const state = results.get(text(item.id));
       const processing = {
-        status: (state?.status ??
-          (status === 'processed' ? 'processed' : 'pending')) as CommentProcessingStatus,
+        status: state?.status ?? (status === 'processed' ? 'processed' : 'pending'),
         suggestionIds: state?.suggestionIds ?? [],
         suggestions: (state?.suggestionIds ?? [])
           .filter((suggestionId) =>
@@ -346,7 +337,7 @@ function readDocuments(db: DatabaseSync): ReviewDocument[] {
           )
           .map((suggestionId) => ({
             id: suggestionId,
-            status: (statusById.get(suggestionId) ?? 'pending') as SuggestionStatus,
+            status: statusById.get(suggestionId) ?? 'pending',
           })),
         reason: state?.reason ?? null,
         operationId: state?.operationId ?? null,
@@ -358,40 +349,26 @@ function readDocuments(db: DatabaseSync): ReviewDocument[] {
         quote,
         body: text(item.body),
         anchor: { from, to, version: anchorVersion },
-        resolved,
-        status: status as CommentStatus,
-        stale: resolved === null,
+        status,
         requestId: requestId ?? undefined,
         createdAt: optionalText(item.created_at),
         processing,
         ...(requestId && sends.has(requestId) ? { send: sends.get(requestId) } : {}),
-        // The legacy reader also exposed the re-anchored range and staleness;
-        // they are part of the persisted state the old converter produced.
-      } as ReviewComment;
+      };
     });
-    const blocking = {
-      id,
-      title: '',
-      content,
-      version: integer(row.version),
-      suggestions,
-      comments: (commentsByDocument.get(id) ?? []).map((item) => ({
-        id: String(item.id),
-        status: text(item.status) as CommentStatus,
-      })),
-    };
-    return {
-      id,
-      title: documentTitle(content, id),
-      version: integer(row.version),
-      revision: integer(row.ui_revision),
-      content,
-      createdAt: optionalText(row.created_at),
-      updatedAt: optionalText(row.updated_at),
-      suggestions,
-      comments,
-      editable: canEditDocument(blocking),
-    } as ReviewDocument;
+    return decodeLegacy(() =>
+      decodeReviewDocument({
+        id,
+        title: documentTitle(content, id),
+        version: integer(row.version),
+        revision: integer(row.ui_revision),
+        content,
+        createdAt: optionalText(row.created_at),
+        updatedAt: optionalText(row.updated_at),
+        suggestions,
+        comments,
+      }),
+    );
   });
 }
 
@@ -432,7 +409,7 @@ export function upgradeLegacyDatabase(databasePath: string): KernelMigrationResu
       // Its operation ledger is already in the current format. Keeping it
       // in place preserves both historical fingerprints and expiry records.
       const row = source.prepare('SELECT payload FROM review_kernel_state WHERE id=1').get();
-      state = readPayload(row?.payload, isKernelState);
+      state = readPayload(row?.payload, decodeKernelState);
     } else if (schema === REVIEW_SCHEMA && current.layout === DATA_LAYOUT_VERSION) {
       state = captureLegacyState(source);
       operations = readOperations(source);

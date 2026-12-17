@@ -9,11 +9,11 @@ kind of change belongs. Read this before changing what is written to
 They look alike but answer different questions; keeping them separate is
 deliberate.
 
-| Question | Mechanism | Runs | Entry point |
-| --- | --- | --- | --- |
-| The rows changed shape (added a column, a table, a key) | Schema migration | Automatically, on open of the normalized store | [SQLite schema migration](../packages/storage-sqlite/src/migrations/index.ts) |
-| The data is organized differently (normalized tables or aggregate state → per-record storage) | Representation conversion | Automatically, on open | [SQLite representation conversion](../packages/storage-sqlite/src/kernel-migration.ts) |
-| The data lives somewhere else (another home or another product) | Relocation / import | Only when a person asks | [Offline data import](../scripts/migrate-data.mts) |
+| Question                                                                                      | Mechanism                 | Runs                                           | Entry point                                                                            |
+| --------------------------------------------------------------------------------------------- | ------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------- |
+| The rows changed shape (added a column, a table, a key)                                       | Schema migration          | Automatically, on open of the normalized store | [SQLite schema migration](../packages/storage-sqlite/src/migrations/index.ts)          |
+| The data is organized differently (normalized tables or aggregate state → per-record storage) | Representation conversion | Automatically, on open                         | [SQLite representation conversion](../packages/storage-sqlite/src/kernel-migration.ts) |
+| The data lives somewhere else (another home or another product)                               | Relocation / import       | Only when a person asks                        | [Offline data import](../scripts/migrate-data.mts)                                     |
 
 The rule that decides between "automatic" and "manual":
 
@@ -114,6 +114,30 @@ profile can be exported as ordered UTF-8 parts with a manifest recording sizes
 and digests. Restore joins the parts and validates the resulting archive before
 writing it in one transaction. See the [backup regression tests](../test/profile-backup.test.ts)
 and the [file round-trip test](../test/browser-offline-access.test.ts).
+
+## Domain data normalization
+
+Phase 3 did not change either stored container layout, so there is no schema or
+representation version bump and no destructive rewrite on open. The
+[shared domain decoder](../packages/review-core/src/domain-decoder.ts) accepts
+the historical comment aliases (`text`, flat anchor fields, snake_case context,
+top-level suggestion IDs and `requestId`) at read time and returns the
+canonical Review Kernel model. SQLite's packed JSON and IndexedDB's
+`body`/`content` document envelope are translated first; all nested review
+data then passes through that one decoder. A later successful write persists
+the canonical form.
+
+- Conflicting aliases (for example different `body` and `text`) fail with
+  `UNSUPPORTED_SCHEMA`; no precedence rule is applied.
+- An old `requestId` with no send state becomes an explicit `unknown` send so
+  a possibly delivered message is never offered for silent re-sending.
+- A row that cannot be decoded is never skipped by `listDocuments` or treated
+  as an absent document. Backups still preserve it verbatim and the explicit
+  repair flow remains the way to discard it.
+- Reading a normalized value again, or reopening after its next write, produces
+  the same business data. See the
+  [decoder tests](../packages/review-core/test/domain-decoder.test.ts) and the
+  [shared storage contract](../test/domain-storage-contract.test.ts).
 
 ## Operation history on document deletion
 

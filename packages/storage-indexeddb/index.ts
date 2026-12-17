@@ -22,6 +22,7 @@ import type { DocumentPlacement } from './placements.ts';
 import { describeRequest, matchesFingerprint, storedFingerprint } from './fingerprint.ts';
 import {
   canonical,
+  decodeStoredReviewDocument,
   documentNeedsWrite,
   documentWriteSnapshot,
   isNonNegativeInteger,
@@ -105,9 +106,10 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   async readDocument(id: string) {
     const db = await this.#open();
     try {
-      return canonical(
-        (await requestValue(db.transaction('documents').objectStore('documents').get(id))) || null,
+      const raw: unknown = await requestValue(
+        db.transaction('documents').objectStore('documents').get(id),
       );
+      return raw === undefined ? null : decodeStoredReviewDocument(raw);
     } finally {
       db.close();
     }
@@ -116,12 +118,8 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     const db = await this.#open();
     try {
       return (
-        await requestValue<StoredDocument[]>(
-          db.transaction('documents').objectStore('documents').getAll(),
-        )
-      )
-        .map(canonical)
-        .filter((doc): doc is ReviewDocument => doc !== null);
+        await requestValue<unknown[]>(db.transaction('documents').objectStore('documents').getAll())
+      ).map(decodeStoredReviewDocument);
     } finally {
       db.close();
     }
@@ -138,6 +136,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         ),
       ]);
       const snapshot = inspectTreeStores(rawDocuments, rawFolders);
+      assertTreeIntegrity(snapshot);
       return {
         documents: snapshot.documents,
         nodes: treeNodes(snapshot.documents, snapshot.folders),
@@ -341,8 +340,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
           }
           const raw = docRequest.result;
           if (!raw) return fail('DOCUMENT_NOT_FOUND', 'Document not found');
-          const doc = canonical(raw);
-          if (!doc) return fail('UNSUPPORTED_SCHEMA', 'Stored document is invalid');
+          const doc = decodeStoredReviewDocument(raw);
           if (
             expectedVersion !== undefined &&
             expectedVersion !== null &&

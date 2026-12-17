@@ -8,7 +8,8 @@
  * `useSpaceReview`; the hook now owns it so the component can stay a composition.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ReviewComment, ReviewDocument, Suggestion } from '@cospace/review-core';
+import type { ReviewComment, ReviewDocument } from '@cospace/adapter-contract';
+import type { Suggestion } from '@cospace/review-core';
 
 type Translator = (key: string, vars?: Record<string, string | number>) => string;
 type Perform = <T>(

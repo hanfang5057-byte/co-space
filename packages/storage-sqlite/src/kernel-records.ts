@@ -1,88 +1,60 @@
-import { COMMENT_STATUSES, SUGGESTION_STATUSES } from '@cospace/review-core';
+import {
+  decodeReviewDocument,
+  decodeReviewTreeNode,
+  ReviewDomainDecodeError,
+} from '@cospace/review-core';
 import type { ReviewDocument, ReviewTreeNode } from '@cospace/review-core';
 import type { KernelState } from './kernel-state.ts';
 
+/** Structural helpers; domain validation lives in @cospace/review-core. */
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 export const isNonNegativeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const suggestionStatuses: ReadonlySet<string> = new Set(SUGGESTION_STATUSES);
-const commentStatuses: ReadonlySet<string> = new Set(COMMENT_STATUSES);
-export const isPersistedDocument = (value: unknown): value is ReviewDocument => {
-  if (
-    !isRecord(value) ||
-    typeof value.id !== 'string' ||
-    typeof value.title !== 'string' ||
-    typeof value.content !== 'string' ||
-    !isNonNegativeInteger(value.version) ||
-    (value.revision !== undefined && !isNonNegativeInteger(value.revision)) ||
-    !Array.isArray(value.suggestions) ||
-    !Array.isArray(value.comments)
-  )
-    return false;
-  return (
-    value.suggestions.every(
-      (item) =>
-        isRecord(item) &&
-        typeof item.id === 'string' &&
-        typeof item.status === 'string' &&
-        suggestionStatuses.has(item.status) &&
-        isNonNegativeInteger(item.baseVersion) &&
-        isNonNegativeInteger(item.from) &&
-        isNonNegativeInteger(item.to) &&
-        item.to >= item.from &&
-        typeof item.expected === 'string' &&
-        typeof item.replacement === 'string' &&
-        isNonNegativeInteger(item.order),
-    ) &&
-    value.comments.every(
-      (item) =>
-        isRecord(item) &&
-        typeof item.id === 'string' &&
-        typeof item.status === 'string' &&
-        commentStatuses.has(item.status),
-    )
-  );
-};
-export const isTreeNode = (value: unknown): value is ReviewTreeNode =>
-  (isRecord(value) &&
-    typeof value.id === 'string' &&
-    value.kind === 'folder' &&
-    (typeof value.parentId === 'string' || value.parentId === null) &&
-    typeof value.name === 'string' &&
-    typeof value.sortOrder === 'number' &&
-    typeof value.createdAt === 'string' &&
-    typeof value.updatedAt === 'string') ||
-  (isRecord(value) &&
-    typeof value.id === 'string' &&
-    value.kind === 'document' &&
-    typeof value.documentId === 'string' &&
-    (typeof value.parentId === 'string' || value.parentId === null) &&
-    typeof value.sortOrder === 'number' &&
-    typeof value.createdAt === 'string' &&
-    typeof value.updatedAt === 'string');
-export const isKernelState = (value: unknown): value is KernelState =>
-  isRecord(value) &&
-  value.storageVersion === 1 &&
-  Array.isArray(value.documents) &&
-  value.documents.every(isPersistedDocument) &&
-  Array.isArray(value.nodes) &&
-  value.nodes.every(isTreeNode) &&
-  isNonNegativeInteger(value.treeRevision) &&
-  isRecord(value.instructions);
 
-/** Parse persisted JSON and reject invalid row shapes before use. */
-export function readPayload<T>(payload: unknown, validate: (value: unknown) => value is T): T {
-  if (typeof payload === 'string') {
-    try {
-      const value: unknown = JSON.parse(payload);
-      if (validate(value)) return value;
-    } catch {
-      // Report the same safe error for malformed JSON and invalid record shapes.
-    }
-  }
-  throw Object.assign(new Error('Stored review data is invalid'), {
-    code: 'UNSUPPORTED_SCHEMA',
-    faultDomain: 'core',
-  });
+/**
+ * Decode the aggregate saved by older SQLite releases.
+ *
+ * This function owns the outer storage envelope only: format version, the
+ * three collections and the instruction map. Every document and node is
+ * parsed by the shared kernel decoder before the returned value is trusted.
+ */
+export function decodeKernelState(value: unknown): KernelState {
+  if (!isRecord(value))
+    throw new ReviewDomainDecodeError('state', 'Expected a review kernel state');
+  if (value.storageVersion !== 1)
+    throw new ReviewDomainDecodeError('state.storageVersion', 'Unsupported review storage format');
+  if (!Array.isArray(value.documents))
+    throw new ReviewDomainDecodeError('state.documents', 'Expected an array');
+  if (!Array.isArray(value.nodes))
+    throw new ReviewDomainDecodeError('state.nodes', 'Expected an array');
+  if (!isNonNegativeInteger(value.treeRevision))
+    throw new ReviewDomainDecodeError('state.treeRevision', 'Expected a non-negative integer');
+  if (!isRecord(value.instructions))
+    throw new ReviewDomainDecodeError('state.instructions', 'Expected a map');
+  return {
+    storageVersion: 1,
+    documents: value.documents.map((item, index) =>
+      decodeReviewDocument(item, `state.documents[${index}]`),
+    ),
+    nodes: value.nodes.map((item, index) => decodeReviewTreeNode(item, `state.nodes[${index}]`)),
+    treeRevision: value.treeRevision,
+    instructions: value.instructions,
+  };
 }
+
+/** Parse persisted JSON and run the owning shared decoder on its value. */
+export function readPayload<T>(payload: unknown, decode: (value: unknown) => T): T {
+  if (typeof payload !== 'string')
+    throw new ReviewDomainDecodeError('payload', 'Stored review data is invalid');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    throw new ReviewDomainDecodeError('payload', 'Stored review data is invalid');
+  }
+  return decode(parsed);
+}
+
+export { decodeReviewDocument, decodeReviewTreeNode };
+export type { ReviewDocument, ReviewTreeNode };

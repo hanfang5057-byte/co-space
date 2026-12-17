@@ -10,7 +10,7 @@
 import { useRef } from 'react';
 import type { AdapterBridge } from '../../adapter-contract/src/index.ts';
 import { supportsCapability } from '../../adapter-contract/src/index.ts';
-import type { ReviewComment, ReviewDocument } from '@cospace/review-core';
+import type { ReviewComment, ReviewDocument } from '@cospace/adapter-contract';
 
 /** The adapter slice comment sending needs. */
 export type ReviewSendAdapter = Pick<AdapterBridge, 'conversation' | 'clipboard' | 'capabilities'>;
