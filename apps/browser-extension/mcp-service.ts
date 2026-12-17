@@ -1,6 +1,6 @@
 /** Typed Node-MCP adapter over the browser extension's private kernel bridge. */
 import { validateReviewApiResult } from '@cospace/adapter-contract';
-import type { McpKernelBridgeMethod } from '@cospace/transport-mcp/kernel-bridge';
+import type { KernelBridgeTransport } from '@cospace/transport-mcp/kernel-bridge';
 import type { ReviewToolService } from '@cospace/transport-mcp/service';
 import {
   parseServiceResult,
@@ -8,11 +8,6 @@ import {
   suggestionListResultSchema,
   suggestionProposalResultSchema,
 } from '@cospace/transport-mcp/service-schema';
-
-export type KernelBridgeTransport = (
-  method: McpKernelBridgeMethod,
-  args: readonly unknown[],
-) => Promise<unknown>;
 
 /**
  * Normalize browser-host responses into the same typed service port used by
@@ -44,9 +39,13 @@ export function createKernelBridgeReviewToolService(
       return result === null ? null : parseServiceResult(suggestionListResultSchema, result);
     },
     async propose(input) {
-      const result = input.commentId
-        ? await call('proposeWithComment', [input])
-        : await call('propose', [input]);
+      let result: unknown;
+      if (input.commentId) {
+        const { commentId, ...suggestion } = input;
+        result = await call('proposeWithComment', [{ ...suggestion, commentId }]);
+      } else {
+        result = await call('propose', [input]);
+      }
       return parseServiceResult(suggestionProposalResultSchema, result);
     },
     async proposeBatch(input) {

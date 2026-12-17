@@ -149,6 +149,7 @@ export interface SuggestionProposalResult {
   docId: string;
   id: string;
   version: number;
+  revision?: number;
   suggestion: Suggestion;
 }
 
@@ -164,6 +165,7 @@ export interface SuggestionBatchItemResult {
 export interface SuggestionBatchResult {
   docId: string;
   baseVersion: number;
+  revision?: number;
   results: SuggestionBatchItemResult[];
 }
 

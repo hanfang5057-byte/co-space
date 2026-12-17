@@ -34,6 +34,8 @@ const document = {
   content: 'Hello world\nSecond line\n',
   version: 3,
   revision: 7,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-02T00:00:00.000Z',
   suggestions: [
     {
       id: 'sug-1',
@@ -62,8 +64,6 @@ const document = {
       stale: false,
     },
   ],
-  createdAt: '2026-01-01T00:00:00.000Z',
-  updatedAt: '2026-01-02T00:00:00.000Z',
 };
 
 const suggestionResult = (id: string) => {
@@ -140,7 +140,7 @@ const bridgeHandlers: Record<string, (args: Record<string, unknown>) => unknown>
   createDocument: () => ({
     id: 'doc-2',
     title: 'New',
-    content: '# New',
+    content: '# Hi\n\n',
     version: 1,
     revision: 1,
   }),

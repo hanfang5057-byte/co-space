@@ -93,6 +93,8 @@ test('the browser bridge adapter exposes the complete typed service port over th
     commentId: comment.id,
   });
   assert.equal(proposal.suggestion.expected, 'body');
+  assert.deepEqual(Object.keys(proposal), ['docId', 'id', 'version', 'suggestion', 'revision']);
+  assert.equal(typeof proposal.revision, 'number');
   const history = await service.listSuggestions(created.id, 'pending');
   assert.equal(history?.suggestions.length, 1);
 
@@ -125,6 +127,8 @@ test('the browser bridge adapter exposes the complete typed service port over th
     ],
   });
   assert.equal(batch.results.length, 2);
+  assert.deepEqual(Object.keys(batch), ['docId', 'baseVersion', 'results', 'revision']);
+  assert.equal(typeof batch.revision, 'number');
 
   await kernel.saveInstructions({
     scope: 'global',

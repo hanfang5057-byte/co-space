@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import ts from 'typescript';
+import {
+  createTypeScriptSourceProgram,
+  type TypeScriptSource,
+} from './typescript-source-program.mts';
 
-export interface ReviewApiSource {
-  file: string;
-  source: string;
-}
+export type ReviewApiSource = TypeScriptSource;
 
 const AUTHORITATIVE_DISPATCHER = 'packages/host-api/src/review-api.ts';
 const PRIVATE_MCP_BRIDGE = 'adapters/dsh/server/local-space.ts';
@@ -22,7 +23,6 @@ const PRIVATE_KERNEL_CALLS: Readonly<Record<string, ReadonlySet<string>>> = {
   [PRIVATE_MCP_BRIDGE]: new Set(['recoverInterruptedSends']),
 };
 
-const sourcePath = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 const normalized = (file: string): string => path.resolve(file).replaceAll('\\', '/');
 
 function isReviewKernelType(type: ts.Type): boolean {
@@ -70,55 +70,6 @@ function isInsideHandlerRegistry(node: ts.Node): boolean {
   return false;
 }
 
-function hasOverlayFile(
-  fileName: string,
-  overlay: ReadonlyMap<string, string>,
-  original: (name: string) => boolean,
-): boolean {
-  return overlay.has(normalized(fileName)) || original(fileName);
-}
-
-function createProgram(
-  files: readonly ReviewApiSource[],
-  root: string,
-): { program: ts.Program; roots: ReadonlyMap<string, string> } {
-  const config = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile);
-  if (config.error)
-    throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
-  const host = ts.createCompilerHost(parsed.options, true);
-  const originalFileExists = host.fileExists.bind(host);
-  const originalReadFile = host.readFile.bind(host);
-  const originalGetSourceFile = host.getSourceFile.bind(host);
-  const overlay = new Map<string, string>();
-  for (const { file, source } of files) {
-    if (!sourcePath.test(file)) continue;
-    overlay.set(normalized(path.resolve(root, file)), source);
-  }
-  host.fileExists = (fileName) => hasOverlayFile(fileName, overlay, originalFileExists);
-  host.readFile = (fileName) => overlay.get(normalized(fileName)) ?? originalReadFile(fileName);
-  host.getCurrentDirectory = () => root;
-  host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
-    const source = overlay.get(normalized(fileName));
-    if (source !== undefined) {
-      const scriptKind = fileName.endsWith('.tsx')
-        ? ts.ScriptKind.TSX
-        : fileName.endsWith('.jsx')
-          ? ts.ScriptKind.JSX
-          : fileName.endsWith('.js') || fileName.endsWith('.mjs') || fileName.endsWith('.cjs')
-            ? ts.ScriptKind.JS
-            : ts.ScriptKind.TS;
-      return ts.createSourceFile(fileName, source, languageVersion, true, scriptKind);
-    }
-    return originalGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
-  };
-  const roots = new Map<string, string>(
-    [...overlay.entries()].map(([file, source]) => [file, source]),
-  );
-  const program = ts.createProgram([...roots.keys()], parsed.options, host);
-  return { program, roots };
-}
-
 /**
  * Enforce the single public Review API execution boundary with TypeScript's
  * type checker. This follows actual ReviewKernel value types, so aliases,
@@ -126,7 +77,7 @@ function createProgram(
  * methods are all governed without a method-name regex list.
  */
 export function assertReviewApiKernelAccess(files: readonly ReviewApiSource[], root: string): void {
-  const { program } = createProgram(files, root);
+  const program = createTypeScriptSourceProgram(files, root);
   const checker = program.getTypeChecker();
   const violations: string[] = [];
 

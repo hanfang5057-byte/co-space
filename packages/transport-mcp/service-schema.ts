@@ -82,6 +82,7 @@ export const suggestionProposalResultSchema = z.object({
   id: z.string().min(1),
   version: nonNegativeInteger,
   suggestion: suggestionSchema,
+  revision: nonNegativeInteger.optional(),
 }) satisfies z.ZodType<SuggestionProposalResult>;
 
 export const suggestionBatchResultSchema = z.object({
@@ -95,6 +96,7 @@ export const suggestionBatchResultSchema = z.object({
       suggestion: suggestionSchema,
     }),
   ),
+  revision: nonNegativeInteger.optional(),
 }) satisfies z.ZodType<SuggestionBatchResult>;
 
 export const suggestionFilterSchema = suggestionFilter;

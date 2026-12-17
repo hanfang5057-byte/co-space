@@ -1354,13 +1354,13 @@
           "content": [
             {
               "type": "text",
-              "text": "{\"id\":\"doc-2\",\"title\":\"New\",\"content\":\"# New\",\"version\":1,\"revision\":1,\"reference\":\"space:doc-2\",\"path\":\"项目/周报\",\"parentId\":\"f-2\"}"
+              "text": "{\"id\":\"doc-2\",\"title\":\"New\",\"content\":\"# Hi\\n\\n\",\"version\":1,\"revision\":1,\"reference\":\"space:doc-2\",\"path\":\"项目/周报\",\"parentId\":\"f-2\"}"
             }
           ],
           "structuredContent": {
             "id": "doc-2",
             "title": "New",
-            "content": "# New",
+            "content": "# Hi\n\n",
             "version": 1,
             "revision": 1,
             "reference": "space:doc-2",
@@ -1389,13 +1389,13 @@
           "content": [
             {
               "type": "text",
-              "text": "{\"id\":\"doc-2\",\"title\":\"New\",\"content\":\"# New\",\"version\":1,\"revision\":1,\"reference\":\"space:doc-2\",\"path\":\"项目\",\"parentId\":\"f-1\"}"
+              "text": "{\"id\":\"doc-2\",\"title\":\"New\",\"content\":\"# Hi\\n\\n\",\"version\":1,\"revision\":1,\"reference\":\"space:doc-2\",\"path\":\"项目\",\"parentId\":\"f-1\"}"
             }
           ],
           "structuredContent": {
             "id": "doc-2",
             "title": "New",
-            "content": "# New",
+            "content": "# Hi\n\n",
             "version": 1,
             "revision": 1,
             "reference": "space:doc-2",

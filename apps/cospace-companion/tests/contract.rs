@@ -97,7 +97,7 @@ fn bridge_result(method: &str, arguments: &[Value]) -> Result<Value, (String, St
         "createDocument" => Ok(json!({
             "id": "doc-2",
             "title": "New",
-            "content": "# New",
+            "content": "# Hi\n\n",
             "version": 1,
             "revision": 1,
         })),

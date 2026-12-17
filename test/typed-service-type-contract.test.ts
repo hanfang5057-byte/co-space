@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { ReviewApiResultMap } from '@cospace/adapter-contract';
 import type { ReviewKernel, SuggestionBatchInput, SuggestionInput } from '@cospace/review-core';
 import { createToolSpecs } from '../packages/transport-mcp/handlers.ts';
+import type { KernelBridgeTransport } from '../packages/transport-mcp/kernel-bridge.ts';
 import type { ReviewToolService } from '../packages/transport-mcp/service.ts';
 
 function compileValidCalls(
@@ -69,6 +70,32 @@ function compileUnconfirmedOptionalCapability(
   if (optional.propose) void optional.propose(suggestion);
 }
 
+function compileBridgeCalls(
+  transport: KernelBridgeTransport,
+  suggestion: SuggestionInput,
+  batch: SuggestionBatchInput,
+): void {
+  void transport('readDocument', ['document-1']);
+  void transport('readInstructions', ['document', 'document-1']);
+  void transport('getTreeSnapshot', []);
+  void transport('listSuggestions', ['document-1', 'pending']);
+  void transport('propose', [suggestion]);
+  void transport('proposeWithComment', [{ ...suggestion, commentId: 'comment-1' }]);
+  void transport('proposeBatchWithComment', [batch]);
+  // @ts-expect-error unknown bridge method
+  void transport('deleteDocument', ['document-1']);
+  // @ts-expect-error missing required document argument
+  void transport('readDocument', []);
+  // @ts-expect-error document argument must be a string
+  void transport('readDocument', [123]);
+  // @ts-expect-error instruction scope is constrained
+  void transport('readInstructions', ['workspace']);
+  // @ts-expect-error a proposal answering a comment needs the comment id
+  void transport('proposeWithComment', [suggestion]);
+  // @ts-expect-error batch input does not match a single suggestion
+  void transport('proposeBatchWithComment', [suggestion]);
+}
+
 test('the typed service port negative suite is part of the workspace typecheck', () => {
   assert.equal(typeof compileValidCalls, 'function');
   assert.equal(typeof compileInvalidCalls, 'function');
@@ -76,4 +103,5 @@ test('the typed service port negative suite is part of the workspace typecheck',
   assert.equal(typeof compileKernelBypass, 'function');
   assert.equal(typeof compileWrongAdapterReturn, 'function');
   assert.equal(typeof compileUnconfirmedOptionalCapability, 'function');
+  assert.equal(typeof compileBridgeCalls, 'function');
 });

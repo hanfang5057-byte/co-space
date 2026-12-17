@@ -1,208 +1,296 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import ts from 'typescript';
+import {
+  createTypeScriptSourceProgram,
+  type TypeScriptSource,
+} from './typescript-source-program.mts';
 
-export interface TypedServiceSource {
-  file: string;
-  source: string;
-}
+export type TypedServiceSource = TypeScriptSource;
 
-const SERVICE_NAME = /(?:Service|Port)$/u;
-const SERVICE_PARAMETER = /^(?:service|collaboration|toolService)$/iu;
-const DYNAMIC_RECEIVER = /^(?:service|collaboration|kernel|port)$/iu;
-const SERVICE_PORT_CONSUMERS = new Set(['createToolSpecs', 'createMcpServer']);
-const CAST_TYPE = new Set<ts.SyntaxKind>([ts.SyntaxKind.AnyKeyword, ts.SyntaxKind.NeverKeyword]);
+const PORT_FILE = 'packages/transport-mcp/service.ts';
+const SERVICE_PACKAGE_PREFIX = 'packages/transport-mcp/';
+const KERNEL_LIBRARY = 'lib.es2015.reflect.d.ts';
+const PROXY_LIBRARY = 'lib.es2015.proxy.d.ts';
+const PORT_CONSUMERS = [
+  { file: 'packages/transport-mcp/handlers.ts', name: 'createToolSpecs' },
+  { file: 'packages/transport-mcp/server.ts', name: 'createMcpServer' },
+] as const;
 
-function isBroadType(type: ts.TypeNode, source: ts.SourceFile): boolean {
-  if (ts.isUnionTypeNode(type)) return type.types.some((member) => isBroadType(member, source));
-  if (ts.isParenthesizedTypeNode(type)) return isBroadType(type.type, source);
-  if (
-    type.kind === ts.SyntaxKind.AnyKeyword ||
-    type.kind === ts.SyntaxKind.UnknownKeyword ||
-    type.kind === ts.SyntaxKind.ObjectKeyword
-  )
-    return true;
-  if (ts.isTypeReferenceNode(type)) {
-    const name = type.typeName.getText(source);
-    if (name === 'Record' || name === 'Readonly' || name === 'Partial') return true;
-  }
-  if (ts.isTypeLiteralNode(type)) {
-    return type.members.some(
-      (member) => ts.isIndexSignatureDeclaration(member) && isBroadType(member.type, source),
-    );
-  }
-  return false;
-}
+const normalized = (file: string): string => path.resolve(file).replaceAll('\\', '/');
 
-function isUnconstrainedReturn(type: ts.TypeNode | undefined, source: ts.SourceFile): boolean {
-  if (!type) return true;
-  if (type.kind === ts.SyntaxKind.AnyKeyword || type.kind === ts.SyntaxKind.UnknownKeyword)
-    return true;
-  if (ts.isTypeReferenceNode(type)) {
-    const name = type.typeName.getText(source);
-    const argument = type.typeArguments?.[0];
-    return (
-      (name === 'Promise' || name === 'PromiseLike') &&
-      argument !== undefined &&
-      isUnconstrainedReturn(argument, source)
-    );
-  }
-  return false;
-}
-
-function isDoubleCast(node: ts.AsExpression): boolean {
-  return (
-    ts.isAsExpression(node.expression) && node.expression.type.kind === ts.SyntaxKind.UnknownKeyword
-  );
+function isInLibrary(node: ts.Node, library: string): boolean {
+  const source = node.getSourceFile().fileName.replaceAll('\\', '/');
+  return source.endsWith(`/${library}`);
 }
 
 /**
- * Keep business service boundaries statically typed and free of runtime
- * method lookup. This intentionally checks syntax that cannot be justified by
- * a legitimate host protocol: broad service contracts, reflection, runtime
- * Proxies, computed service members, string-keyed invocation, and unsafe casts.
+ * Keep business service boundaries statically typed and free of runtime method
+ * lookup. The checks follow TypeScript types and declarations instead of
+ * variable/interface naming conventions:
+ *
+ * - the MCP tool entry points must consume the authoritative
+ *   `ReviewToolService` declaration, and their arguments must have that type;
+ * - computed access on any port-shaped type (including aliases and mapped
+ *   forms) or with keys drawn only from the port's method names is rejected;
+ * - reflection, runtime proxies and casts away from the port are rejected
+ *   wherever they occur in the service boundary modules;
+ * - weak exported object contracts in the service package are rejected.
  *
  * Private protocol switches remain legal: they use explicit literal cases and
- * const-fold into direct, typed kernel calls. Host-specific adapters likewise
- * stay legal because their concrete interfaces and method signatures are kept.
+ * contain direct, typed kernel calls rather than dynamic service lookup.
  */
 export function assertTypedServiceArchitecture(
   files: readonly TypedServiceSource[],
   root: string = path.resolve(import.meta.dirname, '../..'),
 ): void {
+  const program = createTypeScriptSourceProgram(files, root);
+  const checker = program.getTypeChecker();
   const violations: string[] = [];
-  for (const { file, source } of files) {
-    const sourceFile = ts.createSourceFile(
-      file,
-      source,
-      ts.ScriptTarget.Latest,
-      true,
-      file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+
+  const report = (node: ts.Node, message: string): void => {
+    const source = node.getSourceFile();
+    const position = source.getLineAndCharacterOfPosition(node.getStart(source));
+    violations.push(
+      `${path.relative(root, source.fileName).replaceAll('\\', '/')}:${position.line + 1}:${position.character + 1} ${message}`,
     );
-    const report = (node: ts.Node, message: string): void => {
-      const position = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-      violations.push(
-        `${path.relative(root, path.resolve(root, file)).replaceAll('\\', '/')}:${position.line + 1}:${position.character + 1} ${message}`,
+  };
+
+  const portSource = program.getSourceFile(normalized(path.resolve(root, PORT_FILE)));
+  const portDeclaration = portSource?.statements.find(
+    (statement): statement is ts.InterfaceDeclaration =>
+      ts.isInterfaceDeclaration(statement) && statement.name.text === 'ReviewToolService',
+  );
+  assert.ok(portDeclaration, `missing authoritative ReviewToolService declaration: ${PORT_FILE}`);
+  const portSymbol = checker.getSymbolAtLocation(portDeclaration.name);
+  assert.ok(portSymbol, `ReviewToolService must be a named declaration: ${PORT_FILE}`);
+  const portType = checker.getDeclaredTypeOfSymbol(portSymbol);
+  const portMembers = new Map(
+    portType.getProperties().map((property) => [property.name, property]),
+  );
+  const portMemberNames = new Set(portMembers.keys());
+  const portDeclarationSuffix = `/${PORT_FILE}`;
+
+  function isPortSymbol(symbol: ts.Symbol | undefined): boolean {
+    return Boolean(
+      symbol?.declarations?.some(
+        (declaration) =>
+          ts.isInterfaceDeclaration(declaration) &&
+          declaration.name.text === 'ReviewToolService' &&
+          normalized(declaration.getSourceFile().fileName).endsWith(portDeclarationSuffix),
+      ),
+    );
+  }
+
+  function isExactPortType(type: ts.Type, seen = new Set<ts.Type>()): boolean {
+    if (seen.has(type)) return false;
+    seen.add(type);
+    if (isPortSymbol(type.getSymbol())) return true;
+    const alias = type.aliasSymbol;
+    if (alias) {
+      for (const declaration of alias.declarations ?? []) {
+        if (!ts.isTypeAliasDeclaration(declaration)) continue;
+        const target = checker.getTypeFromTypeNode(declaration.type);
+        if (isExactPortType(target, seen)) return true;
+      }
+    }
+    return false;
+  }
+
+  function isPortLikeType(type: ts.Type, seen = new Set<ts.Type>()): boolean {
+    if (seen.has(type)) return false;
+    seen.add(type);
+    if (isExactPortType(type)) return true;
+    if (type.aliasTypeArguments?.some((argument) => isPortLikeType(argument, seen))) return true;
+    if (type.isUnion()) return type.types.some((member) => isPortLikeType(member, seen));
+    if (type.isIntersection()) return type.types.some((member) => isPortLikeType(member, seen));
+    const alias = type.aliasSymbol;
+    if (alias) {
+      for (const declaration of alias.declarations ?? []) {
+        if (!ts.isTypeAliasDeclaration(declaration)) continue;
+        if (isPortLikeType(checker.getTypeFromTypeNode(declaration.type), seen)) return true;
+      }
+    }
+    return false;
+  }
+
+  function keyNames(type: ts.Type, seen = new Set<ts.Type>()): string[] | null {
+    if (seen.has(type)) return null;
+    seen.add(type);
+    if (type.isStringLiteral()) return [type.value];
+    if (type.flags & ts.TypeFlags.TypeParameter) {
+      const constraint = checker.getBaseConstraintOfType(type);
+      return constraint ? keyNames(constraint, seen) : null;
+    }
+    if (type.isUnion()) {
+      const names: string[] = [];
+      for (const member of type.types) {
+        const memberNames = keyNames(member, seen);
+        if (memberNames === null) return null;
+        names.push(...memberNames);
+      }
+      return names;
+    }
+    return null;
+  }
+
+  function isPortMethodKeyType(type: ts.Type): boolean {
+    const names = keyNames(type);
+    return Boolean(names?.length) && names!.every((name) => portMemberNames.has(name));
+  }
+
+  function hasNullish(type: ts.Type): boolean {
+    return (
+      (type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0 ||
+      (type.isUnion() && type.types.some(hasNullish))
+    );
+  }
+
+  function isReflectionCall(node: ts.CallExpression): boolean {
+    const signature = checker.getResolvedSignature(node);
+    const declaration = signature?.declaration;
+    if (!declaration || !isInLibrary(declaration, KERNEL_LIBRARY)) return false;
+    if (!('name' in declaration) || !declaration.name || !ts.isIdentifier(declaration.name))
+      return false;
+    return declaration.name.text === 'get' || declaration.name.text === 'apply';
+  }
+
+  function isRuntimeProxy(node: ts.Node): boolean {
+    if (ts.isNewExpression(node)) {
+      const type = checker.getTypeAtLocation(node.expression);
+      return [checker.getSymbolAtLocation(node.expression), type.getSymbol()].some((symbol) =>
+        symbol?.declarations?.some((declaration) => isInLibrary(declaration, PROXY_LIBRARY)),
       );
-    };
+    }
+    if (ts.isCallExpression(node)) {
+      const declaration = checker.getResolvedSignature(node)?.declaration;
+      return declaration ? isInLibrary(declaration, PROXY_LIBRARY) : false;
+    }
+    return false;
+  }
+
+  function isBroadObjectType(type: ts.Type): boolean {
+    if ((type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive)) !== 0)
+      return true;
+    if (type.isUnion() || type.isIntersection())
+      return type.types.some((member) => isBroadObjectType(member));
+    const index = checker.getIndexInfoOfType(type, ts.IndexKind.String);
+    if (!index) return false;
+    return (
+      (index.type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0 ||
+      index.type.getCallSignatures().length > 0
+    );
+  }
+
+  const consumerDeclarations = new Map<ts.Declaration, string>();
+  for (const consumer of PORT_CONSUMERS) {
+    const source = program.getSourceFile(normalized(path.resolve(root, consumer.file)));
+    const declaration = source?.statements.find(
+      (statement): statement is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(statement) && statement.name?.text === consumer.name,
+    );
+    assert.ok(declaration, `missing service consumer declaration: ${consumer.name}`);
+    consumerDeclarations.set(declaration, consumer.name);
+    const parameter = declaration.parameters[0];
+    if (!parameter) {
+      report(declaration, `${consumer.name} must accept the authoritative ReviewToolService port`);
+      continue;
+    }
+    const parameterType = checker.getTypeAtLocation(parameter);
+    if (!isExactPortType(parameterType)) {
+      report(
+        parameter,
+        `${consumer.name} must accept the authoritative ReviewToolService port, not ${checker.typeToString(parameterType)}`,
+      );
+    }
+  }
+
+  for (const { file } of files) {
+    const source = program.getSourceFile(normalized(path.resolve(root, file)));
+    if (!source) continue;
     const visit = (node: ts.Node): void => {
-      if (
-        (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) &&
-        SERVICE_NAME.test(node.name.text)
-      ) {
-        if (ts.isTypeAliasDeclaration(node) && isBroadType(node.type, sourceFile))
+      if (ts.isElementAccessExpression(node)) {
+        const receiverType = checker.getTypeAtLocation(node.expression);
+        const keyType = checker.getTypeAtLocation(node.argumentExpression);
+        if (isPortLikeType(receiverType) || isPortMethodKeyType(keyType)) {
           report(
             node,
-            `${node.name.text} is a broad business service type; declare concrete operations`,
+            'computed access cannot dispatch ReviewToolService capabilities; call a named typed method',
           );
-        if (
-          ts.isInterfaceDeclaration(node) &&
-          node.members.some(
-            (member) =>
-              ts.isIndexSignatureDeclaration(member) && isBroadType(member.type, sourceFile),
-          )
-        )
-          report(
-            node,
-            `${node.name.text} is an unconstrained index-signature service; declare concrete operations`,
-          );
-        if (ts.isInterfaceDeclaration(node)) {
-          for (const member of node.members) {
-            if (ts.isMethodSignature(member) && isUnconstrainedReturn(member.type, sourceFile))
-              report(
-                member,
-                `${node.name.text} method ${member.name?.getText(sourceFile) ?? '<computed>'} must declare a concrete return type`,
-              );
+        }
+      }
+      if (ts.isCallExpression(node)) {
+        const declaration = checker.getResolvedSignature(node)?.declaration;
+        const consumer = declaration ? consumerDeclarations.get(declaration) : undefined;
+        if (consumer) {
+          const argument = node.arguments[0];
+          if (!argument) {
+            report(node, `${consumer} must receive the authoritative ReviewToolService port`);
+          } else if (!isExactPortType(checker.getTypeAtLocation(argument))) {
+            report(
+              argument,
+              `${consumer} must receive ReviewToolService, not the raw ReviewKernel or another service shape`,
+            );
           }
         }
-      }
-      if (
-        (ts.isFunctionLike(node) || ts.isFunctionDeclaration(node)) &&
-        'name' in node &&
-        node.name &&
-        ts.isIdentifier(node.name) &&
-        node.name.text === 'invokeService'
-      )
-        report(
-          node,
-          'string-keyed invokeService dispatch is forbidden in the business service path',
-        );
-      if (
-        ts.isFunctionDeclaration(node) &&
-        node.name &&
-        SERVICE_PORT_CONSUMERS.has(node.name.text) &&
-        node.parameters[0]?.type?.getText(sourceFile).replace(/\s+/gu, '') !== 'ReviewToolService'
-      )
-        report(
-          node.parameters[0] ?? node,
-          `${node.name.text} must accept the authoritative ReviewToolService port`,
-        );
-      if (
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        SERVICE_PORT_CONSUMERS.has(node.expression.text)
-      ) {
-        const argument = node.arguments[0];
+        if (isReflectionCall(node)) {
+          report(node, 'business service work must not use Reflect.get/Reflect.apply');
+        }
         if (
-          argument &&
-          ((ts.isIdentifier(argument) && argument.text.toLowerCase().includes('kernel')) ||
-            (ts.isPropertyAccessExpression(argument) &&
-              argument.name.text.toLowerCase().includes('kernel')))
-        )
+          ts.isElementAccessExpression(node.expression) &&
+          !node.questionDotToken &&
+          !node.expression.questionDotToken &&
+          !isPortLikeType(checker.getTypeAtLocation(node.expression.expression)) &&
+          !isPortMethodKeyType(checker.getTypeAtLocation(node.expression.argumentExpression))
+        ) {
           report(
-            argument,
-            `${node.expression.text} must receive ReviewToolService, not the raw ReviewKernel`,
+            node,
+            'dynamic service dispatch cannot call a method selected by a computed property name',
           );
+        }
       }
-      if (ts.isFunctionLike(node)) {
-        for (const parameter of node.parameters) {
-          if (
-            ts.isIdentifier(parameter.name) &&
-            SERVICE_PARAMETER.test(parameter.name.text) &&
-            parameter.type &&
-            isBroadType(parameter.type, sourceFile)
-          )
-            report(
-              parameter,
-              `${parameter.name.text} must use a concrete service port instead of ${parameter.type.getText(sourceFile)}`,
-            );
+      if (isRuntimeProxy(node)) {
+        report(node, 'runtime Proxy dispatch is forbidden in the typed service path');
+      }
+      if (
+        (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) &&
+        (node.type.kind === ts.SyntaxKind.AnyKeyword ||
+          node.type.kind === ts.SyntaxKind.NeverKeyword ||
+          ((ts.isAsExpression(node.expression) || ts.isTypeAssertionExpression(node.expression)) &&
+            node.expression.type.kind === ts.SyntaxKind.UnknownKeyword))
+      ) {
+        report(node, 'unsafe type assertion escapes the service contract');
+      } else if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
+        const sourceType = checker.getTypeAtLocation(node.expression);
+        const targetType = checker.getTypeFromTypeNode(node.type);
+        if (isPortLikeType(sourceType) && !checker.isTypeAssignableTo(targetType, sourceType)) {
+          report(node, 'unsafe type assertion escapes the service contract');
         }
       }
       if (
-        ts.isCallExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        node.expression.expression.text === 'Reflect' &&
-        (node.expression.name.text === 'get' || node.expression.name.text === 'apply')
-      )
-        report(node, 'business service work must not use Reflect.get/Reflect.apply');
+        ts.isNonNullExpression(node) &&
+        (ts.isPropertyAccessExpression(node.expression) ||
+          ts.isElementAccessExpression(node.expression)) &&
+        hasNullish(checker.getTypeAtLocation(node.expression)) &&
+        isPortLikeType(checker.getTypeAtLocation(node.expression.expression))
+      ) {
+        report(node, 'unconfirmed optional service capability must be narrowed before use');
+      }
       if (
-        ts.isNewExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'Proxy'
-      )
-        report(node, 'runtime Proxy dispatch is forbidden in the typed service path');
-      if (
-        ts.isElementAccessExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        DYNAMIC_RECEIVER.test(node.expression.text)
-      )
+        (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) &&
+        normalized(source.fileName).includes(`/${SERVICE_PACKAGE_PREFIX}`) &&
+        (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export) !== 0 &&
+        isBroadObjectType(checker.getTypeAtLocation(node.name))
+      ) {
         report(
           node,
-          `${node.expression.text}[...] performs dynamic service dispatch instead of a named method call`,
+          'an exported service-layer contract must not be a broad object or unconstrained index signature',
         );
-      if (ts.isAsExpression(node) && (CAST_TYPE.has(node.type.kind) || isDoubleCast(node)))
-        report(node, 'unsafe type assertion escapes the service contract');
-      if (
-        ts.isNonNullExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        DYNAMIC_RECEIVER.test(node.expression.expression.text)
-      )
-        report(node, 'unconfirmed optional service capability must be narrowed before use');
+      }
       ts.forEachChild(node, visit);
     };
-    visit(sourceFile);
+    visit(source);
   }
+
   assert.deepEqual(violations, [], violations.join('\n'));
 }

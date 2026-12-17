@@ -1,7 +1,12 @@
 /** Private browser MCP-to-extension bridge contract. This is transport only. */
 import { z } from 'zod';
-import { validateReviewApiArgs } from '@cospace/adapter-contract';
-import type { ReviewKernel } from '@cospace/review-core';
+import { validateReviewApiArgs, type ReviewApiRequestMap } from '@cospace/adapter-contract';
+import type {
+  ReviewKernel,
+  SuggestionBatchInput,
+  SuggestionInput,
+  SuggestionStatus,
+} from '@cospace/review-core';
 import {
   suggestionBatchInputSchema,
   suggestionFilterSchema,
@@ -9,6 +14,18 @@ import {
 } from './service-schema.ts';
 
 export const MCP_KERNEL_BRIDGE_VERSION = 1;
+export interface McpKernelBridgeRequestMap {
+  createDocument: readonly [input: ReviewApiRequestMap['createDocument']];
+  readReviewDocument: readonly [docId: string];
+  readInstructions: readonly [scope: 'global' | 'document', docId?: string];
+  getTreeSnapshot: readonly [];
+  listSuggestions: readonly [docId: string, status?: SuggestionStatus | 'all'];
+  propose: readonly [input: SuggestionInput];
+  proposeWithComment: readonly [input: SuggestionInput & { commentId: string }];
+  proposeBatchWithComment: readonly [input: SuggestionBatchInput];
+  readDocument: readonly [docId: string];
+}
+export type McpKernelBridgeMethod = keyof McpKernelBridgeRequestMap;
 export const MCP_KERNEL_METHODS = Object.freeze([
   'createDocument',
   'readReviewDocument',
@@ -19,8 +36,11 @@ export const MCP_KERNEL_METHODS = Object.freeze([
   'proposeWithComment',
   'proposeBatchWithComment',
   'readDocument',
-] as const);
-export type McpKernelBridgeMethod = (typeof MCP_KERNEL_METHODS)[number];
+] as const satisfies readonly McpKernelBridgeMethod[]);
+export type KernelBridgeTransport = <Method extends McpKernelBridgeMethod>(
+  method: Method,
+  args: McpKernelBridgeRequestMap[Method],
+) => Promise<unknown>;
 
 export function packKernelArguments(args: readonly unknown[]) {
   if (!Array.isArray(args) || args.length > 4)
