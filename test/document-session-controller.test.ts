@@ -346,7 +346,7 @@ test('a stale refresh response cannot roll back a successfully saved content', a
   await microtasks();
   assert.equal(
     selectDocument(controller.getSnapshot())?.content,
-    'base',
+    'saved content',
     'stale refresh was ignored',
   );
   reads[1]!.resolve(

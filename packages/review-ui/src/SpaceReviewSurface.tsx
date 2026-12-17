@@ -454,8 +454,7 @@ export function SpaceReviewSurface({
   };
   const askDelete = (id: string) => setConfirmDelete(id);
   const doDelete = async (id: string) => {
-    await deleteComment(id);
-    setConfirmDelete(null);
+    if (await deleteComment(id)) setConfirmDelete(null);
   };
   const scrollToAnchor = (id: string) => {
     const comment = liveComments.find((item) => item.id === id);

@@ -952,6 +952,10 @@
     "name": "review_error_requestFailed",
     "placeholders": []
   },
+  "review.error.syncFailed": {
+    "name": "review_error_syncFailed",
+    "placeholders": []
+  },
   "review.error.limitExceeded": {
     "name": "review_error_limitExceeded",
     "placeholders": []

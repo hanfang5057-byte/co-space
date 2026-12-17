@@ -75,10 +75,14 @@ export interface DocumentSessionSnapshot {
   readonly sessionGeneration: number;
   /** Increments on every document read request so late responses can be rejected. */
   readonly loadRequestId: number;
+  /** Monotonic confirmed document.version; older document snapshots cannot roll it back. */
+  readonly versionWatermark: number;
   readonly load: DocumentLoadState;
   readonly draft: EditorDraftState;
   readonly operations: SessionOperationsState;
   readonly lastError: SessionError | null;
+  /** A mutation committed, but the snapshot representing it has not refreshed yet. */
+  readonly syncError: SessionError | null;
   /** The user dismissed the currently reported error; a new error re-opens reporting. */
   readonly errorDismissed: boolean;
 }
@@ -135,6 +139,7 @@ export function freezeSessionSnapshot(state: DocumentSessionSnapshot): DocumentS
   Object.freeze(state.operations.active);
   Object.freeze(state.operations);
   if (state.lastError) Object.freeze(state.lastError);
+  if (state.syncError) Object.freeze(state.syncError);
   return Object.freeze(state);
 }
 
@@ -143,10 +148,12 @@ export function createDocumentSessionState(): DocumentSessionSnapshot {
     docId: null,
     sessionGeneration: 0,
     loadRequestId: 0,
+    versionWatermark: 0,
     load: { status: 'idle' },
     draft: { status: 'closed' },
     operations: { active: {} },
     lastError: null,
+    syncError: null,
     errorDismissed: false,
   });
 }
@@ -213,6 +220,10 @@ export function selectError(state: DocumentSessionSnapshot): SessionError | null
   return state.load.status === 'error' ? state.load.error : null;
 }
 
+export function selectSyncError(state: DocumentSessionSnapshot): SessionError | null {
+  return state.syncError;
+}
+
 /** The current document revision, when the host provides one. */
 export function selectRevision(state: DocumentSessionSnapshot): number | null {
   const loadedDocument = selectDocument(state);
@@ -246,6 +257,10 @@ export function sessionStateViolations(state: DocumentSessionSnapshot): string[]
     )
       violations.push('the loaded document is not the active document');
   }
+  if (!validVersion(state.versionWatermark))
+    violations.push('the version watermark must be a non-negative safe integer');
+  if (state.load.status === 'ready' && state.versionWatermark < state.load.document.version)
+    violations.push('the version watermark cannot lag the loaded document version');
   if (state.draft.status === 'open') {
     if (state.docId === null || state.draft.docId !== state.docId)
       violations.push('the draft belongs to another document');
@@ -253,6 +268,8 @@ export function sessionStateViolations(state: DocumentSessionSnapshot): string[]
       violations.push('an editable draft requires a loaded authoritative document');
     if (!validVersion(state.draft.baseVersion) || !validVersion(state.draft.revision))
       violations.push('the draft versions must be non-negative safe integers');
+    if (state.versionWatermark < state.draft.baseVersion)
+      violations.push('the version watermark cannot lag the draft base version');
     if (state.draft.save.status === 'saving') {
       if (typeof state.draft.save.operationId !== 'string' || state.draft.save.operationId === '')
         violations.push('a saving draft requires an operation identity');
@@ -278,6 +295,7 @@ export function sessionStateViolations(state: DocumentSessionSnapshot): string[]
       violations.push('an operation token must be a positive safe integer');
   }
   if (!validSessionError(state.lastError)) violations.push('invalid session error');
+  if (!validSessionError(state.syncError)) violations.push('invalid sync error');
   return violations;
 }
 
@@ -312,10 +330,12 @@ export function openDocumentState(
     docId,
     sessionGeneration: state.sessionGeneration + 1,
     loadRequestId: state.loadRequestId + 1,
+    versionWatermark: 0,
     load: docId === null ? { status: 'idle' } : { status: 'loading', docId },
     draft: { status: 'closed' },
     operations: { active: {} },
     lastError: null,
+    syncError: null,
     errorDismissed: false,
   };
 }
@@ -349,7 +369,13 @@ function reconcileDraft(
       content: reviewDocument.content,
       remote: null,
       dismissedRemoteVersion: null,
-      save: { ...draft.save, status: 'idle', submittedContent: null, operationId: null },
+      save: {
+        ...draft.save,
+        status: 'idle',
+        submittedContent: null,
+        operationId: null,
+        error: null,
+      },
     };
   }
   const ownSavingEcho =
@@ -381,6 +407,8 @@ export function acceptDocumentSnapshot(
 ): DocumentSessionSnapshot {
   if (state.docId !== docId || state.loadRequestId !== requestId || reviewDocument.id !== docId)
     return state;
+  if (!validVersion(reviewDocument.version) || reviewDocument.version < state.versionWatermark)
+    return state;
   const current = state.load.status === 'ready' ? state.load.document : null;
   if (
     current &&
@@ -392,8 +420,10 @@ export function acceptDocumentSnapshot(
   const frozen = freezeReviewDocument(reviewDocument);
   return {
     ...state,
+    versionWatermark: Math.max(state.versionWatermark, frozen.version),
     load: { status: 'ready', docId, document: frozen },
     draft: state.draft.status === 'open' ? reconcileDraft(state.draft, frozen) : state.draft,
+    syncError: null,
   };
 }
 
@@ -415,6 +445,7 @@ export function failDocumentLoad(
     ...state,
     load: { status: 'error', docId, error },
     draft: { status: 'closed' },
+    syncError: null,
     errorDismissed: false,
   };
 }
@@ -433,6 +464,7 @@ export function markDocumentDeleted(
     load: { status: 'error', docId, error },
     draft: { status: 'closed' },
     operations: { active: {} },
+    syncError: null,
     errorDismissed: false,
   };
 }
@@ -443,6 +475,8 @@ export function acceptMutationSnapshot(
   reviewDocument: ReviewDocument,
 ): DocumentSessionSnapshot {
   if (state.load.status !== 'ready' || reviewDocument.id !== state.docId) return state;
+  if (!validVersion(reviewDocument.version) || reviewDocument.version < state.versionWatermark)
+    return state;
   const current = state.load.document;
   if (
     Number.isSafeInteger(current.revision) &&
@@ -453,8 +487,10 @@ export function acceptMutationSnapshot(
   const frozen = freezeReviewDocument(reviewDocument);
   return {
     ...state,
+    versionWatermark: Math.max(state.versionWatermark, frozen.version),
     load: { status: 'ready', docId: state.docId!, document: frozen },
     draft: state.draft.status === 'open' ? reconcileDraft(state.draft, frozen) : state.draft,
+    syncError: null,
   };
 }
 
@@ -499,6 +535,9 @@ export function updateDraftState(
       save: {
         ...draft.save,
         status: saving ? 'saving' : clean ? 'idle' : 'unsaved',
+        // Leaving the error state must not keep an error that the invariant
+        // only permits together with the error status.
+        error: null,
         // A new content intent must not reuse the identity of an unreconciled attempt.
         operationId: saving ? draft.save.operationId : null,
       },
@@ -530,25 +569,62 @@ export interface DraftSaveSuccess {
   readonly draftId: number;
   readonly content: string;
   readonly version: number | undefined;
+  /** Authoritative content returned by updateDocument; defaults to the submitted content. */
+  readonly documentContent?: string;
+  /** Authoritative revision returned by updateDocument, when the host supplies it. */
+  readonly revision?: number;
 }
 
 export function finishDraftSaveSuccess(
   state: DocumentSessionSnapshot,
-  { draftId, content, version }: DraftSaveSuccess,
+  { draftId, content, version, documentContent, revision }: DraftSaveSuccess,
 ): DocumentSessionSnapshot {
   if (state.draft.status !== 'open' || state.draft.id !== draftId) return state;
   const draft = state.draft;
   const baseVersion = version ?? draft.baseVersion + 1;
+  let load = state.load;
+  let versionWatermark = Math.max(state.versionWatermark, baseVersion);
+  if (
+    state.load.status === 'ready' &&
+    state.load.document.id === draft.docId &&
+    baseVersion >= state.load.document.version
+  ) {
+    const current = state.load.document;
+    const nextRevision =
+      revision !== undefined &&
+      Number.isSafeInteger(revision) &&
+      revision >= (current.revision ?? 0)
+        ? revision
+        : current.revision;
+    load = {
+      status: 'ready',
+      docId: state.load.docId,
+      document: {
+        ...current,
+        version: baseVersion,
+        content: documentContent ?? content,
+        ...(nextRevision === undefined ? {} : { revision: nextRevision }),
+      },
+    };
+    versionWatermark = Math.max(versionWatermark, baseVersion);
+  } else if (state.load.status === 'ready') {
+    versionWatermark = Math.max(versionWatermark, state.load.document.version);
+  }
   const saveStatus: EditorSaveStatus = draft.content === content ? 'saved' : 'unsaved';
   return {
     ...state,
+    versionWatermark,
+    load,
     draft: {
       ...draft,
       baseVersion,
       baseContent: content,
       save: { status: saveStatus, operationId: null, submittedContent: null, error: null },
-      remote: null,
-      dismissedRemoteVersion: null,
+      remote: draft.remote && draft.remote.version > baseVersion ? draft.remote : null,
+      dismissedRemoteVersion:
+        draft.dismissedRemoteVersion !== null && draft.dismissedRemoteVersion > baseVersion
+          ? draft.dismissedRemoteVersion
+          : null,
     },
   };
 }
@@ -610,9 +686,11 @@ export function resetDraftFromDocument(
   reviewDocument: ReviewDocument,
 ): DocumentSessionSnapshot {
   if (state.docId !== reviewDocument.id) return state;
+  if (reviewDocument.version < state.versionWatermark) return state;
   if (state.draft.status !== 'open') return state;
   return {
     ...state,
+    versionWatermark: Math.max(state.versionWatermark, reviewDocument.version),
     draft: {
       status: 'open',
       id: draftId,
@@ -671,12 +749,24 @@ export function setSessionErrorState(
   return { ...state, lastError: error, errorDismissed: false };
 }
 
+export function setSyncErrorState(
+  state: DocumentSessionSnapshot,
+  error: SessionError,
+): DocumentSessionSnapshot {
+  return { ...state, syncError: error };
+}
+
+export function clearSyncErrorState(state: DocumentSessionSnapshot): DocumentSessionSnapshot {
+  if (state.syncError === null) return state;
+  return { ...state, syncError: null };
+}
+
 export function clearLastErrorState(state: DocumentSessionSnapshot): DocumentSessionSnapshot {
   if (state.lastError === null) return state;
   return { ...state, lastError: null };
 }
 
 export function dismissSessionErrorState(state: DocumentSessionSnapshot): DocumentSessionSnapshot {
-  if (state.lastError === null && state.errorDismissed) return state;
-  return { ...state, lastError: null, errorDismissed: true };
+  if (state.lastError === null && state.syncError === null && state.errorDismissed) return state;
+  return { ...state, lastError: null, syncError: null, errorDismissed: true };
 }

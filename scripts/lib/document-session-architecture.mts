@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import ts from 'typescript';
 import { moduleDependencies } from './architecture-dependencies.mts';
+import { createTypeScriptSourceProgram } from './typescript-source-program.mts';
 
 export interface DocumentSessionSource {
   file: string;
@@ -14,6 +15,7 @@ export const DOCUMENT_SESSION_STATE_FILE = 'packages/review-ui/src/document-sess
 
 const STATE_FILE = DOCUMENT_SESSION_STATE_FILE;
 const CONTROLLER_FILE = DOCUMENT_SESSION_CONTROLLER_FILE;
+const workspaceRoot = path.resolve(import.meta.dirname, '../..');
 
 const allows = (file: string): { values: readonly string[]; types: readonly string[] } => {
   if (file === CONTROLLER_FILE)
@@ -55,54 +57,69 @@ const DOM_GLOBALS = new Set([
   'chrome',
 ]);
 
-function collectBindingNames(name: ts.BindingName, into: Set<string>): void {
-  if (ts.isIdentifier(name)) {
-    into.add(name.text);
-    return;
-  }
-  for (const element of name.elements) {
-    if (ts.isOmittedExpression(element)) continue;
-    collectBindingNames(element.name, into);
-  }
+const DOM_DECLARATION =
+  /(?:^|[\\/])(?:lib\.(?:dom|webworker)(?:\.[^\\/]+)?\.d\.ts|@types[\\/]chrome[\\/].*\.d\.ts)$/u;
+
+function isExpressionIdentifier(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  return !(
+    (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+    (ts.isPropertyAssignment(parent) && parent.name === node) ||
+    (ts.isPropertySignature(parent) && parent.name === node) ||
+    (ts.isPropertyDeclaration(parent) && parent.name === node) ||
+    (ts.isMethodDeclaration(parent) && parent.name === node) ||
+    (ts.isMethodSignature(parent) && parent.name === node) ||
+    (ts.isBindingElement(parent) && parent.propertyName === node) ||
+    (ts.isImportSpecifier(parent) && parent.propertyName === node)
+  );
 }
 
-/** Find identifiers that resolve to host/runtime globals instead of a local declaration. */
-export function hostGlobalAccessViolations(file: string, source: string): string[] {
-  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const declared = new Set<string>();
-  const collectDeclarations = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node)) collectBindingNames(node.name, declared);
-    else if (ts.isParameter(node)) collectBindingNames(node.name, declared);
-    else if (ts.isFunctionDeclaration(node) && node.name) declared.add(node.name.text);
-    else if (ts.isClassDeclaration(node) && node.name) declared.add(node.name.text);
-    else if (ts.isImportClause(node) && node.name) declared.add(node.name.text);
-    else if (ts.isImportSpecifier(node)) declared.add(node.name.text);
-    else if (ts.isNamespaceImport(node)) declared.add(node.name.text);
-    else if (ts.isCatchClause(node) && node.variableDeclaration) {
-      collectBindingNames(node.variableDeclaration.name, declared);
-    }
-    ts.forEachChild(node, collectDeclarations);
-  };
-  collectDeclarations(parsed);
+/**
+ * Find DOM/host identifiers using the TypeScript checker, not a file-wide name
+ * list: a local declaration in one scope can shadow a global without hiding a
+ * real global access in another scope.
+ */
+export function hostGlobalAccessViolations(
+  file: string,
+  source: string,
+  root: string = workspaceRoot,
+): string[] {
+  const normalizedFile = file.split(path.sep).join('/');
+  const program = createTypeScriptSourceProgram([{ file: normalizedFile, source }], root);
+  const checker = program.getTypeChecker();
+  const sourceFile = program.getSourceFile(path.resolve(root, normalizedFile));
+  if (!sourceFile) throw new Error(`Unable to resolve source file for architecture check: ${file}`);
   const violations = new Set<string>();
   const visit = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && DOM_GLOBALS.has(node.text) && !declared.has(node.text)) {
-      const parent = node.parent;
-      const isPropertyName =
-        (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
-        (ts.isPropertyAssignment(parent) && parent.name === node) ||
-        (ts.isPropertySignature(parent) && parent.name === node) ||
-        (ts.isPropertyDeclaration(parent) && parent.name === node) ||
-        (ts.isMethodDeclaration(parent) && parent.name === node) ||
-        (ts.isMethodSignature(parent) && parent.name === node) ||
-        (ts.isBindingElement(parent) && parent.propertyName === node) ||
-        (ts.isImportSpecifier(parent) && parent.propertyName === node);
-      if (!isPropertyName) violations.add(node.text);
+    if (ts.isIdentifier(node) && DOM_GLOBALS.has(node.text) && isExpressionIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      const resolved =
+        symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0
+          ? checker.getAliasedSymbol(symbol)
+          : symbol;
+      const declarations = resolved?.declarations ?? [];
+      const hostGlobal =
+        declarations.length === 0 ||
+        declarations.some((declaration) =>
+          DOM_DECLARATION.test(declaration.getSourceFile().fileName.replaceAll('\\', '/')),
+        );
+      if (hostGlobal) violations.add(node.text);
     }
     ts.forEachChild(node, visit);
   };
-  visit(parsed);
+  visit(sourceFile);
   return [...violations];
+}
+
+function hasExportedFunction(source: string, file: string, name: string): boolean {
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  return parsed.statements.some(
+    (statement) =>
+      ts.isFunctionDeclaration(statement) &&
+      statement.name?.text === name &&
+      statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ===
+        true,
+  );
 }
 
 /**
@@ -110,7 +127,10 @@ export function hostGlobalAccessViolations(file: string, source: string): string
  * The allowlists are absolute: any new dependency has to be an intentional
  * architecture change, not an accidental React, storage or host-runtime import.
  */
-export function assertDocumentSessionArchitecture(files: readonly DocumentSessionSource[]): void {
+export function assertDocumentSessionArchitecture(
+  files: readonly DocumentSessionSource[],
+  root: string = workspaceRoot,
+): void {
   const byFile = new Map(files.map(({ file, source }) => [file, source]));
   const controller = byFile.get(CONTROLLER_FILE);
   assert.ok(controller, `missing document session controller: ${CONTROLLER_FILE}`);
@@ -128,28 +148,31 @@ export function assertDocumentSessionArchitecture(files: readonly DocumentSessio
         `${file} imports forbidden dependency ${dependency.specifier} (${normalized})`,
       );
     }
-    const globals = hostGlobalAccessViolations(file, source);
+    const globals = hostGlobalAccessViolations(file, source, root);
     assert.deepEqual(globals, [], `${file} must not access host globals: ${globals.join(', ')}`);
   }
 
-  assert.match(
-    controller,
-    /createDocumentChangeSync\(/,
+  const controllerDependencies = new Set(
+    moduleDependencies(CONTROLLER_FILE, controller).map(({ specifier }) =>
+      normalizeSpecifier(CONTROLLER_FILE, specifier),
+    ),
+  );
+  assert.ok(
+    controllerDependencies.has('packages/review-ui/src/document-change-sync.ts'),
     'the controller must receive change events through the shared change sync',
   );
-  assert.match(
-    controller,
-    /review\.request\(method,\s*args\)/,
-    'the controller must use the typed Review API request',
+  assert.ok(
+    controllerDependencies.has('@cospace/adapter-contract'),
+    'the controller must use the typed Review API contract',
   );
-  assert.match(
-    controller,
-    /review\.subscribeChanges\b/,
-    'the controller must take change events from the Review API feed',
+  assert.ok(
+    controllerDependencies.has('packages/review-ui/src/document-session-state.ts'),
+    'the controller must apply the pure session state transitions',
   );
-  assert.match(
-    state,
-    /export function sessionStateViolations[\s\S]*export function assertSessionInvariants/,
-    'the state module must expose its invariant validator',
-  );
+  for (const validator of ['sessionStateViolations', 'assertSessionInvariants']) {
+    assert.ok(
+      hasExportedFunction(state, STATE_FILE, validator),
+      `the session state module must export ${validator}`,
+    );
+  }
 }

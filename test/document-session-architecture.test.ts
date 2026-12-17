@@ -113,6 +113,24 @@ test('DOM and host globals are rejected unless declared locally by the bridge', 
     ),
     [],
   );
+  const scopedMutation = `${base.source}
+export function localDocument() {
+  const document = { body: 'local' };
+  return document.body;
+}
+export function globalDocument() {
+  return document.body.innerHTML;
+}
+`;
+  const scopedViolations = hostGlobalAccessViolations(
+    DOCUMENT_SESSION_CONTROLLER_FILE,
+    scopedMutation,
+  );
+  assert.deepEqual(
+    scopedViolations,
+    ['document'],
+    'a local declaration in one function must not hide a global access in another scope',
+  );
 });
 
 test('published snapshots reject mutation at compile time and at runtime', () => {

@@ -83,7 +83,7 @@ export function SpaceDocumentView({
             return false;
           if (current.editDirty) {
             try {
-              await current.persistEdit({ showError: true });
+              if (!(await current.persistEdit({ showError: true }))) return false;
             } catch {
               return false;
             }

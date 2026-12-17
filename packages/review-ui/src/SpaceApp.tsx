@@ -877,9 +877,9 @@ function SpaceAppContent({
         </div>
       )}
       <SpaceAlertDialog
-        open={Boolean(error || review.error)}
+        open={Boolean(error || review.error || review.syncError)}
         title={t('dialog.errorTitle')}
-        description={error || review.error}
+        description={error || review.error || review.syncError}
         closeLabel={t('dialog.close')}
         confirmLabel={t('dialog.dismiss')}
         onClose={() => {

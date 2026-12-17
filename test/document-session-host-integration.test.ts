@@ -21,6 +21,7 @@ import {
   selectDocument,
   selectEditDirty,
   selectEditSaveError,
+  selectError,
   selectRemoteVersion,
   selectSuggestions,
 } from '../packages/review-ui/src/document-session-state.ts';
@@ -266,6 +267,105 @@ test('two controller surfaces stay consistent through the real kernel and change
   } finally {
     first.dispose();
     second.dispose();
+    host.close();
+    services.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a real kernel replays an uncertain comment retry without duplicates and survives a sync failure', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-session-remediation-'));
+  const services = createServices(home);
+  const host = createHostApi({
+    kernel: services.kernel,
+    prompt: async () => ({ accepted: true }),
+    resolveTarget: async () => ({ sessionId: 'session-1' }),
+  });
+  try {
+    const created = await host.dispatch('createDocument', {
+      content: 'hello world',
+      operationId: 'remediation-create',
+    });
+    const docId = created.id;
+    let dropCreateResponse = false;
+    let failNextRead = false;
+    const createOperationIds: string[] = [];
+    async function request<K extends ReviewApiMethod>(
+      method: K,
+      args: ReviewApiRequestMap[K],
+    ): Promise<ReviewApiResultMap[K]> {
+      if (method === 'readDocument' && failNextRead) {
+        failNextRead = false;
+        throw Object.assign(new Error('sync failed'), { code: 'REQUEST_FAILED' });
+      }
+      if (method === 'createComment') {
+        const input = args as ReviewApiRequestMap['createComment'];
+        createOperationIds.push(input.operationId ?? '');
+      }
+      const result = await host.dispatch(method, args);
+      if (method === 'createComment' && dropCreateResponse) {
+        dropCreateResponse = false;
+        throw Object.assign(new Error('lost response'), { code: 'REQUEST_FAILED' });
+      }
+      return result;
+    }
+    const api = createReviewApi({ request });
+    let uiId = 0;
+    const controller = createDocumentSessionController({
+      review: api,
+      getEnvironment: () => ({
+        sessionId: 'session-1',
+        canCopy: false,
+        canSend: false,
+        canCreate: false,
+        conversation: null,
+      }),
+      requestId: () => `ui-${++uiId}`,
+      autosaveDelayMs: 0,
+    });
+    try {
+      await controller.openDocument(docId);
+      const comment = {
+        quote: 'hello',
+        body: 'note',
+        anchor: { from: 0, to: 5, version: 0 },
+      };
+      // The kernel commits the comment, but its response is lost in transit.
+      dropCreateResponse = true;
+      assert.equal(await controller.addComment(comment), null);
+      assert.equal(selectError(controller.getSnapshot())?.code, 'REQUEST_FAILED');
+      assert.equal(services.space.readDocument(docId)?.comments.length, 1);
+
+      // Retrying the same business intent replays the original operation id.
+      const replayed = await controller.addComment(comment);
+      assert.ok(replayed);
+      assert.equal(createOperationIds.length, 2);
+      assert.equal(createOperationIds[1], createOperationIds[0]);
+      assert.equal(services.space.readDocument(docId)?.comments.length, 1);
+      assert.equal(selectComments(controller.getSnapshot()).length, 1);
+
+      // A committed mutation followed by a failed refresh stays successful.
+      const current = selectDocument(controller.getSnapshot())!;
+      failNextRead = true;
+      const second = await controller.addComment({
+        quote: 'world',
+        body: 'second',
+        anchor: { from: 6, to: 11, version: current.version },
+      });
+      assert.ok(second, 'the committed comment survives the failed refresh');
+      assert.equal(controller.getSnapshot().syncError?.code, 'REQUEST_FAILED');
+      assert.equal(selectError(controller.getSnapshot()), null);
+      assert.equal(selectComments(controller.getSnapshot()).length, 1);
+      assert.equal(services.space.readDocument(docId)?.comments.length, 2);
+
+      await controller.reload();
+      assert.equal(controller.getSnapshot().syncError, null);
+      assert.equal(selectComments(controller.getSnapshot()).length, 2);
+      assert.equal(services.space.readDocument(docId)?.comments.length, 2);
+    } finally {
+      controller.dispose();
+    }
+  } finally {
     host.close();
     services.close();
     rmSync(home, { recursive: true, force: true });

@@ -38,6 +38,7 @@ import {
   selectError,
   selectRemoteVersion,
   selectSuggestions,
+  selectSyncError,
   type DocumentSessionSnapshot,
 } from './document-session-state.ts';
 import type { ReviewSendAdapter, SpaceApi, SpaceReviewAdapter } from './space-adapter.ts';
@@ -280,6 +281,8 @@ export function useSpaceReview(
   const editInitialContent = selectEditingContent(view);
   const sessionError = selectError(view);
   const error = sessionError ? errorText(sessionError.cause, latest.current.t) : '';
+  const syncFailure = selectSyncError(view);
+  const syncError = syncFailure ? `${t('error.syncFailed')} (${safeErrorCode(syncFailure)})` : '';
   const autoFocus = doc?.id === autoEditDocId;
 
   useEffect(() => {
@@ -354,17 +357,19 @@ export function useSpaceReview(
     }
     const controller = store.controller;
     if (!controller) return null;
+    const generation = controller.getSnapshot().sessionGeneration;
     const created = await controller.addComment({
       quote: selection.quote,
       body: draft.trim(),
       anchor: { from: selection.from, to: selection.to, version: selection.version },
     });
+    if (docIdRef.current !== docId || controller.getSnapshot().sessionGeneration !== generation)
+      return null;
     if (!created) {
       const failure = controller.getSnapshot().lastError;
       if (failure) setMessage(errorText(failure.cause, latest.current.t));
       return null;
     }
-    if (docIdRef.current !== docId) return null;
     setDraft('');
     setActiveComment(created.id);
     return created;
@@ -373,15 +378,22 @@ export function useSpaceReview(
   const deleteComment = async (id: string) => {
     const controller = store.controller;
     if (!controller) return false;
-    return controller.deleteComment(id);
+    const generation = controller.getSnapshot().sessionGeneration;
+    const deleted = await controller.deleteComment(id);
+    return deleted && controller.getSnapshot().sessionGeneration === generation;
   };
 
   const send = async (mode?: SendMode) => {
     const controller = store.controller;
     if (!controller) return null;
     const capturedDocId = docIdRef.current;
+    const capturedGeneration = controller.getSnapshot().sessionGeneration;
     const result = await controller.sendComments(mode);
-    if (docIdRef.current !== capturedDocId) return result;
+    if (
+      docIdRef.current !== capturedDocId ||
+      controller.getSnapshot().sessionGeneration !== capturedGeneration
+    )
+      return result;
     setActiveComment(null);
     if (
       result &&
@@ -472,6 +484,7 @@ export function useSpaceReview(
     message,
     setMessage,
     error,
+    syncError,
     dismissError,
     surface,
     cardRefs,

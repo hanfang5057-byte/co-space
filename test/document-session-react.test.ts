@@ -141,3 +141,85 @@ test(
     });
   },
 );
+
+test(
+  'a committed comment with a failed refresh keeps its success result and reports a separate sync error',
+  { skip: !chromeBinary && 'Chromium executable missing; set CHROME_BIN', timeout: 30000 },
+  async () => {
+    const entry = `
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {useSpaceReview} from './packages/review-ui/src/SpaceApp.tsx';
+      const documentState = {
+        id: 'doc-1',
+        title: 'Sync failure',
+        content: 'hello world',
+        version: 0,
+        revision: 1,
+        suggestions: [],
+        comments: [],
+      };
+      let reads = 0;
+      const request = async (method, args) => {
+        if (method === 'readDocument') {
+          reads += 1;
+          if (reads > 1)
+            throw Object.assign(new Error('refresh failed'), {code: 'REQUEST_FAILED'});
+          return structuredClone(documentState);
+        }
+        if (method === 'createComment') {
+          return {
+            id: 'comment-1',
+            docId: args.docId,
+            quote: args.quote,
+            body: args.body,
+            anchor: args.anchor,
+            status: 'pending',
+          };
+        }
+        return {};
+      };
+      const adapter = {capabilities: {available: []}, conversation: {}, clipboard: {}};
+      function App() {
+        const review = useSpaceReview(request, 'doc-1', null, (key) => key, adapter, null);
+        window.__review = review;
+        return null;
+      }
+      createRoot(document.getElementById('root')).render(<App/>);
+    `;
+    await withBrowserPage(entry, async (page) => {
+      await until(
+        async () => Boolean(await page.evaluate('Boolean(window.__review && window.__review.doc)')),
+        'the review did not load',
+      );
+      await page.evaluate(`(() => {
+        window.__review.setSelection({quote: 'hello', from: 0, to: 5, version: 0});
+        window.__review.setDraft('check this');
+      })()`);
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(
+              `Boolean(window.__review.selection) && window.__review.draft === 'check this'`,
+            ),
+          ),
+        'the comment composer state did not update',
+      );
+      const created = (await page.evaluate('window.__review.addComment()')) as {
+        id?: string;
+      } | null;
+      assert.equal(created?.id, 'comment-1');
+      const state = JSON.parse(
+        String(
+          await page.evaluate(
+            'JSON.stringify({draft: window.__review.draft, activeComment: window.__review.activeComment, error: window.__review.error, syncError: window.__review.syncError})',
+          ),
+        ),
+      ) as { draft: string; activeComment: string | null; error: string; syncError: string };
+      assert.equal(state.draft, '', 'the committed comment clears the composer draft');
+      assert.equal(state.activeComment, 'comment-1');
+      assert.equal(state.error, '', 'a sync failure is not a failed comment mutation');
+      assert.match(state.syncError, /^error\.syncFailed /);
+    });
+  },
+);

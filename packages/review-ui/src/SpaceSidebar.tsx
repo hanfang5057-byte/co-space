@@ -70,9 +70,9 @@ function SpaceSidebarContent({ useTabInfo, adapter, t = fallbackT, theme }: Side
         {review.doc ? review.message : ''}
       </div>
       <SpaceAlertDialog
-        open={Boolean(review.error)}
+        open={Boolean(review.error || review.syncError)}
         title={t('dialog.errorTitle')}
-        description={review.error}
+        description={review.error || review.syncError}
         closeLabel={t('dialog.close')}
         confirmLabel={t('dialog.dismiss')}
         onClose={review.dismissError}

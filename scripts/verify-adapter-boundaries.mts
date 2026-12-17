@@ -97,6 +97,7 @@ assertReviewApiArchitecture(
 );
 assertDocumentSessionArchitecture(
   reviewApiSources.map(([file, source]) => ({ file: file.replaceAll('\\', '/'), source })),
+  root,
 );
 
 const rootManifestValue = await readJson('package.json');

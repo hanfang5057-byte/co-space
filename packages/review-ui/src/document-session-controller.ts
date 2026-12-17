@@ -48,6 +48,7 @@ import {
   selectRevision,
   sessionError,
   setSessionErrorState,
+  setSyncErrorState,
   settleSavedState as settleSavedStateTransition,
   startEditingState,
   toSessionError,
@@ -142,7 +143,30 @@ interface OperationEntry {
 
 interface DraftSaveLoop {
   draftId: number;
+  showError: boolean;
   promise: Promise<boolean>;
+}
+
+interface SessionOwner {
+  readonly docId: string;
+  readonly generation: number;
+}
+
+interface DraftOwner extends SessionOwner {
+  readonly draftId: number;
+}
+
+interface IntentRecord {
+  readonly docId: string;
+  readonly fingerprint: string;
+  readonly operationId: string;
+  readonly owner: number;
+}
+
+interface IntentClaim {
+  readonly mapKey: string;
+  readonly operationId: string;
+  readonly owner: number;
 }
 
 const defaultTimers: SessionTimerSet = {
@@ -157,7 +181,6 @@ const defaultTimers: SessionTimerSet = {
  */
 const DEFINITE_OPERATION_ERRORS = new Set([
   'INVALID_INPUT',
-  'INVALID_RESPONSE',
   'VERSION_CONFLICT',
   'SUGGESTION_CONFLICT',
   'DECISION_CONFLICT',
@@ -192,13 +215,12 @@ export function createDocumentSessionController(
   let nextDraftId = 1;
   let nextOperationToken = 1;
   let activeSave: DraftSaveLoop | null = null;
-  let activeSaveShowError = false;
   let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   let activeLoadAbort: AbortController | null = null;
   let latestLoad: { requestId: number; promise: Promise<ReviewDocument | null> } | null = null;
   const listeners = new Set<() => void>();
   const inFlight = new Map<string, OperationEntry>();
-  const intentIds = new Map<string, { fingerprint: string; operationId: string }>();
+  const intents = new Map<string, IntentRecord>();
 
   function commit(next: DocumentSessionSnapshot): void {
     if (disposed || next === state) return;
@@ -233,22 +255,42 @@ export function createDocumentSessionController(
     }, autosaveDelayMs);
   }
 
-  function operationIdFor(key: string, fingerprint: string): string {
-    const prior = intentIds.get(key);
-    if (prior && prior.fingerprint === fingerprint) return prior.operationId;
+  function claimIntent(
+    key: string,
+    docId: string,
+    fingerprint: string,
+    owner: number,
+  ): IntentClaim {
+    // The intent identity includes operation kind, document and normalized
+    // request parameters, so unrelated intents never share or clear an id.
+    const mapKey = `${key}\u0000${docId}\u0000${fingerprint}`;
+    const prior = intents.get(mapKey);
+    if (prior) {
+      if (prior.owner !== owner) intents.set(mapKey, { ...prior, owner });
+      return { mapKey, operationId: prior.operationId, owner };
+    }
     const operationId = requestId();
-    intentIds.set(key, { fingerprint, operationId });
-    return operationId;
+    intents.set(mapKey, { docId, fingerprint, operationId, owner });
+    return { mapKey, operationId, owner };
   }
 
-  function clearIntent(key: string, operationId: string): void {
-    const prior = intentIds.get(key);
-    if (prior?.operationId === operationId) intentIds.delete(key);
+  function releaseIntent(claim: IntentClaim): void {
+    const prior = intents.get(claim.mapKey);
+    if (prior && prior.operationId === claim.operationId && prior.owner === claim.owner)
+      intents.delete(claim.mapKey);
+  }
+
+  function rejectIntent(claim: IntentClaim): void {
+    const prior = intents.get(claim.mapKey);
+    if (prior && prior.owner === claim.owner) intents.delete(claim.mapKey);
+  }
+
+  function rejectIntentsOwnedBy(owner: number): void {
+    for (const [mapKey, record] of intents) if (record.owner === owner) intents.delete(mapKey);
   }
 
   function resetInFlight(): void {
     inFlight.clear();
-    intentIds.clear();
     activeSave = null;
     clearAutosaveTimer();
   }
@@ -261,6 +303,24 @@ export function createDocumentSessionController(
       // An already settled AbortController is harmless.
     }
     activeLoadAbort = null;
+  }
+
+  function currentOwner(): SessionOwner | null {
+    if (disposed || state.docId === null) return null;
+    return { docId: state.docId, generation: state.sessionGeneration };
+  }
+
+  function ownsSession(owner: SessionOwner): boolean {
+    return !disposed && state.docId === owner.docId && state.sessionGeneration === owner.generation;
+  }
+
+  function currentDraftOwner(owner: SessionOwner): DraftOwner | null {
+    if (!ownsSession(owner) || state.draft.status !== 'open') return null;
+    return { ...owner, draftId: state.draft.id };
+  }
+
+  function ownsDraft(owner: DraftOwner): boolean {
+    return ownsSession(owner) && state.draft.status === 'open' && state.draft.id === owner.draftId;
   }
 
   function runOperation<T>(
@@ -279,7 +339,7 @@ export function createDocumentSessionController(
         return await run(token);
       } catch (error) {
         if (!disposed) {
-          if (!keepsIntentAfterFailure(error)) intentIds.delete(key);
+          if (!keepsIntentAfterFailure(error)) rejectIntentsOwnedBy(token);
           if (state.operations.active[key] === token)
             commit(setSessionErrorState(state, toSessionError(error)));
         }
@@ -344,6 +404,7 @@ export function createDocumentSessionController(
           return supersededLoad(docId, generation, requestId);
         if (!wasReady)
           commit(failDocumentLoad(state, { docId, requestId, error: toSessionError(error) }));
+        else commit(setSyncErrorState(state, toSessionError(error)));
         throw error;
       }
       if (activeLoadAbort === controller) activeLoadAbort = null;
@@ -393,6 +454,20 @@ export function createDocumentSessionController(
     return null;
   }
 
+  /**
+   * Refresh after a confirmed mutation. A failed refresh is a sync failure,
+   * never a mutation failure: reload has already recorded syncError for the
+   * still-current session, and the caller keeps its committed result.
+   */
+  async function refreshAfterMutation(owner: SessionOwner): Promise<void> {
+    if (!ownsSession(owner)) return;
+    try {
+      await reload(owner.docId);
+    } catch {
+      // reload records syncError for the current session; leave callers intact.
+    }
+  }
+
   async function openDocument(docId: string | null): Promise<void> {
     if (disposed) return;
     const next = openDocumentState(state, docId);
@@ -424,7 +499,7 @@ export function createDocumentSessionController(
     scheduleAutosave();
   }
 
-  async function runSaveLoop(draftId: number): Promise<boolean> {
+  async function runSaveLoop(draftId: number, loop: DraftSaveLoop): Promise<boolean> {
     while (true) {
       if (disposed) return false;
       if (state.draft.status !== 'open' || state.draft.id !== draftId) return false;
@@ -432,9 +507,16 @@ export function createDocumentSessionController(
       if (draft.content === draft.baseContent) return true;
       const docId = state.docId;
       if (docId === null) return false;
-      const generation = state.sessionGeneration;
+      const owner: SessionOwner = { docId, generation: state.sessionGeneration };
       const content = draft.content;
-      const operationId = draft.save.operationId ?? requestId();
+      const saveKey = `save:${docId}`;
+      const claim = claimIntent(
+        saveKey,
+        docId,
+        `${docId}|${draft.baseVersion}|${content}`,
+        draftId,
+      );
+      const operationId = claim.operationId;
       commit(beginDraftSave(state, { draftId, content, operationId }));
       let result: ReviewApiResultMap['updateDocument'];
       try {
@@ -445,38 +527,41 @@ export function createDocumentSessionController(
           operationId,
         });
       } catch (error) {
-        if (
-          disposed ||
-          state.sessionGeneration !== generation ||
-          state.docId !== docId ||
-          state.draft.status !== 'open' ||
-          state.draft.id !== draftId
-        )
-          return false;
+        const keep = keepsIntentAfterFailure(error);
+        if (!keep) rejectIntent(claim);
+        const stillSameDraft =
+          ownsSession(owner) && state.draft.status === 'open' && state.draft.id === draftId;
+        if (!stillSameDraft) return false;
         commit(
           finishDraftSaveFailure(state, {
             draftId,
             error: toSessionError(error),
-            showError: activeSaveShowError,
-            operationId:
-              state.draft.content === content && keepsIntentAfterFailure(error)
-                ? state.draft.save.operationId
-                : null,
+            showError: loop.showError,
+            operationId: state.draft.content === content && keep ? operationId : null,
           }),
         );
         throw error;
       }
-      if (
-        disposed ||
-        state.sessionGeneration !== generation ||
-        state.docId !== docId ||
-        state.draft.status !== 'open' ||
-        state.draft.id !== draftId
-      )
+      if (!ownsSession(owner) || state.draft.status !== 'open' || state.draft.id !== draftId) {
+        // The request may have committed, so its idempotency record is settled
+        // only for this exact owner; a newer claim keeps its own identity.
+        releaseIntent(claim);
         return false;
+      }
+      releaseIntent(claim);
       const version = Number.isSafeInteger(result?.version) ? result.version : undefined;
-      commit(finishDraftSaveSuccess(state, { draftId, content, version }));
-      void reload(docId).catch(() => {});
+      const documentContent = typeof result?.content === 'string' ? result.content : content;
+      const revision = Number.isSafeInteger(result?.revision) ? result.revision : undefined;
+      commit(
+        finishDraftSaveSuccess(state, {
+          draftId,
+          content,
+          version,
+          documentContent,
+          revision,
+        }),
+      );
+      void refreshAfterMutation(owner);
       if (state.draft.status !== 'open' || state.draft.content === state.draft.baseContent)
         return true;
     }
@@ -490,64 +575,71 @@ export function createDocumentSessionController(
       );
     const draftId = state.draft.id;
     if (activeSave && activeSave.draftId === draftId) {
-      if (saveOptions.showError) activeSaveShowError = true;
+      if (saveOptions.showError) activeSave.showError = true;
       return activeSave.promise;
     }
-    activeSaveShowError = Boolean(saveOptions.showError);
     clearAutosaveTimer();
-    let loop: DraftSaveLoop | null = null;
-    const promise = runSaveLoop(draftId).finally(() => {
-      if (activeSave === loop) {
-        activeSave = null;
-        activeSaveShowError = false;
-      }
+    const loop: DraftSaveLoop = {
+      draftId,
+      showError: Boolean(saveOptions.showError),
+      promise: Promise.resolve(false),
+    };
+    const promise = runSaveLoop(draftId, loop).finally(() => {
+      if (activeSave === loop) activeSave = null;
     });
-    loop = { draftId, promise };
+    loop.promise = promise;
     activeSave = loop;
     return promise;
   }
 
   async function switchToReview(): Promise<boolean> {
-    if (disposed || state.docId === null) return false;
-    const docId = state.docId;
+    const owner = currentOwner();
+    if (!owner) return false;
+    let draftOwner: DraftOwner | null = null;
     if (state.draft.status === 'open') {
+      draftOwner = { ...owner, draftId: state.draft.id };
+      let saved = false;
       try {
-        await saveDraft({ showError: true });
+        saved = await saveDraft({ showError: true });
       } catch {
         return false;
       }
+      if (!saved) return false;
+      if (!ownsDraft(draftOwner)) return false;
     }
-    if (disposed || state.docId !== docId) return false;
+    if (!ownsSession(owner)) return false;
     clearAutosaveTimer();
-    if (state.draft.status === 'open') commit(closeDraftState(state));
-    try {
-      await reload(docId);
-    } catch {
-      return false;
+    if (state.draft.status === 'open') {
+      if (!draftOwner || !ownsDraft(draftOwner)) return false;
+      commit(closeDraftState(state));
     }
-    return !disposed && state.docId === docId;
+    try {
+      await reload(owner.docId);
+    } catch {
+      // A failed refresh is recorded as syncError; it cannot undo the switch.
+    }
+    return ownsSession(owner);
   }
 
   async function discardEditDraftAndReload(): Promise<boolean> {
-    if (disposed || state.docId === null) return false;
-    const docId = state.docId;
+    const owner = currentOwner();
+    if (!owner) return false;
+    const draftOwner = currentDraftOwner(owner);
+    if (!draftOwner) return false;
     clearAutosaveTimer();
+    let latest: ReviewDocument | null;
     try {
-      const latest = await reload(docId);
-      if (latest === null) return false;
-      if (state.draft.status === 'open' && state.docId === docId) {
-        const draftId = nextDraftId;
-        const next = resetDraftFromDocument(state, draftId, latest);
-        if (next !== state) {
-          nextDraftId += 1;
-          commit(next);
-        }
-      }
-      return true;
-    } catch (error) {
-      if (!disposed) commit(setSessionErrorState(state, toSessionError(error)));
+      latest = await reload(owner.docId);
+    } catch {
       return false;
     }
+    if (!ownsDraft(draftOwner) || latest === null || latest.id !== owner.docId) return false;
+    const draftId = nextDraftId;
+    const next = resetDraftFromDocument(state, draftId, latest);
+    if (next === state) return false;
+    nextDraftId += 1;
+    commit(next);
+    return true;
   }
 
   function keepEditDraft(): void {
@@ -566,30 +658,33 @@ export function createDocumentSessionController(
   }
 
   function decide(suggestionId: string, decision: 'accept' | 'reject'): Promise<unknown | null> {
-    const docId = state.docId;
-    if (docId === null) return Promise.resolve(null);
+    const owner = currentOwner();
+    if (!owner) return Promise.resolve(null);
+    const docId = owner.docId;
     const key = `decide:${suggestionId}`;
     const fingerprint = `${docId}|${suggestionId}|${decision}`;
-    return runOperation(key, async () => {
+    return runOperation(key, async (token) => {
+      if (!ownsSession(owner)) return null;
       if (state.load.status !== 'ready' || state.load.document.id !== docId)
         throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
-      const generation = state.sessionGeneration;
-      const operationId = operationIdFor(key, fingerprint);
+      const claim = claimIntent(key, docId, fingerprint, token);
       const result = await review.request('decide', {
         docId,
         suggestionId,
         decision,
-        operationId,
+        operationId: claim.operationId,
       });
-      if (disposed || state.sessionGeneration !== generation || state.docId !== docId) return null;
-      clearIntent(key, operationId);
+      releaseIntent(claim);
+      if (!ownsSession(owner)) return null;
       const snapshot = result.document;
       if (snapshot && snapshot.id === docId && Number.isSafeInteger(snapshot.revision)) {
-        commit(acceptMutationSnapshot(state, snapshot));
+        const next = acceptMutationSnapshot(state, snapshot);
+        if (next !== state) commit(next);
+        else await refreshAfterMutation(owner);
       } else {
-        await reload(docId);
+        await refreshAfterMutation(owner);
       }
-      if (disposed || state.sessionGeneration !== generation || state.docId !== docId) return null;
+      if (!ownsSession(owner)) return null;
       return result;
     });
   }
@@ -599,8 +694,9 @@ export function createDocumentSessionController(
     body: string;
     anchor: { from: number; to: number; version: number };
   }): Promise<ReviewCommentResult | null> {
-    const docId = state.docId;
-    if (docId === null) return Promise.resolve(null);
+    const owner = currentOwner();
+    if (!owner) return Promise.resolve(null);
+    const docId = owner.docId;
     const key = 'comment.create';
     const fingerprint = JSON.stringify([
       docId,
@@ -610,41 +706,46 @@ export function createDocumentSessionController(
       input.anchor.to,
       input.anchor.version,
     ]);
-    return runOperation(key, async () => {
+    return runOperation(key, async (token) => {
+      if (!ownsSession(owner)) return null;
       if (state.load.status !== 'ready' || state.load.document.id !== docId)
         throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
-      const generation = state.sessionGeneration;
-      const operationId = operationIdFor(key, fingerprint);
+      const claim = claimIntent(key, docId, fingerprint, token);
       const created = await review.request('createComment', {
         docId,
         quote: input.quote,
         body: input.body,
         anchor: { from: input.anchor.from, to: input.anchor.to, version: input.anchor.version },
-        operationId,
+        operationId: claim.operationId,
       });
-      if (disposed || state.sessionGeneration !== generation || state.docId !== docId) return null;
-      clearIntent(key, operationId);
-      await reload(docId);
-      if (disposed || state.sessionGeneration !== generation || state.docId !== docId) return null;
+      releaseIntent(claim);
+      if (!ownsSession(owner)) return null;
+      await refreshAfterMutation(owner);
+      if (!ownsSession(owner)) return null;
       return created;
     });
   }
 
   function deleteComment(commentId: string): Promise<boolean> {
-    const docId = state.docId;
-    if (docId === null) return Promise.resolve(false);
+    const owner = currentOwner();
+    if (!owner) return Promise.resolve(false);
+    const docId = owner.docId;
     const key = `comment.delete:${commentId}`;
     const fingerprint = `${docId}|${commentId}`;
-    return runOperation(key, async () => {
+    return runOperation(key, async (token) => {
+      if (!ownsSession(owner)) return false;
       if (state.load.status !== 'ready' || state.load.document.id !== docId)
         throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
-      const generation = state.sessionGeneration;
-      const operationId = operationIdFor(key, fingerprint);
-      await review.request('deleteComment', { docId, commentId, operationId });
-      if (disposed || state.sessionGeneration !== generation || state.docId !== docId) return false;
-      clearIntent(key, operationId);
-      await reload(docId);
-      if (disposed || state.sessionGeneration !== generation || state.docId !== docId) return false;
+      const claim = claimIntent(key, docId, fingerprint, token);
+      await review.request('deleteComment', {
+        docId,
+        commentId,
+        operationId: claim.operationId,
+      });
+      releaseIntent(claim);
+      if (!ownsSession(owner)) return false;
+      await refreshAfterMutation(owner);
+      if (!ownsSession(owner)) return false;
       return true;
     }).then((result) => result === true);
   }
@@ -655,8 +756,10 @@ export function createDocumentSessionController(
     if (existing) return existing.promise as Promise<unknown | null>;
     return runOperation(key, async () => {
       const env = options.getEnvironment();
-      const docId = state.docId;
-      if (docId === null || state.load.status !== 'ready' || state.load.document.id !== docId)
+      const owner = currentOwner();
+      if (!owner) throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
+      const docId = owner.docId;
+      if (state.load.status !== 'ready' || state.load.document.id !== docId)
         throw sessionError('DOCUMENT_NOT_FOUND', 'Document is not loaded');
       const loadedDocument = state.load.document;
       const ids = loadedDocument.comments
@@ -686,7 +789,7 @@ export function createDocumentSessionController(
           throw sessionError('CLIPBOARD_UNAVAILABLE', 'Clipboard write is unavailable');
         const text = env.formatCopyPrompt(docId, ids);
         await env.clipboard.writeText(text);
-        return { copied: true };
+        return ownsSession(owner) ? { copied: true } : null;
       }
       if (mode !== 'current' && mode !== 'new')
         throw sessionError('SESSION_UNAVAILABLE', 'Conversation send is unavailable');
@@ -697,10 +800,11 @@ export function createDocumentSessionController(
         throw sessionError('SESSION_UNAVAILABLE', 'Creating a conversation is unavailable');
       if (!target || typeof target.send !== 'function')
         throw sessionError('SESSION_UNAVAILABLE', 'Conversation send is unavailable');
-      const generation = state.sessionGeneration;
       const targetSessionId = mode === 'current' ? env.sessionId : undefined;
       const operationId = requestId();
-      let result: Awaited<ReturnType<NonNullable<ConversationBridge['send']>>>;
+      let result: Awaited<ReturnType<NonNullable<ConversationBridge['send']>>> | undefined;
+      let failed = false;
+      let failure: unknown;
       try {
         result = await target.send({
           intent: 'process-comments',
@@ -714,12 +818,13 @@ export function createDocumentSessionController(
               }),
           requestId: operationId,
         });
-      } finally {
-        if (!disposed && state.sessionGeneration === generation && state.docId === docId) {
-          await reload(docId).catch(() => {});
-        }
+      } catch (error) {
+        failed = true;
+        failure = error;
       }
-      if (disposed || state.sessionGeneration !== generation || state.docId !== docId) return null;
+      if (ownsSession(owner)) await refreshAfterMutation(owner);
+      if (failed) throw failure;
+      if (!ownsSession(owner)) return null;
       if (
         !targetSessionId &&
         result?.createdConversation &&
@@ -727,8 +832,7 @@ export function createDocumentSessionController(
         typeof target.open === 'function'
       ) {
         void Promise.resolve(target.open(result.conversationId)).catch((error: unknown) => {
-          if (!disposed && state.sessionGeneration === generation && state.docId === docId)
-            commit(setSessionErrorState(state, toSessionError(error)));
+          if (ownsSession(owner)) commit(setSessionErrorState(state, toSessionError(error)));
         });
       }
       return result;
@@ -804,6 +908,7 @@ export function createDocumentSessionController(
     latestLoad = null;
     changeSync?.stop();
     resetInFlight();
+    intents.clear();
     listeners.clear();
   }
 
