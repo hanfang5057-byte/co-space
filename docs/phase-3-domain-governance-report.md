@@ -1,170 +1,239 @@
-# Phase 3：领域模型与共享数据校验治理报告
+# Phase 3：领域模型与共享数据校验治理报告（含返修）
 
-基线：`main` 的 Phase 2 验收提交 `779fbd1`（其前为 Phase 1 的 `098e0d3`）
+原始基线：`main` 的 Phase 2 验收提交 `779fbd1`；Phase 3 初始实现提交 `4c489e3`
+
+返修审计基准：`aa0506d9da50676ab1a1f6976070f148239cacd0`
 
 分支：`feat/phase-3-domain-model-governance`
 
-范围：Review Kernel 领域模型与解码、Storage Contract、SQLite/IndexedDB 边界、历史兼容、共享契约与防退化测试。未启动 Phase 4/5，未修改公共 Review API/MCP 请求响应 Schema、Rust Companion 或数据库技术选型。
+范围：Review Kernel 领域模型、领域不变量、共享 Decoder、Storage Contract、SQLite/IndexedDB 边界、历史兼容及测试。未启动 Phase 4/5，未修改公共 Review API/MCP Schema、Rust Companion 或数据库技术选型。
 
-## 1. 整改前核实的实际问题
+## 0. 返修摘要（P1-01 / P1-02 / P1-03）
 
-| 基线位置                                                            | 核实到的问题                                                                                                                                                                                                                                                                                        |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/review-core/src/model.ts:40-75`                           | `CommentSendState` 的七个字段全为可选；`ReviewComment` 同时允许 `body`/`text`、`anchor` 与 `from`/`to`/`docVersion`、camelCase 与 snake_case 上下文、顶层 `suggestionIds` 与 `processing.suggestionIds`、`requestId` 与 `send.operationId`。类型允许只凭 `{ status: 'sending' }` 表达进行中的发送。 |
-| `packages/review-core/src/comments.ts:51-68,257-270,366-411`        | `createComment` 同时写入 `body` 和 `text`；链接建议时同时写两处 `suggestionIds` 与派生的 `processing.suggestions`；发送时同时写 `requestId` 和 `send.operationId`；读路径用 `                                                                                                                       |     | ` 在别名之间兜底。 |
-| `packages/review-core/src/documents.ts:75-96`                       | 展示投影用 `comment.body                                                                                                                                                                                                                                                                            |     | comment.text       |     | ''`、`processing.suggestionIds |     | comment.suggestionIds` 等优先级猜测历史字段；派生展示状态与领域状态混在一起。 |
-| `packages/storage-sqlite/src/kernel-records.ts:11-45`               | SQLite 只校验 comment 的 `id`/`status`，不校验 `docId`、`quote`、`body`、`anchor`、上下文、`suggestionIds` 或嵌套状态。                                                                                                                                                                             |
-| `packages/storage-indexeddb/records.ts:22-46,55-107`                | IndexedDB 自建 `isComment`/`isSuggestion` 类型守卫：只检查部分可选字段，不校验嵌套 anchor、关系或状态组合；存储的原始嵌套值被直接作为 `ReviewDocument` 返回。                                                                                                                                       |
-| `packages/storage-indexeddb/index.ts:118-124,105-113`               | `listDocuments` 过滤掉无法解析的行，`readDocument` 将损坏行与不存在都返回 `null`；SQLite 同一场景抛 `UNSUPPORTED_SCHEMA`，两个适配器语义不一致，且可能静默遗漏用户数据。                                                                                                                            |
-| `packages/storage-sqlite/src/kernel-migration.ts:313-394`           | 历史转换产生 `resolved`/`stale`/`editable` 等派生字段，以及重复的 `requestId`、顶层 suggestion IDs 和 `processing.suggestions`；没有经过统一的领域校验。                                                                                                                                            |
-| `packages/review-ui/src/use-document-session.ts:10`（及相邻消费方） | UI 直接以 Review Kernel 领域类型描述 Review API 返回值。API DTO 与内核领域模型边界在类型层被混用。                                                                                                                                                                                                  |
+### 0.1 P1-01：历史发送快照不再是实时外键
 
-这些是基线源码中的可复现事实，不是对历史问题的假设。
+**复现**（审计基准 `aa0506d`，先添加失败测试再改生产代码）：
+
+- 创建 A、B 两条评论 → 批量发送 → `finishSend('sent')` → 删除 A → 重新读取。
+- SQLite 与 IndexedDB 均失败：`ReviewDomainDecodeError: Unknown comment reference (document.comments[0].send.commentIds)`。
+- 初次运行新增的 `test/domain-invariant-closure.test.ts` 为 **14/14 失败**，其中这是 2 项。
+
+**根因**：Decoder 把 `send.commentIds` 当成了必须仍存在于当前文档的实时关系；但 `CommentSendState` 是某次发送的不可变历史快照，合法删除已发送评论不应让历史失效。
+
+**整改**：
+
+- `packages/review-core/src/domain-invariants.ts` 的文档不变量只检查快照自身的完整性：当前存活评论自己的 `send.commentIds` 必须仍包含自己，`commentIds` 与 `comments` 一一对应；不再要求所有 `commentIds` 对应存活评论。
+- 保留完整 `commentIds`、`comments`、`operationId`、`sessionId`、`status` 与原文快照；删除评论不修改任何快照。
+- 删除评论的业务入口保持不变；部分批次删除后，剩余成员仍可读取、重试或完成后续处理。
+- 覆盖：批量发送后删除、失败批次删除一个收件人后重试剩余成员、部分处理后删除与重试、重放完成发送、重启重新打开。
+
+### 0.2 P1-02：投递、处理与生命周期使用同一套合法组合
+
+**复现**：
+
+- 评论投递 `failed`/`unknown` → Agent 提交建议并关联评论 → 重新读取。
+- SQLite 与 IndexedDB 均失败：`Delivery state conflicts with the comment lifecycle (document.comments[0].send)`。
+- 重复完成发送/部分处理后重放还会把已 `processed` 的评论改回投递状态。
+- 初次运行中失败/未知后处理与重放相关共 6 项失败。
+
+**根因**：状态约束分散在 Decoder 内，使用了过窄的 `send.status -> comment.status` 映射；业务转换实际允许 Agent 独立处理已失败/结果未知的投递，而 `finishCommentSend` 重放盲目重写寿命状态。
+
+**整改**：
+
+- 新增唯一共享规则 `commentStateInvariantViolations`；Decoder、创建/发送/关联/恢复转换函数和写入前校验共同调用它。
+- 规则：
+  - 未处理评论的 `comment.status` 与其 send 结果一致：`sending`/`sent`/`failed`/`unknown`；无 send 时只允许 `pending` 或 `processed`。
+  - 已 `processed` 的评论可以保留 `sent`、`failed`、`unknown` 或没有 send 的历史；**不能**同时仍为 `sending`。
+  - `processing.processed` 与寿命 `processed` 必须同时出现；`needs_clarification` 属于 processing 独立事实，不再强制寿命为 pending，也不会覆盖投递结果。
+  - 发送中的评论必须带发送中的 send；`sending`/`sent`/`failed` 必须带当前 session；只有 `unknown` 可缺 session；任何发送状态必须有 operationId。
+  - 同一 operationId 的存活评论发送状态一致；快照的 ID 数量/集合/摘要一致性由 Decoder 保留。
+- `finishCommentSend` 遇到已经 `processed` 的评论时只更新 send 状态/错误并保留 `processed`；重复 finish 不再降级部分已处理批次。
+- 发送快照中的 `send.status` 永远保留，不由处理状态覆盖；`linkSuggestionsToComment`、`prepareCommentSend`、`createComment`、`recoverInterruptedCommentSends` 都在转换后通过同一个 `assertCommentStateInvariants`。
+
+### 0.3 P1-03：写入事务闭环
+
+**复现**（同一 `domain-invariant-closure` 初跑 4 项 + 2 项节点测试）：
+
+- 合法创建文档/评论后，`transactDocument` mutator 将评论状态改成缺少 send 的 `sending`；旧实现正常成功持久化、增加 revision 并记录操作。
+- `transactTree` mutator 产生非法 processing；旧实现接受并保存。
+- 直接改坏树节点 parentId；旧实现接受。
+- 断言 `assert.rejects(..., INVALID_DOMAIN_STATE)` 当时失败为 `Missing expected rejection`（6 项，两个适配器各 3 项）。
+
+**根因**：读路径调用共享 Decoder，但事务 mutator 之后直接序列化对象；没有共享的严格写入校验，导致非法对象、revision、幂等操作记录和成功事件可能一起提交。
+
+**整改**：
+
+- `packages/review-core/src/domain-decoder.ts` 增加 canonical 模式：`decodeCanonicalReviewDocument` / `decodeCanonicalReviewTreeNode` 拒绝历史 alias 和缺失的必需规范字段，不回退归一化。
+- `packages/review-core/src/domain-write-validation.ts` 增加 `assertWritableReviewDocument`、`assertWritableReviewTreeNode`、`assertWritableReviewTree`；通过共享解析与共享不变量检查，失败抛 `ReviewDomainInvariantError`，错误码 `INVALID_DOMAIN_STATE`（`faultDomain: core`，仅含无内容路径）。
+- SQLite `review-storage.ts` 在 `transactDocument` 的 mutator 后、revision 前调用严格校验；在 `transactTree` 变更后、任何持久化/revision 前校验当前加载到的文档与全部节点。
+- IndexedDB `index.ts` 同样在 mutator 后、revision 与 `put` 前调用严格校验；没有新增全库读取。树事务以 `completeDocuments` 标记当前只加载了 scope 相关文档，检查范围保持在本次事务加载对象。
+- SQLite `kernel-state.ts` 的迁移安装路径在写入前也校验 canonical 文档与节点（历史解码先走共享兼容 Decoder，再走当前规范校验）。
+- 校验失败由现有 SQLite/IndexedDB 事务机制回滚：不增加 revision/treeRevision、不写操作幂等记录、不触发 `onCommit`、mutation 不返回成功；同一个 operationId 可用合法 mutation 重试。
+- Storage Contract 升级为 v6，明确上述写入保证和历史快照语义。
+
+## 1. 原始整改前核实的实际问题
+
+- `packages/review-core/src/model.ts`（基线 `779fbd1`）：`CommentSendState` 七个字段全部可选；`ReviewComment` 同时允许 `body`/`text`、`anchor` 与 `from`/`to`/`docVersion`、camelCase/snake_case 上下文、顶层 `suggestionIds` 与 `processing.suggestionIds`、`requestId` 与 `send.operationId`。
+- `packages/review-core/src/comments.ts`：构造评论时同时写入 `body`/`text`；链接建议时同时写两处 suggestion 引用与派生 `processing.suggestions`；发送时同时写 `requestId`/`send.operationId`；读取路径用 `||` 在历史字段之间猜优先级。
+- `packages/storage-sqlite/src/kernel-records.ts` 原先只检查评论的 `id`/`status`；`packages/storage-indexeddb/records.ts` 原先只做部分字段检查，不校验嵌套 anchor、关系和状态。两处规则不一致，且 IndexedDB 的 `listDocuments` 会过滤无法解码的行，SQLite 会报错。
+- `packages/storage-sqlite/src/kernel-migration.ts` 原先会输出 `resolved`/`stale`/`editable` 与重复 alias，未经统一领域不变量校验。
+- `packages/review-ui/src/use-document-session.ts` 等原先把 Review Kernel 领域类型作为 Review API 返回类型使用，混用了内部模型与公共 DTO。
 
 ## 2. 领域模型对照
 
-| 业务事实                             | 整改前                                                                | 整改后（Review Kernel 唯一内部表示）                                |
-| ------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| 评论正文                             | `body?` + `text?`                                                     | `ReviewComment.body: string`                                        |
-| 评论选区                             | `anchor?` + `from?`/`to?`/`docVersion?`                               | `ReviewComment.anchor: CommentAnchor`（`from`、`to`、`version`）    |
-| 选区上下文                           | `contextBefore?`/`contextAfter?` + `context_before?`/`context_after?` | `contextBefore: string`、`contextAfter: string`                     |
-| 评论与建议关联                       | 顶层 `suggestionIds?` + `processing.suggestionIds?`                   | `processing.suggestionIds`（`processed` 至少一项）                  |
-| 发送操作标识                         | `requestId?` + `send.operationId?`                                    | `send.operationId`                                                  |
-| 派生的建议状态列表                   | `processing.suggestions?` 持久化                                      | 不持久化；展示时由 `document.suggestions` 计算                      |
-| 派生的 `stale`/`resolved`/`editable` | 持久化的派生字段                                                      | 不持久化；由权威内容计算                                            |
-| 发送状态                             | 全可选对象                                                            | 以 `status` 判别的联合：`sending`/`sent`/`failed`/`unknown`         |
-| 处理状态                             | 内联可选对象                                                          | 以 `status` 判别的联合：`pending`/`processed`/`needs_clarification` |
-| 文档、建议、树节点                   | 适配器各自做部分类型守卫                                              | 同一共享 decoder 校验并归一化                                       |
+| 业务事实                      | 整改前                                  | 整改后（唯一领域表示）                                |
+| ----------------------------- | --------------------------------------- | ----------------------------------------------------- |
+| 评论正文                      | `body?` + `text?`                       | `ReviewComment.body: string`                          |
+| 评论选区                      | `anchor?` + `from?`/`to?`/`docVersion?` | `ReviewComment.anchor: CommentAnchor`                 |
+| 选区上下文                    | `contextBefore?`/`After?` + snake_case  | `contextBefore: string`、`contextAfter: string`       |
+| 评论与建议关联                | 两处 `suggestionIds?`                   | `processing.suggestionIds`                            |
+| 发送操作标识                  | `requestId?` + `send.operationId?`      | `send.operationId`                                    |
+| 派生建议状态                  | `processing.suggestions?` 持久化        | 不持久化；展示时从文档建议计算                        |
+| `stale`/`resolved`/`editable` | 持久化派生字段                          | 不持久化；展示时计算                                  |
+| 发送状态                      | 全可选对象                              | `status` 判别联合 `sending`/`sent`/`failed`/`unknown` |
+| 处理状态                      | 内联可选对象                            | 判别联合 `pending`/`processed`/`needs_clarification`  |
+| 文档/建议/树节点              | 适配器各自守卫                          | 共享 Decoder + 共享不变量 + 写入校验                  |
 
-`Suggestion` 的非状态展示元数据（如 `before`/`after`/`author`/`explanation`）仍允许缺省；解码时按真实生产者语义处理，不为不存在的状态臆造字段。`ReviewComment` 的 `docId`、`quote`、`anchor`、`context`、`processing` 和 `createdAt` 均已成为必填规范字段。
+`CommentSendSummary` 保留 `quote`/`body`/`anchor`/`stale` 是**不可变发送快照**，不是评论当前状态的重复表达。
 
-## 3. 被消除的重复字段及语义
+## 3. 被消除的重复字段及业务语义
 
-- **`body` / `text`**：同一个用户评论文本。领域只保留 `body`；API/展示投影仍输出兼容的 `text`。
-- **`anchor` / `from` + `to` + `docVersion`**：同一个评论选区。领域只保留 `CommentAnchor`；旧字段只作为解码输入。
-- **camelCase / snake_case 上下文**：同一个选区上下文。领域只保留 `contextBefore` / `contextAfter`。
-- **顶层 `suggestionIds` / `processing.suggestionIds`**：同一个评论-建议关联。领域只保留 `processing.suggestionIds`。
-- **`requestId` / `send.operationId`**：同一个发送操作身份。领域只保留 `send.operationId`；旧数据无 send 记录时归一为显式 `unknown` 恢复状态，而不是重新变成可发送。
-- **`processing.suggestions`**：建议状态的陈旧快照，由 `document.suggestions` 派生；展示时计算，不再写入领域持久记录。
-- **`resolved` / `stale` / `editable`**：纯派生的展示状态，展示时根据文档内容与规则计算。
-- **IndexedDB 顶层 `body`**：仅是文档存储容器列名。它保留在适配器格式转换中（`records.ts`），转换后与 SQLite 一样进入 `decodeReviewDocument`。
+- `body`/`text`：同一个用户评论文本；领域只留 `body`，API 展示层仍生成 `text`。
+- `anchor` 与 `from`/`to`/`docVersion`：同一个评论选区；旧字段仅作为兼容解码输入。
+- camelCase/snake_case 上下文：同一个选区上下文；领域只留 camelCase。
+- 顶层 `suggestionIds` 与 `processing.suggestionIds`：同一个关联集合；领域只留后者。
+- `requestId` 与 `send.operationId`：同一个发送身份；领域只留后者，旧 `requestId` 只作为兼容输入。
+- `processing.suggestions`：由权威 `document.suggestions` 派生的陈旧展示快照，不再持久化。
+- `resolved`/`stale`/`editable`：展示派生值。
+- IndexedDB 顶层 `body`：仅是文档容器列；适配器格式转换后进入共享 Decoder。
 
-**没有合并的“重复”**：`CommentSendSummary` 也保存 `quote`/`body`/`anchor`/`stale`，但它是发送请求的不可变快照，用于重放时保证发送内容不随文档后续编辑漂移，语义上不同于评论当前位置。
+## 4. 独立状态维度、统一不变量与转换审计
 
-## 4. 保留的独立状态维度及约束
+| 维度                            | 所有者           | 语义                                                                                            |
+| ------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------- |
+| `ReviewComment.status`          | 评论生命周期汇总 | `pending`/`sending`/`sent`/`failed`/`unknown`/`processed`，兼容 API/UI 汇总展示                 |
+| `CommentSendState.status`       | 一次投递操作     | `sending`/`sent`/`failed`/`unknown`，拥有 operationId、sessionId、commentIds、快照              |
+| `CommentProcessingState.status` | Agent 处理       | `pending`/`processed`/`needs_clarification`，拥有 suggestionIds、reason、operationId、updatedAt |
 
-三个维度各有所有者，不能压成一个枚举：
+合法与非法组合由 `domain-invariants.ts` 的 `commentStateInvariantViolations` 唯一维护；关键规则：
 
-| 维度                            | 所有者           | 语义                                                                                              |
-| ------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------- |
-| `ReviewComment.status`          | 评论生命周期汇总 | 用户可见的审阅阶段（pending → sending/sent/failed/unknown → processed）；兼容既有 API/UI 消费。   |
-| `CommentSendState.status`       | 一次消息投递操作 | `sending`/`sent`/`failed`/`unknown`；拥有 operationId、sessionId、commentIds 与发送快照。         |
-| `CommentProcessingState.status` | Agent 处理结果   | `pending`/`processed`/`needs_clarification`；拥有 suggestionIds、reason、operationId、updatedAt。 |
+- 投递与 Agent 处理相互独立：`processed + sent`、`processed + failed`、`processed + unknown`、`processed + 无 send` 均合法；`processed + sending` 非法。
+- 未处理评论的寿命状态必须等于其 send 状态；无 send 时只允许 `pending` 或 `processed`。
+- `processing.processed` 与 `comment.status=processed` 必须同真同假；`needs_clarification` 不再被硬编码为只能搭配 pending。
+- `sending`/`sent`/`failed` 的 send 必须带 session；`unknown` 允许 session 缺失；所有 send 必须有 operationId。
+- 发送快照的 `commentIds` 必须含所属存活评论自身、与 `comments` 等长且同 ID；不同存活评论共享同一 operationId 时必须具有完全一致的快照；删除其他历史收件人不使其失效。
+- processing suggestionIds 必须存在、唯一；`processed` processing 至少一个 suggestion。
 
-共享 decoder 校验的组合包括：
-
-- `sending`/`sent`/`failed` 必须带当前 session；只有 `unknown` 允许 session 缺失；任何发送状态都必须有 operationId。
-- 发送中的评论必须带 `sending` 的 send；`sent` 评论可以升级为 `processed`，此时 send 仍为 `sent`；processed 评论必须有非空 processing suggestions。
-- `processed` 评论的 processing 必须为 `processed`；`needs_clarification` 只允许出现在 pending 评论（历史真实组合）。
-- 同一 operationId 的多个评论必须拥有完全一致的发送状态与选择集合。
-- processing 的 suggestionIds 必须存在且唯一；send 的 commentIds 必须对应当前文档内评论，并有等长、同集合的发送快照。
-
-这些约束由类型（判别联合）与共享 decoder（关系不变量）共同表达；本轮没有重写 Phase 4 的状态机或 UI Session Controller，现有发送/恢复函数仍是状态转换入口。
+状态生产者审计覆盖：`createComment`、`prepareCommentSend`、`finishCommentSend`、`linkSuggestionsToComment`、`recoverInterruptedCommentSends`、`recoverInterruptedSends`、历史迁移、重复 finish/proposal 重放，以及部分批次的处理/删除/重试。所有生产者输出均通过共享状态不变量，不再在 Decoder 中另写一套映射。
 
 ## 5. 权威所有权
 
-- **Review Kernel**：拥有 `ReviewDocument`、`ReviewComment`、`Suggestion`、`CommentAnchor`、`CommentSendState`、`CommentProcessingState`、`ReviewTreeNode` 及业务不变量；拥有唯一 `decodeReviewDocument` 解码链。
-- **Review API Contract**：继续拥有公共请求/响应/事件 Schema；新增导出 `ReviewComment`、`ReviewSuggestion` 别名以明确它是 DTO 类型，公共协议字段未更改。UI 消费该 DTO。
-- **MCP Service Port**：接口未改动。
-- **Storage Contract v5**：声明所有持久化领域数据必须经共享 decoder，损坏行读取必须报 `UNSUPPORTED_SCHEMA`，不再从列表静默消失。
-- **SQLite / IndexedDB Adapter**：只负责存储容器与事务。IDB 把 `body` 映射为 `content`；SQLite 解析 JSON 包装后调用同一个 decoder。领域状态/字段规则不再在适配器中维护。
-- **Host API**：只在展示/投影层生成历史兼容字段（`text`、`requestId`、顶层 `suggestionIds`、`processing.suggestions`）。
+- **Review Kernel**：拥有领域模型、`domain-invariants.ts`、`domain-decoder.ts`、`domain-write-validation.ts`；业务转换、Decoder 与写入前校验共享不变量。
+- **Review API Contract**：拥有公共请求/响应/事件 Schema 与 DTO 类型；公共协议字段未修改，仅导出 `ReviewComment`/`ReviewSuggestion` DTO 类型别名。Review UI 消费这些 DTO 类型。
+- **MCP Service Port**：接口未修改。
+- **Storage Contract v6**：所有持久化领域对象必须先经共享 Decoder；事务 mutator 后必须通过严格写入校验；非法写入以 `INVALID_DOMAIN_STATE` 回滚。
+- **SQLite / IndexedDB Adapter**：拥有事务、存储容器格式与迁移机制。SQLite 解析包装 JSON，IndexedDB 做 `body -> content` 容器转换；两者不拥有领域合法性规则。
+- **Host API**：只在输出展示层保留兼容 alias。
 
-## 6. 历史兼容与迁移方案
+## 6. 历史数据兼容与迁移
 
-未修改 SQLite 物理表、`review_kernel_layout` 或 IndexedDB 数据库版本，因此不需要强行升级数据库：
+未修改 SQLite 物理表、`review_kernel_layout` 或 IndexedDB 数据库版本；兼容读取、规范写入：
 
-1. 历史数据在读取时由单一 `domain-decoder` 兼容解析。
-2. 缺失 `docId` 只有在与所属文档匹配时才补全；存在但不同则拒绝。
-3. 缺失 `revision` 使用 `version`；缺失 `version` 时可从历史 `revision` 回填。version 与 revision 同时存在时保持各自独立语义。
-4. 上下文 aliases 只有一致时才接受；两套字段冲突时让整个解码失败，不采用 `a || b`、不按顺序覆盖。
-5. 旧顶层 `suggestionIds` 与嵌套值相同时接受，不同则失败。
-6. 只有 `requestId` 没有 send 记录的历史评论转成 `unknown` 发送状态；保留操作身份，不静默重新发送。
-7. SQLite 的旧表迁移（`kernel-migration.ts`）最终也把对象交给同一个 decoder；解码错误映射为 `DATA_MIGRATION_INVALID`，原表与已验证备份不动。
-8. 下一次成功写入时持久化规范形状；重复解码/写入幂等。
-9. 无法解码的行不会被读取列表跳过，也不会被当作不存在；备份仍逐字保留这些行，现有“备份后显式清理不可读记录”的恢复通道保留。
+1. 历史数据由同一个 `domain-decoder` 解析并归一化；历史 alias 冲突时显式失败。
+2. 缺失 `docId` 仅在可归属于当前文档时补齐；错误归属拒绝。
+3. 缺失 `revision`/`version` 只在历史兼容路径按已有事实回填；当前写入校验不运行 alias 归一化。
+4. 旧顶层 suggestionIds 与 processing 内值一致时接受，冲突失败。
+5. 只有 `requestId` 没有 send 记录时转换为显式 `unknown` 恢复状态，保留 operationId 且不静默重发。
+6. SQLite 旧表转换最终也经过共享 Decoder，错误映射为 `DATA_MIGRATION_INVALID`；源表与已验证备份保留。
+7. 历史未迁移/不可读行仍被备份逐字保留；读取列表不静默跳过，显式修复流程仍可清理。
+8. 本次全量迁移/备份/自动升级测试通过，未发现用户内容、建议、评论、关联关系丢失。
 
-**回退限制**：新写入的规范数据保留 `body`、`anchor`、`send.operationId`、`processing.suggestionIds` 等旧读者能读取的字段，降级后普通审阅仍可打开；但旧版本 `finishCommentSend` 依赖 `requestId`，若回退时存在新建的进行中发送，旧版本无法识别该操作的完成/恢复。回退前应停止并处理进行中的发送，或升级回 Phase 3。该限制来自消除 `requestId` 重复事实，已在方案中显式保留为兼容边界。
+**回退限制**：旧版本仍能读取新规范数据的大部分字段；但旧版本 `finishCommentSend` 依赖 `requestId`，若回退时存在 Phase 3 新建且进行中的发送，旧版本无法正确完成/恢复该操作。回退前应停止并处理进行中发送，或保持 Phase 3 版本。该限制继续存在并在本报告明确。
 
-## 7. 共享校验与契约测试
+## 7. 共享测试与不变量闭环
 
-- `packages/review-core/test/domain-decoder.test.ts`：合法解析、字段类型/枚举/缺失、嵌套数组/对象、历史别名归一化、冲突字段拒绝、幂等性、内容无损、三类状态组合、requestId 恢复、tree node 判别联合。
-- `test/domain-storage-contract.test.ts`（每个用例在 SQLite 与 IndexedDB 上运行）：同一业务操作序列产生一致的规范状态与 API 投影；同一历史行归一化一致；相同非法数据在两个适配器都以 `UNSUPPORTED_SCHEMA` 拒绝（docId、text/body 冲突、嵌套 anchor、suggestionIds 类型、缺失 session）；写入后重新打开；存储包装层冲突与异常传播。
-- `test/domain-storage-browser.test.ts`：真实 Chromium IndexedDB 上两个连接并发写同一 revision，只有一个成功、另一个 `VERSION_CONFLICT`；失败的事务回滚内容、版本、revision；重新打开后数据一致。
-- 既有 `test/review-storage-contract.test.ts` 及 `storage` 模块继续覆盖：创建/读取、持久化前后等价、操作幂等、删除回滚、版本冲突、树 revision、写入原子性等公共存储语义；`test/profile-backup.test.ts`、`test/kernel-state-autoupgrade.test.ts`、`test/review-kernel-state-migration.test.ts` 覆盖备份、重复升级、失败回滚、旧格式升级与重新打开。
+- `packages/review-core/test/domain-decoder.test.ts`：合法/非法解码、历史 alias、冲突拒绝、幂等、内容保真、三类状态关系、requestId 恢复、tree node 判别联合，以及 `processed` 可保留 `sent/failed/unknown`。
+- `packages/review-core/test/domain-invariants.test.ts`：共享 `commentStateInvariantViolations` 的合法/非法组合、历史发送快照、文档关联不变量、树父引用/环/重复/placement 漂移。
+- `test/domain-invariant-closure.test.ts`（26 项，SQLite + IndexedDB 各执行）：
+  - 创建评论 → 批量发送 → 删除部分 → 重新读取；
+  - failed / unknown 投递 → 提交建议并处理；
+  - 批量发送 → 部分处理 → 部分删除 → 部分重试；
+  - 失败批次删除一个收件人 → 只重试幸存成员；
+  - 发送中断 → 新建连接重启 → 恢复 → 后续处理；
+  - 提交建议 → accept/reject → 文档更新 → 评论重新定位；
+  - 重复 proposal/delete/finish 操作幂等重放、部分已处理批次的重复 finish；
+  - 持久化后重新打开；
+  - 非法文档/tree/node mutator → `INVALID_DOMAIN_STATE`、快照不变、无 revision/operation/change 事件，并可用同一 operationId 合法重试；
+  - 写入校验拒绝 legacy alias 和缺失 canonical 字段，不静默归一化。
+- `test/domain-storage-contract.test.ts`、`test/review-storage-contract.test.ts`：共享解码/拒绝、操作序列、批量原子性、版本冲突、幂等、重新打开；迁移与备份测试保持通过。
+- `test/domain-storage-browser.test.ts`：真实 Chromium IndexedDB 两连接并发写 → 只一个成功、另一个 `VERSION_CONFLICT`；失败事务内容/version/revision 回滚；重新读取一致。
 
-## 8. 公共 Review API / MCP 兼容性证据
+## 8. 公共 Review API / MCP 兼容性
 
-- `packages/adapter-contract/src/review-api-schema.ts` 的公共 Schema 与 `REVIEW_API_VERSION` 未改；仅补充导出 DTO 类型别名。
-- `presentReviewDocument` 在输出层继续生成 `text`、`requestId`、顶层 `suggestionIds`、`processing.suggestions`、`resolved`、`stale`；`createComment` 的 Host API 输出同样补回历史可选派生字段。
-- `review-ui` 改用 `@cospace/adapter-contract` 的 `ReviewDocument`/`ReviewComment`/`ReviewSuggestion` DTO 类型；不再把内核领域类型当作 API 响应类型。
-- 实际运行：`transport-mcp` 23/23 通过（含 DSH 原生工具与 MCP facade 返回完全同一 payload、Review API 契约与校验、MCP kernel bridge）；`review-ui` 完整通过；`dsh` 96 通过（6 项因未安装 DSH 宿主的 seam 测试明确跳过）；真实 Chrome for Testing + 浏览器扩展 + Rust Companion 的 `npm run e2e:companion` 全部 5 个场景、37 项断言通过（MCP 建文档、popup、sidebar/扩展双向同步、suggestions、offline/reconnect）；`npm run check:companion-contract` 的 28 个记录交换保持最新。
+- 公共 `review-api-schema.ts`、请求/响应/事件字段与 `REVIEW_API_VERSION` 未改。
+- `presentReviewDocument` 继续在输出层生成 `text`、`requestId`、顶层 `suggestionIds`、`processing.suggestions`、`resolved`、`stale`；`createComment` Host 输出保留派生兼容字段。
+- UI 消费 `@cospace/adapter-contract` 的 DTO 类型，而非内核领域类型。
+- 实测：`transport-mcp` 23/23；`review-ui` 通过；`dsh` 96 通过/6 按环境跳过；真实 Chrome for Testing + 扩展 + Rust Companion `e2e:companion` 5 场景/37 断言通过；`check:companion-contract` 28 个交换保持最新。
 
-## 9. 新增架构约束与负向测试
+## 9. 防退化机制
 
-- `scripts/lib/domain-architecture.mts` 使用 TypeScript Compiler API/TypeChecker 与符号解析（不是函数名正则）检查当前持久化边界：
-  - 不允许把任意值断言为 Review Kernel 模型类型；
-  - 不允许在存储模块声明针对模型类型的本地类型谓词；
-  - 必须实际调用共享 `decodeReviewDocument` / `decodeReviewTreeNode`（SQLite state envelope、IndexedDB record mapping）。
-- 已接入 `scripts/verify-adapter-boundaries.mts`，即现有 `npm run verify:architecture` / `precheck`。
-- `test/domain-architecture.test.ts` 覆盖正向与负向：添加域类型断言会被拒；改写守卫函数名仍被拒；移除 decoder 调用会被拒；合法的存储容器断言仍允许；真实源码通过。
-- `test/domain-model-type-contract.test.ts`（纳入 typecheck）覆盖：缺失 session/operationId/error 约束、空/非法状态联合、processed 缺少 suggestion、pending 携带 suggestion、缺少 processing 字段、缺少 docId、历史 DTO 不能直接当领域类型、新增状态会触发状态映射缺失。
+- `scripts/lib/domain-architecture.mts` 使用 TypeScript Compiler API/TypeChecker 符号解析：
+  - 禁止存储边界把任意值断言为 Review Kernel 模型类型；
+  - 禁止本地类型谓词代替共享 Decoder；
+  - SQLite kernel record mapping 必须实际调用 `decodeReviewDocument`/`decodeReviewTreeNode`；
+  - SQLite/IndexedDB `transactDocument`/`transactTree` 所在边界必须实际调用 `assertWritableReviewDocument`/`assertWritableReviewTree`；
+  - SQLite 迁移安装路径必须调用严格写入校验；
+  - 所有非历史存储模块必须登记到领域架构清单，未登记的新模块直接失败（历史 SQLite 旧服务仅有明确 allowlist）。
+- 已接入 `verify-adapter-boundaries.mts` / `npm run verify:architecture` / precheck。
+- `test/domain-architecture.test.ts` 的正负向覆盖：域类型断言、本地类型谓词、移除 Decoder 调用、移除写入校验、未登记新模块均失败；存储容器类型断言与真实源码通过。
+- `test/domain-model-type-contract.test.ts` 继续覆盖缺失状态字段、非法联合、非法组合、历史 DTO 直接赋值、状态穷尽性等编译期负向用例。
 
 ## 10. 实际执行结果
 
-| 命令                                       | 结果                                                                                                                                                 |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run typecheck`                        | 通过                                                                                                                                                 |
-| `npm run lint`                             | 通过                                                                                                                                                 |
-| `npm run format:check`                     | 通过                                                                                                                                                 |
-| `npm run verify:architecture`              | 通过（含领域共享 decoder 边界约束）                                                                                                                  |
-| `npm run check:scope -- review-core`       | 34/34 通过                                                                                                                                           |
-| `npm run check:scope -- storage`           | 通过（含 SQLite/IndexedDB、迁移、备份、真实浏览器 IndexedDB 测试）                                                                                   |
-| `npm run check:scope -- transport-mcp`     | 23/23 通过                                                                                                                                           |
-| `npm run check:scope -- transport-http`    | 28/28 通过                                                                                                                                           |
-| `npm run check:scope -- dsh`               | 96 通过，6 项 DSH 宿主安装相关测试因环境无安装而跳过                                                                                                 |
-| `npm run check:scope -- browser-extension` | 46 通过，1 项 packaged E2E 因默认未指定 Chrome for Testing 跳过；随后指定 Chrome for Testing 单独复跑通过                                            |
-| `npm run build:browser-extension`          | 通过（生成 `dist/cospace-browser-extension.zip`）                                                                                                    |
-| `npm run check:companion-contract`         | 通过，28 个记录交换最新                                                                                                                              |
-| `npm run check:companion-skill`            | 通过                                                                                                                                                 |
-| `npm run e2e:companion`                    | 通过，5 场景/37 断言                                                                                                                                 |
-| `npm run check:coverage`                   | 通过；review-core 85.23%（652/765，floor 81.70），storage-indexeddb 81.92%（494/603，floor 80.80），storage-sqlite 73.99%（586/792，floor 73.80）    |
-| `npm run check`                            | 通过（566 tests，559 passed，0 failed，7 skipped；本环境默认 `~/.npm` cache 有 root-owned 文件，命令以临时 `npm_config_cache` 运行，无仓库配置修改） |
+| 命令                                 | 结果                                                                                                                       |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `npm run typecheck`                  | 通过                                                                                                                       |
+| `npm run lint`                       | 通过                                                                                                                       |
+| `npm run format:check`               | 通过                                                                                                                       |
+| `npm run verify:architecture`        | 通过（含新增写入校验、模块清单、不变量边界）                                                                               |
+| `npm run check:scope -- review-core` | 41/41 通过                                                                                                                 |
+| `npm run check:scope -- storage`     | 117/117 通过（含新 closure、浏览器、迁移、备份）                                                                           |
+| `npm run check:scope -- migration`   | 32/32 通过                                                                                                                 |
+| `npm run check:companion-contract`   | 通过，28 个记录交换最新                                                                                                    |
+| `npm run e2e:companion`              | 通过，5 场景/37 断言（返修后重新构建扩展并运行）                                                                           |
+| `npm run check`                      | 通过：599 tests，592 passed，0 failed，7 skipped                                                                           |
+| `npm run check:coverage`             | 通过：core 86.05%（728/846，floor 81.70），IndexedDB 82.31%（498/605，floor 80.80），SQLite 74.03%（590/797，floor 73.80） |
 
-说明：在普通沙箱中 `acceptance` 测试无法读取本机进程表导致环境性 `resource_error`；使用正常主机权限复跑后通过。DSH 的 6 个宿主编译期 seam 测试因无本地 DSH 安装而按测试自身条件跳过；未修改 DSH 宿主接口，同一轮 DSH 集成/路由/客户端测试通过。
+> 说明：本环境的默认 npm cache 存在 root-owned 文件，npm 相关命令使用临时 `npm_config_cache`；acceptance 测试需要本机进程枚举权限，在普通沙箱中会报环境性 `resource_error`，以正常主机权限执行。DSH 宿主 seam 测试因本机无 DSH 安装按测试自身条件跳过；这不代表代码失败。
 
 ## 11. 剩余风险与明确未处理
 
-- 未启动 Phase 4/5，未新增完整状态机或 UI Session Controller，也不改变 MCP 服务实现路径。
-- 旧的关系型 SQLite service 文件（`space-service.ts`、`review-core.ts` 等）仍保留历史测试用途和旧列读取断言；它们不属于当前产品内核路径，已由既有产品边界门禁禁止 adapter/app 引用。本次新领域门禁只覆盖当前 Kernel 持久化边界文件，不宣称覆盖未使用旧服务。
-- `CommentProcessingState` 的 `needs_clarification.reason` 与 `failed.error` 可为 `null`，因为既有历史生产者和实际工具调用可能不提供文本；没有把展示文案臆造成领域必填事实。
-- 真实浏览器验证运行在 macOS Chromium（Chrome for Testing）；未对其他浏览器/平台做真实 IndexedDB 并发验证。移动端/其他浏览器行为仍依赖 Web 标准一致性。
-- 架构门禁是编译期静态边界，不是对所有动态构造路径的完整形式化证明；运行时仍以共享 decoder 与测试为最终防线。
-- DSH 宿主 seam 的 6 项因本地无 DSH package 安装而跳过（测试自身限制），未宣称完成宿主 seam 复验。
+- 不启动 Phase 4/5；没有完整状态机/UI Session Controller 重构。
+- 旧关系型 SQLite 服务与 migrations 仍保留历史列读取；只作为迁移测试/兼容源码存在，产品边界门禁禁止当前 adapter/app 引用，新领域门禁用明确历史 allowlist 区分，且所有非历史存储模块必须登记。
+- `needs_clarification.reason` 与 `failed.error` 可为 `null`，来自真实历史/工具调用；不臆造必填文本。
+- 真实浏览器并发验证仅在 macOS Chromium（Chrome for Testing）执行；其他平台依赖标准一致性。
+- 回退限制见第 6 节。
 
-## 12. 变更范围与提交
+## 12. 变更文件、分支与提交
 
-主要新增/改变文件：
+本轮返修新增/修改：
 
-- 领域与解码：`packages/review-core/src/model.ts`、`packages/review-core/src/domain-decoder.ts`、`packages/review-core/src/comments.ts`、`packages/review-core/src/documents.ts`、`packages/review-core/src/kernel.ts`、`packages/review-core/src/storage-contract.ts`、`packages/review-core/index.ts`
-- 存储边界：`packages/storage-sqlite/src/kernel-records.ts`、`packages/storage-sqlite/src/kernel-state.ts`、`packages/storage-sqlite/src/kernel-migration.ts`、`packages/storage-sqlite/src/review-storage.ts`、`packages/storage-indexeddb/records.ts`、`packages/storage-indexeddb/index.ts`
-- 合同/适配调用方：`packages/adapter-contract/src/review-api-schema.ts`、`packages/adapter-contract/src/review-api.ts`、`packages/adapter-contract/src/index.ts`、`packages/host-api/src/review-api.ts`、`packages/review-ui/src/*` 相关消费方
-- 约束与测试：`scripts/lib/domain-architecture.mts`、`scripts/verify-adapter-boundaries.mts`、`scripts/check-scope.mts`、`test/domain-*.test.ts`、`packages/review-core/test/domain-decoder.test.ts`
-- 文档：`docs/data-upgrades.md`、`docs/task-index.md`、`CHANGELOG.md`、本报告
+- 领域不变量：`packages/review-core/src/domain-invariants.ts`
+- 写入校验：`packages/review-core/src/domain-write-validation.ts`
+- 规范解码：`packages/review-core/src/domain-decoder.ts`
+- 状态转换：`packages/review-core/src/comments.ts`
+- 存储事务：`packages/storage-sqlite/src/review-storage.ts`、`packages/storage-sqlite/src/kernel-state.ts`、`packages/storage-indexeddb/index.ts`
+- 契约：`packages/review-core/src/storage-contract.ts`（v6）
+- 测试：`test/domain-invariant-closure.test.ts`、`packages/review-core/test/domain-invariants.test.ts`、相关 decoder/architecture 测试
+- 架构：`scripts/lib/domain-architecture.mts`、`scripts/verify-adapter-boundaries.mts`
+- 文档：`docs/data-upgrades.md`、本报告、`CHANGELOG.md`
 
 分支：`feat/phase-3-domain-model-governance`
 
-实现提交：`4c489e3239fae6685887351bca7f36bc9954a39b`
+原始 Phase 3 实现提交：`4c489e3239fae6685887351bca7f36bc9954a39b`
 
-报告提交：本文件所在的分支 HEAD（由最终交付消息给出）
-未合并到 `main`；等待独立审计。
+返修实现提交：`69196bbbf416610c19807a6803134c724e36082c`
+
+报告提交：本文件所在分支 HEAD（最终交付消息给出）
+
+未合并到 `main`；等待独立复验。
