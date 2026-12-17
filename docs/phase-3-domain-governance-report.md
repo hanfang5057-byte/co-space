@@ -1,8 +1,10 @@
-# Phase 3：领域模型与共享数据校验治理报告（含返修）
+# Phase 3：领域模型与共享数据校验治理报告（含第二轮返修与最终收尾）
 
 原始基线：`main` 的 Phase 2 验收提交 `779fbd1`；Phase 3 初始实现提交 `4c489e3`
 
 返修审计基准：`aa0506d9da50676ab1a1f6976070f148239cacd0`
+
+最终收尾审计基准：`45dd9c9b3bae5825ef55663f96319d14cb50712a`
 
 分支：`feat/phase-3-domain-model-governance`
 
@@ -65,11 +67,63 @@
 
 - `packages/review-core/src/domain-decoder.ts` 增加 canonical 模式：`decodeCanonicalReviewDocument` / `decodeCanonicalReviewTreeNode` 拒绝历史 alias 和缺失的必需规范字段，不回退归一化。
 - `packages/review-core/src/domain-write-validation.ts` 增加 `assertWritableReviewDocument`、`assertWritableReviewTreeNode`、`assertWritableReviewTree`；通过共享解析与共享不变量检查，失败抛 `ReviewDomainInvariantError`，错误码 `INVALID_DOMAIN_STATE`（`faultDomain: core`，仅含无内容路径）。
-- SQLite `review-storage.ts` 在 `transactDocument` 的 mutator 后、revision 前调用严格校验；在 `transactTree` 变更后、任何持久化/revision 前校验当前加载到的文档与全部节点。
-- IndexedDB `index.ts` 同样在 mutator 后、revision 与 `put` 前调用严格校验；没有新增全库读取。树事务以 `completeDocuments` 标记当前只加载了 scope 相关文档，检查范围保持在本次事务加载对象。
-- SQLite `kernel-state.ts` 的迁移安装路径在写入前也校验 canonical 文档与节点（历史解码先走共享兼容 Decoder，再走当前规范校验）。
+- SQLite `review-storage.ts` 引入共享严格校验；IndexedDB `index.ts` 同样接入。最终校验顺序由本轮 `0.4` 收紧为“完成 revision/treeRevision 与 placement 后再校验最终对象”。
+- SQLite `kernel-state.ts` 的迁移安装路径在写入前也校验 canonical 树（历史解码先走共享兼容 Decoder，再走当前规范写入校验）。
 - 校验失败由现有 SQLite/IndexedDB 事务机制回滚：不增加 revision/treeRevision、不写操作幂等记录、不触发 `onCommit`、mutation 不返回成功；同一个 operationId 可用合法 mutation 重试。
 - Storage Contract 升级为 v6，明确上述写入保证和历史快照语义。
+
+### 0.4 P2-01：最终持久化对象在 revision/treeRevision 完成后才校验
+
+**复现**（审计基准 `45dd9c9`，先添加失败测试再改生产代码）：
+
+- 文档：先让事务把 revision 从 `MAX_SAFE_INTEGER - 1` 正常推进到 `MAX_SAFE_INTEGER`，下一次事务递增即生成 `9007199254740992`。旧实现接受并持久化；SQLite 与 IndexedDB 的 `assert.rejects(..., INVALID_DOMAIN_STATE)` 都失败为 `Missing expected rejection`（2 项）。
+- 树：将已存 `treeRevision` 置于安全整数边界后执行常规树事务。旧实现同样写入越界值并成功返回（2 项）。
+- 另外审计发现：IndexedDB 树事务忽略 mutator 设置的 `treeRevision`；`stored()` 把缺失 `revision` 一律写成 `0`（Decoder 语义是 `version`）；IndexedDB 写 folder 时会把空 `createdAt/updatedAt` 替换成当前时间；SQLite scoped 树事务的 `#syncScopedTree` 会在校验后读取并修改移动文档的 `parentId/sortOrder`。这些都是“校验后修改已持久化语义”的同类风险。
+
+**根因**：`transactDocument` 的严格校验发生在 revision 递增前；`transactTree` 在 `treeRevision` 递增前校验且旧树不变量没有检查 `treeRevision`；部分存储格式转换在字段上引入了默认值。
+
+**整改**：
+
+1. 读取并解析。
+2. 执行业务 mutator。
+3. SQLite/IndexedDB 文档事务先计算并写入 `document.revision = (revision ?? version ?? 0) + 1`；树事务先应用 placement、执行 `tree.treeRevision += 1`（两端都以 mutator 后的 `tree.treeRevision` 为准），迁移安装先完成历史解析。
+4. 对最终 canonical 文档/树（含 `treeRevision` 与全部 loaded nodes）执行严格校验；`assertWritableReviewTree` 现在校验 `treeRevision` 为非负安全整数。
+5. 校验后再写行、写操作幂等记录/过期记录、更新 metadata；最后才 `onCommit` 发布事件。
+6. 校验之后不再修改领域字段：SQLite scoped 移动不再在 `#syncScopedTree` 中改文档；placement 归并全部在验证前完成；IndexedDB folder 行不再回填时间戳；`stored()` 保留缺失 revision 而不是伪造 `0`。
+
+`assertTreeRevision` 为共享安全整数守卫；除两处事务外也用于 IndexedDB 显式 unreadable-row 修复路径的 `treeRevision + 1`，避免唯一额外的目录修订入口溢出。迁移安装路径改用 `assertWritableReviewTree`，同时校验树关系与 `treeRevision`。数据库物理结构未改。
+
+**回归证据**（SQLite 与 IndexedDB 同跑，文件 `test/domain-invariant-closure.test.ts`）：
+
+- `revision = MAX_SAFE_INTEGER` 为合法边界；下一次递增被拒，revision/title/所有 store/operations/change 事件保持与拒绝前逐字节一致。
+- `treeRevision` 边界同样先允许合法推进到 `MAX_SAFE_INTEGER`，下一事务被拒；SQLite/IndexedDB 的 tree、document、snapshot、changes 全部不变。
+- 上一轮三个 P1 的 26 项测试继续全部通过。
+
+### 0.5 P2-02：Historical Decoder 与 Canonical Write Validator 共用解析器但明确分模式
+
+**复现**（先于代码修复）：
+
+- `decodeCanonicalReviewDocument` 对显式 `contextBefore: ''` / `contextAfter: ''` 的评论仍返回历史推导出的 `contextAfter: 'def'`，而不是输入的空串（core 1 项失败）。
+- 规范文档的 `parentId: ''` 被 `parentId || null` 静默归一为 `null`，没有拒绝（core 1 项）。
+- 同样的显式空 context 写入 SQLite/IndexedDB 后，再读得到 `'def'`；写入前业务值 `''` 与读取后不一致（2 项）。
+- 当时 `decodeCanonicalReviewDocument` 只是先检查字段集合，最后仍调用历史兼容 `decodeReviewDocument`，因此上下文推导、空 parentId 归一等仍是活的写入绕过路径。
+
+**根因**：canonical 入口没有让共享 Decoder 进入不执行历史兼容分支的解析模式；“字段存在”和“字段缺失但被补全”仍可能产生不同语义。
+
+**整改**：
+
+- `domain-decoder.ts` 使用共享的 `DecodeMode = 'historical' | 'canonical'`，沿 document → comment → processing/send → send summary → tree node 逐层传递。历史入口与规范入口调用同一解析原语、同一类型规则、同一 `domain-invariants.ts`；没有第二套完整 Decoder。
+- canonical 模式：只接受规范字段集合；必需字段缺失直接拒绝；不使用 `text`/flat anchor/snake 上下文/顶层 suggestionIds/requestId 别名；不默认 processing.status；不在 send summary 中推导 `stale`；不在 comment 中推导 context；空 `parentId` 直接拒绝而不能被归一。
+- historical 模式继续接受有依据的历史别名与缺省；但上下文推导现在只在 context 字段真正缺席（`undefined`）时发生。显式空字符串是值，不是历史缺省；这样规范写入的 `''` 才能经共享 Decoder 原样读回。旧 SQLite 迁移仍按已验证的坐标窗口恢复 context。
+- 合法可选字段的明确规则：`ReviewComment` 的 `send` 可缺省；`Suggestion` 的 `before/after/author/explanation/createdAt` 可缺省；`ReviewDocument.revision` 缺省含义与 `version` 相同（沿用已存在的模型语义），`parentId` 缺省为 `null`、`sortOrder` 为 `0`、时间戳为 `null`。这些是同义的规范可选表示，不是用历史别名掩盖必需字段缺失。`version` 等必需字段缺失在 canonical 模式拒绝。
+- tree node canonical 模式要求完整字段与类型；缺省 `sortOrder/createdAt/updatedAt` 不再被默认补全；空白 parent 被拒绝。
+- 写入验证在 canonical 模式完成，`INVALID_DOMAIN_STATE` 仍由事务边界统一回滚。
+
+**往返一致性测试**：
+
+- `packages/review-core/test/domain-decoder.test.ts`：显式空 context 的 canonical 与 historical 读回一致；缺失 context 的历史推导仍保留；`parentId: ''`、缺失 processing.status 被拒；`revision` 安全整数边界；可选文档字段缺省的规范默认；必需 `version` 缺失即使有 revision 也拒绝。
+- `test/domain-invariant-closure.test.ts`：两个存储后端上写入 title `''`、显式空 context、`createdAt: null`、省略 parentId/sortOrder/createdAt/updatedAt 的规范文档，写后读取、重复落盘、关闭并重新打开后业务语义一致；anchor 不变；重复读取/写入没有非预期变化。
+- 历史持久化行仍通过兼容 Decoder 读取并归一化；共享存储契约、迁移、备份、真实浏览器 IndexedDB 测试继续通过。
 
 ## 1. 原始整改前核实的实际问题
 
@@ -152,9 +206,9 @@
 
 ## 7. 共享测试与不变量闭环
 
-- `packages/review-core/test/domain-decoder.test.ts`：合法/非法解码、历史 alias、冲突拒绝、幂等、内容保真、三类状态关系、requestId 恢复、tree node 判别联合，以及 `processed` 可保留 `sent/failed/unknown`。
-- `packages/review-core/test/domain-invariants.test.ts`：共享 `commentStateInvariantViolations` 的合法/非法组合、历史发送快照、文档关联不变量、树父引用/环/重复/placement 漂移。
-- `test/domain-invariant-closure.test.ts`（26 项，SQLite + IndexedDB 各执行）：
+- `packages/review-core/test/domain-decoder.test.ts`：合法/非法解码、历史 alias、冲突拒绝、幂等、内容保真、三类状态关系、requestId 恢复、tree node 判别联合、`processed` 可保留 `sent/failed/unknown`；canonical 显式空 context、缺失 context 的 historical 推导、parentId 空串拒绝、revision 安全整数边界、可选字段默认、canonical/历史双模式往返。
+- `packages/review-core/test/domain-invariants.test.ts`：共享 `commentStateInvariantViolations` 的合法/非法组合、历史发送快照、文档关联不变量、树父引用/环/重复/placement 漂移、`treeRevision` 边界守卫。
+- `test/domain-invariant-closure.test.ts`（32 项，SQLite + IndexedDB 各执行）：
   - 创建评论 → 批量发送 → 删除部分 → 重新读取；
   - failed / unknown 投递 → 提交建议并处理；
   - 批量发送 → 部分处理 → 部分删除 → 部分重试；
@@ -165,6 +219,9 @@
   - 持久化后重新打开；
   - 非法文档/tree/node mutator → `INVALID_DOMAIN_STATE`、快照不变、无 revision/operation/change 事件，并可用同一 operationId 合法重试；
   - 写入校验拒绝 legacy alias 和缺失 canonical 字段，不静默归一化。
+  - 文档 revision 与 treeRevision 合法边界 → 下一事务越界 → `INVALID_DOMAIN_STATE`、snapshot/tree/document/version/operation/change 不变；
+  - 规范 title 空串、显式空 context、`createdAt: null`、缺省可选文档字段 → 写入 → 读取 → 重复写入 → 重启重新打开，anchor/语义一致；
+  - canonical 空 parentId 写入被拒，不能由历史归一化变成 `null`。
 - `test/domain-storage-contract.test.ts`、`test/review-storage-contract.test.ts`：共享解码/拒绝、操作序列、批量原子性、版本冲突、幂等、重新打开；迁移与备份测试保持通过。
 - `test/domain-storage-browser.test.ts`：真实 Chromium IndexedDB 两连接并发写 → 只一个成功、另一个 `VERSION_CONFLICT`；失败事务内容/version/revision 回滚；重新读取一致。
 
@@ -196,13 +253,13 @@
 | `npm run lint`                       | 通过                                                                                                                       |
 | `npm run format:check`               | 通过                                                                                                                       |
 | `npm run verify:architecture`        | 通过（含新增写入校验、模块清单、不变量边界）                                                                               |
-| `npm run check:scope -- review-core` | 41/41 通过                                                                                                                 |
-| `npm run check:scope -- storage`     | 117/117 通过（含新 closure、浏览器、迁移、备份）                                                                           |
+| `npm run check:scope -- review-core` | 45/45 通过                                                                                                                 |
+| `npm run check:scope -- storage`     | 123/123 通过（含新 closure、浏览器、迁移、备份）                                                                           |
 | `npm run check:scope -- migration`   | 32/32 通过                                                                                                                 |
 | `npm run check:companion-contract`   | 通过，28 个记录交换最新                                                                                                    |
 | `npm run e2e:companion`              | 通过，5 场景/37 断言（返修后重新构建扩展并运行）                                                                           |
-| `npm run check`                      | 通过：599 tests，592 passed，0 failed，7 skipped                                                                           |
-| `npm run check:coverage`             | 通过：core 86.05%（728/846，floor 81.70），IndexedDB 82.31%（498/605，floor 80.80），SQLite 74.03%（590/797，floor 73.80） |
+| `npm run check`                      | 通过：609 tests，602 passed，0 failed，7 skipped                                                                           |
+| `npm run check:coverage`             | 通过：core 87.79%（791/901，floor 81.70），IndexedDB 82.45%（498/604，floor 80.80），SQLite 74.18%（589/794，floor 73.80） |
 
 > 说明：本环境的默认 npm cache 存在 root-owned 文件，npm 相关命令使用临时 `npm_config_cache`；acceptance 测试需要本机进程枚举权限，在普通沙箱中会报环境性 `resource_error`，以正常主机权限执行。DSH 宿主 seam 测试因本机无 DSH 安装按测试自身条件跳过；这不代表代码失败。
 
@@ -216,15 +273,15 @@
 
 ## 12. 变更文件、分支与提交
 
-本轮返修新增/修改：
+本轮最终收尾新增/修改：
 
 - 领域不变量：`packages/review-core/src/domain-invariants.ts`
 - 写入校验：`packages/review-core/src/domain-write-validation.ts`
 - 规范解码：`packages/review-core/src/domain-decoder.ts`
 - 状态转换：`packages/review-core/src/comments.ts`
-- 存储事务：`packages/storage-sqlite/src/review-storage.ts`、`packages/storage-sqlite/src/kernel-state.ts`、`packages/storage-indexeddb/index.ts`
+- 存储事务：`packages/storage-sqlite/src/review-storage.ts`、`packages/storage-sqlite/src/kernel-state.ts`、`packages/storage-indexeddb/index.ts`、`packages/storage-indexeddb/records.ts`
 - 契约：`packages/review-core/src/storage-contract.ts`（v6）
-- 测试：`test/domain-invariant-closure.test.ts`、`packages/review-core/test/domain-invariants.test.ts`、相关 decoder/architecture 测试
+- 测试：`test/domain-invariant-closure.test.ts`、`test/support/storage.ts`、`packages/review-core/test/domain-decoder.test.ts`、`packages/review-core/test/domain-invariants.test.ts`、相关 architecture 测试
 - 架构：`scripts/lib/domain-architecture.mts`、`scripts/verify-adapter-boundaries.mts`
 - 文档：`docs/data-upgrades.md`、本报告、`CHANGELOG.md`
 
@@ -233,6 +290,8 @@
 原始 Phase 3 实现提交：`4c489e3239fae6685887351bca7f36bc9954a39b`
 
 返修实现提交：`69196bbbf416610c19807a6803134c724e36082c`
+
+最终收尾实现提交：`738596153440d741d6cc5451aa18adaf2b581bdd`
 
 报告提交：本文件所在分支 HEAD（最终交付消息给出）
 
