@@ -6,17 +6,61 @@
 
 实现提交：`a50ee1f`（本报告单独提交；最新 HEAD 见 `git log`）
 
-验收返修提交：`58ea0e5`（验收审计基线 `82aa1a5`，最新验证结果见第 0 节）
+验收返修提交：`58ea0e5`（第一轮验收审计基线 `82aa1a5`）
+
+最终收尾实现提交：`38afab9`（最终审计基准 `521b70b`，最新验证结果见第 0 节；本报告单独提交，最新 HEAD 以 `git log` 为准）
 
 范围：Review UI 客户端业务状态、文档会话生命周期、保存与评论/建议操作编排、Review API 变更事件同步、React 桥接、架构门禁与测试。未修改 Review API 契约、Schema Registry/Dispatcher、Typed Service Port、Canonical Domain Model、Domain Invariants/Decoder、SQLite/IndexedDB 存储与迁移、Rust Companion、MCP 协议、DSH/Extension 运行时架构，未引入新的状态管理框架或持久化格式。
 
-## 0. 验收返修（Phase 4 验收审计 82aa1a5）
+## 0. 最终收尾（Phase 4 最终验收，审计基准 521b70b）
+
+- 审计基准：`521b70b9b7c94ca34740ca04d49734f0816e3904`
+- 最终收尾实现提交：`38afab9` `fix(review-ui): isolate intent owners and verify send replay`
+- 范围：保留现有 Controller、State、React Bridge、Intent 管理与 Host/Kernel/存储；不改公共协议，不新增框架或任务队列，不启动 Phase 5。
+
+### 0.1 问题复现证据（在 521b70b 上先失败）
+
+1. **不同类型 Intent Owner 数字碰撞（P1）。** 新增 `test/document-session-remediation.test.ts` 用例 “a draft owner and an operation owner with the same number cannot clear each other intent”：打开 A → 第一个编辑草稿 `draftId=1` 保存超时（intent owner 旧实现为数字 1，operationId=`op-1`）→ 切 B → 第一个普通业务 decide 得到 `operationToken=1` 并明确拒绝 `VERSION_CONFLICT` → 重开 A 恢复同一保存意图。基线失败：`op-3 !== op-1`；原因是 `rejectIntentsOwnedBy(1)` 误删了保存草稿的 intent。
+2. **发送结果不确定与重试语义（P2）。** 在 `test/document-session-host-integration.test.ts` 通过真实 `ReviewKernel` 持久化、真实 `createHostApi` 与 `ConversationBridge.send` 适配层验证，基线观察：
+   - “lost send response with a failed reload …” 失败：第一轮新建会话并已完成发送但客户端响应丢失、随后 reload 失败；旧控制器重试生成新 `requestId`，Host 查不到旧 send 记录而再次 `resolveTarget` 创建第二个会话，测试期望的 `sent` 结果实际为 `undefined`。
+   - “lost send response confirmed by successful reload …” 失败：第一轮响应丢失但 reload 已取得权威 `sent` 快照，旧控制器仍抛出 `REQUEST_FAILED` 并设置业务 `lastError`，而非视为已确认送达。
+   - “confirmed unknown delivery …” 基线与修复后均通过：已确认服务端 `unknown` 后继续按 Phase 3 使用**新 operationId** 显式重试并允许重新提示 Host。
+   - 新增更强用例 “lost response whose host outcome is confirmed unknown …”：客户端响应丢失但服务端已落盘 unknown、reload 失败时，重试必须复用原 operationId 仅重放 unknown（不再提示/不再建会话），待客户端确认 unknown 后下一次显式重试才换新 operationId。
+3. **宿主全局属性访问绕过（P2）。** 新增 `test/document-session-architecture.test.ts` 用例 “host globals remain rejected through globalThis property and computed access”：`globalThis.document`、`globalThis.localStorage`、`globalThis.indexedDB`、`globalThis.window`、`globalThis['navigator']` 在基线返回 `[]`，预期 5 个违例；原 TypeChecker 检查只覆盖裸标识符，属性名被跳过。
+
+### 0.2 修复位置与语义
+
+1. **Intent Owner 判别联合。** `packages/review-ui/src/document-session-controller.ts` 将 `IntentRecord.owner`/`IntentClaim.owner` 从 `number` 改为：
+   `{kind:'draft'; draftId:number} | {kind:'operation'; token:number}`；新增 `draftIntentOwner`/`operationIntentOwner`/`sameIntentOwner`。`claimIntent`、`releaseIntent`、`rejectIntent`、`rejectIntentsOwnedBy` 只比较同一判别类型且完全相等的所有权；保存草稿仍需 draftId，普通业务操作仍需 operationToken。跨文档 intent 仍以 operation key + docId + 指纹保留，仅 dispose 清理，未引入通用调度或持久化队列。
+2. **发送意图与 Host 幂等链对齐。**
+   - `sendComments` 现在通过同一 `claimIntent` 机制为发送意图记录 operationId，指纹包含 docId、规范化 mode、当前 session 与本次评论集合；**服务端尚未确认的同一发送重试复用该 operationId**，Host `findSend(operationId)` 能复用已记录 session、`prepareSend.replay` 能直接重放结果，`resolveTarget` 不再被调用第二次，prompt 不会重复。
+   - 发送响应丢失时先执行 `refreshAfterMutation`：若权威快照显示所选评论已从初始 `pending/failed` 变为服务端确认状态（`sent`、`sending`、`unknown`、`processed` 或已删除），释放发送 intent 且不把传输失败报告为业务失败；否则保留原 operationId 并抛出失败，等待显式重试。若 reload 也失败，则保留原 operationId、记录业务错误与 `syncError`，客户端快照仍为旧 pending，显式重试仍安全复用原 operationId。
+   - 发送响应成功返回 `unknown` 时释放 intent——服务端已经确认 unknown；下一次显式重试按 Phase 3 生成新 operationId 并允许重新提示。响应丢失但服务端已确认 unknown 的重试先重放得到 `unknown`，之后的下一次显式重试才生成新 ID。
+   - 真实测试使用现有 `createHostApi`/`ReviewKernel`/SQLite 或 IndexedDB 服务与 `ConversationBridge` 请求映射，未修改 Host API、Review Kernel、持久化或公共协议。
+3. **架构门禁宿主根识别。** `scripts/lib/document-session-architecture.mts` 继续使用 `createTypeScriptSourceProgram` + TypeChecker，新增宿主根识别 `globalThis/window/self/global`（解析符号须为未声明或 lib 声明），检查属性访问、字符串/模板计算属性访问以及从宿主根解构的属性名；同时验证本地 `const globalThis = {document:'local'}` 可合法遮蔽，不误报。未开发通用静态分析平台。
+
+### 0.3 最终验证结果
+
+- 专项：`document-session-controller.test.ts` 21 pass、`document-session-state.test.ts` 7 pass、`document-session-remediation.test.ts` 17 pass、`document-session-host-integration.test.ts` 6 pass、`document-session-architecture.test.ts` 5 pass、`document-session-react.test.ts` 2 pass；`npm run check:scope -- review-ui` **164 tests / 164 pass / 0 fail**。
+- `npm run check`：**EXIT:0**，667 tests / 660 pass / 0 fail / 7 skipped（最终工作树，实现提交 `38afab9`）。
+- `npm run check:coverage`：**EXIT:0**，667 tests / 660 pass / 0 fail / 7 skipped；review-core 87.82%（floor 81.70%）、storage-indexeddb 82.45%（floor 80.80%）、storage-sqlite 73.90%（floor 73.80%）、transport-http 68.30%（floor 62.70%）、transport-mcp 78.85%（floor 74.20%）
+- `npm run precheck`、`npm run lint`、Prettier、`npm run verify:architecture`、`npm run build:browser-extension`、`npm run build:dsh`：均通过。
+- Companion E2E 使用兼容 Chrome for Testing：`COSPACE_E2E_CHROME="/Users/hanfang/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" npm run e2e:companion`：**EXIT:0**，`status=passed`，identity sha=`38afab9b32a91c65ed4d62fb8d69ff9d1348bd4f`，全部 36 项断言通过（包括发送与离线恢复场景）。
+
+### 0.4 复杂度与剩余边界
+
+- 返修后行数：`document-session-state.ts` 772、`document-session-controller.ts` 991、`use-space-review.ts` 523、`scripts/lib/document-session-architecture.mts` 255；`document-session-remediation.test.ts` 674、`document-session-host-integration.test.ts` 808、`document-session-architecture.test.ts` 193。新增代码集中于判别联合/所有权 helper、发送 intent 对齐与门禁识别，无新模块、无新依赖、无新调度器。
+- 客户端发送响应丢失且 reload 也失败时，无法凭客户端旧 pending 快照判断服务端结果；当前保留原 operationId 交由 Host 重放，不自动重发，符合显式重试规则。
+- Host 在 `resolveTarget` 已创建 Session 但尚未 `prepareSend`/记录 operationId 的崩溃窗口，现有服务端没有可关联的持久化 send 记录；受“不修改公共协议/Host API/持久化”范围限制未改，仍属于服务端实现边界。
+- 架构门禁识别显式 `globalThis`/宿主根属性、计算属性和解构；任意动态反射（例如运行期拼接字符串再通过反射读取）不在此静态检查能力范围，未扩展为通用分析平台。
+
+## 0A. 验收返修（第一轮，审计基准 82aa1a5）
 
 - 审计基线：`82aa1a56f7671c9f7e7d5c51c584af1c6c6746cd`
 - 返修实现提交：`58ea0e5` `fix(review-ui): harden Phase 4 session ownership, sync and watermarks`
 - 说明：第 1–15 节保留首轮 Phase 4 实现与验收记录；本节记录返修问题复现、修复与最新验证，冲突处以本节为准。
 
-### 0.1 复现证据与修复
+### 0A.1 复现证据与修复
 
 在修改生产代码前先新增 `test/document-session-remediation.test.ts`，在审计基线 `82aa1a5` 上首次运行 **12 项测试中 11 项失败**，复现了以下问题：
 
@@ -43,7 +87,7 @@
    - 移除 `createDocumentChangeSync(`/`review.request(` 等源码正则断言，改为检查模块依赖是否包含共享 change sync、typed adapter contract、state 转换模块，以及 state 导出不变量函数；行为与类型测试提供主要约束。
 7. **复杂度控制（P2）。** 新增少量共享归属/意图辅助函数替代每个方法重复判断；没有新增包、框架、持久化队列或协议字段。返修后 `document-session-state.ts` 772 行、`document-session-controller.ts` 936 行、`use-space-review.ts` 523 行；新增 `test/document-session-remediation.test.ts` 16 项回归测试。
 
-### 0.2 返修后实际验证
+### 0A.2 返修后实际验证
 
 - `npm run check`：**通过（EXIT:0）**，661 tests / 654 pass / 0 fail / 7 skipped（包含 TypeChecker、ESLint、Prettier、install commands、全部 Node 测试、check:copy）。
 - `npm run check:scope -- review-ui`：158 tests，全部通过（0 fail）。
@@ -54,7 +98,7 @@
 - **Companion E2E 使用兼容 Chrome for Testing**：`COSPACE_E2E_CHROME="/Users/hanfang/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" npm run e2e:companion`：通过（EXIT:0，`e2e-report` status=`passed`，identity sha=`58ea0e5f025f5729d0ad75072f13fb41a0fd1071`，全部断言通过：MCP 创建/读取、Popup 打开、Sidebar 双向同步、建议与决定、离线与重连）。
 - `npm run check:coverage`：通过（EXIT:0），661 tests / 654 pass / 0 fail / 7 skipped；分支覆盖率：review-core 87.82%（floor 81.70%）、storage-indexeddb 82.18%（floor 80.80%）、storage-sqlite 74.09%（floor 73.80%）、transport-http 68.30%（floor 62.70%）、transport-mcp 79.46%（floor 74.20%）。
 
-### 0.3 剩余风险
+### 0A.3 剩余风险
 
 - 未修改 Review API/MCP 协议、Kernel 领域规则、存储或 Companion 实现；保留下来的设计边界与首轮报告第 14 节一致（无 OT/CRDT，冲突走“保留我的/加载最新”，发送 unknown 不自动重发）。
 - 同步失败不是立即无限自动重试：由既有 change-feed fallback/事件或显式 reload 重新同步；`syncError` 保留到下一次成功快照或用户关闭提示。
@@ -81,18 +125,18 @@
 
 ## 2. 整改前后状态所有权对照
 
-| 业务状态 | 整改前所有者/入口 | 整改后唯一所有者 | 说明 |
-| --- | --- | --- | --- |
-| 当前文档、comments、suggestions、version/revision | `use-document-session`（另暴露 setDoc/setComments），`use-space-review` 再镜像 `comments`/`suggestions` | `DocumentSessionController` 的 `load` 快照 | 仍来自 Review Kernel 权威响应；Controller 只保存不可变只读快照，不与 Kernel 规则竞争 |
-| 文档加载请求序列、当前文档身份 | `useDocumentSession.loadSequence/activeDocIdRef` + `useSpaceReview.currentDocIdRef` | Controller `sessionGeneration` + `loadRequestId` | 一次会话切换/一次读取请求一个令牌；旧响应按令牌拒绝 |
-| 编辑草稿、草稿基础版本、基础内容 | `useDocumentEditing` 的 `EditSession` ref + 多个 useState + 编辑器实例 | Controller `draft`（判别联合） | 编辑器实例/光标仍是 UI 状态；草稿内容通过 `updateDraft(content)` 进入唯一入口 |
-| 草稿的远端更新/冲突 | `remoteVersion` state + `dismissedRemoteVersion` ref | `draft.remote`、`draft.dismissedRemoteVersion` | 脏草稿不被静默覆盖；选择保留后忽略同一远端版本 |
-| 保存中/已保存/未保存/失败、保存 operationId | `editSaveState`、`editSaveError`、`revision` ref、每次新 `requestId()` | Controller `draft.save` + `runSaveLoop` + `intentIds` | 单一保存循环；失败保留草稿、同一未决内容复用 operationId、明确拒绝或内容变化开启新意图 |
-| 保存/评论/建议/发送操作执行状态、错误 | 多个 `busy` state/ref、组件 `error`/`message` state、`perform` 闭包 | Controller `operations.active`（按 key/token）与 `lastError` | 独立操作可按 key 并行；重复同 key 请求合并；`busy`/错误文本由派生 Selector 计算 |
-| Review API 变更事件订阅、重连/轮询/reset | `useDocumentChangeSync` 独立 Hook + 回调/ref 拼装 | Controller 持有 `createDocumentChangeSync`（注入 typed `review.request`/`review.subscribeChanges`） | 同一会话所有权处理事件、refresh、删除；React 只注入列表刷新/删除回调 |
-| 选择、缩放、弹窗、hover、滚动、评论输入草稿、DOM refs | React 组件/Hook | 保持 React/组件 | 纯 UI 状态，不机械迁移 |
-| 文档列表、目录树、协作指令、导出/偏好 | `SpaceApp`、`useDocumentPreferences` 等 | 保持原模块 | 不同生命周期，不纳入 Document Session Controller |
-| 评论/建议领域状态（投递、处理、冲突、版本） | Review Kernel 响应事实 | Review Kernel 仍是最终权威；Controller 仅缓存不可变快照 | 不在客户端复制领域转换规则 |
+| 业务状态                                              | 整改前所有者/入口                                                                                       | 整改后唯一所有者                                                                                    | 说明                                                                                   |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| 当前文档、comments、suggestions、version/revision     | `use-document-session`（另暴露 setDoc/setComments），`use-space-review` 再镜像 `comments`/`suggestions` | `DocumentSessionController` 的 `load` 快照                                                          | 仍来自 Review Kernel 权威响应；Controller 只保存不可变只读快照，不与 Kernel 规则竞争   |
+| 文档加载请求序列、当前文档身份                        | `useDocumentSession.loadSequence/activeDocIdRef` + `useSpaceReview.currentDocIdRef`                     | Controller `sessionGeneration` + `loadRequestId`                                                    | 一次会话切换/一次读取请求一个令牌；旧响应按令牌拒绝                                    |
+| 编辑草稿、草稿基础版本、基础内容                      | `useDocumentEditing` 的 `EditSession` ref + 多个 useState + 编辑器实例                                  | Controller `draft`（判别联合）                                                                      | 编辑器实例/光标仍是 UI 状态；草稿内容通过 `updateDraft(content)` 进入唯一入口          |
+| 草稿的远端更新/冲突                                   | `remoteVersion` state + `dismissedRemoteVersion` ref                                                    | `draft.remote`、`draft.dismissedRemoteVersion`                                                      | 脏草稿不被静默覆盖；选择保留后忽略同一远端版本                                         |
+| 保存中/已保存/未保存/失败、保存 operationId           | `editSaveState`、`editSaveError`、`revision` ref、每次新 `requestId()`                                  | Controller `draft.save` + `runSaveLoop` + `intentIds`                                               | 单一保存循环；失败保留草稿、同一未决内容复用 operationId、明确拒绝或内容变化开启新意图 |
+| 保存/评论/建议/发送操作执行状态、错误                 | 多个 `busy` state/ref、组件 `error`/`message` state、`perform` 闭包                                     | Controller `operations.active`（按 key/token）与 `lastError`                                        | 独立操作可按 key 并行；重复同 key 请求合并；`busy`/错误文本由派生 Selector 计算        |
+| Review API 变更事件订阅、重连/轮询/reset              | `useDocumentChangeSync` 独立 Hook + 回调/ref 拼装                                                       | Controller 持有 `createDocumentChangeSync`（注入 typed `review.request`/`review.subscribeChanges`） | 同一会话所有权处理事件、refresh、删除；React 只注入列表刷新/删除回调                   |
+| 选择、缩放、弹窗、hover、滚动、评论输入草稿、DOM refs | React 组件/Hook                                                                                         | 保持 React/组件                                                                                     | 纯 UI 状态，不机械迁移                                                                 |
+| 文档列表、目录树、协作指令、导出/偏好                 | `SpaceApp`、`useDocumentPreferences` 等                                                                 | 保持原模块                                                                                          | 不同生命周期，不纳入 Document Session Controller                                       |
+| 评论/建议领域状态（投递、处理、冲突、版本）           | Review Kernel 响应事实                                                                                  | Review Kernel 仍是最终权威；Controller 仅缓存不可变快照                                             | 不在客户端复制领域转换规则                                                             |
 
 ## 3. Document Session Controller 职责与依赖边界
 
@@ -239,7 +283,7 @@ Controller 不是全应用 Store：空间/目录树列表、标签页、主题�
 - `npm run test:companion`：通过（Rust Companion 测试套件全部通过；输出末尾各 crate `0 failed`）。
 - 完整 `npm run check` 包含 DSH、Chrome Extension、transport HTTP/MCP、Review API、storage 等全部 Node 测试并通过。
 - 双界面真实内核集成测试（上述 `document-session-host-integration`）通过；它不使用 Mock Review API，验证两个 Controller 共享真实 Kernel、Host API 与变更事件后的状态一致性。
-- 真实浏览器 Companion E2E（首轮）：本机仅有 branded Google Chrome 时在 `environment.setup` 等待 bridge socket 超时。返修阶段已找到 Playwright 缓存的 Chrome for Testing 并重新执行通过，详见第 0.2 节。
+- 真实浏览器 Companion E2E（首轮）：本机仅有 branded Google Chrome 时在 `environment.setup` 等待 bridge socket 超时。返修阶段已找到 Playwright 缓存的 Chrome for Testing 并重新执行通过，详见第 0A.2 节。
 
 ## 12. 实际执行命令与结果
 
