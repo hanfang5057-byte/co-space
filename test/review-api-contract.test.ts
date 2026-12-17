@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   REVIEW_API_METHODS,
+  REVIEW_CHANGE_EVENT_TYPES,
   createReviewApi,
   validateReviewApiArgs,
   validateReviewApiResult,
@@ -162,7 +163,42 @@ test('requests and responses validate every nested field before returning schema
   assert.equal('ignored' in parsed[0]!, false);
 });
 
+test('response normalisation preserves legacy optional fields and strips unknown extensions', () => {
+  const document = validateReviewApiResult('readDocument', {
+    id: 'doc-1',
+    title: 'Document',
+    content: 'body',
+    version: 0,
+    suggestions: [],
+    // Older hosts could omit comment body/anchor; both remain valid and known.
+    comments: [
+      {
+        id: 'comment-legacy',
+        status: 'pending',
+        futureField: { ignored: true },
+      },
+    ],
+    futureDocumentField: { ignored: true },
+  });
+  assert.ok(document);
+  assert.deepEqual(document.comments, [{ id: 'comment-legacy', status: 'pending' }]);
+  assert.equal('futureDocumentField' in document, false);
+  assert.equal('futureField' in document.comments[0]!, false);
+
+  assert.deepEqual(
+    validateReviewApiResult('readCollaboration', {
+      global: { content: 'Legacy instructions', version: 2 },
+      document: null,
+    }),
+    {
+      global: { content: 'Legacy instructions', version: 2 },
+      document: null,
+    },
+  );
+});
+
 test('change events validate nested arrays, bounds, and per-type required fields', () => {
+  assert.deepEqual([...REVIEW_CHANGE_EVENT_TYPES], ['ready', 'reset', 'changed', 'tree.changed']);
   assert.deepEqual(
     validateReviewChangeEvent({
       type: 'changed',

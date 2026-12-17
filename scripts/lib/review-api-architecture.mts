@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { REVIEW_API_METHODS } from '../../packages/adapter-contract/src/index.ts';
+import { assertReviewApiKernelAccess, type ReviewApiSource } from './review-api-kernel-access.mts';
 
-export interface ReviewApiSource {
-  file: string;
-  source: string;
-}
+export type { ReviewApiSource };
 
 const SCHEMA_FILE = 'packages/adapter-contract/src/review-api-schema.ts';
 const CONTRACT_RUNTIME = 'packages/adapter-contract/src/review-api.ts';
@@ -20,7 +20,7 @@ const containsDoubleCast = (source: string): boolean =>
  */
 export function assertReviewApiArchitecture(
   files: readonly ReviewApiSource[],
-  methods: readonly string[],
+  root: string = path.resolve(import.meta.dirname, '../..'),
 ): void {
   const byFile = new Map(files.map(({ file, source }) => [file, source]));
   const sourceOf = (file: string): string => {
@@ -53,7 +53,7 @@ export function assertReviewApiArchitecture(
       /from\s+['"]zod['"]|\bz\.(?:object|strictObject|looseObject|enum|union|discriminatedUnion)\s*\(/u,
       `${file} must use the Review API schema registry instead of declaring another Review schema`,
     );
-    const copiedMethods = methods.filter((method) =>
+    const copiedMethods = REVIEW_API_METHODS.filter((method) =>
       new RegExp(`['"]${method}['"]`, 'u').test(source),
     );
     assert.ok(
@@ -91,10 +91,6 @@ export function assertReviewApiArchitecture(
   assert.match(hostIndex, /validateReviewApiArgs\s*\(/u);
   assert.match(hostIndex, /dispatchReviewApi\(review,\s*hostMethod,\s*input\)/u);
   assert.match(hostIndex, /dispatchRaw/u);
-  const reviewMethodCall = new RegExp(
-    `\\b(?:kernel|review|reviewKernel)\\s*\\.\\s*(?:${methods.join('|')})\\s*\\(`,
-    'u',
-  );
   for (const { file, source } of files) {
     if (!file.startsWith('packages/host-api/src/')) continue;
     assert.doesNotMatch(
@@ -102,12 +98,6 @@ export function assertReviewApiArchitecture(
       /from\s+['"]zod['"]|\bz\.(?:object|strictObject|looseObject|enum|union|discriminatedUnion)\s*\(/u,
       `${file} must not declare an alternate Review API schema outside adapter-contract`,
     );
-    if (file !== HOST_RUNTIME)
-      assert.doesNotMatch(
-        source,
-        reviewMethodCall,
-        `${file} bypasses the authoritative Review API dispatcher with a direct kernel call`,
-      );
   }
 
   const dshEntry = sourceOf('adapters/dsh/index.ts');
@@ -116,11 +106,6 @@ export function assertReviewApiArchitecture(
 
   const extensionBackground = sourceOf('apps/browser-extension/background.ts');
   assert.match(extensionBackground, /dispatchReviewApi\(reviewKernel,\s*method,\s*args\)/u);
-  assert.doesNotMatch(
-    extensionBackground,
-    /\breviewKernel\s*\.\s*(?:listSpaces|listDocuments|getTreeSnapshot|getDocumentSummaries|createFolder|moveNode|deleteFolder|renameFolder|createDocument|readDocument|readCollaboration|saveInstructions|deleteDocument|decide|updateDocument|listComments|createComment|deleteComment)\s*\(/u,
-    'browser extension Review API routes must use the authoritative Review API boundary',
-  );
 
   const httpClient = sourceOf('packages/transport-http/client.ts');
   assert.match(httpClient, /validateReviewApiArgs\s*\(/u);
@@ -175,4 +160,6 @@ export function assertReviewApiArchitecture(
       `${file} must not escape the Review API contract with an unsafe assertion`,
     );
   }
+
+  assertReviewApiKernelAccess(files, root);
 }

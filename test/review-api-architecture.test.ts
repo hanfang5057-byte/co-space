@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { REVIEW_API_METHODS } from '../packages/adapter-contract/src/index.ts';
 import {
   assertReviewApiArchitecture,
   type ReviewApiSource,
@@ -51,9 +50,20 @@ function changed(
   );
 }
 
-test('the real workspace satisfies the Review API execution architecture', async () => {
+test('the real workspace allows declared private bridges but no public Review API bypass', async () => {
   const files = await workspaceSources();
-  assert.doesNotThrow(() => assertReviewApiArchitecture(files, REVIEW_API_METHODS));
+  const byFile = new Map(files.map(({ file, source }) => [file, source]));
+  assert.match(byFile.get('packages/host-api/src/index.ts') ?? '', /review\.findSend\(/u);
+  assert.match(byFile.get('adapters/dsh/index.ts') ?? '', /runtime\.kernel\.decideBatch/u);
+  assert.match(
+    byFile.get('adapters/dsh/server/local-space.ts') ?? '',
+    /kernel\.recoverInterruptedSends/u,
+  );
+  assert.match(
+    byFile.get('adapters/dsh/server/local-space.ts') ?? '',
+    /Reflect\.get\(current\.kernel,/u,
+  );
+  assert.doesNotThrow(() => assertReviewApiArchitecture(files, root));
 });
 
 test('an alternate Review API schema or method list outside the registry is rejected', async () => {
@@ -67,7 +77,7 @@ test('an alternate Review API schema or method list outside the registry is reje
     },
   ];
   assert.throws(
-    () => assertReviewApiArchitecture(alternateSchema, REVIEW_API_METHODS),
+    () => assertReviewApiArchitecture(alternateSchema, root),
     /schema registry|another Review schema/u,
   );
   const duplicateMethods = [
@@ -79,25 +89,115 @@ test('an alternate Review API schema or method list outside the registry is reje
     },
   ];
   assert.throws(
-    () => assertReviewApiArchitecture(duplicateMethods, REVIEW_API_METHODS),
+    () => assertReviewApiArchitecture(duplicateMethods, root),
     /repeats Review API method names/u,
   );
 });
 
-test('a direct kernel call in the host API or extension bypass is rejected', async () => {
+test('kernel aliases and differently named kernel operations are rejected', async () => {
   const testSources = await workspaceSources();
   const hostBypass = [
     ...testSources,
     {
       file: 'packages/host-api/src/review-api-bypass.ts',
-      source:
-        'export const bypass = (kernel: { createFolder(value: unknown): unknown }, value: unknown) => kernel.createFolder(value);\n',
+      source: [
+        "import type { ReviewKernel } from '@cospace/review-core';",
+        'export async function bypass(kernel: ReviewKernel) {',
+        '  const alias = kernel;',
+        "  await alias.readReviewDocument('doc-1');",
+        '  await kernel.updateContent({',
+        "    docId: 'doc-1',",
+        '    baseVersion: 0,',
+        "    content: 'body',",
+        "    operationId: 'op-1',",
+        '  });',
+        '  return kernel.readTree();',
+        '}',
+        '',
+      ].join('\n'),
     },
   ];
   assert.throws(
-    () => assertReviewApiArchitecture(hostBypass, REVIEW_API_METHODS),
-    /bypasses the authoritative Review API dispatcher/u,
+    () => assertReviewApiArchitecture(hostBypass, root),
+    /ReviewKernel\.readReviewDocument bypasses[\s\S]*ReviewKernel\.updateContent bypasses[\s\S]*ReviewKernel\.readTree bypasses/u,
   );
+});
+
+test('computed property access and destructuring cannot bypass the kernel boundary', async () => {
+  const testSources = await workspaceSources();
+  const computedBypass = [
+    ...testSources,
+    {
+      file: 'packages/host-api/src/review-api-computed-bypass.ts',
+      source: [
+        "import type { ReviewKernel } from '@cospace/review-core';",
+        'export async function bypass(kernel: ReviewKernel) {',
+        "  const member = 'readTree' as const;",
+        '  await kernel[member]();',
+        '  const { updateContent } = kernel;',
+        '  return updateContent;',
+        '}',
+        '',
+      ].join('\n'),
+    },
+  ];
+  assert.throws(
+    () => assertReviewApiArchitecture(computedBypass, root),
+    /ReviewKernel\.readTree bypasses[\s\S]*ReviewKernel\.updateContent bypasses/u,
+  );
+
+  const dynamicComputedBypass = [
+    ...testSources,
+    {
+      file: 'packages/host-api/src/review-api-dynamic-bypass.ts',
+      source: [
+        "import type { ReviewKernel } from '@cospace/review-core';",
+        'export async function bypass(kernel: ReviewKernel, member: string) {',
+        '  return kernel[member]();',
+        '}',
+        '',
+      ].join('\n'),
+    },
+  ];
+  assert.throws(
+    () => assertReviewApiArchitecture(dynamicComputedBypass, root),
+    /dynamic computed ReviewKernel access/u,
+  );
+});
+
+test('public execution outside the authoritative dispatcher is rejected', async () => {
+  const testSources = await workspaceSources();
+  const handlerMapBypass = changed(
+    testSources,
+    'packages/host-api/src/review-api.ts',
+    (source) =>
+      `${source}\nexport async function bypassReviewApi(kernel: ReviewKernel) { return kernel.readTree(); }\n`,
+  );
+  assert.throws(
+    () => assertReviewApiArchitecture(handlerMapBypass, root),
+    /called outside reviewApiHandlers; route public Review API execution through dispatchReviewApi/u,
+  );
+  const extensionBypass = [
+    ...testSources,
+    {
+      file: 'apps/browser-extension/review-api-bypass.ts',
+      source: [
+        "import type { ReviewKernel } from '../../packages/review-core/index.ts';",
+        'export async function bypass(kernel: ReviewKernel) {',
+        "  return kernel.readReviewDocument('doc-1');",
+        '}',
+        '',
+      ].join('\n'),
+    },
+  ];
+  assert.throws(
+    () => assertReviewApiArchitecture(extensionBypass, root),
+    /ReviewKernel\.readReviewDocument bypasses the authoritative Review API dispatcher/u,
+  );
+});
+
+test('a host-side alternate schema is rejected', async () => {
+  const testSources = await workspaceSources();
   const localHostSchema = [
     ...testSources,
     {
@@ -106,17 +206,8 @@ test('a direct kernel call in the host API or extension bypass is rejected', asy
     },
   ];
   assert.throws(
-    () => assertReviewApiArchitecture(localHostSchema, REVIEW_API_METHODS),
+    () => assertReviewApiArchitecture(localHostSchema, root),
     /alternate Review API schema outside adapter-contract/u,
-  );
-  const extensionBypass = changed(
-    testSources,
-    'apps/browser-extension/background.ts',
-    (source) => `${source}\nvoid reviewKernel.deleteDocument({} as never);\n`,
-  );
-  assert.throws(
-    () => assertReviewApiArchitecture(extensionBypass, REVIEW_API_METHODS),
-    /browser extension Review API routes/u,
   );
 });
 
@@ -126,7 +217,7 @@ test('weakening handler typing or keeping a second Change Event parser is reject
     source.replace('const reviewApiHandlers: ReviewApiHandlers =', 'const reviewApiHandlers ='),
   );
   assert.throws(
-    () => assertReviewApiArchitecture(looseHandlers, REVIEW_API_METHODS),
+    () => assertReviewApiArchitecture(looseHandlers, root),
     /complete mapped handler type/u,
   );
   const duplicateEvents = changed(
@@ -135,7 +226,7 @@ test('weakening handler typing or keeping a second Change Event parser is reject
     (source) => `${source}\nfunction parseChangeEvent(value: unknown) { return value; }\n`,
   );
   assert.throws(
-    () => assertReviewApiArchitecture(duplicateEvents, REVIEW_API_METHODS),
+    () => assertReviewApiArchitecture(duplicateEvents, root),
     /second Change Event validator/u,
   );
   const castBypass = changed(
@@ -143,10 +234,7 @@ test('weakening handler typing or keeping a second Change Event parser is reject
     'packages/host-api/src/index.ts',
     (source) => `${source}\nvoid (dispatchRaw as unknown as () => void);\n`,
   );
-  assert.throws(
-    () => assertReviewApiArchitecture(castBypass, REVIEW_API_METHODS),
-    /unsafe assertion/u,
-  );
+  assert.throws(() => assertReviewApiArchitecture(castBypass, root), /unsafe assertion/u);
 });
 
 test('local Zod schemas outside the public Review contract remain allowed', async () => {
@@ -155,7 +243,5 @@ test('local Zod schemas outside the public Review contract remain allowed', asyn
     file: 'packages/transport-http/local-form-schema.ts',
     source: "import { z } from 'zod'; export const localForm = z.object({ title: z.string() });\n",
   };
-  assert.doesNotThrow(() =>
-    assertReviewApiArchitecture([...testSources, localSchema], REVIEW_API_METHODS),
-  );
+  assert.doesNotThrow(() => assertReviewApiArchitecture([...testSources, localSchema], root));
 });

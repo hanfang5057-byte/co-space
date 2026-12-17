@@ -24,6 +24,7 @@ export type {
   ReviewApiRequestMap,
   ReviewApiResultMap,
   ReviewChangeEvent,
+  ReviewChangeEventType,
   ReviewCommentResult,
   ReviewDocument,
   ReviewDocumentSummary,

@@ -1,11 +1,42 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { ReviewApi } from '../packages/adapter-contract/src/index.ts';
+import type {
+  ReviewApi,
+  ReviewApiRequestMap,
+  ReviewChangeEvent,
+} from '../packages/adapter-contract/src/index.ts';
 import type {
   HostApiDispatch,
   ReviewApiHandler,
   ReviewApiHandlers,
 } from '../packages/host-api/src/index.ts';
+
+type AllTrue<Value extends Record<string, true>> = Value;
+/** The four empty requests are closed `Record<string, never>` values, not `{}`. */
+export type EmptyReviewRequestsAreClosed = AllTrue<{
+  [
+    K in 'listSpaces' | 'listDocuments' | 'getTreeSnapshot' | 'getDocumentSummaries'
+  ]: ReviewApiRequestMap[K] extends Record<string, never> ? true : false;
+}>;
+
+function compileTimeChangeEventDiscrimination(event: ReviewChangeEvent): void {
+  switch (event.type) {
+    case 'changed':
+      event.documentId satisfies string;
+      break;
+    case 'tree.changed':
+      event.treeRevision satisfies number;
+      break;
+    case 'ready':
+    case 'reset':
+      event.cursor satisfies number | undefined;
+      break;
+    default: {
+      const exhaustive: never = event;
+      void exhaustive;
+    }
+  }
+}
 
 /**
  * These calls are never executed. `npm run typecheck` enforces each
@@ -87,6 +118,7 @@ function compileTimeHandlerFailures(incomplete: Omit<ReviewApiHandlers, 'deleteC
 
 void compileTimeReviewApiFailures;
 void compileTimeHandlerFailures;
+void compileTimeChangeEventDiscrimination;
 
 test('the Review API type suite is part of the workspace typecheck', () => {
   assert.equal(typeof compileTimeReviewApiFailures, 'function');

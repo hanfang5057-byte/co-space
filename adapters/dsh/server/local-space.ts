@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createId } from '@cospace/id';
 import { resolveDshDataHome, acquireProfileOwnership } from '../../../packages/profile/index.ts';
 import { SqliteReviewStorage } from '../../../packages/storage-sqlite/src/review-storage.ts';
-import { ReviewKernel, documentSummary } from '../../../packages/review-core/index.ts';
+import { ReviewKernel } from '../../../packages/review-core/index.ts';
 import { createHostApi } from '../../../packages/host-api/src/index.ts';
 import {
   createChangeStreamHandler,
@@ -116,12 +116,9 @@ export function createDshLocalSpace({
         ? (...args: unknown[]) =>
             ensure().then(async (current) => {
               // The tool specs discover folders through `getTreeSnapshot`, which
-              // the review API maps to `readTree`; the kernel itself has no such
-              // method, so answer it before the generic operation lookup.
-              if (name === 'getTreeSnapshot') {
-                const tree = await current.kernel.readTree();
-                return { ...tree, documents: tree.documents.map(documentSummary) };
-              }
+              // the kernel itself has no such method. Use the authoritative
+              // dispatcher so even this tool-bridge lookup validates its shape.
+              if (name === 'getTreeSnapshot') return current.api.dispatchRaw('getTreeSnapshot', {});
               const operation: unknown = Reflect.get(current.kernel, name);
               if (typeof operation !== 'function')
                 throw Object.assign(new Error('Review operation is unavailable'), {

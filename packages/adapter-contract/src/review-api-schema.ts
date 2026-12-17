@@ -433,29 +433,25 @@ export function isReviewApiMethod(method: unknown): method is ReviewApiMethod {
   return typeof method === 'string' && methods.has(method);
 }
 
-export type ReviewChangeEvent =
-  | { type: 'ready' | 'reset'; cursor?: number; runtimeId?: string }
-  | {
-      type: 'changed';
-      documentId: string;
-      revision?: number;
-      cursor?: number;
-      kinds?: string[];
-      deleted?: boolean;
-      runtimeId?: string;
-    }
-  | { type: 'tree.changed'; treeRevision: number; cursor?: number; runtimeId?: string };
-
 const eventCursor = optionalNonNegativeInteger;
 const eventRuntimeId = z.string().max(128).optional();
 const eventBase = {
   cursor: eventCursor,
   runtimeId: eventRuntimeId,
 };
-const reviewChangeEventSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.enum(['ready', 'reset']), ...eventBase }),
-  z.object({
-    type: z.literal('changed'),
+
+const defineReviewChangeEvent = <const Type extends string, const Shape extends z.ZodRawShape>(
+  type: Type,
+  shape: Shape,
+) => ({
+  type,
+  schema: z.object({ type: z.literal(type), ...shape }),
+});
+
+const reviewChangeEventDefinitions = [
+  defineReviewChangeEvent('ready', eventBase),
+  defineReviewChangeEvent('reset', eventBase),
+  defineReviewChangeEvent('changed', {
     documentId: z.string().min(1).max(256),
     revision: optionalNonNegativeInteger,
     cursor: eventCursor,
@@ -463,13 +459,28 @@ const reviewChangeEventSchema = z.discriminatedUnion('type', [
     deleted: z.boolean().optional(),
     runtimeId: eventRuntimeId,
   }),
-  z.object({
-    type: z.literal('tree.changed'),
+  defineReviewChangeEvent('tree.changed', {
     treeRevision: nonNegativeInteger,
     cursor: eventCursor,
     runtimeId: eventRuntimeId,
   }),
+] as const;
+
+const reviewChangeEventSchema = z.discriminatedUnion('type', [
+  reviewChangeEventDefinitions[0].schema,
+  reviewChangeEventDefinitions[1].schema,
+  reviewChangeEventDefinitions[2].schema,
+  reviewChangeEventDefinitions[3].schema,
 ]);
+
+/** Derived from the schema, never maintained as a separate hand-written union. */
+export type ReviewChangeEvent = z.infer<typeof reviewChangeEventSchema>;
+export type ReviewChangeEventType = ReviewChangeEvent['type'];
+
+/** Event names and runtime validation share the definitions above. */
+export const REVIEW_CHANGE_EVENT_TYPES: readonly ReviewChangeEventType[] = Object.freeze(
+  reviewChangeEventDefinitions.map(({ type }) => type),
+);
 
 /**
  * Parse a request without asserting a shape the schema did not prove.

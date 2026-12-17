@@ -1,6 +1,7 @@
 /** Stable, host-neutral request and change-feed contract used by review-ui. */
 import {
   REVIEW_API_METHODS,
+  REVIEW_CHANGE_EVENT_TYPES,
   isReviewApiMethod,
   parseReviewApiRequest,
   parseReviewApiResult,
@@ -13,6 +14,7 @@ import {
 
 export {
   REVIEW_API_METHODS,
+  REVIEW_CHANGE_EVENT_TYPES,
   isReviewApiMethod,
   parseReviewApiRequest,
   parseReviewApiResult,
@@ -23,6 +25,7 @@ export type {
   ReviewApiRequestMap,
   ReviewApiResultMap,
   ReviewChangeEvent,
+  ReviewChangeEventType,
   ReviewCommentResult,
   ReviewDocument,
   ReviewDocumentSummary,
@@ -34,13 +37,6 @@ export const REVIEW_API_VERSION = 1;
 
 export const REVIEW_HOST_EXTENSION_METHODS = Object.freeze(['getUser', 'sendComments']);
 const hostMethods: ReadonlySet<string> = new Set(REVIEW_HOST_EXTENSION_METHODS);
-export const REVIEW_CHANGE_EVENT_TYPES = Object.freeze([
-  'ready',
-  'reset',
-  'changed',
-  'tree.changed',
-]);
-
 export function isReviewHostExtensionMethod(method: unknown): method is 'getUser' | 'sendComments' {
   return typeof method === 'string' && hostMethods.has(method);
 }

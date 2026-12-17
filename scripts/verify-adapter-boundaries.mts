@@ -6,7 +6,6 @@ import { assertKernelPurity } from './lib/kernel-purity.mts';
 import { assertReviewApiArchitecture } from './lib/review-api-architecture.mts';
 import {
   HOST_CAPABILITIES,
-  REVIEW_API_METHODS,
   resolveAdapterCapabilities,
 } from '../packages/adapter-contract/src/index.ts';
 import type { AdapterDeclaration, HostCapability } from '../packages/adapter-contract/src/index.ts';
@@ -64,7 +63,7 @@ const reviewApiSources = (
 ).flat();
 assertReviewApiArchitecture(
   reviewApiSources.map(([file, source]) => ({ file: file.replaceAll('\\', '/'), source })),
-  REVIEW_API_METHODS,
+  root,
 );
 
 const rootManifestValue = await readJson('package.json');
