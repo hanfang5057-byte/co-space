@@ -3,7 +3,7 @@ import { normalizeDocumentContent, ReviewKernel } from '../../packages/review-co
 import { ReviewChangeFeed } from '../../packages/transport-http/change-feed.ts';
 import { SqliteReviewStorage } from '../../packages/storage-sqlite/src/review-storage.ts';
 import { SpaceService } from '../../packages/storage-sqlite/src/space-service.ts';
-import { kernelToolService } from './kernel-service.ts';
+import { createKernelReviewToolService } from '../../packages/transport-mcp/kernel-service.ts';
 
 /**
  * Legacy service, kept only for historical database formats, migrations and
@@ -54,7 +54,8 @@ export function createServices(
   });
   const kernel = new ReviewKernel(storage);
   return {
-    space: kernelToolService(kernel),
+    space: kernel,
+    toolService: createKernelReviewToolService(kernel),
     kernel,
     storage,
     changes,

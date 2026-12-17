@@ -26,7 +26,7 @@ export async function startMcpServer({
   // Drive the same kernel-backed local space the DSH plugin uses, so a stdio
   // contract run cannot exercise a retired storage service.
   const local = createDshLocalSpace({ home });
-  const server = createMcpServer(local.kernel, null, { documentLinkFor: dshSpaceResourceFor });
+  const server = createMcpServer(local.toolService, { documentLinkFor: dshSpaceResourceFor });
   process.once('SIGTERM', () => {
     void local.close().finally(() => process.exit(0));
   });
@@ -34,7 +34,7 @@ export async function startMcpServer({
     void local.close().finally(() => process.exit(0));
   });
   await server.connect(transport);
-  return { space: local.kernel, server, close: local.close };
+  return { space: local.toolService, server, close: local.close };
 }
 
 // A workspace `link:` install exposes this entry through a symlink, so compare

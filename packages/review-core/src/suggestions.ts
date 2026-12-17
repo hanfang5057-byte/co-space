@@ -4,6 +4,7 @@ import type {
   Suggestion,
   SuggestionInput,
   DecisionInput,
+  SuggestionBatchResult,
 } from './model.ts';
 import { createReviewId } from './id.ts';
 type SuggestionRuleInput = Omit<SuggestionInput, 'docId' | 'operationId'> & {
@@ -184,13 +185,13 @@ export function proposeSuggestions(
     suggestions,
   }: { baseVersion: number; suggestions: Array<Omit<SuggestionInput, 'docId' | 'baseVersion'>> },
   options?: { createId?: () => string; createdAt?: () => string },
-) {
+): SuggestionBatchResult {
   validateSuggestionBatch(suggestions);
   const working = structuredClone(document);
   const results = suggestions.map((item, index) => ({
     index,
     operationId: item.operationId,
-    success: true,
+    success: true as const,
     suggestion: proposeSuggestion(working, { ...item, baseVersion }, options).suggestion,
   }));
   document.suggestions = working.suggestions;

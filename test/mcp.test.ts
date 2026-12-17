@@ -39,18 +39,57 @@ const call = async (client: Client, name: string, args: JsonRecord = {}) => {
 
 test('Agent write tools generate operation IDs by default and allow explicit replay keys', async () => {
   const received: Partial<Record<'create' | 'propose' | 'batch', JsonRecord>> = {};
+  const unused = async (): Promise<never> => {
+    throw new Error('Unexpected service method');
+  };
   const tools = createToolSpecs({
-    async createDocument(input: JsonRecord) {
-      received.create = input;
-      return { id: 'doc-generated', version: 0, title: 'Draft', content: '# Draft\n\n\n' };
+    async createDocument(input) {
+      received.create = { ...input };
+      return { id: 'doc-generated', version: 0, title: 'Draft', content: input.content ?? '' };
     },
-    async propose(input: JsonRecord) {
-      received.propose = input;
-      return { docId: stringField(input, 'docId'), suggestion: { id: 'suggestion-generated' } };
+    readDocument: unused,
+    readCollaboration: unused,
+    getTreeSnapshot: unused,
+    listSuggestions: unused,
+    async propose(input) {
+      received.propose = { ...input };
+      return {
+        docId: input.docId,
+        id: 'suggestion-generated',
+        version: 0,
+        suggestion: {
+          id: 'suggestion-generated',
+          status: 'pending',
+          baseVersion: input.baseVersion,
+          from: input.from,
+          to: input.to,
+          expected: input.expected,
+          replacement: input.replacement,
+          order: 1,
+        },
+      };
     },
-    async proposeBatchWithComment(input: JsonRecord) {
-      received.batch = input;
-      return { docId: stringField(input, 'docId'), results: [] };
+    async proposeBatch(input) {
+      received.batch = { ...input };
+      return {
+        docId: input.docId,
+        baseVersion: input.baseVersion,
+        results: input.suggestions.map((suggestion, index) => ({
+          index,
+          operationId: suggestion.operationId,
+          success: true as const,
+          suggestion: {
+            id: `suggestion-${index}`,
+            status: 'pending' as const,
+            baseVersion: input.baseVersion,
+            from: suggestion.from,
+            to: suggestion.to,
+            expected: suggestion.expected,
+            replacement: suggestion.replacement,
+            order: index + 1,
+          },
+        })),
+      };
     },
   });
   const createTool = tools.get('space_document_create');
@@ -107,7 +146,7 @@ async function connectMcp(
   close(): Promise<void>;
 }> {
   const services = createServices(home);
-  const server = createMcpServer(services.space, null, {
+  const server = createMcpServer(services.toolService, {
     documentLinkFor: (id: string) => `dsh-resource://space/${encodeURIComponent(id)}`,
   });
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();

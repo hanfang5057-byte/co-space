@@ -1,12 +1,8 @@
 /** Host-independent MCP facade over the shared CoSpace tool specifications. */
 import { McpServer } from '@modelcontextprotocol/server';
 import { TOOL_GUIDANCE } from '../agent-contract/src/index.ts';
-import {
-  createToolSpecs,
-  publicError,
-  type CollaborationService,
-  type ToolService,
-} from './handlers.ts';
+import { createToolSpecs, publicError } from './handlers.ts';
+import type { ReviewToolService } from './service.ts';
 
 interface ServerOptions {
   reviewUrl?: string | (() => string);
@@ -26,8 +22,7 @@ const text = (result: unknown) => ({
 });
 
 export function createMcpServer(
-  service: ToolService,
-  collaboration: CollaborationService = null,
+  service: ReviewToolService,
   {
     reviewUrl,
     documentLinkFor,
@@ -49,7 +44,7 @@ export function createMcpServer(
     .filter(Boolean)
     .join('\n\n');
   const server = new McpServer({ name: 'CoSpace', version: serverVersion }, { instructions });
-  for (const [name, spec] of createToolSpecs(service, collaboration, {
+  for (const [name, spec] of createToolSpecs(service, {
     reviewUrl,
     documentLinkFor,
   })) {

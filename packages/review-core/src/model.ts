@@ -143,6 +143,36 @@ export interface SuggestionBatchInput {
   suggestions: Array<Omit<SuggestionInput, 'docId' | 'baseVersion'>>;
   commentId?: string;
 }
+
+/** Result of submitting one suggestion through an MCP tool. */
+export interface SuggestionProposalResult {
+  docId: string;
+  id: string;
+  version: number;
+  suggestion: Suggestion;
+}
+
+/** One independently submitted item in an atomic suggestion batch. */
+export interface SuggestionBatchItemResult {
+  index: number;
+  operationId: string;
+  success: true;
+  suggestion: Suggestion;
+}
+
+/** Result of submitting a suggestion batch through an MCP tool. */
+export interface SuggestionBatchResult {
+  docId: string;
+  baseVersion: number;
+  results: SuggestionBatchItemResult[];
+}
+
+/** Complete suggestion history returned to an MCP caller. */
+export interface SuggestionListResult {
+  id: string;
+  version: number;
+  suggestions: Suggestion[];
+}
 export interface DecisionInput {
   docId: string;
   suggestionId: string;

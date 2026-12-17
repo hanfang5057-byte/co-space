@@ -19,7 +19,7 @@ import { createMcpServer } from '../packages/transport-mcp/server.ts';
 import { createToolSpecs } from '../packages/transport-mcp/handlers.ts';
 import { toToolDefinition } from '../adapters/dsh/server/native-tools.ts';
 import { createHarness } from './support/storage.ts';
-import { kernelToolService } from './support/kernel-service.ts';
+import { createKernelReviewToolService } from '../packages/transport-mcp/kernel-service.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -43,9 +43,9 @@ function mcpPayload(result: unknown): Record<string, unknown> {
 
 test('native DSH tools and the MCP facade return identical payloads', async () => {
   const { harness, dispose } = createHarness('SQLite');
-  const service = kernelToolService(harness.kernel);
-  const specs = createToolSpecs(service, null);
-  const server = createMcpServer(service, null);
+  const service = createKernelReviewToolService(harness.kernel);
+  const specs = createToolSpecs(service);
+  const server = createMcpServer(service);
   const client = new Client({ name: 'host-parity', version: '1' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);

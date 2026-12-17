@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createDependencyCheck, moduleSource } from './lib/architecture-dependencies.mts';
 import { assertKernelPurity } from './lib/kernel-purity.mts';
 import { assertReviewApiArchitecture } from './lib/review-api-architecture.mts';
+import { assertTypedServiceArchitecture } from './lib/typed-service-architecture.mts';
 import {
   HOST_CAPABILITIES,
   resolveAdapterCapabilities,
@@ -61,6 +62,23 @@ const reviewApiSources = (
     sourceFiles('adapters/dsh'),
   ])
 ).flat();
+const typedServiceSources = (
+  await Promise.all([
+    sourceFiles('packages/transport-mcp'),
+    sourceFiles('packages/host-api'),
+    sourceFiles('adapters/dsh'),
+    sourceFiles('apps/browser-extension'),
+  ])
+)
+  .flat()
+  .filter(([file]) => /\.(?:[cm]?ts)$/u.test(file));
+assertTypedServiceArchitecture(
+  typedServiceSources.map(([file, source]) => ({
+    file: file.replaceAll('\\', '/'),
+    source,
+  })),
+  root,
+);
 assertReviewApiArchitecture(
   reviewApiSources.map(([file, source]) => ({ file: file.replaceAll('\\', '/'), source })),
   root,
@@ -98,9 +116,10 @@ const [dshEntry, dshRuntime, browserWorker, sqliteStorage, indexedDbStorage] = a
   readFile(path.join(root, 'packages/storage-sqlite/src/review-storage.ts'), 'utf8'),
   readFile(path.join(root, 'packages/storage-indexeddb/index.ts'), 'utf8'),
 ]);
-assert.match(dshEntry, /createToolSpecs\(runtime\.kernel/);
+assert.match(dshEntry, /createToolSpecs\(runtime\.toolService/);
 assert.match(dshEntry, /registerReviewCard\(ctx,\s*\{\s*space:\s*\{/);
-assert.match(dshEntry, /runtime\.kernel\.decideBatch/);
+assert.match(dshEntry, /runtime\.ensure\(\)/);
+assert.match(dshEntry, /kernel\.decideBatch/);
 assert.match(
   await readFile(path.join(root, 'adapters/dsh/client/index.tsx'), 'utf8'),
   /reviewApi\s*:\s*createReviewApi/,

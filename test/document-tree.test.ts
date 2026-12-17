@@ -15,7 +15,7 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
   const events: KernelSpaceChange[] = [];
   const unsubscribe = services.subscribeChanges((event) => events.push(event));
   try {
-    const root = space.getTreeSnapshot();
+    const root = space.readTree();
     const folder = space.createFolder({
       name: '规划',
       baseTreeRevision: root.treeRevision,
@@ -48,14 +48,14 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
     const child = space.createFolder({
       parentId: folder.id,
       name: '2027',
-      baseTreeRevision: space.getTreeSnapshot().treeRevision,
+      baseTreeRevision: space.readTree().treeRevision,
       operationId: 'create-folder-b',
     });
     const doc = space.createDocument({
       content: '# 计划',
       operationId: 'create-doc-a',
       parentId: child.id,
-      baseTreeRevision: space.getTreeSnapshot().treeRevision,
+      baseTreeRevision: space.readTree().treeRevision,
     });
     assert.equal(
       space.createDocument({
@@ -77,9 +77,8 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
       { code: 'OPERATION_ID_CONFLICT' },
     );
     assert.equal(
-      space
-        .getTreeSnapshot()
-        .nodes.find((node) => node.kind === 'document' && node.documentId === doc.id)?.parentId,
+      space.readTree().nodes.find((node) => node.kind === 'document' && node.documentId === doc.id)
+        ?.parentId,
       child.id,
     );
     assert.throws(
@@ -87,7 +86,7 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
         space.mutateTree({
           type: 'deleteFolder',
           nodeId: folder.id,
-          baseTreeRevision: space.getTreeSnapshot().treeRevision,
+          baseTreeRevision: space.readTree().treeRevision,
           operationId: 'delete-folder-a',
         }),
       { code: 'FOLDER_NOT_EMPTY' },
@@ -98,7 +97,7 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
           type: 'moveNode',
           nodeId: folder.id,
           parentId: child.id,
-          baseTreeRevision: space.getTreeSnapshot().treeRevision,
+          baseTreeRevision: space.readTree().treeRevision,
           operationId: 'move-folder-cycle',
         }),
       { code: 'INVALID_INPUT' },
@@ -107,14 +106,11 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
       type: 'moveNode',
       nodeId: child.id,
       parentId: null,
-      baseTreeRevision: space.getTreeSnapshot().treeRevision,
+      baseTreeRevision: space.readTree().treeRevision,
       operationId: 'move-child-root',
     });
-    assert.equal(
-      space.getTreeSnapshot().nodes.find((node) => node.id === child.id)?.parentId,
-      null,
-    );
-    assert.equal(space.getTreeSnapshot().treeRevision, 4);
+    assert.equal(space.readTree().nodes.find((node) => node.id === child.id)?.parentId, null);
+    assert.equal(space.readTree().treeRevision, 4);
     assert.throws(
       () =>
         space.createFolder({
@@ -126,11 +122,11 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
     );
     const retried = space.createFolder({
       name: '重试文件夹',
-      baseTreeRevision: space.getTreeSnapshot().treeRevision,
+      baseTreeRevision: space.readTree().treeRevision,
       operationId: 'create-folder-after-conflict',
     });
     assert.equal(isCoSpaceId(retried.id), true);
-    assert.equal(space.getTreeSnapshot().treeRevision, 5);
+    assert.equal(space.readTree().treeRevision, 5);
     const legacyPayload = { action: 'create', id: 'legacy-doc', content: 'old client' };
     const legacy = space.createDocument({ content: 'old client', operationId: 'legacy-create' });
     services.storage.db
@@ -152,13 +148,11 @@ test('folders contain documents, reject cycles and non-empty deletion, and publi
     assert.ok(events.some((event) => event.type === 'tree.changed'));
     await space.deleteDocument({
       docId: doc.id,
-      baseTreeRevision: space.getTreeSnapshot().treeRevision,
+      baseTreeRevision: space.readTree().treeRevision,
       operationId: 'delete-doc-a',
     });
     assert.equal(
-      space
-        .getTreeSnapshot()
-        .nodes.some((node) => node.kind === 'document' && node.documentId === doc.id),
+      space.readTree().nodes.some((node) => node.kind === 'document' && node.documentId === doc.id),
       false,
     );
   } finally {

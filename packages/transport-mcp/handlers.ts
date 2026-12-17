@@ -15,7 +15,9 @@ import { createId } from '@cospace/id';
 import { TOOL } from '../agent-contract/src/index.ts';
 import { safeErrorCode, safeFaultDomain, isKnownReviewError } from '../diagnostics/src/index.ts';
 import { validateReviewApiResult } from '@cospace/adapter-contract';
+import type { SuggestionBatchInput, SuggestionInput, SuggestionStatus } from '@cospace/review-core';
 import { requireVersion, page, readRange, findMatches } from './document-tools.ts';
+import type { ReviewToolService } from './service.ts';
 
 const READ_ONLY = Object.freeze({
   readOnlyHint: true,
@@ -47,19 +49,18 @@ const optionalNumber = (args: ToolInput, key: string): number | undefined =>
   args[key] === undefined ? undefined : requiredNumber(args, key);
 const stringArray = (value: unknown): string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : invalidInput();
-function invokeService(service: object, methodName: string, args: unknown[]): Promise<unknown> {
-  const method: unknown = Reflect.get(service, methodName);
-  if (typeof method !== 'function')
-    throw Object.assign(new Error(`Review operation ${methodName} is unavailable`), {
-      code: 'METHOD_NOT_FOUND',
-    });
-  return Promise.resolve(Reflect.apply(method, service, args));
-}
+const suggestionFilters = [
+  'all',
+  'pending',
+  'accepted',
+  'rejected',
+  'conflicted',
+] as const satisfies readonly (SuggestionStatus | 'all')[];
+const isSuggestionFilter = (value: string): value is SuggestionStatus | 'all' =>
+  suggestionFilters.some((candidate) => candidate === value);
 interface ToolOptions {
   signal?: AbortSignal;
 }
-export type ToolService = object;
-export type CollaborationService = object | null;
 export interface ToolSpec {
   description: string;
   inputSchema: Record<string, z.ZodType>;
@@ -211,44 +212,21 @@ function documentFromMarkdown(text: unknown): string {
 
 /**
  * Build every agent tool as a plain specification.
- * @param service - Node.js SpaceService.
- * @param collaboration - Node.js collaboration store.
+ * @param service - host-provided typed review service port.
  * @param {object} [options] - surface-specific enrichment.
  * @param {string} [options.reviewUrl] - absolute review UI URL; tools attach a per-document link.
  * @param {(docId: string) => string} [options.documentLinkFor] - host resource link builder.
  * @returns {Map<string, object>} tool name → { description, inputSchema, annotations?, execute }.
  */
 export function createToolSpecs(
-  service: ToolService,
-  collaboration: CollaborationService = null,
+  service: ReviewToolService,
   {
     reviewUrl,
     documentLinkFor,
   }: { reviewUrl?: string | (() => string); documentLinkFor?: (docId: string) => string } = {},
 ): Map<string, ToolSpec> {
-  const readPreferences = async (docId: string) => {
-    if (typeof Reflect.get(service, 'readInstructions') === 'function') {
-      const [global, document] = await Promise.all([
-        invokeService(service, 'readInstructions', ['global']),
-        docId ? invokeService(service, 'readInstructions', ['document', docId]) : null,
-      ]);
-      return {
-        global: isRecord(global) ? global : null,
-        document: isRecord(document) ? document : null,
-      };
-    }
-    if (collaboration && typeof Reflect.get(collaboration, 'readInstructions') === 'function') {
-      const result = await invokeService(collaboration, 'readInstructions', [docId]);
-      return isRecord(result) ? result : null;
-    }
-    return null;
-  };
   const readTarget = async (docId: string, requestedVersion?: number) => {
-    const method =
-      typeof Reflect.get(service, 'readReviewDocument') === 'function'
-        ? 'readReviewDocument'
-        : 'readDocument';
-    const raw = await invokeService(service, method, [resolveSpaceRef(docId)]);
+    const raw = await service.readDocument(resolveSpaceRef(docId));
     const document = validateReviewApiResult('readDocument', raw);
     if (!document)
       throw Object.assign(new Error('Document not found'), {
@@ -259,11 +237,7 @@ export function createToolSpecs(
     return document;
   };
   const readFolderSnapshot = async (): Promise<FolderSnapshot> => {
-    const method =
-      typeof Reflect.get(service, 'getTreeSnapshot') === 'function'
-        ? 'getTreeSnapshot'
-        : 'readTree';
-    const raw = await invokeService(service, method, []);
+    const raw = await service.getTreeSnapshot();
     if (
       !isRecord(raw) ||
       typeof raw.treeRevision !== 'number' ||
@@ -390,14 +364,12 @@ export function createToolSpecs(
         path = match.path;
         baseTreeRevision = snapshot.treeRevision;
       }
-      const raw = await invokeService(service, 'createDocument', [
-        {
-          content: documentFromMarkdown(requiredString(args, 'text')),
-          operationId: optionalString(args, 'operationId') || createId(),
-          ...(parentId === null ? {} : { parentId }),
-          ...(baseTreeRevision === undefined ? {} : { baseTreeRevision }),
-        },
-      ]);
+      const raw = await service.createDocument({
+        content: documentFromMarkdown(requiredString(args, 'text')),
+        operationId: optionalString(args, 'operationId') || createId(),
+        ...(parentId === null ? {} : { parentId }),
+        ...(baseTreeRevision === undefined ? {} : { baseTreeRevision }),
+      });
       const result = validateReviewApiResult('createDocument', raw);
       return { ...result, reference: referenceFor(result.id), path, parentId };
     },
@@ -440,20 +412,15 @@ export function createToolSpecs(
           content: readRange(document.content, from, to),
         };
       }
-      const preferences = await readPreferences(docId);
+      const preferences = await service.readCollaboration(docId);
       return {
         ...document,
         comments: document.comments.map(agentComment),
-        collaboration: preferences
-          ? {
-              instructions: [
-                isRecord(preferences.global) ? preferences.global.content : undefined,
-                isRecord(preferences.document) ? preferences.document.content : undefined,
-              ]
-                .filter(Boolean)
-                .join('\n\n'),
-            }
-          : null,
+        collaboration: {
+          instructions: [preferences.global?.content, preferences.document?.content]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
       };
     },
   });
@@ -608,7 +575,7 @@ export function createToolSpecs(
     async execute(args) {
       const target = resolveSpaceRef(requiredString(args, 'docId'));
       const commentId = optionalString(args, 'commentId');
-      const input = {
+      const input: SuggestionInput = {
         docId: target,
         baseVersion: requiredNumber(args, 'baseVersion'),
         from: requiredNumber(args, 'from'),
@@ -621,9 +588,7 @@ export function createToolSpecs(
           ? { explanation: optionalString(args, 'explanation') }
           : {}),
       };
-      return commentId
-        ? invokeService(service, 'proposeWithComment', [{ ...input, commentId }])
-        : invokeService(service, 'propose', [input]);
+      return service.propose(commentId ? { ...input, commentId } : input);
     },
   });
   specs.set(TOOL.suggestionList, {
@@ -640,12 +605,11 @@ export function createToolSpecs(
     },
     async execute(args) {
       const status = optionalString(args, 'status') ?? 'all';
-      if (!['all', 'pending', 'accepted', 'rejected', 'conflicted'].includes(status))
-        return invalidInput();
-      const result = await invokeService(service, 'listSuggestions', [
+      if (!isSuggestionFilter(status)) return invalidInput();
+      const result = await service.listSuggestions(
         resolveSpaceRef(requiredString(args, 'docId')),
         status,
-      ]);
+      );
       if (result === null)
         throw Object.assign(new Error('Document not found'), {
           code: 'DOCUMENT_NOT_FOUND',
@@ -696,7 +660,7 @@ export function createToolSpecs(
         const item = batchItem.parse(value);
         return { ...item, operationId: item.operationId || createId() };
       });
-      const input = {
+      const input: SuggestionBatchInput = {
         docId: target,
         baseVersion: requiredNumber(args, 'baseVersion'),
         suggestions,
@@ -704,13 +668,7 @@ export function createToolSpecs(
           ? { commentId: optionalString(args, 'commentId') }
           : {}),
       };
-      return invokeService(
-        service,
-        typeof Reflect.get(service, 'proposeBatchWithComment') === 'function'
-          ? 'proposeBatchWithComment'
-          : 'proposeBatch',
-        [input],
-      );
+      return service.proposeBatch(input);
     },
   });
   // Wrap every body once: enrichment on success, raw rethrow on failure.

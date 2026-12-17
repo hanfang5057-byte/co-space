@@ -14,13 +14,14 @@ test('DSH opens storage lazily, serves the in-process API and releases profile o
     resolveTarget: async () => ({ sessionId: 'session-1', created: false }),
   });
   assert.deepEqual(await readdir(root), [], 'activation does not create the profile');
-  const created = await runtime.kernel.createDocument({
+  const { kernel } = await runtime.ensure();
+  const created = await kernel.createDocument({
     title: 'In process',
     operationId: 'create-one',
     baseTreeRevision: 0,
   });
-  assert.equal((await runtime.kernel.readReviewDocument(created.id))?.title, 'In process');
-  const comment = await runtime.kernel.createComment({
+  assert.equal((await kernel.readReviewDocument(created.id))?.title, 'In process');
+  const comment = await kernel.createComment({
     docId: created.id,
     quote: 'In process',
     body: 'Please update',
@@ -37,7 +38,7 @@ test('DSH opens storage lazily, serves the in-process API and releases profile o
     sent !== null && typeof sent === 'object' && 'status' in sent ? sent.status : undefined,
     'sent',
   );
-  assert.equal((await runtime.kernel.readReviewDocument(created.id))?.comments[0]?.status, 'sent');
+  assert.equal((await kernel.readReviewDocument(created.id))?.comments[0]?.status, 'sent');
   const competing = createDshLocalSpace({ home });
   await assert.rejects(
     competing.ensure(),
@@ -49,9 +50,61 @@ test('DSH opens storage lazily, serves the in-process API and releases profile o
   );
   await runtime.close();
   const replacement = createDshLocalSpace({ home });
-  assert.equal((await replacement.kernel.readReviewDocument(created.id))?.id, created.id);
+  const replacementRuntime = await replacement.ensure();
+  assert.equal((await replacementRuntime.kernel.readReviewDocument(created.id))?.id, created.id);
   await replacement.close();
   await rm(root, { recursive: true, force: true });
+});
+
+test('the lazy DSH service port reaches the real kernel without runtime method probing', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-dsh-tool-service-'));
+  const home = path.join(root, 'profile');
+  const runtime = createDshLocalSpace({ home });
+  try {
+    const created = await runtime.toolService.createDocument({
+      content: '# Host chain\n\nbody',
+      operationId: 'host-create',
+    });
+    const read = await runtime.toolService.readDocument(created.id);
+    assert.ok(read);
+    const { kernel } = await runtime.ensure();
+    const start = read.content.indexOf('body');
+    const comment = await kernel.createComment({
+      docId: created.id,
+      quote: 'body',
+      body: 'Revise this',
+      anchor: { from: start, to: start + 4, version: read.version },
+      operationId: 'host-comment',
+    });
+    const proposed = await runtime.toolService.propose({
+      docId: created.id,
+      baseVersion: read.version,
+      from: start,
+      to: start + 4,
+      expected: 'body',
+      replacement: 'text',
+      operationId: 'host-propose',
+      commentId: comment.id,
+    });
+    assert.equal(proposed.suggestion.expected, 'body');
+    assert.equal(
+      (await runtime.toolService.listSuggestions(created.id, 'pending'))?.suggestions.length,
+      1,
+    );
+    await kernel.saveInstructions({
+      scope: 'document',
+      docId: created.id,
+      content: 'Keep it short',
+      baseVersion: 0,
+      operationId: 'host-instructions',
+    });
+    const collaboration = await runtime.toolService.readCollaboration(created.id);
+    assert.equal(collaboration.document?.content, 'Keep it short');
+    assert.equal((await runtime.toolService.getTreeSnapshot()).documents.length, 1);
+  } finally {
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test(

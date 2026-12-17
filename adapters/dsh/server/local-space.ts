@@ -4,6 +4,8 @@ import { resolveDshDataHome, acquireProfileOwnership } from '../../../packages/p
 import { SqliteReviewStorage } from '../../../packages/storage-sqlite/src/review-storage.ts';
 import { ReviewKernel } from '../../../packages/review-core/index.ts';
 import { createHostApi } from '../../../packages/host-api/src/index.ts';
+import { createKernelReviewToolService } from '@cospace/transport-mcp/kernel-service';
+import type { ReviewToolService } from '@cospace/transport-mcp/service';
 import {
   createChangeStreamHandler,
   type ChangeStreamRequest,
@@ -22,6 +24,7 @@ interface Runtime {
   changes: ReviewChangeFeed;
   storage: SqliteReviewStorage;
   kernel: ReviewKernel;
+  toolService: ReviewToolService;
   api: ReturnType<typeof createHostApi>;
   events: ReturnType<typeof createChangeStreamHandler>;
   release: () => void;
@@ -79,6 +82,7 @@ export function createDshLocalSpace({
         changes,
         storage,
         kernel,
+        toolService: createKernelReviewToolService(kernel),
         api,
         events,
         release: release ?? (() => {}),
@@ -110,24 +114,16 @@ export function createDshLocalSpace({
       throw error;
     }
   };
-  const kernel = new Proxy({} as ReviewKernel, {
-    get: (_target, name) =>
-      typeof name === 'string'
-        ? (...args: unknown[]) =>
-            ensure().then(async (current) => {
-              // The tool specs discover folders through `getTreeSnapshot`, which
-              // the kernel itself has no such method. Use the authoritative
-              // dispatcher so even this tool-bridge lookup validates its shape.
-              if (name === 'getTreeSnapshot') return current.api.dispatchRaw('getTreeSnapshot', {});
-              const operation: unknown = Reflect.get(current.kernel, name);
-              if (typeof operation !== 'function')
-                throw Object.assign(new Error('Review operation is unavailable'), {
-                  code: 'METHOD_NOT_FOUND',
-                });
-              return Reflect.apply(operation, current.kernel, args);
-            })
-        : undefined,
-  });
+  const toolService: ReviewToolService = {
+    createDocument: async (input) => (await ensure()).toolService.createDocument(input),
+    readDocument: async (docId) => (await ensure()).toolService.readDocument(docId),
+    readCollaboration: async (docId) => (await ensure()).toolService.readCollaboration(docId),
+    getTreeSnapshot: async () => (await ensure()).toolService.getTreeSnapshot(),
+    listSuggestions: async (docId, status) =>
+      (await ensure()).toolService.listSuggestions(docId, status),
+    propose: async (input) => (await ensure()).toolService.propose(input),
+    proposeBatch: async (input) => (await ensure()).toolService.proposeBatch(input),
+  };
   // The transport boundary stays untyped until `createHostApi.dispatchRaw`
   // validates the method, request, and response against the shared contract.
   const dispatchRaw = (method: unknown, args?: unknown, peer?: unknown): Promise<unknown> =>
@@ -164,5 +160,5 @@ export function createDshLocalSpace({
       diagnostics('space.close', { outcome: 'success' });
     } catch {}
   };
-  return { kernel, dispatchRaw, events, ensure, close };
+  return { toolService, dispatchRaw, events, ensure, close };
 }

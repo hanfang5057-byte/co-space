@@ -6,6 +6,7 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { createMcpServer } from '../../packages/transport-mcp/server.ts';
 import { packKernelArguments } from '../../packages/transport-mcp/kernel-bridge.ts';
+import { createKernelBridgeReviewToolService } from './mcp-service.ts';
 import { syncManagedSkill } from '../../packages/skill-install/src/index.ts';
 import { SKILL_AGENTS, skillDirectoryForAgent } from '../../packages/skill-install/src/index.ts';
 import { AGENT_CO_SPACE_VERSION } from '../agent-co-space/version.ts';
@@ -102,21 +103,9 @@ function call(method: string, args: unknown = {}): Promise<unknown> {
   });
 }
 
-function proxyCall(method: string | symbol, args: unknown[]) {
-  return call(String(method), packKernelArguments(args));
-}
-const service = new Proxy(
-  {},
-  {
-    get:
-      (_target, method: string | symbol) =>
-      (...args: unknown[]) =>
-        proxyCall(method, args),
-  },
+const service = createKernelBridgeReviewToolService((method, args) =>
+  call(method, packKernelArguments(args)),
 );
-const collaboration = {
-  readInstructions: (docId?: string) => call('readCollaboration', { docId }),
-};
 const embeddedSkill = await readFile(
   new URL('./skills/cospace-review/SKILL.md', import.meta.url),
   'utf8',
@@ -138,7 +127,7 @@ const skillCatalog = await SkillCatalog.load(
 );
 const handle = serveStdio(
   () =>
-    createMcpServer(service, collaboration, {
+    createMcpServer(service, {
       serverVersion: AGENT_CO_SPACE_VERSION,
       skillCatalog,
     }),

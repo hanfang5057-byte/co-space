@@ -150,7 +150,7 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
   );
   ctx.effect(() => {
     const disposers: Array<() => void> = [];
-    for (const [toolName, spec] of createToolSpecs(runtime.kernel, null, {
+    for (const [toolName, spec] of createToolSpecs(runtime.toolService, {
       documentLinkFor: dshSpaceResourceFor,
     }))
       disposers.push(ctx.tools.register(toToolDefinition(toolName, spec, toolDiagnostics)));
@@ -217,13 +217,15 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
   });
   registerReviewCard(ctx, {
     space: {
-      decideBatch: (decisions) =>
-        runtime.kernel.decideBatch(
+      decideBatch: async (decisions) => {
+        const { kernel } = await runtime.ensure();
+        return kernel.decideBatch(
           decisions.map((decision) => ({
             ...decision,
             suggestionId: String(decision.suggestionId),
           })),
-        ),
+        );
+      },
     },
   });
   return runtime;
