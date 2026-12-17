@@ -34,6 +34,8 @@ const document = {
   content: 'Hello world\nSecond line\n',
   version: 3,
   revision: 7,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-02T00:00:00.000Z',
   suggestions: [
     {
       id: 'sug-1',
@@ -57,13 +59,11 @@ const document = {
       docId: 'doc-1',
       quote: 'world',
       body: 'Please improve',
-      anchor: { from: 6, to: 11 },
+      anchor: { from: 6, to: 11, version: 3 },
       resolved: null,
       stale: false,
     },
   ],
-  createdAt: '2026-01-01T00:00:00.000Z',
-  updatedAt: '2026-01-02T00:00:00.000Z',
 };
 
 const bridgeHandlers: Record<string, (args: Record<string, unknown>) => unknown> = {
@@ -83,7 +83,13 @@ const bridgeHandlers: Record<string, (args: Record<string, unknown>) => unknown>
     ],
   }),
   readReviewDocument: () => document,
-  createDocument: () => ({ id: 'doc-2', title: 'New', version: 1, revision: 1 }),
+  createDocument: () => ({
+    id: 'doc-2',
+    title: 'New',
+    content: '# Hi\n\n',
+    version: 1,
+    revision: 1,
+  }),
   listSuggestions: () => ({ id: 'doc-1', suggestions: document.suggestions }),
   propose: () => ({ id: 'sug-2', status: 'pending' }),
   proposeWithComment: () => ({ id: 'sug-3', status: 'pending', commentId: 'c-1' }),
