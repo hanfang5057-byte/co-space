@@ -14,12 +14,12 @@ test('DSH opens storage lazily, serves the in-process API and releases profile o
     resolveTarget: async () => ({ sessionId: 'session-1', created: false }),
   });
   assert.deepEqual(await readdir(root), [], 'activation does not create the profile');
-  const created = await runtime.space.createDocument({
+  const created = await runtime.kernel.createDocument({
     title: 'In process',
     operationId: 'create-one',
     baseTreeRevision: 0,
   });
-  assert.equal((await runtime.space.readDocument(created.id))?.title, 'In process');
+  assert.equal((await runtime.kernel.readReviewDocument(created.id))?.title, 'In process');
   const comment = await runtime.kernel.createComment({
     docId: created.id,
     quote: 'In process',
@@ -27,13 +27,16 @@ test('DSH opens storage lazily, serves the in-process API and releases profile o
     anchor: { from: 2, to: 12, version: 0 },
     operationId: 'comment-one',
   });
-  const sent = await runtime.dispatch('sendComments', {
+  const sent = await runtime.dispatchRaw('sendComments', {
     docId: created.id,
     commentIds: [comment.id],
     operationId: 'send-one',
     sessionId: 'session-1',
   });
-  assert.equal(sent.status, 'sent');
+  assert.equal(
+    sent !== null && typeof sent === 'object' && 'status' in sent ? sent.status : undefined,
+    'sent',
+  );
   assert.equal((await runtime.kernel.readReviewDocument(created.id))?.comments[0]?.status, 'sent');
   const competing = createDshLocalSpace({ home });
   await assert.rejects(
@@ -46,7 +49,7 @@ test('DSH opens storage lazily, serves the in-process API and releases profile o
   );
   await runtime.close();
   const replacement = createDshLocalSpace({ home });
-  assert.equal((await replacement.space.readDocument(created.id))?.id, created.id);
+  assert.equal((await replacement.kernel.readReviewDocument(created.id))?.id, created.id);
   await replacement.close();
   await rm(root, { recursive: true, force: true });
 });

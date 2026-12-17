@@ -44,19 +44,8 @@ export function useDocumentPreferences({
       const result = await adapter.reviewApi.request('readCollaboration', {
         docId: scope === 'document' ? (docId ?? undefined) : undefined,
       });
-      const parseInstruction = (value: unknown) =>
-        value &&
-        typeof value === 'object' &&
-        'content' in value &&
-        typeof value.content === 'string'
-          ? {
-              content: value.content,
-              version:
-                typeof Reflect.get(value, 'version') === 'number'
-                  ? (Reflect.get(value, 'version') as number)
-                  : 0,
-            }
-          : null;
+      const parseInstruction = (value: typeof result.global) =>
+        value ? { content: value.content, version: value.version } : null;
       return {
         global: parseInstruction(result.global),
         document: parseInstruction(result.document),
@@ -93,13 +82,17 @@ export function useDocumentPreferences({
     const current = scope === 'global' ? settings?.global : settings?.document;
     setSaveState('saving');
     try {
-      await adapter.reviewApi.request('saveInstructions', {
-        scope,
-        docId: scope === 'document' ? (docId ?? undefined) : undefined,
+      const request = {
         content: text,
         baseVersion: current?.version || 0,
         operationId: requestId(),
-      });
+      };
+      await adapter.reviewApi.request(
+        'saveInstructions',
+        scope === 'global'
+          ? { scope: 'global', ...request }
+          : { scope: 'document', docId: docId ?? '', ...request },
+      );
       const next = await read(scope);
       setSettings(next);
       setSaveState('saved');

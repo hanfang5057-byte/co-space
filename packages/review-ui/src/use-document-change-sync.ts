@@ -74,11 +74,7 @@ export function useDocumentChangeSync(adapter: AdapterBridge, options: Options =
             changeFeed.call(api, listener, onStatus)
         : undefined;
     const sync = createDocumentChangeSync({
-      request: ((method: string, args?: Record<string, unknown>) =>
-        api.request(
-          method as import('../../adapter-contract/src/index.ts').ReviewApiMethod,
-          args as never,
-        )) as import('./document-change-sync.ts').Request,
+      request: api.request,
       subscribe,
       receiveWhileHidden,
       getTarget: () => target.current,

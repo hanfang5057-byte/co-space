@@ -4,6 +4,9 @@
   "types": "./src/index.ts",
   "private": true,
   "type": "module",
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./prompts": "./src/prompts.ts"

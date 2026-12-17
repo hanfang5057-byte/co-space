@@ -1,4 +1,5 @@
 /** Version of the adapter-to-CoSpace integration contract. */
+import type { ReviewApi } from './review-api.ts';
 export const ADAPTER_CONTRACT_VERSION = 2;
 export {
   REVIEW_API_VERSION,
@@ -12,7 +13,22 @@ export {
   validateReviewApiArgs,
   validateReviewApiResult,
   validateReviewChangeEvent,
+  parseReviewApiRequest,
+  parseReviewApiResult,
+  parseReviewChangeEvent,
   createReviewApi,
+} from './review-api.ts';
+export type {
+  ReviewApi,
+  ReviewApiMethod,
+  ReviewApiRequestMap,
+  ReviewApiResultMap,
+  ReviewChangeEvent,
+  ReviewCommentResult,
+  ReviewDocument,
+  ReviewDocumentSummary,
+  ReviewInstructions,
+  ReviewTreeSnapshot,
 } from './review-api.ts';
 
 /**
@@ -141,216 +157,6 @@ export interface ResolvedAdapterCapabilities {
   readonly contractVersion: 2;
   readonly declared: readonly HostCapability[];
   readonly available: readonly HostCapability[];
-}
-
-export type ReviewApiMethod =
-  | 'listSpaces'
-  | 'listDocuments'
-  | 'getTreeSnapshot'
-  | 'getDocumentSummaries'
-  | 'createFolder'
-  | 'moveNode'
-  | 'deleteFolder'
-  | 'renameFolder'
-  | 'createDocument'
-  | 'readDocument'
-  | 'readCollaboration'
-  | 'saveInstructions'
-  | 'deleteDocument'
-  | 'decide'
-  | 'updateDocument'
-  | 'listComments'
-  | 'createComment'
-  | 'deleteComment';
-
-export type ReviewChangeEvent =
-  | { type: 'ready' | 'reset'; cursor?: number; runtimeId?: string }
-  | {
-      type: 'changed';
-      documentId: string;
-      revision?: number;
-      cursor?: number;
-      kinds?: string[];
-      deleted?: boolean;
-      runtimeId?: string;
-    }
-  | { type: 'tree.changed'; treeRevision: number; cursor?: number; runtimeId?: string };
-
-export interface ReviewApiRequestMap {
-  listSpaces: Record<string, never>;
-  listDocuments: Record<string, never>;
-  getTreeSnapshot: Record<string, never>;
-  getDocumentSummaries: Record<string, never>;
-  createFolder: {
-    id?: string;
-    parentId?: string | null;
-    name: string;
-    baseTreeRevision: number;
-    operationId: string;
-  };
-  moveNode: {
-    nodeId: string;
-    parentId: string | null;
-    beforeNodeId?: string | null;
-    baseTreeRevision: number;
-    operationId: string;
-  };
-  deleteFolder: { nodeId: string; baseTreeRevision: number; operationId: string };
-  renameFolder: { nodeId: string; name: string; baseTreeRevision: number; operationId: string };
-  createDocument: {
-    title?: string;
-    content?: string;
-    parentId?: string | null;
-    baseTreeRevision?: number;
-    operationId: string;
-  };
-  readDocument: { docId: string };
-  readCollaboration: { docId?: string };
-  saveInstructions: {
-    scope: 'global' | 'document';
-    docId?: string;
-    content: string;
-    baseVersion: number;
-    operationId: string;
-  };
-  deleteDocument: { docId: string; baseTreeRevision?: number; operationId: string };
-  decide: {
-    docId: string;
-    suggestionId: string;
-    decision: 'accept' | 'reject';
-    revision?: number;
-    operationId: string;
-  };
-  updateDocument: { docId: string; baseVersion: number; content: string; operationId: string };
-  listComments: { docId: string };
-  createComment: {
-    docId: string;
-    quote: string;
-    body: string;
-    anchor: { from: number; to: number; version: number };
-    revision?: number;
-    operationId?: string;
-  };
-  deleteComment: { docId: string; commentId: string; revision?: number; operationId: string };
-}
-
-export interface ReviewDocumentSummary {
-  id: string;
-  title: string;
-  version: number;
-  revision?: number;
-  pending?: number;
-  createdAt?: string | null;
-  updatedAt?: string | null;
-}
-export interface ReviewDocument {
-  id: string;
-  title: string;
-  content: string;
-  version: number;
-  revision?: number;
-  suggestions: Array<{
-    id: string;
-    status: 'pending' | 'accepted' | 'rejected' | 'conflicted';
-    baseVersion: number;
-    from: number;
-    to: number;
-    expected: string;
-    replacement: string;
-    order: number;
-    before?: string;
-    after?: string;
-    author?: string;
-    explanation?: string;
-    createdAt?: string | null;
-  }>;
-  comments: Array<{
-    id: string;
-    status: 'pending' | 'sending' | 'sent' | 'failed' | 'unknown' | 'processed';
-    [key: string]: unknown;
-  }>;
-  editable?: boolean;
-}
-export interface ReviewTreeSnapshot {
-  documents: ReviewDocumentSummary[];
-  nodes: Array<
-    | {
-        id: string;
-        kind: 'folder';
-        parentId: string | null;
-        name: string;
-        sortOrder: number;
-        createdAt: string;
-        updatedAt: string;
-      }
-    | {
-        id: string;
-        kind: 'document';
-        documentId: string;
-        parentId: string | null;
-        sortOrder: number;
-        createdAt: string;
-        updatedAt: string;
-      }
-  >;
-  treeRevision: number;
-}
-export interface ReviewMutationReceipt {
-  id: string;
-  [key: string]: unknown;
-}
-export interface ReviewCommentResult {
-  id: string;
-  docId: string;
-  quote: string;
-  body: string;
-  anchor: { from: number; to: number; version: number };
-  status: string;
-  createdAt?: string | null;
-}
-export interface ReviewApiResultMap {
-  listSpaces: Array<{ id: string; name: string }>;
-  listDocuments: ReviewDocumentSummary[];
-  getDocumentSummaries: ReviewDocumentSummary[];
-  getTreeSnapshot: ReviewTreeSnapshot;
-  readDocument: ReviewDocument | null;
-  readCollaboration: { global: unknown | null; document: unknown | null };
-  listComments: unknown[];
-  createFolder: ReviewMutationReceipt & {
-    kind: 'folder';
-    name: string;
-    parentId: string | null;
-    sortOrder: number;
-    treeRevision: number;
-  };
-  moveNode: ReviewMutationReceipt & { treeRevision: number };
-  deleteFolder: ReviewMutationReceipt & { deleted?: boolean; treeRevision: number };
-  renameFolder: ReviewMutationReceipt & { name: string; treeRevision: number };
-  createDocument: ReviewMutationReceipt & {
-    title: string;
-    content: string;
-    version: number;
-    treeRevision?: number;
-  };
-  saveInstructions: ReviewMutationReceipt;
-  deleteDocument: ReviewMutationReceipt & { deleted: true };
-  decide: ReviewMutationReceipt & { decision: string; document?: ReviewDocument | null };
-  updateDocument: ReviewMutationReceipt & { content: string; version: number };
-  createComment: ReviewCommentResult;
-  deleteComment: ReviewMutationReceipt & { deleted: true };
-}
-
-export interface ReviewApi {
-  readonly version: 1;
-  request<K extends ReviewApiMethod>(
-    method: K,
-    args: ReviewApiRequestMap[K],
-    options?: { signal?: AbortSignal },
-  ): Promise<ReviewApiResultMap[K]>;
-  subscribeChanges?(
-    listener: (event: ReviewChangeEvent) => void,
-    onStatus?: (state: 'idle' | 'connecting' | 'connected' | 'disconnected') => void,
-  ): () => void;
 }
 
 export interface ConversationBridge {

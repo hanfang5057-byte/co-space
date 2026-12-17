@@ -1,111 +1,142 @@
 import { documentSummary } from '@cospace/review-core';
-import type { ReviewApiMethod, ReviewApiRequestMap } from '@cospace/adapter-contract';
+import {
+  validateReviewApiArgs,
+  validateReviewApiResult,
+  type ReviewApiMethod,
+  type ReviewApiRequestMap,
+  type ReviewApiResultMap,
+} from '@cospace/adapter-contract';
 import type { ReviewKernel } from '@cospace/review-core';
 
-/** Dispatch the shared review page contract into the host and storage neutral kernel. */
-export async function dispatchReviewApi(
+/** One complete, contextually typed handler for an authoritative Review API method. */
+export type ReviewApiHandler<K extends ReviewApiMethod> = (
   kernel: ReviewKernel,
-  method: ReviewApiMethod,
-  args: Record<string, unknown> = {},
-): Promise<unknown> {
-  const requestArgs = <K extends ReviewApiMethod>(_method: K): ReviewApiRequestMap[K] =>
-    args as unknown as ReviewApiRequestMap[K];
-  switch (method) {
-    case 'listSpaces':
-      return [{ id: 'personal', name: 'Space' }];
-    case 'listDocuments':
-    case 'getDocumentSummaries':
-      return (await kernel.listDocuments()).map(documentSummary);
-    case 'getTreeSnapshot': {
-      const tree = await kernel.readTree();
-      return { ...tree, documents: tree.documents.map(documentSummary) };
-    }
-    case 'createFolder': {
-      const input = requestArgs('createFolder');
-      return kernel.createFolder({
+  args: ReviewApiRequestMap[K],
+) => ReviewApiResultMap[K] | Promise<ReviewApiResultMap[K]>;
+
+/**
+ * A missing or incompatible handler is a compile error. Handlers receive input
+ * already parsed by the authoritative request schema and must return the
+ * authoritative result type; the dispatcher validates that value again.
+ */
+export type ReviewApiHandlers = { [K in ReviewApiMethod]: ReviewApiHandler<K> };
+
+const reviewApiHandlers: ReviewApiHandlers = {
+  listSpaces: async () => [{ id: 'personal', name: 'Space' }],
+  listDocuments: async (kernel) => (await kernel.listDocuments()).map(documentSummary),
+  getDocumentSummaries: async (kernel) => (await kernel.listDocuments()).map(documentSummary),
+  getTreeSnapshot: async (kernel) => {
+    const tree = await kernel.readTree();
+    return { ...tree, documents: tree.documents.map(documentSummary) };
+  },
+  createFolder: async (kernel, input) =>
+    validateReviewApiResult(
+      'createFolder',
+      await kernel.createFolder({
         parentId: input.parentId ?? null,
         name: input.name,
         baseTreeRevision: input.baseTreeRevision,
         operationId: input.operationId,
-      });
-    }
-    case 'moveNode': {
-      const input = requestArgs('moveNode');
-      return kernel.mutateTree({
+      }),
+    ),
+  moveNode: async (kernel, input) =>
+    validateReviewApiResult(
+      'moveNode',
+      await kernel.mutateTree({
         type: 'moveNode',
         nodeId: input.nodeId,
         parentId: input.parentId ?? null,
         beforeNodeId: input.beforeNodeId ?? null,
         baseTreeRevision: input.baseTreeRevision,
         operationId: input.operationId,
-      });
-    }
-    case 'deleteFolder': {
-      const input = requestArgs('deleteFolder');
-      return kernel.mutateTree({
+      }),
+    ),
+  deleteFolder: async (kernel, input) =>
+    validateReviewApiResult(
+      'deleteFolder',
+      await kernel.mutateTree({
         type: 'deleteFolder',
         nodeId: input.nodeId,
         baseTreeRevision: input.baseTreeRevision,
         operationId: input.operationId,
-      });
-    }
-    case 'renameFolder': {
-      const input = requestArgs('renameFolder');
-      return kernel.mutateTree({
+      }),
+    ),
+  renameFolder: async (kernel, input) =>
+    validateReviewApiResult(
+      'renameFolder',
+      await kernel.mutateTree({
         type: 'renameFolder',
         nodeId: input.nodeId,
         name: input.name,
         baseTreeRevision: input.baseTreeRevision,
         operationId: input.operationId,
-      });
-    }
-    case 'createDocument': {
-      const input = requestArgs('createDocument');
-      return kernel.createDocument({
-        ...input,
-        ...(input.title === undefined && input.content === undefined
-          ? { title: 'Untitled document' }
-          : {}),
-      });
-    }
-    case 'readDocument':
-      return kernel.readReviewDocument(requestArgs('readDocument').docId);
-    case 'readCollaboration': {
-      const input = requestArgs('readCollaboration');
-      return {
-        global: await kernel.readInstructions('global'),
-        document: input.docId ? await kernel.readInstructions('document', input.docId) : null,
-      };
-    }
-    case 'saveInstructions':
-      return kernel.saveInstructions(requestArgs('saveInstructions'));
-    case 'deleteDocument': {
-      const input = requestArgs('deleteDocument');
-      const baseTreeRevision = input.baseTreeRevision ?? (await kernel.readTree()).treeRevision;
-      return kernel.deleteDocument({ ...input, baseTreeRevision });
-    }
-    case 'decide': {
-      const input = requestArgs('decide');
-      const result = await kernel.decide(input);
-      return { ...result, document: await kernel.readReviewDocument(input.docId) };
-    }
-    case 'updateDocument':
-      return kernel.updateContent(requestArgs('updateDocument'));
-    case 'listComments':
-      return (await kernel.readReviewDocument(requestArgs('listComments').docId))?.comments || [];
-    case 'createComment': {
-      const input = requestArgs('createComment');
-      return kernel.createComment({
-        ...input,
-        operationId: input.operationId ?? kernel.createId(),
-      });
-    }
-    case 'deleteComment':
-      return kernel.deleteComment(requestArgs('deleteComment'));
-    default:
-      throw Object.assign(new Error('Unsupported Review API method'), {
-        code: 'METHOD_NOT_FOUND',
-        faultDomain: 'edge',
-      });
-  }
+      }),
+    ),
+  createDocument: async (kernel, input) =>
+    kernel.createDocument({
+      parentId: input.parentId,
+      baseTreeRevision: input.baseTreeRevision,
+      operationId: input.operationId,
+      ...(input.title === undefined ? { content: input.content } : { title: input.title }),
+    }),
+  readDocument: async (kernel, input) =>
+    validateReviewApiResult('readDocument', await kernel.readReviewDocument(input.docId)),
+  readCollaboration: async (kernel, input) =>
+    validateReviewApiResult('readCollaboration', {
+      global: await kernel.readInstructions('global'),
+      document: input.docId ? await kernel.readInstructions('document', input.docId) : null,
+    }),
+  saveInstructions: async (kernel, input) => kernel.saveInstructions(input),
+  deleteDocument: async (kernel, input) => {
+    const baseTreeRevision = input.baseTreeRevision ?? (await kernel.readTree()).treeRevision;
+    return validateReviewApiResult(
+      'deleteDocument',
+      await kernel.deleteDocument({ ...input, baseTreeRevision }),
+    );
+  },
+  decide: async (kernel, input) => {
+    const result = await kernel.decide(input);
+    return validateReviewApiResult('decide', {
+      ...result,
+      document: await kernel.readReviewDocument(input.docId),
+    });
+  },
+  updateDocument: async (kernel, input) => kernel.updateContent(input),
+  listComments: async (kernel, input) => {
+    const comments = (await kernel.readReviewDocument(input.docId))?.comments ?? [];
+    return validateReviewApiResult(
+      'listComments',
+      comments.map((comment) => ({
+        ...comment,
+        body: comment.body || comment.text || '',
+      })),
+    );
+  },
+  createComment: async (kernel, input) =>
+    kernel.createComment({
+      ...input,
+      operationId: input.operationId ?? kernel.createId(),
+    }),
+  deleteComment: async (kernel, input) =>
+    validateReviewApiResult('deleteComment', await kernel.deleteComment(input)),
+};
+
+function handlerFor<K extends ReviewApiMethod>(method: K): ReviewApiHandler<K> {
+  // The registry key and handler key are the same mapped contract method.
+  return reviewApiHandlers[method] as ReviewApiHandler<K>;
+}
+
+/**
+ * Execute one already-typed Review API call through the single authoritative
+ * path. Both request and result are parsed from the contract registry; callers
+ * cannot supply alternate schemas.
+ */
+export async function dispatchReviewApi<K extends ReviewApiMethod>(
+  kernel: ReviewKernel,
+  method: K,
+  args: ReviewApiRequestMap[K],
+): Promise<ReviewApiResultMap[K]> {
+  const input = validateReviewApiArgs(method, args);
+  const result = await handlerFor(method)(kernel, input);
+  return validateReviewApiResult(method, result);
 }

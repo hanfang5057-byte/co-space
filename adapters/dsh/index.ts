@@ -169,19 +169,14 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
   );
   ctx.inject(['webServer'], (scope) => {
     const api = {
-      dispatch: (method: string, args: Record<string, unknown>, peer?: unknown) => {
+      dispatchRaw: (method: unknown, args?: unknown, peer?: unknown) => {
         // Account reads degrade to `null` for a non-owner peer; every other
         // method reads or changes the owner's review profile.
         if (method !== 'getUser' && !mayUseOwnerProfile(peer))
           return Promise.reject(
             Object.assign(new Error('Forbidden'), { code: 'FORBIDDEN', faultDomain: 'edge' }),
           );
-        const dispatchReview = runtime.dispatch as unknown as (
-          name: string,
-          values: Record<string, unknown>,
-          admittedPeer?: unknown,
-        ) => Promise<unknown>;
-        return dispatchReview(method, args, peer);
+        return runtime.dispatchRaw(method, args, peer);
       },
     };
     const dispatch = createHttpHandler(api, {
@@ -221,15 +216,14 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
     }, 'dsh-space: admitted review routes');
   });
   registerReviewCard(ctx, {
-    space: runtime.kernel as unknown as {
-      decideBatch: (
-        decisions: Array<{
-          docId: string;
-          suggestionId: string | number;
-          decision: 'accept';
-          operationId: string;
-        }>,
-      ) => unknown;
+    space: {
+      decideBatch: (decisions) =>
+        runtime.kernel.decideBatch(
+          decisions.map((decision) => ({
+            ...decision,
+            suggestionId: String(decision.suggestionId),
+          })),
+        ),
     },
   });
   return runtime;

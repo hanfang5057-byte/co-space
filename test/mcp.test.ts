@@ -42,7 +42,7 @@ test('Agent write tools generate operation IDs by default and allow explicit rep
   const tools = createToolSpecs({
     async createDocument(input: JsonRecord) {
       received.create = input;
-      return { id: 'doc-generated', version: 0, title: 'Draft' };
+      return { id: 'doc-generated', version: 0, title: 'Draft', content: '# Draft\n\n\n' };
     },
     async propose(input: JsonRecord) {
       received.propose = input;

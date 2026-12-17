@@ -1,3 +1,5 @@
+import type { ReviewApiRequestMap } from '../../adapter-contract/src/index.ts';
+
 const DEFAULT_DEBOUNCE_MS = 120;
 const DEFAULT_DELAY_MS = 15000;
 const DEFAULT_MAX_DELAY_MS = 120000;
@@ -47,7 +49,15 @@ const parseTreeSnapshot = (value: unknown): TreeSnapshot | null => {
   const documents = parseSummaries(value.documents);
   return documents ? { treeRevision: value.treeRevision, documents } : null;
 };
-export type Request = (method: string, args?: Record<string, unknown>) => Promise<unknown>;
+/**
+ * The controller only reads these two authoritative Review API methods. Its
+ * payloads remain unknown here because this module defensively normalises
+ * snapshot responses before applying them.
+ */
+export type Request = (
+  method: 'getDocumentSummaries' | 'getTreeSnapshot',
+  args: ReviewApiRequestMap['getDocumentSummaries'],
+) => Promise<unknown>;
 /**
  * One recovery attempt that failed while synchronising a surface.
  *

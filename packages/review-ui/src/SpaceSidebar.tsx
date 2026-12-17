@@ -110,6 +110,6 @@ export function SpaceSidebarTitle({ useTabInfo, adapter, t = fallbackT }: Sideba
   const { tab } = useTabInfo();
   const docId = (adapter.navigation?.parseDocumentLink || documentIdFromResource)(tab.contentId);
   const requestApi: SpaceAdapter['reviewApi']['request'] = adapter.reviewApi.request;
-  const title = useDocumentTitle(docId, requestApi as never);
+  const title = useDocumentTitle(docId, requestApi);
   return <>{title || t('sidebar.title')}</>;
 }
