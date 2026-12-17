@@ -6,6 +6,7 @@ import { assertDomainStorageArchitecture } from './lib/domain-architecture.mts';
 import { assertKernelPurity } from './lib/kernel-purity.mts';
 import { assertReviewApiArchitecture } from './lib/review-api-architecture.mts';
 import { assertTypedServiceArchitecture } from './lib/typed-service-architecture.mts';
+import { assertDocumentSessionArchitecture } from './lib/document-session-architecture.mts';
 import {
   HOST_CAPABILITIES,
   resolveAdapterCapabilities,
@@ -94,6 +95,9 @@ assertReviewApiArchitecture(
   reviewApiSources.map(([file, source]) => ({ file: file.replaceAll('\\', '/'), source })),
   root,
 );
+assertDocumentSessionArchitecture(
+  reviewApiSources.map(([file, source]) => ({ file: file.replaceAll('\\', '/'), source })),
+);
 
 const rootManifestValue = await readJson('package.json');
 if (
@@ -164,14 +168,14 @@ assert.match(
 for (const [file, source] of await sourceFiles('packages/review-core/src'))
   assertKernelPurity(file, source);
 assert.match(
-  await readFile(path.join(root, 'packages/review-ui/src/use-document-change-sync.ts'), 'utf8'),
+  await readFile(path.join(root, 'packages/review-ui/src/document-session-controller.ts'), 'utf8'),
   // The hook must take the change feed from the shared Review API, never from a
   // host-specific channel of its own.
-  /api\.subscribeChanges\b/,
+  /review\.subscribeChanges\b/,
 );
 assert.doesNotMatch(
-  await readFile(path.join(root, 'packages/review-ui/src/use-document-change-sync.ts'), 'utf8'),
-  /adapter\.core|adapter\.changes/,
+  await readFile(path.join(root, 'packages/review-ui/src/document-session-controller.ts'), 'utf8'),
+  /adapter\.core|adapter\.changes|chrome\.runtime|window\./,
 );
 
 const adapterEntries = await readdir(path.join(root, 'adapters'), { withFileTypes: true });

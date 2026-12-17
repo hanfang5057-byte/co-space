@@ -637,7 +637,7 @@ export function SpaceReviewSurface({
               markdown={editInitialContent ?? doc.content}
               toolbarHostRef={dockEditorToolbar ? toolbarHostRef : null}
               editorRef={editorRef}
-              onChange={markEditDirty}
+              onChange={(markdown) => markEditDirty(markdown)}
               onEditorReady={restoreModeScroll}
               t={t}
               autoFocus={review.autoFocus}

@@ -1,38 +1,183 @@
-import { useCommentSending } from './use-comment-sending.ts';
-import { useDocumentEditing } from './use-document-editing.ts';
-import { useDocumentSession } from './use-document-session.ts';
-import { useEffect, useMemo, useRef, useState } from 'react';
+/**
+ * React subscription bridge for the shared review session.
+ *
+ * Business state, async lifecycle and change-feed coordination live in
+ * `document-session-controller.ts`. This hook only creates that controller for
+ * one mounted surface, subscribes with `useSyncExternalStore`, keeps purely
+ * visual state (selection, zoom, dialogs, DOM refs), and turns controller
+ * snapshots and actions into the object the shared components render.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { ReviewDocument } from '@cospace/adapter-contract';
+import { supportsCapability } from '../../adapter-contract/src/index.ts';
+import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
+import { safeErrorCode, safeFaultDomain, safeOperation } from '../../diagnostics/src/index.ts';
 import { errorText, defaultT } from './locale.ts';
+import type { Translator } from './locale.ts';
 import { capturePreviewSelection, scrollToSourceOffset } from './markdown-dom.ts';
 import { rememberDocumentTitle } from './document-titles.ts';
-import type { ReviewComment } from '@cospace/adapter-contract';
-import type { ReviewSendAdapter } from './use-comment-sending.ts';
-import type { SpaceApi } from './space-adapter.ts';
 import { statusKeys } from './review-comments.ts';
-import { createId as requestId } from '@cospace/id';
+import type { ChangeSyncFailure } from './document-change-sync.ts';
+import {
+  createDocumentSessionController,
+  type DocumentSessionController,
+  type DocumentSessionEnvironment,
+  type SendMode,
+} from './document-session-controller.ts';
+import {
+  createDocumentSessionState,
+  selectBusy,
+  selectCanEdit,
+  selectComments,
+  selectDocument,
+  selectEditDirty,
+  selectEditSaveError,
+  selectEditSaveState,
+  selectEditing,
+  selectEditingContent,
+  selectError,
+  selectRemoteVersion,
+  selectSuggestions,
+  type DocumentSessionSnapshot,
+} from './document-session-state.ts';
+import type { ReviewSendAdapter, SpaceApi, SpaceReviewAdapter } from './space-adapter.ts';
+
+const EMPTY_SESSION = createDocumentSessionState();
+const failureReportWindowMs = 60_000;
+
+export interface SpaceReviewOptions {
+  /** Mount the shared Review API change feed for the active document. */
+  changeSync?: boolean;
+  receiveChangesWhileHidden?: boolean;
+  onListRefresh?: () => Promise<Array<{ id: string; revision?: number }> | void> | void;
+  onDocumentDeleted?: (docId: string) => void;
+}
+
+interface ControllerStore {
+  controller: DocumentSessionController | null;
+  snapshot: DocumentSessionSnapshot;
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): DocumentSessionSnapshot;
+  setController(controller: DocumentSessionController | null): void;
+}
+
+class SessionStore implements ControllerStore {
+  controller: DocumentSessionController | null = null;
+  snapshot: DocumentSessionSnapshot = EMPTY_SESSION;
+  private readonly listeners = new Set<() => void>();
+  private unsubscribe: (() => void) | null = null;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = (): DocumentSessionSnapshot => this.snapshot;
+
+  setController(controller: DocumentSessionController | null): void {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.controller = controller;
+    if (controller) {
+      this.snapshot = controller.getSnapshot();
+      this.unsubscribe = controller.subscribe(() => {
+        if (this.controller !== controller) return;
+        this.snapshot = controller.getSnapshot();
+        for (const listener of [...this.listeners]) listener();
+      });
+    } else {
+      this.snapshot = EMPTY_SESSION;
+    }
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+function makeEnvironment(
+  adapter: ReviewSendAdapter | null,
+  sessionId: string | null,
+  t: Translator,
+): DocumentSessionEnvironment {
+  const conversation = adapter?.conversation ?? null;
+  const clipboard = adapter?.clipboard;
+  const canSend = supportsCapability(adapter?.capabilities, 'conversation.send');
+  const canCreate =
+    supportsCapability(adapter?.capabilities, 'conversation.create') &&
+    conversation?.canCreate === true;
+  const canCopy =
+    supportsCapability(adapter?.capabilities, 'clipboard.write') &&
+    typeof clipboard?.writeText === 'function';
+  return {
+    sessionId,
+    canCopy,
+    canSend,
+    canCreate,
+    conversation,
+    clipboard,
+    formatCopyPrompt: (docId, commentIds) =>
+      t('send.commentProcessingPrompt', {
+        documentReference: `space:${encodeURIComponent(docId)}`,
+        commentIds: JSON.stringify(commentIds),
+      }),
+  };
+}
+
+function reportSyncFailure(reportedAt: Map<string, number>, failure: ChangeSyncFailure): void {
+  const operation = safeOperation(failure.operation);
+  const errorCode = safeErrorCode(failure.error);
+  const key = `${operation}:${errorCode}`;
+  const now = Date.now();
+  const previous = reportedAt.get(key);
+  if (previous !== undefined && now - previous < failureReportWindowMs) return;
+  reportedAt.set(key, now);
+  browserDiagnostic('sync.failure', {
+    level: 'warn',
+    operation,
+    outcome: 'failure',
+    errorCode,
+    faultDomain: safeFaultDomain(failure.error),
+  });
+}
+
+interface CurrentOptions {
+  api: SpaceApi;
+  sessionId: string | null;
+  t: Translator;
+  adapter: SpaceReviewAdapter | null;
+  autoEditDocId: string | null;
+  options: SpaceReviewOptions;
+}
 
 /**
- * Load and drive one document's review state.
+ * Load and drive one document's review state through the shared controller.
  *
- * One controller serves the Space page and the right Sidebar tab: both read the
- * same authoritative document, decide suggestions, save comments and request
- * comment processing. The controller owns no layout; the surface
- * decides where the paper, comment rail and review panel sit.
- * @param {(method: string, args?: object) => Promise<unknown>} api - plugin HTTP client.
- * @param {string | null} docId - document to review, or null for no selection.
- * @param {string | null} sessionId - conversation that receives sent comments.
- * @param {(key: string, vars?: object) => string} t - bound translator.
- * @param {{mode?: 'copy', canCreate?: boolean, openSession?: (sessionId: string) => void} | null} sendTarget - optional comment processing action mode.
- * @returns {object} review state and the actions that change it.
+ * The page and every right-Sidebar tab use this same bridge, so they share the
+ * controller, client session state and change-feed behaviour. Pure UI state
+ * (selection, zoom, dialogs, DOM refs, transient notices) stays in React.
  */
 export function useSpaceReview(
   api: SpaceApi,
   docId: string | null,
   sessionId: string | null,
-  t: typeof defaultT = defaultT,
-  adapter: ReviewSendAdapter | null = null,
+  t: Translator = defaultT,
+  adapter: SpaceReviewAdapter | null = null,
   autoEditDocId: string | null = null,
+  options: SpaceReviewOptions = {},
 ) {
+  const [store] = useState(() => new SessionStore());
+  const latest = useRef<CurrentOptions>({
+    api,
+    sessionId,
+    t,
+    adapter,
+    autoEditDocId,
+    options,
+  });
+  latest.current = { api, sessionId, t, adapter, autoEditDocId, options };
+  const docIdRef = useRef(docId);
+  docIdRef.current = docId;
+
   const [active, setActive] = useState<string | null>(null);
   const [activeComment, setActiveComment] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -40,65 +185,132 @@ export function useSpaceReview(
     null,
   );
   const [zoom, setZoom] = useState(1);
-  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  // Failures are reported through the shared alert dialog; `message` keeps
-  // only non-blocking notices such as "prompt copied".
-  const [error, setError] = useState('');
-  const surface = useRef<HTMLDivElement | null>(null),
-    cardRefs = useRef(new Map<string, HTMLElement>()),
-    commentRefs = useRef(new Map<string, HTMLElement>()),
-    modeScrollPositions = useRef<Array<{ element: HTMLElement; top: number; left: number }> | null>(
-      null,
-    );
-  const busyRef = useRef(false);
-  const currentDocIdRef = useRef(docId);
-  currentDocIdRef.current = docId;
-  // `reload` reconciles the edit session through a ref so the session and the
-  // editing hook can depend on each other without a circular hook call.
-  const editingRef = useRef<ReturnType<typeof useDocumentEditing> | null>(null);
-  // Async callbacks may outlive a render; read the active locale at completion time.
-  const translateNow = useRef(t);
-  translateNow.current = t;
-  const call = api;
+  const surface = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef(new Map<string, HTMLElement>());
+  const commentRefs = useRef(new Map<string, HTMLElement>());
+  const modeScrollPositions = useRef<Array<{
+    element: HTMLElement;
+    top: number;
+    left: number;
+  }> | null>(null);
+  const editorRef = useRef<{ getMarkdown(): string; focus?(): void } | null>(null);
+  const autoEditedRef = useRef(new Set<string>());
+
   useEffect(() => {
+    const reportedAt = new Map<string, number>();
+    const controller = createDocumentSessionController({
+      review: {
+        request: (method, args, requestOptions) => latest.current.api(method, args, requestOptions),
+        subscribeChanges: (listener, onStatus) => {
+          const current = latest.current.adapter;
+          if (!current || !supportsCapability(current.capabilities, 'documents.changes.subscribe'))
+            return () => {};
+          const subscribe = current.reviewApi?.subscribeChanges;
+          if (typeof subscribe !== 'function') return () => {};
+          return subscribe.call(current.reviewApi, listener, onStatus);
+        },
+      },
+      getEnvironment: () =>
+        makeEnvironment(latest.current.adapter, latest.current.sessionId, latest.current.t),
+      enableChangeSync: Boolean(latest.current.options.changeSync),
+      changeSync: {
+        receiveWhileHidden:
+          latest.current.options.receiveChangesWhileHidden ??
+          latest.current.adapter?.receiveChangesWhileHidden ??
+          false,
+      },
+      onListRefresh: () => latest.current.options.onListRefresh?.(),
+      onDocumentDeleted: (id) => latest.current.options.onDocumentDeleted?.(id),
+      onFailure: (failure) => reportSyncFailure(reportedAt, failure),
+    });
+    store.setController(controller);
+    return () => {
+      store.setController(null);
+      controller.dispose();
+    };
+  }, [store]);
+
+  useEffect(() => {
+    const controller = store.controller;
+    if (!controller) return;
+    void controller.openDocument(docId).catch(() => {});
+  }, [store, docId]);
+
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  // A document switch renders once before the effect opens the new session.
+  // Never show the previous document's snapshot under the new document id.
+  const view = snapshot.docId === docId ? snapshot : EMPTY_SESSION;
+
+  useEffect(() => {
+    setActive(null);
+    setActiveComment(null);
+    setSelection(null);
+    setDraft('');
+    setMessage('');
     setZoom(1);
   }, [docId]);
-  const session = useDocumentSession({
-    docId,
-    readDocument: (input) => call('readDocument', input),
-    onLoaded: (id, next) => editingRef.current?.onDocumentLoaded(id, next),
-    onContentChanged: () => setSelection(null),
-    rememberTitle: (id, title) => rememberDocumentTitle(id, title, api),
-  });
-  const { doc, setDoc, comments, reload, revisionRef, reset, publish } = session;
+
   useEffect(() => {
-    editingRef.current?.resetForDocument();
-    revisionRef.current = null;
-    if (!docId) {
-      reset(true);
-      setActive(null);
-      setActiveComment(null);
-      setSelection(null);
-      setDraft('');
+    if (autoEditDocId === null) return;
+    if (!docId || docId !== autoEditDocId) return;
+    if (autoEditedRef.current.has(autoEditDocId)) return;
+    const controller = store.controller;
+    if (!controller) return;
+    if (controller.startEditing()) {
+      autoEditedRef.current.add(autoEditDocId);
       setMessage('');
-      setError('');
-      return;
+      setSelection(null);
     }
-    reset();
-    setMessage('');
-    setError('');
-    reload(docId).catch((e) => setError(errorText(e, translateNow.current)));
-  }, [docId, reload, reset, revisionRef]);
+  }, [autoEditDocId, docId, view, store]);
+
+  const doc = selectDocument(view);
+  const comments = selectComments(view);
+  const suggestions = useMemo(() => selectSuggestions(view), [view]);
+  const busy = selectBusy(view);
+  const canEdit = selectCanEdit(view);
+  const editing = selectEditing(view);
+  const editDirty = selectEditDirty(view);
+  const editSaveState = selectEditSaveState(view);
+  const editSaveErrorState = selectEditSaveError(view);
+  const editSaveError = editSaveErrorState
+    ? errorText(editSaveErrorState.cause, latest.current.t)
+    : '';
+  const remoteVersion = selectRemoteVersion(view);
+  const editInitialContent = selectEditingContent(view);
+  const sessionError = selectError(view);
+  const error = sessionError ? errorText(sessionError.cause, latest.current.t) : '';
+  const autoFocus = doc?.id === autoEditDocId;
+
   useEffect(() => {
-    busyRef.current = busy;
-  }, [busy]);
-  // Suggestion ids follow submission order; review cards follow document order.
-  const suggestions = useMemo(
-    () => [...(doc?.suggestions || [])].sort((left, right) => (left.from ?? 0) - (right.from ?? 0)),
-    [doc],
+    if (doc?.id && doc.title) rememberDocumentTitle(doc.id, doc.title, api);
+  }, [api, doc?.id, doc?.title]);
+
+  // The renderer clears a stale text selection when the loaded content moves.
+  useEffect(() => {
+    setSelection(null);
+  }, [doc?.id, doc?.content, doc?.version]);
+
+  // "Saved" is a transient acknowledgement; keep the business state on the
+  // controller and only schedule the visual reset in React.
+  useEffect(() => {
+    if (editSaveState !== 'saved') return;
+    const timer = setTimeout(() => store.controller?.settleSavedState(), 2200);
+    return () => clearTimeout(timer);
+  }, [editSaveState, store]);
+
+  const reload = useCallback(
+    async (id: string): Promise<ReviewDocument | null | undefined> => {
+      const controller = store.controller;
+      if (!controller) return null;
+      if (id !== docIdRef.current) return null;
+      return controller.reload(id);
+    },
+    [store],
   );
-  const statusText = (item: ReviewComment) =>
+
+  // Suggestions ids follow submission order; review cards follow document order.
+  const statusText = (item: (typeof comments)[number]) =>
     statusKeys[item.status] ? t(statusKeys[item.status]) : item.status;
   const chooseCard = (id: string) => {
     setActiveComment(null);
@@ -106,24 +318,6 @@ export function useSpaceReview(
     const item = doc?.suggestions?.find((suggestion) => suggestion.id === id);
     if (!item || !scrollToSourceOffset(surface.current, item.from, doc?.content || ''))
       setMessage(t('suggestion.unavailable'));
-  };
-  const perform = async <T>(
-    fn: () => Promise<T>,
-    { inline = false, silent = false }: { inline?: boolean; silent?: boolean } = {},
-  ) => {
-    setBusy(true);
-    if (inline) setMessage('');
-    else if (!silent) setError('');
-    try {
-      return await fn();
-    } catch (e) {
-      const text = errorText(e, translateNow.current);
-      if (inline) setMessage(text);
-      else if (!silent) setError(text);
-      return null;
-    } finally {
-      setBusy(false);
-    }
   };
   const captureModeScroll = () => {
     const positions = [];
@@ -142,104 +336,127 @@ export function useSpaceReview(
     }
     modeScrollPositions.current = positions.length ? positions : null;
   };
-  const editingApi = useDocumentEditing({
-    docId,
-    doc,
-    comments,
-    suggestions,
-    autoEditDocId,
-    t,
-    updateDocument: (input) => call('updateDocument', input),
-    reload,
-    requestId,
-    perform,
-    captureModeScroll,
-    setSelection,
-    setMessage,
-    setError,
-    formatError: (error: unknown) => errorText(error, translateNow.current),
-  });
-  editingRef.current = editingApi;
-  const {
-    canEdit,
-    editing,
-    editSaveError,
-    editDirty,
-    remoteVersion,
-    keepEditDraft,
-    editSaveState,
-    editInitialContent,
-    dismissEditSaveError,
-    discardEditDraftAndReload,
-    editorRef,
-    startEditing,
-    switchToReview,
-    markEditDirty,
-    persistEdit,
-  } = editingApi;
-  const decide = (suggestionId: string, decision: 'accept' | 'reject') =>
-    perform(async () => {
-      if (!docId) return null;
-      const result = await call('decide', {
-        docId,
-        suggestionId,
-        decision,
-        operationId: requestId(),
+
+  const decide = (suggestionId: string, decision: 'accept' | 'reject') => {
+    const controller = store.controller;
+    if (!controller) return Promise.resolve(null);
+    return controller.decide(suggestionId, decision);
+  };
+
+  const addComment = async () => {
+    if (!docId) {
+      setMessage(t('comment.required'));
+      return null;
+    }
+    if (!selection || !draft.trim()) {
+      setMessage(t('comment.required'));
+      return null;
+    }
+    const controller = store.controller;
+    if (!controller) return null;
+    const created = await controller.addComment({
+      quote: selection.quote,
+      body: draft.trim(),
+      anchor: { from: selection.from, to: selection.to, version: selection.version },
+    });
+    if (!created) {
+      const failure = controller.getSnapshot().lastError;
+      if (failure) setMessage(errorText(failure.cause, latest.current.t));
+      return null;
+    }
+    if (docIdRef.current !== docId) return null;
+    setDraft('');
+    setActiveComment(created.id);
+    return created;
+  };
+
+  const deleteComment = async (id: string) => {
+    const controller = store.controller;
+    if (!controller) return false;
+    return controller.deleteComment(id);
+  };
+
+  const send = async (mode?: SendMode) => {
+    const controller = store.controller;
+    if (!controller) return null;
+    const capturedDocId = docIdRef.current;
+    const result = await controller.sendComments(mode);
+    if (docIdRef.current !== capturedDocId) return result;
+    setActiveComment(null);
+    if (
+      result &&
+      typeof result === 'object' &&
+      'copied' in result &&
+      (result as { copied?: unknown }).copied === true
+    )
+      setMessage(t('send.copied'));
+    return result;
+  };
+
+  const startEditing = () => {
+    const controller = store.controller;
+    if (!controller || !controller.startEditing()) {
+      setMessage(t('edit.unavailable'));
+      return;
+    }
+    captureModeScroll();
+    setMessage('');
+    setSelection(null);
+  };
+
+  const markEditDirty = (markdown?: string) => {
+    const controller = store.controller;
+    if (!controller) return;
+    const value = typeof markdown === 'string' ? markdown : editorRef.current?.getMarkdown?.();
+    if (typeof value === 'string') controller.updateDraft(value);
+  };
+
+  const persistEdit = async (saveOptions: { showError?: boolean } = {}) => {
+    const controller = store.controller;
+    if (!controller) {
+      throw Object.assign(new Error(t('edit.unavailable')), {
+        code: 'EDIT_REQUIRES_UNANNOTATED_DOCUMENT',
       });
-      if (currentDocIdRef.current !== docId) return result;
-      const next = result?.document;
-      if (next?.id === docId && Number.isInteger(next.revision)) {
-        publish(next);
-      } else {
-        // Older hosts may not yet return a snapshot.
-        if (docId) await reload(docId);
-      }
-      return result;
-    });
-  const addComment = () =>
-    perform(
-      async () => {
-        if (!docId) throw Error(t('comment.required'));
-        if (!selection || !draft.trim()) throw Error(t('comment.required'));
-        const created = await call('createComment', {
-          docId,
-          quote: selection.quote,
-          body: draft.trim(),
-          anchor: { from: selection.from, to: selection.to, version: selection.version },
-          operationId: requestId(),
-        });
-        setDraft('');
-        await reload(docId);
-        setActiveComment(created.id);
-        return created;
-      },
-      { inline: true },
-    );
-  const { send, canCopy, canSend, canCreate } = useCommentSending({
-    docId,
-    sessionId,
-    comments,
-    adapter,
-    perform,
-    reload,
-    requestId,
-    t,
-    setActiveComment,
-    setMessage,
-    setError,
-    formatError: (error: unknown) => errorText(error, translateNow.current),
-  });
-  const deleteComment = (id: string) =>
-    perform(async () => {
-      if (!docId)
-        throw Object.assign(new Error(t('comment.required')), { code: 'DOCUMENT_NOT_FOUND' });
-      await call('deleteComment', { docId, commentId: id, operationId: requestId() });
-      setActiveComment(null);
-      await reload(docId);
-    });
+    }
+    const value = editorRef.current?.getMarkdown?.();
+    if (typeof value === 'string') controller.updateDraft(value);
+    return controller.saveDraft(saveOptions);
+  };
+
+  const switchToReview = () => {
+    const controller = store.controller;
+    if (!controller) return Promise.resolve(false);
+    return controller.switchToReview();
+  };
+
+  const discardEditDraftAndReload = () => {
+    const controller = store.controller;
+    if (!controller) return Promise.resolve(false);
+    return controller.discardEditDraftAndReload();
+  };
+
+  const keepEditDraft = () => store.controller?.keepEditDraft();
+
+  const dismissEditSaveError = () => {
+    store.controller?.dismissEditSaveError();
+    setMessage('');
+  };
+
+  const dismissError = () => {
+    store.controller?.dismissError();
+  };
+
+  const sendTarget = adapter?.conversation || null;
+  const canCopy =
+    supportsCapability(adapter?.capabilities, 'clipboard.write') &&
+    typeof adapter?.clipboard?.writeText === 'function';
+  const canSend = supportsCapability(adapter?.capabilities, 'conversation.send');
+  const canCreate =
+    supportsCapability(adapter?.capabilities, 'conversation.create') &&
+    sendTarget?.canCreate === true;
+
   return {
     doc,
-    setDoc,
     comments,
     active,
     setActive,
@@ -255,14 +472,12 @@ export function useSpaceReview(
     message,
     setMessage,
     error,
-    setError,
-    dismissError: () => setError(''),
+    dismissError,
     surface,
     cardRefs,
     commentRefs,
     modeScrollPositions,
     reload,
-    revisionRef,
     suggestions,
     statusText,
     chooseCard,
@@ -275,7 +490,7 @@ export function useSpaceReview(
     canCreate,
     canEdit,
     editing,
-    autoFocus: doc?.id === autoEditDocId,
+    autoFocus,
     editSaveError,
     editDirty,
     remoteVersion,

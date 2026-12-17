@@ -1,0 +1,273 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import {
+  createReviewApi,
+  type ReviewApi,
+  type ReviewApiMethod,
+  type ReviewApiRequestMap,
+  type ReviewApiResultMap,
+} from '../packages/adapter-contract/src/index.ts';
+import { createHostApi } from '../packages/host-api/src/index.ts';
+import {
+  createDocumentSessionController,
+  type DocumentSessionController,
+  type DocumentSessionEnvironment,
+} from '../packages/review-ui/src/document-session-controller.ts';
+import {
+  selectComments,
+  selectDocument,
+  selectEditDirty,
+  selectEditSaveError,
+  selectRemoteVersion,
+  selectSuggestions,
+} from '../packages/review-ui/src/document-session-state.ts';
+import { createServices } from './support/node-services.ts';
+
+async function waitFor(predicate: () => boolean, message: string): Promise<void> {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail(message);
+}
+
+test('two controller surfaces stay consistent through the real kernel and change feed', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-session-integration-'));
+  const services = createServices(home);
+  const host = createHostApi({
+    kernel: services.kernel,
+    prompt: async () => ({ accepted: true }),
+    resolveTarget: async () => ({ sessionId: 'session-1' }),
+  });
+
+  const makeApi = (): ReviewApi => {
+    async function request<K extends ReviewApiMethod>(
+      method: K,
+      args: ReviewApiRequestMap[K],
+      _options?: { signal?: AbortSignal },
+    ): Promise<ReviewApiResultMap[K]> {
+      return host.dispatch(method, args);
+    }
+    return createReviewApi({
+      request,
+      subscribeChanges: (listener, onStatus) => {
+        onStatus?.('connected');
+        return services.subscribeChanges((event) => {
+          if (event.type === 'changed') {
+            listener({
+              type: 'changed',
+              documentId: event.documentId,
+              ...(typeof event.revision === 'number' ? { revision: event.revision } : {}),
+              ...(event.deleted ? { deleted: true } : {}),
+              kinds: event.kinds,
+            });
+          } else {
+            listener({ type: 'tree.changed', treeRevision: event.treeRevision });
+          }
+        });
+      },
+    });
+  };
+
+  const environment: DocumentSessionEnvironment = {
+    sessionId: 'session-1',
+    canCopy: false,
+    canSend: true,
+    canCreate: false,
+    conversation: {
+      send: async (request) => {
+        const result = await host.dispatch('sendComments', {
+          docId: request.documentId,
+          commentIds: request.commentIds,
+          sessionId: request.conversationId ?? 'session-1',
+          operationId: request.requestId,
+        });
+        return {
+          requestId: result.requestId,
+          status: result.status,
+          ...(result.sessionId ? { conversationId: result.sessionId } : {}),
+          ...(result.createdSession ? { createdConversation: true } : {}),
+        };
+      },
+    },
+  };
+
+  const api1 = makeApi();
+  const api2 = makeApi();
+  let id = 0;
+  const makeController = (api: ReviewApi): DocumentSessionController =>
+    createDocumentSessionController({
+      review: api,
+      getEnvironment: () => environment,
+      requestId: () => `ui-op-${++id}`,
+      enableChangeSync: true,
+      changeSync: { debounceMs: 0, isHidden: () => false },
+      onListRefresh: async () =>
+        api.request('getDocumentSummaries', {}).then((rows) =>
+          rows.map((row) => ({
+            id: row.id,
+            ...(row.revision === undefined ? {} : { revision: row.revision }),
+          })),
+        ),
+      autosaveDelayMs: 0,
+    });
+
+  const first = makeController(api1);
+  const second = makeController(api2);
+  try {
+    const created = await api1.request('createDocument', {
+      content: 'one two three',
+      operationId: 'integration-create',
+    });
+    const docId = created.id;
+    await first.openDocument(docId);
+    await second.openDocument(docId);
+    await waitFor(
+      () =>
+        selectDocument(first.getSnapshot())?.id === docId &&
+        selectDocument(second.getSnapshot())?.id === docId,
+      'both surfaces did not load the created document',
+    );
+
+    // Edit and save on the page; the other surface catches up from the feed.
+    assert.equal(first.startEditing(), true);
+    first.updateDraft('one two three four');
+    assert.equal(await first.saveDraft(), true);
+    await waitFor(
+      () => selectDocument(second.getSnapshot())?.content === 'one two three four',
+      'the second surface did not reload the saved content',
+    );
+
+    // Create, observe, and delete a comment across the two surfaces.
+    const commentDoc = selectDocument(first.getSnapshot())!;
+    const from = commentDoc.content.indexOf('two');
+    const createdComment = await first.addComment({
+      quote: 'two',
+      body: 'check this',
+      anchor: { from, to: from + 3, version: commentDoc.version },
+    });
+    assert.ok(createdComment);
+    await waitFor(
+      () => selectComments(second.getSnapshot()).some((item) => item.id === createdComment.id),
+      'the second surface did not receive the created comment',
+    );
+    assert.equal(await second.deleteComment(createdComment.id), true);
+    await waitFor(
+      () => selectComments(first.getSnapshot()).length === 0,
+      'the first surface did not observe the deleted comment',
+    );
+
+    // An Agent suggestion arrives through the kernel and both surfaces decide it.
+    const beforeProposal = selectDocument(second.getSnapshot())!;
+    const proposalFrom = beforeProposal.content.indexOf('three');
+    const proposal = services.space.propose({
+      docId,
+      baseVersion: beforeProposal.version,
+      from: proposalFrom,
+      to: proposalFrom + 5,
+      expected: 'three',
+      replacement: 'THREE',
+      operationId: 'agent-propose-integration',
+    });
+    const suggestionId = proposal.suggestion.id;
+    await waitFor(
+      () =>
+        selectSuggestions(first.getSnapshot()).some((item) => item.id === suggestionId) &&
+        selectSuggestions(second.getSnapshot()).some((item) => item.id === suggestionId),
+      'both surfaces did not receive the Agent suggestion',
+    );
+    await second.decide(suggestionId, 'accept');
+    await waitFor(
+      () =>
+        selectDocument(first.getSnapshot())?.content === 'one two THREE four' &&
+        selectDocument(second.getSnapshot())?.content === 'one two THREE four',
+      'accepting the suggestion did not update both surfaces',
+    );
+
+    // A concurrent remote save protects the draft and then surfaces the conflict.
+    first.updateDraft('local draft');
+    const conflicted = selectDocument(first.getSnapshot())!;
+    await api2.request('updateDocument', {
+      docId,
+      baseVersion: conflicted.version,
+      content: 'remote version',
+      operationId: 'remote-edit-integration',
+    });
+    await waitFor(
+      () => selectRemoteVersion(first.getSnapshot()) !== null,
+      'the dirty draft did not record the incoming remote version',
+    );
+    const draftAfterRemote = first.getSnapshot().draft;
+    assert.equal(draftAfterRemote.status === 'open' ? draftAfterRemote.content : '', 'local draft');
+    await assert.rejects(first.saveDraft({ showError: true }), /./);
+    assert.equal(selectEditDirty(first.getSnapshot()), true);
+    const failedDraft = first.getSnapshot().draft;
+    assert.equal(failedDraft.status === 'open' ? failedDraft.save.status : '', 'error');
+    assert.equal(selectEditSaveError(first.getSnapshot())?.code, 'VERSION_CONFLICT');
+    assert.equal(await first.discardEditDraftAndReload(), true);
+    assert.equal(selectEditDirty(first.getSnapshot()), false);
+    assert.equal(selectDocument(first.getSnapshot())?.content, 'remote version');
+    first.dismissEditSaveError();
+    first.dismissError();
+
+    // Explicit send goes through the host conversation bridge and both surfaces see sent.
+    const sendDoc = selectDocument(first.getSnapshot())!;
+    const sendComment = await first.addComment({
+      quote: 'remote',
+      body: 'send this',
+      anchor: { from: 0, to: 6, version: sendDoc.version },
+    });
+    assert.ok(sendComment);
+    await first.sendComments('current');
+    await waitFor(
+      () =>
+        selectComments(first.getSnapshot()).some(
+          (item) => item.id === sendComment.id && item.status === 'sent',
+        ) &&
+        selectComments(second.getSnapshot()).some(
+          (item) => item.id === sendComment.id && item.status === 'sent',
+        ),
+      'both surfaces did not observe the sent state',
+    );
+
+    // Deleting the document closes both open sessions; a new one reopens cleanly.
+    await api1.request('deleteDocument', { docId, operationId: 'delete-integration' });
+    await waitFor(() => {
+      const left = first.getSnapshot().load;
+      const right = second.getSnapshot().load;
+      return (
+        left.status === 'error' &&
+        right.status === 'error' &&
+        left.error.code === 'DOCUMENT_NOT_FOUND' &&
+        right.error.code === 'DOCUMENT_NOT_FOUND'
+      );
+    }, 'both surfaces did not observe the deleted document');
+
+    first.dispose();
+    second.dispose();
+    const reopened = makeController(makeApi());
+    try {
+      await reopened.openDocument(docId);
+      const missing = reopened.getSnapshot().load;
+      assert.equal(missing.status, 'error');
+      assert.equal(missing.status === 'error' ? missing.error.code : '', 'DOCUMENT_NOT_FOUND');
+      const replacement = await makeApi().request('createDocument', {
+        content: 'fresh document',
+        operationId: 'integration-create-2',
+      });
+      await reopened.openDocument(replacement.id);
+      assert.equal(selectDocument(reopened.getSnapshot())?.content, 'fresh document');
+    } finally {
+      reopened.dispose();
+    }
+  } finally {
+    first.dispose();
+    second.dispose();
+    host.close();
+    services.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

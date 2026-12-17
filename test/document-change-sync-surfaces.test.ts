@@ -421,7 +421,7 @@ test('tree recovery uses one authoritative snapshot refresh after reconnect', as
   sync.stop();
 });
 
-test('both document surfaces mount the shared change sync', async () => {
+test('both document surfaces mount the shared change sync through the session controller', async () => {
   const page = await readFile(
     new URL('../packages/review-ui/src/SpaceApp.tsx', import.meta.url),
     'utf8',
@@ -431,8 +431,16 @@ test('both document surfaces mount the shared change sync', async () => {
     'utf8',
   );
   // The regression this guards: the page subscribed and the Sidebar tab did not.
-  assert.match(page, /useDocumentChangeSync\(adapter/);
-  assert.match(sidebar, /useDocumentChangeSync\(adapter/);
+  // Both now hand the subscription to the same React-independent controller.
+  assert.match(page, /useSpaceReview\([\s\S]*?changeSync:\s*true/u);
+  assert.match(sidebar, /useSpaceReview\([\s\S]*?changeSync:\s*true/u);
+  assert.match(
+    await readFile(
+      new URL('../packages/review-ui/src/document-session-controller.ts', import.meta.url),
+      'utf8',
+    ),
+    /createDocumentChangeSync\(/u,
+  );
 });
 
 test('a proposal published by the service reaches an open surface', async () => {

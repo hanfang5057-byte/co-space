@@ -450,7 +450,7 @@ function suggestionPlugin(
 interface MarkdownEditorProps {
   markdown: string;
   editorRef: React.MutableRefObject<{ getMarkdown(): string; focus?(): void } | null>;
-  onChange(): void;
+  onChange(markdown: string): void;
   onDecorationsReady?(): void;
   onEditorReady?(): void;
   toolbarHostRef?: React.RefObject<HTMLDivElement | null> | null;
@@ -523,7 +523,7 @@ export function MarkdownEditor({
           const suppressed = suppressedMarkdownRef.current;
           suppressedMarkdownRef.current = null;
           if (suppressed !== null && next === suppressed) return;
-          callbacksRef.current.onChange();
+          callbacksRef.current.onChange(next);
         }),
       );
       await builder.create();

@@ -3,12 +3,11 @@ import { ServiceGate } from './ServiceGate.tsx';
 import { useEffect } from 'react';
 import { useCurrentUser } from './current-user.ts';
 import { rememberDocumentTitle, useDocumentTitle } from './document-titles.ts';
-import { errorText, translate, zh } from './locale.ts';
+import { translate, zh } from './locale.ts';
 import { documentIdFromResource } from './space-reference.ts';
 import { SpaceAlertDialog } from './SpaceDialog.tsx';
 import { SpaceDocumentView, useSpaceReview } from './SpaceApp.tsx';
 import { themeRootProps } from './theme/index.ts';
-import { useDocumentChangeSync } from './use-document-change-sync.ts';
 import type { SpaceAdapter } from './SpaceApp.tsx';
 interface SidebarProps {
   useTabInfo: () => { tab: { contentId: string } };
@@ -41,20 +40,11 @@ function SpaceSidebarContent({ useTabInfo, adapter, t = fallbackT, theme }: Side
   const sessionId = adapter.conversation?.current?.id || null;
   const requestApi: SpaceAdapter['reviewApi']['request'] = adapter.reviewApi.request;
   const user = useCurrentUser(adapter.identity?.getCurrentUser);
-  const review = useSpaceReview(requestApi, docId, sessionId, t, adapter);
-  // The Sidebar tab is kept mounted, so without this subscription an open tab
-  // would keep showing the snapshot it loaded at open time while the Agent and
-  // the page moved on.
-  useDocumentChangeSync(adapter, {
-    docId,
-    revision: review.doc?.revision ?? null,
-    revisionRef: review.revisionRef,
-    reload: review.reload,
-    // There is no document list in the tab; reloading a deleted document lets
-    // the host's DOCUMENT_NOT_FOUND reach the shared alert dialog.
-    onDeleted: () => {
-      if (docId) void review.reload(docId).catch((error) => review.setError(errorText(error, t)));
-    },
+  // The Sidebar tab is kept mounted, so the shared controller subscribes the
+  // open document to the Review API change feed for as long as the tab lives.
+  const review = useSpaceReview(requestApi, docId, sessionId, t, adapter, null, {
+    changeSync: true,
+    receiveChangesWhileHidden: adapter.receiveChangesWhileHidden,
   });
   useEffect(() => {
     if (docId && review.doc?.title)

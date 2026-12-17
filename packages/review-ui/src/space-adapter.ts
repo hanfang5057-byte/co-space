@@ -3,6 +3,15 @@ import type { AdapterBridge } from '../../adapter-contract/src/index.ts';
 /** The host's typed Review API request function. */
 export type SpaceApi = AdapterBridge['reviewApi']['request'];
 
+/** The adapter slice used by the shared comment send action. */
+export type ReviewSendAdapter = Pick<AdapterBridge, 'conversation' | 'clipboard' | 'capabilities'>;
+
+/** The adapter slice used by the React review bridge (send plus change feed). */
+export type SpaceReviewAdapter = ReviewSendAdapter & {
+  reviewApi?: AdapterBridge['reviewApi'];
+  receiveChangesWhileHidden?: boolean;
+};
+
 /** Host services and optional capabilities used by the shared review UI. */
 export type SpaceAdapter = AdapterBridge & {
   theme?: { tokens?: Record<string, string> };
