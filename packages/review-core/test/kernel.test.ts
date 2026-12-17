@@ -351,7 +351,24 @@ test('kernel rejects malformed comments before mutation and prevents deleting an
     error('INVALID_INPUT'),
   );
   assert.equal(kernel.readDocument(created.id)!.comments.length, 0);
-  kernel.storage.documents[0]!.comments.push({ id: 'sending', status: 'sending' });
+  kernel.storage.documents[0]!.comments.push({
+    id: 'sending',
+    docId: created.id,
+    quote: 'world',
+    body: 'note',
+    status: 'sending',
+    anchor: { from: 6, to: 11, version: 0 },
+    contextBefore: 'hello ',
+    contextAfter: '',
+    processing: {
+      status: 'pending',
+      suggestionIds: [],
+      reason: null,
+      operationId: null,
+      updatedAt: null,
+    },
+    createdAt: null,
+  });
   await assert.rejects(
     async () =>
       kernel.deleteDocument({ docId: created.id, baseTreeRevision: 1, operationId: 'delete-busy' }),
@@ -604,34 +621,39 @@ test('direct editing requires a current version and no active review work', () =
   );
 });
 
-test('legacy comments recover a replaced quote using context and reject ambiguous locations', () => {
+test('canonical comments recover a replaced quote using context and reject ambiguous locations', () => {
   const before = 'left ';
   const after = ' right';
   const replacement = 'edited';
   const text = `${before}${replacement}${after}`;
   const legacy = {
     quote: 'original',
-    from: before.length,
-    to: before.length + 'original'.length,
-    docVersion: 1,
-    context_before: before,
-    context_after: after,
+    anchor: {
+      from: before.length,
+      to: before.length + 'original'.length,
+      version: 1,
+    },
+    contextBefore: before,
+    contextAfter: after,
   };
   assert.deepEqual(resolveCommentAnchor(text, legacy, 2), {
     from: before.length,
     to: before.length + replacement.length,
   });
-  assert.deepEqual(resolveCommentAnchor(text, { ...legacy, context_before: undefined }, 2), {
+  assert.deepEqual(resolveCommentAnchor(text, { ...legacy, contextBefore: '' }, 2), {
     from: 0,
     to: before.length + replacement.length,
   });
-  assert.deepEqual(resolveCommentAnchor(text, { ...legacy, context_after: undefined }, 2), {
+  assert.deepEqual(resolveCommentAnchor(text, { ...legacy, contextAfter: '' }, 2), {
     from: before.length,
     to: text.length,
   });
   assert.equal(resolveCommentAnchor(`${text}${text}`, legacy, 2), null);
   assert.equal(resolveCommentAnchor('surrounding text also changed', legacy, 2), null);
-  assert.equal(resolveCommentAnchor(text, { ...legacy, docVersion: undefined }, 2), null);
+  assert.equal(
+    resolveCommentAnchor(text, { ...legacy, anchor: { ...legacy.anchor, version: Number.NaN } }, 2),
+    null,
+  );
 });
 
 test('comment selection, relocation, linking and deletion use shared rules', () => {
@@ -668,7 +690,24 @@ test('comment selection, relocation, linking and deletion use shared rules', () 
     from: 9,
     to: 20,
   });
-  doc.comments.push({ id: 'c', status: 'pending', processing: { suggestionIds: [] } });
+  doc.comments.push({
+    id: 'c',
+    docId: 'd',
+    quote: 'quoted text',
+    body: 'note',
+    status: 'pending',
+    anchor: { from: 7, to: 18, version: 0 },
+    contextBefore: 'before ',
+    contextAfter: ' after',
+    processing: {
+      status: 'pending',
+      suggestionIds: [],
+      reason: null,
+      operationId: null,
+      updatedAt: null,
+    },
+    createdAt: null,
+  });
   assert.equal(
     linkSuggestionsToComment(doc, { commentId: 'c', suggestionIds: ['s'], operationId: 'complete' })
       .replay,

@@ -1,6 +1,12 @@
 /** Persisted states available to suggestion workflows and storage adapters. */
 export const SUGGESTION_STATUSES = ['pending', 'accepted', 'rejected', 'conflicted'] as const;
-/** Persisted states available to comment send workflows and storage adapters. */
+/**
+ * Persisted review lifecycle shown to users and stored for compatibility.
+ *
+ * This is a summary dimension, not the owner of delivery or agent processing:
+ * `CommentSendState.status` owns delivery and `CommentProcessingState.status`
+ * owns processing. The shared decoder enforces the legal combinations.
+ */
 export const COMMENT_STATUSES = [
   'pending',
   'sending',
@@ -11,10 +17,13 @@ export const COMMENT_STATUSES = [
 ] as const;
 /** Persisted outcomes for agent processing of comments. */
 export const COMMENT_PROCESSING_STATUSES = ['pending', 'processed', 'needs_clarification'] as const;
+/** Delivery states owned by one comment send operation. */
+export const COMMENT_SEND_STATUSES = ['sending', 'sent', 'failed', 'unknown'] as const;
 
 export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
 export type CommentStatus = (typeof COMMENT_STATUSES)[number];
 export type CommentProcessingStatus = (typeof COMMENT_PROCESSING_STATUSES)[number];
+export type CommentSendStatus = (typeof COMMENT_SEND_STATUSES)[number];
 
 export interface Suggestion {
   id: string;
@@ -37,41 +46,109 @@ export interface CommentAnchor {
   to: number;
   version: number;
 }
-export interface CommentSendState {
-  operationId?: string;
-  sessionId?: string | null;
-  status?: CommentStatus;
-  commentIds?: string[];
-  comments?: Array<Record<string, unknown>>;
-  error?: string | null;
+
+/**
+ * Immutable text snapshot carried by a send operation.
+ *
+ * A retry must send exactly what the user originally chose, even if the
+ * document changes afterwards. This is deliberately not another ReviewComment:
+ * its anchor and stale flag describe the send attempt, not the comment's
+ * current position.
+ */
+export interface CommentSendSummary {
+  id: string;
+  docId: string;
+  quote: string;
+  body: string;
+  anchor: CommentAnchor;
+  stale: boolean;
 }
+
+interface CommentSendStateBase {
+  operationId: string;
+  commentIds: string[];
+  comments: CommentSendSummary[];
+}
+
+/**
+ * Persisted delivery state.
+ *
+ * - `sending` and `sent` always belong to a concrete host session;
+ * - `failed` may have no host error because the operation can fail before the
+ *   host supplies one;
+ * - `unknown` is the recovery state and may have lost its session information,
+ *   but never its operation ID.
+ */
+export type CommentSendState =
+  | (CommentSendStateBase & {
+      status: 'sending';
+      sessionId: string;
+      error: null;
+    })
+  | (CommentSendStateBase & {
+      status: 'sent';
+      sessionId: string;
+      error: null;
+    })
+  | (CommentSendStateBase & {
+      status: 'failed';
+      sessionId: string;
+      error: string | null;
+    })
+  | (CommentSendStateBase & {
+      status: 'unknown';
+      sessionId: string | null;
+      error: string | null;
+    });
+
+interface CommentProcessingStateBase {
+  /** Suggestions are authoritative in ReviewDocument.suggestions, not here. */
+  suggestionIds: string[];
+  reason: string | null;
+  operationId: string | null;
+  updatedAt: string | null;
+}
+
+/**
+ * Agent-processing state, independent of delivery.
+ *
+ * A pending comment has no linked suggestions. A processed comment has at
+ * least one; `needs_clarification` may legitimately have none. Legacy rows
+ * may carry an operation ID or timestamp on any variant.
+ */
+export type CommentProcessingState =
+  | (CommentProcessingStateBase & {
+      status: 'pending';
+      suggestionIds: [];
+    })
+  | (CommentProcessingStateBase & {
+      status: 'processed';
+      suggestionIds: [string, ...string[]];
+    })
+  | (CommentProcessingStateBase & {
+      status: 'needs_clarification';
+    });
+
+/**
+ * One review comment as owned by the kernel.
+ *
+ * The text, anchor and context are stored once. Historical spellings (`text`,
+ * flat anchor fields, snake_case context, top-level suggestion IDs and
+ * `requestId`) are decoded at the persistence/API boundary and never belong
+ * to this type.
+ */
 export interface ReviewComment {
   id: string;
-  docId?: string;
-  quote?: string;
-  body?: string;
-  text?: string;
+  docId: string;
+  quote: string;
+  body: string;
   status: CommentStatus;
-  requestId?: string;
-  anchor?: CommentAnchor;
-  from?: number;
-  to?: number;
-  docVersion?: number;
-  contextBefore?: string;
-  contextAfter?: string;
-  context_before?: string;
-  context_after?: string;
-  suggestionIds?: string[];
-  processing?: {
-    status?: CommentProcessingStatus;
-    suggestionIds?: string[];
-    suggestions?: Array<Pick<Suggestion, 'id' | 'status'>>;
-    reason?: string | null;
-    operationId?: string | null;
-    updatedAt?: string | null;
-  };
+  anchor: CommentAnchor;
+  contextBefore: string;
+  contextAfter: string;
+  processing: CommentProcessingState;
   send?: CommentSendState;
-  createdAt?: string | null;
+  createdAt: string | null;
 }
 
 export interface ReviewDocument {
@@ -93,9 +170,13 @@ export type SuggestionDocumentState = Pick<
   ReviewDocument,
   'id' | 'content' | 'version' | 'suggestions'
 > &
-  Partial<Pick<ReviewDocument, 'comments' | 'title'>>;
-export type CommentDocumentState = Pick<ReviewDocument, 'id' | 'content' | 'version' | 'comments'> &
-  Partial<Pick<ReviewDocument, 'suggestions' | 'title'>>;
+  Partial<Pick<ReviewDocument, 'title'>> & {
+    /** Editing and proposal rules only need each comment's lifecycle state. */
+    comments?: Array<Pick<ReviewComment, 'status'>>;
+  };
+export type CommentDocumentState = Pick<ReviewDocument, 'id' | 'content' | 'version'> & {
+  comments: ReviewComment[];
+} & Partial<Pick<ReviewDocument, 'suggestions' | 'title'>>;
 
 export interface FolderNode {
   id: string;

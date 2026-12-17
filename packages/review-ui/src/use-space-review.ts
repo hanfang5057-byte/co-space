@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { errorText, defaultT } from './locale.ts';
 import { capturePreviewSelection, scrollToSourceOffset } from './markdown-dom.ts';
 import { rememberDocumentTitle } from './document-titles.ts';
-import type { ReviewComment } from '@cospace/review-core';
+import type { ReviewComment } from '@cospace/adapter-contract';
 import type { ReviewSendAdapter } from './use-comment-sending.ts';
 import type { SpaceApi } from './space-adapter.ts';
 import { statusKeys } from './review-comments.ts';

@@ -164,7 +164,7 @@ export class ReviewStore {
     const hasCommentTable = this.db
       .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='space_comments'")
       .get();
-    const comments: ReviewComment[] = hasCommentTable
+    const comments: Array<Pick<ReviewComment, 'status'>> = hasCommentTable
       ? this.db
           .prepare('SELECT id,status FROM space_comments WHERE doc_id=?')
           .all(id)
@@ -245,7 +245,7 @@ export class ReviewStore {
         )
         .all(docId)
         .map((row) => ({ id: String(row.id), status: row.status as ReviewComment['status'] }));
-      const document: ReviewDocument = {
+      const document = {
         id: docId,
         title: '',
         content: current.content,

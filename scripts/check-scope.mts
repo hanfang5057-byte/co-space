@@ -13,11 +13,14 @@ const moduleTests = (directory: string) => `${directory}/test/**/*${testExtensio
 const coreTests = moduleTests('packages/review-core');
 const scopes: Record<string, string[]> = {
   node: [rootTests('**/*'), moduleTests('{packages,adapters,apps}/*')],
-  'review-core': [coreTests, rootTests('kernel-purity')],
+  'review-core': [
+    coreTests,
+    rootTests('{kernel-purity,domain-model-type-contract,domain-architecture}'),
+  ],
   storage: [
     moduleTests('packages/{storage-sqlite,storage-indexeddb,profile}'),
     rootTests(
-      '{review-storage-*,sqlite-*,indexeddb-*,profile-*,*migration*,*autoupgrade*,migrate-data}',
+      '{review-storage-*,sqlite-*,indexeddb-*,profile-*,*migration*,*autoupgrade*,migrate-data,domain-storage-*,domain-invariant-*}',
     ),
   ],
   migration: [
@@ -51,7 +54,7 @@ const scopes: Record<string, string[]> = {
   site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
   tooling: [
     rootTests(
-      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,check-knip,typed-service-*}',
+      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,check-knip,typed-service-*}',
     ),
   ],
 };

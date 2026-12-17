@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Trash2, Check, X } from 'lucide-react';
-import type { ReviewComment, Suggestion } from '@cospace/review-core';
+import type { ReviewComment } from '@cospace/adapter-contract';
+import type { Suggestion } from '@cospace/review-core';
 import userDefaultAvatar from './assets/avatars/user-default.png';
 import { agentAvatars } from './agents.generated.ts';
 import type { Translator } from './locale.ts';

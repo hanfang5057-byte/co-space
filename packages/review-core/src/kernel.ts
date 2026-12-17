@@ -330,9 +330,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
 
   async findSend(operationId: string) {
     for (const document of await this.storage.listDocuments()) {
-      const comment = document.comments.find(
-        (item) => item.send?.operationId === operationId || item.requestId === operationId,
-      );
+      const comment = document.comments.find((item) => item.send?.operationId === operationId);
       if (comment)
         return {
           sessionId: comment.send?.sessionId,
@@ -384,12 +382,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     const documents = await this.storage.listDocuments();
     const recovered = [];
     for (const document of documents) {
-      if (
-        !document.comments.some(
-          (comment) => comment.status === 'sending' || comment.send?.status === 'sending',
-        )
-      )
-        continue;
+      if (!document.comments.some((comment) => comment.send?.status === 'sending')) continue;
       const result = await this.storage.transactDocument(
         document.id,
         undefined,

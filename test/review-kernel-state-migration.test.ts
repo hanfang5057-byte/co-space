@@ -63,6 +63,11 @@ test('dedicated migration snapshots legacy review data, retains source rows, and
     assert.equal(migrated.content, document.content);
     assert.equal(migrated.suggestions[0]!.id, legacySuggestion.suggestion.id);
     assert.equal(migrated.comments[0]!.id, comment.id);
+    assert.equal(migrated.comments[0]!.body, 'Please revise');
+    assert.deepEqual(migrated.comments[0]!.anchor, { from: 9, to: 17, version: 0 });
+    assert.deepEqual(migrated.comments[0]!.processing.suggestionIds, []);
+    assert.equal('text' in migrated.comments[0]!, false);
+    assert.equal('from' in migrated.comments[0]!, false);
     assert.equal(
       (kernel.readInstructions('global') as { content: string }).content,
       'Keep this style',

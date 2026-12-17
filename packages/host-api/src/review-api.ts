@@ -112,11 +112,19 @@ const reviewApiHandlers: ReviewApiHandlers = {
       })),
     );
   },
-  createComment: async (kernel, input) =>
-    kernel.createComment({
+  createComment: async (kernel, input) => {
+    const comment = await kernel.createComment({
       ...input,
       operationId: input.operationId ?? kernel.createId(),
-    }),
+    });
+    // The public response keeps the pre-Phase-3 derived aliases. They are
+    // presentation only; the kernel returned the canonical domain object.
+    return {
+      ...comment,
+      text: comment.body,
+      processing: { ...comment.processing, suggestions: [] },
+    };
+  },
   deleteComment: async (kernel, input) =>
     validateReviewApiResult('deleteComment', await kernel.deleteComment(input)),
 };

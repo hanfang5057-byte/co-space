@@ -7,7 +7,7 @@
  * has no dependency on either.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ReviewComment, ReviewDocument } from '@cospace/review-core';
+import type { ReviewComment, ReviewDocument } from '@cospace/adapter-contract';
 
 export interface DocumentSessionOptions {
   docId: string | null;

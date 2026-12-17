@@ -1,4 +1,4 @@
-import type { ReviewComment } from '@cospace/review-core';
+import type { ReviewComment } from '@cospace/adapter-contract';
 
 export const statusKeys = {
   pending: 'status.pending',

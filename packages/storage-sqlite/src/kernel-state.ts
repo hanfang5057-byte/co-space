@@ -2,7 +2,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import type { ReviewDocument, ReviewTree, ReviewTreeNode } from '@cospace/review-core';
-import { isKernelState, isNonNegativeInteger } from './kernel-records.ts';
+import { assertWritableReviewTree } from '@cospace/review-core';
+import { decodeKernelState, isNonNegativeInteger } from './kernel-records.ts';
 
 /** Persisted kernel aggregate: the tree, the instruction sheet, and a format version. */
 export type KernelState = ReviewTree & { instructions: Record<string, unknown>; storageVersion: 1 };
@@ -173,19 +174,29 @@ export function installKernelRows(
   legacyOperations: readonly LegacyOperation[] = [],
 ) {
   if (hasKernelRows(db)) fail('DATA_LAYOUT_MISMATCH', 'Kernel storage is already initialized');
+  let validated: KernelState;
+  try {
+    validated = decodeKernelState(state);
+  } catch {
+    return fail('DATA_MIGRATION_INVALID', 'Source review state is invalid');
+  }
+  try {
+    assertWritableReviewTree(validated, { completeDocuments: true });
+  } catch {
+    return fail('DATA_MIGRATION_INVALID', 'Source review state is not canonical');
+  }
   if (
-    !isKernelState(state) ||
-    new Set(state.documents.map(({ id }) => id)).size !== state.documents.length ||
-    new Set(state.nodes.map(({ id }) => id)).size !== state.nodes.length
+    new Set(validated.documents.map(({ id }) => id)).size !== validated.documents.length ||
+    new Set(validated.nodes.map(({ id }) => id)).size !== validated.nodes.length
   )
     fail('DATA_MIGRATION_INVALID', 'Source review state is invalid');
   db.exec(stateSchema);
   db.prepare('INSERT INTO review_kernel_layout(id,version,tree_revision) VALUES(1,?,?)').run(
     STORAGE_VERSION,
-    state.treeRevision,
+    validated.treeRevision,
   );
-  syncKernelTree(db, state, [], []);
-  syncKernelInstructions(db, state.instructions, new Map());
+  syncKernelTree(db, validated, [], []);
+  syncKernelInstructions(db, validated.instructions, new Map());
   const put = db.prepare(
     'INSERT INTO review_kernel_operations(id,fingerprint,result,legacy) VALUES(?,?,?,1)',
   );
@@ -201,9 +212,9 @@ export function installKernelRows(
     put.run(item.id, item.fingerprint, item.result);
   }
   for (const [table, expected] of [
-    ['review_kernel_documents', state.documents.length],
-    ['review_kernel_nodes', state.nodes.length],
-    ['review_kernel_instructions', Object.keys(state.instructions).length],
+    ['review_kernel_documents', validated.documents.length],
+    ['review_kernel_nodes', validated.nodes.length],
+    ['review_kernel_instructions', Object.keys(validated.instructions).length],
   ] as const) {
     if (db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n !== expected)
       fail('DATA_MIGRATION_INVALID', 'Migrated row counts do not match the source');

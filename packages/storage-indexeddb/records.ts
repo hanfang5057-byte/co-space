@@ -1,4 +1,8 @@
-import { COMMENT_STATUSES, SUGGESTION_STATUSES } from '@cospace/review-core';
+import {
+  decodeReviewDocument,
+  decodeReviewTreeNode,
+  ReviewDomainDecodeError,
+} from '@cospace/review-core';
 import type { FolderNode, ReviewDocument, ReviewTreeNode } from '@cospace/review-core';
 
 /**
@@ -16,34 +20,23 @@ export const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const isNonNegativeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
-const suggestionStatuses: ReadonlySet<string> = new Set(SUGGESTION_STATUSES);
-const commentStatuses: ReadonlySet<string> = new Set(COMMENT_STATUSES);
-
-const isSuggestion = (value: unknown): value is ReviewDocument['suggestions'][number] =>
-  isRecord(value) &&
-  typeof value.id === 'string' &&
-  typeof value.status === 'string' &&
-  suggestionStatuses.has(value.status) &&
-  isNonNegativeInteger(value.baseVersion) &&
-  isNonNegativeInteger(value.from) &&
-  isNonNegativeInteger(value.to) &&
-  value.to >= value.from &&
-  typeof value.expected === 'string' &&
-  typeof value.replacement === 'string' &&
-  isNonNegativeInteger(value.order);
-
-const isComment = (value: unknown): value is ReviewDocument['comments'][number] =>
-  isRecord(value) &&
-  typeof value.id === 'string' &&
-  typeof value.status === 'string' &&
-  commentStatuses.has(value.status) &&
-  (value.docId === undefined || typeof value.docId === 'string') &&
-  (value.body === undefined || typeof value.body === 'string') &&
-  (value.text === undefined || typeof value.text === 'string') &&
-  (value.quote === undefined || typeof value.quote === 'string') &&
-  (value.suggestionIds === undefined ||
-    (Array.isArray(value.suggestionIds) &&
-      value.suggestionIds.every((id) => typeof id === 'string')));
+/**
+ * Map the browser record envelope into the shared domain shape.
+ *
+ * IndexedDB stores document content as `body` for compatibility with old
+ * databases. That is the only conversion here; every suggestion, comment,
+ * anchor and state is validated by the kernel decoder. If both spellings
+ * exist they must agree, otherwise reading fails instead of choosing one.
+ */
+export function decodeStoredReviewDocument(value: unknown): ReviewDocument {
+  if (!isRecord(value)) return decodeReviewDocument(value);
+  const hasBody = Object.hasOwn(value, 'body');
+  if (!hasBody) return decodeReviewDocument(value);
+  if (Object.hasOwn(value, 'content') && value.content !== value.body)
+    throw new ReviewDomainDecodeError('document.body', 'Conflicts with content');
+  const { body, ...rest } = value;
+  return decodeReviewDocument({ ...rest, content: body });
+}
 
 /**
  * Convert one raw IndexedDB row into the review model.
@@ -53,63 +46,23 @@ const isComment = (value: unknown): value is ReviewDocument['comments'][number] 
  * account for every stored row has to abort instead of dropping it.
  */
 export const canonical = (value: unknown): ReviewDocument | null => {
-  if (!isRecord(value)) return null;
-  const content = typeof value.body === 'string' ? value.body : value.content;
-  const version = value.version ?? value.revision;
-  const revision = value.revision ?? value.version;
-  if (
-    typeof value.id !== 'string' ||
-    value.id.length === 0 ||
-    typeof value.title !== 'string' ||
-    typeof content !== 'string' ||
-    !isNonNegativeInteger(version) ||
-    !isNonNegativeInteger(revision) ||
-    !Array.isArray(value.comments) ||
-    !value.comments.every(isComment) ||
-    !Array.isArray(value.suggestions) ||
-    !value.suggestions.every(isSuggestion)
-  )
-    return null;
-  if (value.parentId !== undefined && value.parentId !== null && typeof value.parentId !== 'string')
-    return null;
-  if (value.sortOrder !== undefined && typeof value.sortOrder !== 'number') return null;
-  if (
-    value.createdAt !== undefined &&
-    value.createdAt !== null &&
-    typeof value.createdAt !== 'string'
-  )
-    return null;
-  if (
-    value.updatedAt !== undefined &&
-    value.updatedAt !== null &&
-    typeof value.updatedAt !== 'string'
-  )
-    return null;
-  return {
-    id: value.id,
-    title: value.title,
-    content,
-    version,
-    revision,
-    comments: value.comments,
-    suggestions: value.suggestions,
-    ...(typeof value.parentId === 'string' || value.parentId === null
-      ? { parentId: value.parentId }
-      : {}),
-    ...(typeof value.sortOrder === 'number' ? { sortOrder: value.sortOrder } : {}),
-    ...(typeof value.createdAt === 'string' || value.createdAt === null
-      ? { createdAt: value.createdAt }
-      : {}),
-    ...(typeof value.updatedAt === 'string' || value.updatedAt === null
-      ? { updatedAt: value.updatedAt }
-      : {}),
-  };
+  try {
+    return decodeStoredReviewDocument(value);
+  } catch (error: unknown) {
+    if (error instanceof ReviewDomainDecodeError) return null;
+    throw error;
+  }
 };
 
 /** Convert a document into its stored row without losing the legacy fields. */
 export const stored = (doc: ReviewDocument): StoredDocument => {
-  const { content, version, ...rest } = doc;
-  return { ...rest, body: content, version, revision: doc.revision ?? 0 };
+  const { content, version, revision, ...rest } = doc;
+  return {
+    ...rest,
+    body: content,
+    version,
+    ...(revision === undefined ? {} : { revision }),
+  };
 };
 
 /** Capture a document before a tree mutator can change it in place. */
@@ -141,23 +94,20 @@ export function documentNeedsWrite(
 /** Normalize a stored folder row, or `null` when its shape is unusable. */
 export const canonicalFolder = (value: unknown): FolderNode | null => {
   if (!isRecord(value)) return null;
-  if (
-    typeof value.id !== 'string' ||
-    value.id.length === 0 ||
-    typeof value.name !== 'string' ||
-    (value.parentId !== undefined && value.parentId !== null && typeof value.parentId !== 'string')
-  )
-    return null;
-  if (value.sortOrder !== undefined && typeof value.sortOrder !== 'number') return null;
-  return {
-    id: value.id,
-    kind: 'folder',
-    name: value.name,
-    parentId: typeof value.parentId === 'string' ? value.parentId : null,
-    sortOrder: typeof value.sortOrder === 'number' ? value.sortOrder : 0,
-    createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
-    updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
-  };
+  try {
+    const folder = decodeReviewTreeNode({
+      ...value,
+      kind: 'folder',
+      parentId: value.parentId ?? null,
+      sortOrder: value.sortOrder ?? 0,
+      createdAt: value.createdAt ?? '',
+      updatedAt: value.updatedAt ?? '',
+    });
+    return folder.kind === 'folder' ? folder : null;
+  } catch (error: unknown) {
+    if (error instanceof ReviewDomainDecodeError) return null;
+    throw error;
+  }
 };
 
 /** Build the derived tree nodes from validated documents and folders. */

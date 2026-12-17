@@ -275,8 +275,12 @@ export function measureAnnotationRail({
   }
   const mergedHighlights = mergeCommentHighlights(highlights);
   const ordered = [...items].sort((left, right) => {
-    const a = anchorRects.get(left.key)?.top ?? left.item.from ?? 0;
-    const b = anchorRects.get(right.key)?.top ?? right.item.from ?? 0;
+    const a =
+      anchorRects.get(left.key)?.top ??
+      ('anchor' in left.item ? (left.item.anchor?.from ?? 0) : (left.item.from ?? 0));
+    const b =
+      anchorRects.get(right.key)?.top ??
+      ('anchor' in right.item ? (right.item.anchor?.from ?? 0) : (right.item.from ?? 0));
     return a - b || left.key.localeCompare(right.key);
   });
   const positions: Record<string, number> = {},

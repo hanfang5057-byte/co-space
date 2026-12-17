@@ -187,3 +187,31 @@ export async function seedUnreadableDocument(
     db.close();
   }
 }
+
+/** Put a persisted tree revision directly at a boundary for overflow tests. */
+export async function seedStoredTreeRevision(
+  harness: StorageHarness,
+  treeRevision: number,
+): Promise<void> {
+  if (harness.factory) {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = harness.factory!.open(DB_NAME);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('meta', 'readwrite');
+      tx.objectStore('meta').put({ key: 'treeRevision', value: treeRevision });
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    return;
+  }
+  const db = new DatabaseSync(harness.databasePath!);
+  try {
+    db.prepare('UPDATE review_kernel_layout SET tree_revision=? WHERE id=1').run(treeRevision);
+  } finally {
+    db.close();
+  }
+}
