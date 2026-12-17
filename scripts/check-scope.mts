@@ -1,11 +1,11 @@
 import { releaseAcceptance } from './lib/release-acceptance.mts';
 import { spawnSync } from 'node:child_process';
-import { globSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { run } from 'node:test';
 import { spec, type TestEvent } from 'node:test/reporters';
-import { branchFloors, checkCoverage } from './lib/test-coverage.mts';
+import { branchFloors, checkCoverage, hasRuntimeCode } from './lib/test-coverage.mts';
 
 const testExtension = '.test.{ts,tsx,mts,cts,js,mjs,cjs}';
 const rootTests = (prefix: string) => `test/${prefix}${testExtension}`;
@@ -105,6 +105,7 @@ async function checkNode(
             exclude: ['**/test/**', '**/dist/**', '**/node_modules/**', '**/*.d.ts'],
           }).map(normalize),
         )
+        .filter((file) => hasRuntimeCode(readFileSync(file, 'utf8')))
         .sort()
     : [];
   const suite = run({
