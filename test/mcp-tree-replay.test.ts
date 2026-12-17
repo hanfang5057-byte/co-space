@@ -16,15 +16,16 @@ test('a folder-scoped document create replays after the tree revision advances',
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-tree-replay-'));
   const runtime = createDshLocalSpace({ home: path.join(root, 'profile') });
   try {
-    const tree = await runtime.kernel.readTree();
-    const folder = await runtime.kernel.createFolder({
+    const { kernel, toolService } = await runtime.ensure();
+    const tree = await kernel.readTree();
+    const folder = await kernel.createFolder({
       name: '项目',
       baseTreeRevision: tree.treeRevision,
       operationId: 'create-project-folder',
     });
-    const create = createToolSpecs(runtime.kernel, null).get('space_document_create');
+    const create = createToolSpecs(toolService).get('space_document_create');
     assert.ok(create, 'space_document_create is registered');
-    const listFolders = createToolSpecs(runtime.kernel, null).get('space_folder_list');
+    const listFolders = createToolSpecs(toolService).get('space_folder_list');
     assert.ok(listFolders, 'space_folder_list is registered');
     const paths = (await listFolders.execute({})) as {
       items: Array<{ id: string; path: string }>;
@@ -41,11 +42,11 @@ test('a folder-scoped document create replays after the tree revision advances',
       assert.equal(replay.id, first.id);
       created.push(first);
     }
-    assert.equal((await runtime.kernel.listDocuments()).length, 2);
+    assert.equal((await kernel.listDocuments()).length, 2);
 
     // The same proxy feeds the other tools; a full read must resolve its
     // preference read instructions rather than fail with METHOD_NOT_FOUND.
-    const read = createToolSpecs(runtime.kernel, null).get('space_document_read');
+    const read = createToolSpecs(toolService).get('space_document_read');
     assert.ok(read, 'space_document_read is registered');
     const document = (await read.execute({ id: created[0]!.id })) as {
       docId: string;
@@ -62,28 +63,29 @@ test('a tree mutation replay keeps its result after the revision advances', asyn
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-tree-mutation-replay-'));
   const runtime = createDshLocalSpace({ home: path.join(root, 'profile') });
   try {
-    const tree = await runtime.kernel.readTree();
-    const folder = await runtime.kernel.createFolder({
+    const { kernel } = await runtime.ensure();
+    const tree = await kernel.readTree();
+    const folder = await kernel.createFolder({
       name: '归档',
       baseTreeRevision: tree.treeRevision,
       operationId: 'create-archive-folder',
     });
-    const renamed = await runtime.kernel.mutateTree({
+    const renamed = await kernel.mutateTree({
       type: 'renameFolder',
       nodeId: folder.id,
       name: '归档 2026',
-      baseTreeRevision: (await runtime.kernel.readTree()).treeRevision,
+      baseTreeRevision: (await kernel.readTree()).treeRevision,
       operationId: 'rename-archive-folder',
     });
-    const replay = await runtime.kernel.mutateTree({
+    const replay = await kernel.mutateTree({
       type: 'renameFolder',
       nodeId: folder.id,
       name: '归档 2026',
-      baseTreeRevision: (await runtime.kernel.readTree()).treeRevision,
+      baseTreeRevision: (await kernel.readTree()).treeRevision,
       operationId: 'rename-archive-folder',
     });
     assert.deepEqual(replay, renamed);
-    const node = (await runtime.kernel.readTree()).nodes.find((item) => item.id === folder.id);
+    const node = (await kernel.readTree()).nodes.find((item) => item.id === folder.id);
     assert.equal(node?.kind, 'folder');
     if (node?.kind === 'folder') assert.equal(node.name, '归档 2026');
   } finally {

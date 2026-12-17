@@ -117,7 +117,7 @@ test('kernel storage publishes committed visible changes once and ignores idempo
 
     await space.deleteDocument({
       docId,
-      baseTreeRevision: space.getTreeSnapshot().treeRevision,
+      baseTreeRevision: space.readTree().treeRevision,
       operationId: 'delete-doc',
     });
     const lastChange = events

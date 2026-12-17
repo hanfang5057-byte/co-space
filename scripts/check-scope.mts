@@ -1,6 +1,6 @@
 import { releaseAcceptance } from './lib/release-acceptance.mts';
 import { spawnSync } from 'node:child_process';
-import { globSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { run } from 'node:test';
@@ -51,7 +51,7 @@ const scopes: Record<string, string[]> = {
   site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
   tooling: [
     rootTests(
-      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,check-knip}',
+      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,check-knip,typed-service-*}',
     ),
   ],
 };
@@ -98,13 +98,15 @@ async function checkNode(
     name === undefined
       ? undefined
       : new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u');
-  const sources = measureCoverage
+  const runtimeCoverage = measureCoverage ? await import('./lib/runtime-coverage.mts') : undefined;
+  const sources = runtimeCoverage
     ? Object.keys(branchFloors)
         .flatMap((module) =>
           globSync(`packages/${module}/**/*.ts`, {
             exclude: ['**/test/**', '**/dist/**', '**/node_modules/**', '**/*.d.ts'],
           }).map(normalize),
         )
+        .filter((file) => runtimeCoverage.hasRuntimeCode(readFileSync(file, 'utf8')))
         .sort()
     : [];
   const suite = run({

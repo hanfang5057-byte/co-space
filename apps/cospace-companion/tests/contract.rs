@@ -21,20 +21,76 @@ fn reference() -> Value {
     serde_json::from_str(CONTRACT).expect("contract fixture must be valid JSON")
 }
 
+fn suggestion(id: &str) -> Value {
+    json!({
+        "id": id,
+        "status": "pending",
+        "baseVersion": 3,
+        "from": 0,
+        "to": 5,
+        "expected": "Hello",
+        "replacement": "Hi",
+        "order": 0,
+        "before": "",
+        "after": "",
+        "author": "agent",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+    })
+}
+
 /// Stub browser bridge returning the same payloads the capture used.
 fn bridge_result(method: &str, arguments: &[Value]) -> Result<Value, (String, String)> {
     let first = arguments.first().cloned().unwrap_or(Value::Null);
     match method {
         "readInstructions" => {
             let scope = first.as_str().unwrap_or("global");
-            Ok(json!({ "content": format!("instructions:{scope}") }))
+            Ok(json!({
+                "scope": scope,
+                "docId": "doc-1",
+                "content": format!("instructions:{scope}"),
+                "version": 1,
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+            }))
         }
         "getTreeSnapshot" => Ok(json!({
             "treeRevision": 4,
+            "documents": [{
+                "id": "doc-1",
+                "title": "Doc One",
+                "version": 3,
+                "revision": 7,
+                "pending": 1,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-02T00:00:00.000Z",
+            }],
             "nodes": [
-                { "kind": "folder", "id": "f-1", "parentId": null, "name": "项目" },
-                { "kind": "folder", "id": "f-2", "parentId": "f-1", "name": "周报" },
-                { "kind": "document", "id": "doc-1", "parentId": "f-2", "name": "Doc One" },
+                {
+                    "kind": "folder",
+                    "id": "f-1",
+                    "parentId": null,
+                    "name": "项目",
+                    "sortOrder": 0,
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z",
+                },
+                {
+                    "kind": "folder",
+                    "id": "f-2",
+                    "parentId": "f-1",
+                    "name": "周报",
+                    "sortOrder": 0,
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z",
+                },
+                {
+                    "kind": "document",
+                    "id": "document:doc-1",
+                    "documentId": "doc-1",
+                    "parentId": "f-2",
+                    "sortOrder": 0,
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-02T00:00:00.000Z",
+                },
             ],
         })),
         "readReviewDocument" => Ok(document()),
@@ -47,13 +103,31 @@ fn bridge_result(method: &str, arguments: &[Value]) -> Result<Value, (String, St
         })),
         "listSuggestions" => Ok(json!({
             "id": "doc-1",
-            "suggestions": document()["suggestions"].clone(),
+            "version": 3,
+            "suggestions": [suggestion("sug-1")],
         })),
-        "propose" => Ok(json!({ "id": "sug-2", "status": "pending" })),
-        "proposeWithComment" => {
-            Ok(json!({ "id": "sug-3", "status": "pending", "commentId": "c-1" }))
-        }
-        "proposeBatchWithComment" => Ok(json!({ "suggestions": [{ "id": "sug-4" }] })),
+        "propose" => Ok(json!({
+            "docId": "doc-1",
+            "id": "sug-2",
+            "version": 3,
+            "suggestion": suggestion("sug-2"),
+        })),
+        "proposeWithComment" => Ok(json!({
+            "docId": "doc-1",
+            "id": "sug-3",
+            "version": 3,
+            "suggestion": suggestion("sug-3"),
+        })),
+        "proposeBatchWithComment" => Ok(json!({
+            "docId": "doc-1",
+            "baseVersion": 3,
+            "results": [{
+                "index": 0,
+                "operationId": "contract-batch-operation",
+                "success": true,
+                "suggestion": suggestion("sug-4"),
+            }],
+        })),
         "cospace.runtime_status" => Ok(json!({ "accepted": true })),
         other => Err((
             "METHOD_NOT_FOUND".to_string(),
@@ -71,20 +145,7 @@ fn document() -> Value {
         "revision": 7,
         "createdAt": "2026-01-01T00:00:00.000Z",
         "updatedAt": "2026-01-02T00:00:00.000Z",
-        "suggestions": [{
-            "id": "sug-1",
-            "status": "pending",
-            "baseVersion": 3,
-            "from": 0,
-            "to": 5,
-            "expected": "Hello",
-            "replacement": "Hi",
-            "order": 0,
-            "before": "",
-            "after": "",
-            "author": "agent",
-            "createdAt": "2026-01-01T00:00:00.000Z",
-        }],
+        "suggestions": [suggestion("sug-1")],
         "comments": [{
             "id": "c-1",
             "status": "pending",

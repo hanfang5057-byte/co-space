@@ -54,14 +54,19 @@ test('the real workspace allows declared private bridges but no public Review AP
   const files = await workspaceSources();
   const byFile = new Map(files.map(({ file, source }) => [file, source]));
   assert.match(byFile.get('packages/host-api/src/index.ts') ?? '', /review\.findSend\(/u);
-  assert.match(byFile.get('adapters/dsh/index.ts') ?? '', /runtime\.kernel\.decideBatch/u);
+  assert.match(byFile.get('adapters/dsh/index.ts') ?? '', /runtime\.ensure\(\)/u);
+  assert.match(byFile.get('adapters/dsh/index.ts') ?? '', /kernel\.decideBatch/u);
   assert.match(
     byFile.get('adapters/dsh/server/local-space.ts') ?? '',
     /kernel\.recoverInterruptedSends/u,
   );
   assert.match(
     byFile.get('adapters/dsh/server/local-space.ts') ?? '',
-    /Reflect\.get\(current\.kernel,/u,
+    /createKernelReviewToolService\(kernel\)/u,
+  );
+  assert.doesNotMatch(
+    byFile.get('adapters/dsh/server/local-space.ts') ?? '',
+    /Reflect\.(?:get|apply)\(/u,
   );
   assert.doesNotThrow(() => assertReviewApiArchitecture(files, root));
 });

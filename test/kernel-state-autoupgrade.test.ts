@@ -107,24 +107,25 @@ test('DSH splits an aggregate profile in place and replays its historical operat
   const runtime = createDshLocalSpace({ home });
   try {
     assert.equal(readDataState(database).representation, 'aggregate');
-    const tree = await runtime.kernel.readTree();
+    const { kernel } = await runtime.ensure();
+    const tree = await kernel.readTree();
     assert.equal(tree.treeRevision, 3);
     assert.equal(tree.documents[0]?.parentId, 'folder');
     assert.equal(tree.nodes[0]?.kind === 'folder' && tree.nodes[0].name, 'Archive');
-    assert.deepEqual(await runtime.kernel.readInstructions('document', 'doc'), {
+    assert.deepEqual(await kernel.readInstructions('document', 'doc'), {
       scope: 'document',
       docId: 'doc',
       content: 'Keep this',
       version: 1,
     });
-    assert.deepEqual(await runtime.kernel.updateContent(edit), saved);
+    assert.deepEqual(await kernel.updateContent(edit), saved);
     const nextEdit = {
       ...edit,
       baseVersion: 1,
       content: 'After migration',
       operationId: 'new-edit',
     };
-    const next = await runtime.kernel.updateContent(nextEdit);
+    const next = await kernel.updateContent(nextEdit);
     assert.equal(next.content, 'After migration');
     await runtime.close();
 
@@ -147,9 +148,10 @@ test('DSH splits an aggregate profile in place and replays its historical operat
     }
     const reopened = createDshLocalSpace({ home });
     try {
-      assert.equal((await reopened.kernel.readReviewDocument('doc'))?.content, 'After migration');
-      assert.deepEqual(await reopened.kernel.updateContent(nextEdit), next);
-      assert.deepEqual(await reopened.kernel.updateContent(edit), saved);
+      const reopenedKernel = (await reopened.ensure()).kernel;
+      assert.equal((await reopenedKernel.readReviewDocument('doc'))?.content, 'After migration');
+      assert.deepEqual(await reopenedKernel.updateContent(nextEdit), next);
+      assert.deepEqual(await reopenedKernel.updateContent(edit), saved);
       assert.deepEqual(
         readdirSync(home).filter((name) => name.endsWith('.bak')),
         backups,
@@ -184,7 +186,8 @@ test('DSH opens a v3 profile in place and retains its original tables and verifi
       legacy.close();
     }
 
-    const document = await runtime.kernel.readReviewDocument(created.id);
+    const { kernel } = await runtime.ensure();
+    const document = await kernel.readReviewDocument(created.id);
     assert.equal(document?.content, created.content);
     assert.equal(document?.suggestions[0]?.id, suggestion.suggestion.id);
     assert.equal(document?.comments[0]?.id, comment.id);
@@ -213,7 +216,8 @@ test('DSH opens a v3 profile in place and retains its original tables and verifi
     }
     const reopened = createDshLocalSpace({ home });
     try {
-      assert.deepEqual(await reopened.kernel.readReviewDocument(created.id), document);
+      const reopenedKernel = (await reopened.ensure()).kernel;
+      assert.deepEqual(await reopenedKernel.readReviewDocument(created.id), document);
       assert.deepEqual(
         readdirSync(home).filter((name) => name.endsWith('.bak')),
         backups,

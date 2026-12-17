@@ -6,6 +6,7 @@
   "dependencies": {
     "@cospace/adapter-contract": "0.0.0",
     "@cospace/id": "0.0.0",
+    "@cospace/review-core": "0.0.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
@@ -13,6 +14,9 @@
   "exports": {
     ".": "./server.ts",
     "./kernel-bridge": "./kernel-bridge.ts",
+    "./kernel-service": "./kernel-service.ts",
+    "./service": "./service.ts",
+    "./service-schema": "./service-schema.ts",
     "./handlers": "./handlers.ts"
   }
 }

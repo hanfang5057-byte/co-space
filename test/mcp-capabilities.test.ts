@@ -5,7 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../packages/transport-mcp/server.ts';
 import { TOOL_NAMES } from '../packages/agent-contract/src/index.ts';
 import { createHarness } from './support/storage.ts';
-import { kernelToolService } from './support/kernel-service.ts';
+import { createKernelReviewToolService } from '../packages/transport-mcp/kernel-service.ts';
 import { SqliteReviewStorage } from '../packages/storage-sqlite/src/review-storage.ts';
 
 function parseResult(result: unknown): Record<string, unknown> {
@@ -72,10 +72,11 @@ for (const target of ['direct']) {
     const { harness, dispose } = createHarness('SQLite');
     let server: ReturnType<typeof createMcpServer> | undefined, client: Client | undefined;
     try {
-      const service = kernelToolService(harness.kernel);
+      const kernel = harness.kernel;
+      const service = createKernelReviewToolService(kernel);
       client = new Client({ name: 'capabilities-test', version: '1' });
       {
-        server = createMcpServer(service, null, { reviewUrl: 'http://127.0.0.1:1234/' });
+        server = createMcpServer(service, { reviewUrl: 'http://127.0.0.1:1234/' });
         const [a, b] = InMemoryTransport.createLinkedPair();
         await Promise.all([server.connect(a), client.connect(b)]);
       }
@@ -93,14 +94,14 @@ for (const target of ['direct']) {
         operationId: 'create',
       });
       const docId = fieldString(created, 'reference');
-      const rootTree = service.getTreeSnapshot();
-      const project = service.createFolder({
+      const rootTree = await kernel.readTree();
+      const project = kernel.createFolder({
         name: '项目',
         baseTreeRevision: rootTree.treeRevision,
         operationId: 'folder-project',
       });
-      const projectTree = service.getTreeSnapshot();
-      const weekly = service.createFolder({
+      const projectTree = await kernel.readTree();
+      const weekly = kernel.createFolder({
         name: '周报',
         parentId: project.id,
         baseTreeRevision: projectTree.treeRevision,
@@ -134,9 +135,9 @@ for (const target of ['direct']) {
         ),
         'FOLDER_NOT_FOUND',
       );
-      service.createFolder({
+      kernel.createFolder({
         name: '项目',
-        baseTreeRevision: service.getTreeSnapshot().treeRevision,
+        baseTreeRevision: (await kernel.readTree()).treeRevision,
         operationId: 'folder-duplicate',
       });
       assert.equal(
@@ -192,7 +193,7 @@ for (const target of ['direct']) {
         ),
         'INVALID_CURSOR',
       );
-      const comment = service.createComment({
+      const comment = kernel.createComment({
         docId: fieldString(created, 'id'),
         quote: 'hello',
         body: 'Clarify',
@@ -248,7 +249,7 @@ for (const target of ['direct']) {
         [true, true],
       );
       assert.equal(
-        (await service.readReviewDocument(fieldString(created, 'id')))?.comments[0]?.status,
+        (await kernel.readReviewDocument(fieldString(created, 'id')))?.comments[0]?.status,
         'processed',
       );
       const replay = await invoke('space_suggest_batch', input);
@@ -293,7 +294,7 @@ for (const target of ['direct']) {
         new URL(fieldString(one, 'reviewUrl')).searchParams.get('document'),
         fieldString(created, 'id'),
       );
-      service.decide({
+      kernel.decide({
         docId: fieldString(created, 'id'),
         suggestionId: fieldString(fieldRecord(recordAt(batchResults, 0), 'suggestion'), 'id'),
         decision: 'accept',
@@ -331,7 +332,8 @@ test('comment link failure rolls back the suggestion and a retry commits both', 
   const { harness, dispose } = createHarness('SQLite');
   const storage = harness.storage;
   assert.ok(storage instanceof SqliteReviewStorage);
-  const service = kernelToolService(harness.kernel);
+  const kernel = harness.kernel;
+  const service = createKernelReviewToolService(kernel);
   const document = harness.kernel.createDocument({ content: '# Hello', operationId: 'create' });
   const comment = harness.kernel.createComment({
     docId: document.id,
@@ -363,8 +365,8 @@ test('comment link failure rolls back the suggestion and a retry commits both', 
     const invoke = async () => client!.callTool({ name: 'space_suggest', arguments: args });
     const first = await invoke();
     assert.equal(first.isError, true);
-    assert.equal((await service.listSuggestions(document.id))?.suggestions.length, 0);
-    assert.equal((await service.readReviewDocument(document.id))?.comments[0]?.status, 'pending');
+    assert.equal((await kernel.listSuggestions(document.id))?.suggestions.length, 0);
+    assert.equal((await kernel.readReviewDocument(document.id))?.comments[0]?.status, 'pending');
     storage.db.exec('DROP TRIGGER reject_document_update');
     const replay = await invoke();
     assert.equal(replay.isError, undefined);
@@ -372,11 +374,11 @@ test('comment link failure rolls back the suggestion and a retry commits both', 
     const committedSuggestion = fieldRecord(committed, 'suggestion');
     const committedSuggestionId = fieldString(committedSuggestion, 'id');
     assert.ok(committedSuggestionId);
-    assert.equal((await service.readReviewDocument(document.id))?.comments[0]?.status, 'processed');
-    assert.deepEqual((await service.readReviewDocument(document.id))?.comments[0]?.suggestionIds, [
+    assert.equal((await kernel.readReviewDocument(document.id))?.comments[0]?.status, 'processed');
+    assert.deepEqual((await kernel.readReviewDocument(document.id))?.comments[0]?.suggestionIds, [
       committedSuggestionId,
     ]);
-    assert.equal((await service.listSuggestions(document.id))?.suggestions.length, 1);
+    assert.equal((await kernel.listSuggestions(document.id))?.suggestions.length, 1);
   } finally {
     await client.close();
     await server.close();

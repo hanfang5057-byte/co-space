@@ -66,20 +66,74 @@ const document = {
   ],
 };
 
+const suggestionResult = (id: string) => {
+  const suggestion = document.suggestions[0];
+  if (!suggestion) throw new Error('contract suggestion missing');
+  return { ...suggestion, id };
+};
+
+const proposalResult = (id: string) => ({
+  docId: document.id,
+  id,
+  version: document.version,
+  suggestion: suggestionResult(id),
+});
+
 const bridgeHandlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   readInstructions: (args) => {
     // The bridge envelope carries positional kernel arguments, not named ones.
     const scope = Array.isArray(args.kernelArguments)
       ? String(args.kernelArguments[0] ?? 'global')
       : 'global';
-    return { content: `instructions:${scope}` };
+    return {
+      scope,
+      docId: 'doc-1',
+      content: `instructions:${scope}`,
+      version: 1,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
   },
   getTreeSnapshot: () => ({
     treeRevision: 4,
+    documents: [
+      {
+        id: 'doc-1',
+        title: 'Doc One',
+        version: 3,
+        revision: 7,
+        pending: 1,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ],
     nodes: [
-      { kind: 'folder', id: 'f-1', parentId: null, name: '项目' },
-      { kind: 'folder', id: 'f-2', parentId: 'f-1', name: '周报' },
-      { kind: 'document', id: 'doc-1', parentId: 'f-2', name: 'Doc One' },
+      {
+        kind: 'folder',
+        id: 'f-1',
+        parentId: null,
+        name: '项目',
+        sortOrder: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        kind: 'folder',
+        id: 'f-2',
+        parentId: 'f-1',
+        name: '周报',
+        sortOrder: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        kind: 'document',
+        id: 'document:doc-1',
+        documentId: 'doc-1',
+        parentId: 'f-2',
+        sortOrder: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
     ],
   }),
   readReviewDocument: () => document,
@@ -90,10 +144,25 @@ const bridgeHandlers: Record<string, (args: Record<string, unknown>) => unknown>
     version: 1,
     revision: 1,
   }),
-  listSuggestions: () => ({ id: 'doc-1', suggestions: document.suggestions }),
-  propose: () => ({ id: 'sug-2', status: 'pending' }),
-  proposeWithComment: () => ({ id: 'sug-3', status: 'pending', commentId: 'c-1' }),
-  proposeBatchWithComment: () => ({ suggestions: [{ id: 'sug-4' }] }),
+  listSuggestions: () => ({
+    id: document.id,
+    version: document.version,
+    suggestions: document.suggestions,
+  }),
+  propose: () => proposalResult('sug-2'),
+  proposeWithComment: () => proposalResult('sug-3'),
+  proposeBatchWithComment: () => ({
+    docId: document.id,
+    baseVersion: document.version,
+    results: [
+      {
+        index: 0,
+        operationId: 'contract-batch-operation',
+        success: true,
+        suggestion: suggestionResult('sug-4'),
+      },
+    ],
+  }),
   cospace_runtime_status: () => ({ accepted: true }),
 };
 

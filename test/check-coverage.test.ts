@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { hasRuntimeCode } from '../scripts/lib/runtime-coverage.mts';
 import { checkCoverage } from '../scripts/lib/test-coverage.mts';
 
 const core = 'packages/review-core/index.ts';
@@ -29,4 +30,17 @@ test('unmeasured sources and empty package reports fail the coverage gate', () =
     /No coverage recorded for packages\/storage-sqlite\/src\/review-storage\.ts/,
   );
   assert.match(result.failures.join('\n'), /storage-sqlite: no measured branches/);
+});
+
+test('type-only modules are excluded from runtime coverage without hiding executable sources', () => {
+  assert.equal(
+    hasRuntimeCode(
+      "import type { Value } from './value.ts'; export interface Port { read(id: string): Value }\n",
+    ),
+    false,
+  );
+  assert.equal(hasRuntimeCode('export type Port = { read(id: string): string };\n'), false);
+  assert.equal(hasRuntimeCode('export const value = 1;\n'), true);
+  assert.equal(hasRuntimeCode("export { value } from './value.ts';\n"), true);
+  assert.equal(hasRuntimeCode("import './register.ts';\n"), true);
 });
