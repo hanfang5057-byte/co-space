@@ -71,13 +71,3 @@ export function buildLocaleArtifacts({ reviewEn, reviewZh, extensionEn, extensio
 
   return { messages, map };
 }
-
-/** Resolve named values using the placeholder order captured from the canonical catalog. */
-/** @param {ChromeMessageEntry | undefined} entry @param {Record<string, string | number>} [values] @returns {string[] | undefined} */
-export function chromeSubstitutions(entry, values = {}) {
-  if (!entry || entry.placeholders.length === 0) return undefined;
-  return entry.placeholders.map((name) => {
-    const value = values[name];
-    return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-  });
-}

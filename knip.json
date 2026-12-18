@@ -66,8 +66,6 @@
     },
     "apps/agent-co-space": {
       "entry": [
-        "bin/cospace-agent-space.ts!",
-        "native-host-sea-main.cjs!",
         "scripts/*.mts"
       ],
       "project": [

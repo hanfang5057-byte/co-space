@@ -110,9 +110,6 @@ function renderLabelModule(label: LabelShape): string {
 /** Anchored pattern for an Agent label: lowercase, digits and single dashes. */
 export const agentLabelPattern = new RegExp('${label.pattern}', 'u');
 
-/** Shortest Agent label, in characters. */
-export const agentLabelMinLength = ${label.minLength};
-
 /** Longest Agent label, in characters. */
 export const agentLabelMaxLength = ${label.maxLength};
 `;

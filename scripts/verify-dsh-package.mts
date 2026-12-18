@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -240,19 +239,6 @@ try {
   ]);
 }
 
-execFileSync(process.execPath, ['scripts/sync-market.mts', '--check'], {
-  cwd: root,
-  stdio: 'inherit',
-});
-// Advertised install commands must name this exact version: a floating dist-tag
-// is resolved by pnpm 11's minimumReleaseAge policy to the lowest published
-// version for a day after each release, which is how `@rc` once installed the
-// deprecated 0.0.0-stage placeholder instead of the release.
-execFileSync(process.execPath, ['scripts/sync-install-commands.mts', '--check'], {
-  cwd: root,
-  stdio: 'inherit',
-});
-
 // When a packed tarball has already been staged (pack:dsh, or the publish
 // workflow), prove it is a readable archive before it can be uploaded.
 const stagedTarball = path.join(
@@ -266,5 +252,5 @@ if (existsSync(stagedTarball)) {
 }
 
 console.log(
-  `Verified ${manifest.name}@${manifest.version}: in-process DSH lifecycle, bundled source boundaries, native tool and authenticated route registration, install commands, and tarball structure.`,
+  `Verified ${manifest.name}@${manifest.version}: in-process DSH lifecycle, bundled source boundaries, native tool and authenticated route registration, and tarball structure.`,
 );

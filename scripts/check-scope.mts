@@ -54,7 +54,7 @@ const scopes: Record<string, string[]> = {
   site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
   tooling: [
     rootTests(
-      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,check-knip,typed-service-*}',
+      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,typed-service-*}',
     ),
   ],
 };

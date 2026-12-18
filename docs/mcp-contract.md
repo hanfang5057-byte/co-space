@@ -12,9 +12,11 @@
   same shared `ReviewKernel` runs on IndexedDB. The binary has no Node.js
   runtime and never opens a second kernel.
 - **`createMcpServer` and `apps/agent-co-space/`:** the TypeScript MCP facade
-  and legacy Node.js Companion remain as the reference/wire-compatibility path
-  used by the contract capture and tests. They consume the same tool contract;
-  they are not a second authoritative business implementation.
+  and the minimal legacy Node.js capture harness remain only for wire-contract
+  capture and tests. The directory also holds the shared companion version and
+  native-host constants imported by the browser extension. They consume the
+  same tool contract, ship no user installer or runtime, and are not a second
+  authoritative business implementation.
 - **DSH native tools:** `adapters/dsh/server/native-tools.ts` registers each
   shared tool from `createToolSpecs`. The shared spec wrapper validates the
   canonical Zod object before any tool body, so DSH does not rely on the host

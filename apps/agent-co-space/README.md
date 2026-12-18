@@ -1,23 +1,25 @@
-# CoSpace MCP Companion legacy reference
+# Legacy MCP wire-contract reference
 
-This Node.js package supplies the reference MCP responses for the Rust
-Companion's wire contract. For end-user setup, see the
-[Rust Companion installation guide](../cospace-companion/README.md).
+This package is a capture harness, not a supported Companion or installer. The
+directory also keeps the companion version and native-host constants imported
+by the browser extension. The build produces only `dist/mcp-entry.mjs` from the
+shared TypeScript MCP entry so `scripts/companion-contract.mts` can record the
+historical wire transcript replayed by `apps/cospace-companion/tests/contract.rs`.
+Do not point users or installation documentation at it.
 
-## Verify the contract
+For the shipped local connector, read
+[the Rust Companion README](../cospace-companion/README.md). For current releases,
+see the [release runbook](../../docs/releasing.md).
+
+## Verify the reference contract
 
 From the repository root:
 
 ```sh
 npm run build:browser-companion
 npm run check:companion-contract
-cargo test --locked --manifest-path apps/cospace-companion/Cargo.toml --test contract
+npm run check:scope -- companion
 ```
 
-The [capture script](../../scripts/companion-contract.mts) records the reference
-responses and the [Rust contract test](../cospace-companion/tests/contract.rs)
-replays them. When the wire contract changes intentionally, run
-`npm run capture:companion-contract` after building the reference and review the
-updated fixtures.
-
-For current product releases, see the [release runbook](../../docs/releasing.md).
+When the wire contract changes intentionally, build the reference, run
+`npm run capture:companion-contract`, and review the `contract.json` diff.
