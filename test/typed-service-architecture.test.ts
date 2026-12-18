@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { testArchitectureProbes } from './support/architecture.ts';
 import {
   assertTypedServiceArchitecture,
   type TypedServiceSource,
@@ -60,27 +61,8 @@ test('the real service paths allow the explicit private bridge and optional host
   assert.doesNotThrow(() => assertTypedServiceArchitecture(files, root));
 });
 
-test('broad service contracts are rejected by their type, without relying on names', async () => {
+test('createToolSpecs rejects a weak service parameter', async () => {
   const files = await workspaceSources();
-  assert.throws(
-    () =>
-      assertTypedServiceArchitecture(
-        [
-          ...files,
-          extra(
-            'packages/transport-mcp/backend.ts',
-            [
-              'export interface Backend { [name: string]: unknown }',
-              'export type DispatchMap = object;',
-              'export type CapabilityBag = Record<string, unknown>;',
-              '',
-            ].join('\n'),
-          ),
-        ],
-        root,
-      ),
-    /exported service-layer contract must not be a broad object or unconstrained index signature/u,
-  );
   const weakSignature = changed(
     files,
     'packages/transport-mcp/handlers.ts',
@@ -91,175 +73,6 @@ test('broad service contracts are rejected by their type, without relying on nam
   assert.throws(
     () => assertTypedServiceArchitecture(weakSignature, root),
     /createToolSpecs must accept the authoritative ReviewToolService port/u,
-  );
-});
-
-test('reflection is rejected regardless of the weak parameter name', async () => {
-  const files = await workspaceSources();
-  assert.throws(
-    () =>
-      assertTypedServiceArchitecture(
-        [
-          ...files,
-          extra(
-            'packages/transport-mcp/reflecting-backend.ts',
-            [
-              'export function invokeBackend(',
-              '  backend: object,',
-              '  operation: string,',
-              '  args: unknown[],',
-              '): unknown {',
-              '  const member = Reflect.get(backend, operation);',
-              '  return Reflect.apply(member, backend, args);',
-              '}',
-              '',
-            ].join('\n'),
-          ),
-        ],
-        root,
-      ),
-    /Reflect\.get\/Reflect\.apply/u,
-  );
-});
-
-test('service-port aliases, type aliases, and legal key types cannot use computed dispatch', async () => {
-  const files = await workspaceSources();
-  const dynamicAccess = /computed access cannot dispatch ReviewToolService capabilities/u;
-  const cases = [
-    [
-      'aliased variable',
-      [
-        "import type { ReviewToolService } from '@cospace/transport-mcp/service';",
-        'export function call(service: ReviewToolService, key: keyof ReviewToolService) {',
-        '  const alias = service;',
-        '  return alias[key];',
-        '}',
-        '',
-      ].join('\n'),
-    ],
-    [
-      'type alias with a string-literal key',
-      [
-        "import type { ReviewToolService } from '@cospace/transport-mcp/service';",
-        'type PortAlias = ReviewToolService;',
-        'export function call(port: PortAlias) {',
-        "  return port['readDocument']('doc-1');",
-        '}',
-        '',
-      ].join('\n'),
-    ],
-    [
-      'typed handler map keyed by the port contract',
-      [
-        "import type { ReviewToolService } from '@cospace/transport-mcp/service';",
-        'type Method = keyof ReviewToolService;',
-        'export function call(',
-        '  handlers: Record<Method, (docId: string) => Promise<unknown>>,',
-        '  method: Method,',
-        ') {',
-        "  return handlers[method]('doc-1');",
-        '}',
-        '',
-      ].join('\n'),
-    ],
-  ] as const;
-  for (const [label, source] of cases) {
-    assert.throws(
-      () =>
-        assertTypedServiceArchitecture(
-          [...files, extra(`packages/transport-mcp/${label.replaceAll(' ', '-')}.ts`, source)],
-          root,
-        ),
-      dynamicAccess,
-      label,
-    );
-  }
-});
-
-test('runtime Proxies and dynamically invoked weak service maps are rejected', async () => {
-  const files = await workspaceSources();
-  assert.throws(
-    () =>
-      assertTypedServiceArchitecture(
-        [
-          ...files,
-          extra(
-            'packages/transport-mcp/proxy-service.ts',
-            'export const service = new Proxy({}, { get: () => undefined });\n',
-          ),
-        ],
-        root,
-      ),
-    /runtime Proxy dispatch/u,
-  );
-  assert.throws(
-    () =>
-      assertTypedServiceArchitecture(
-        [
-          ...files,
-          extra(
-            'packages/transport-mcp/bare-dispatch.ts',
-            [
-              'export function dispatch(',
-              '  backend: Record<string, (...args: unknown[]) => unknown>,',
-              '  operation: string,',
-              ') {',
-              '  return backend[operation]();',
-              '}',
-              '',
-            ].join('\n'),
-          ),
-        ],
-        root,
-      ),
-    /dynamic service dispatch/u,
-  );
-});
-
-test('unsafe assertions and raw kernel wiring cannot escape the service port', async () => {
-  const files = await workspaceSources();
-  assert.throws(
-    () =>
-      assertTypedServiceArchitecture(
-        [
-          ...files,
-          extra(
-            'packages/transport-mcp/escaped-service.ts',
-            [
-              "import type { ReviewToolService } from '@cospace/transport-mcp/service';",
-              'export function erase(service: ReviewToolService) {',
-              '  return service as Record<string, unknown>;',
-              '}',
-              'declare const raw: unknown;',
-              'export const service = raw as unknown as ReviewToolService;',
-              'export const nothing = raw as never;',
-              '',
-            ].join('\n'),
-          ),
-        ],
-        root,
-      ),
-    /unsafe type assertion/u,
-  );
-  assert.throws(
-    () =>
-      assertTypedServiceArchitecture(
-        [
-          ...files,
-          extra(
-            'adapters/dsh/server/raw-kernel-wiring.ts',
-            [
-              'import { createToolSpecs } from "@cospace/transport-mcp/handlers";',
-              'export function wire(kernel: object) {',
-              '  return createToolSpecs(kernel);',
-              '}',
-              '',
-            ].join('\n'),
-          ),
-        ],
-        root,
-      ),
-    /must receive ReviewToolService, not the raw ReviewKernel/u,
   );
 });
 
@@ -309,45 +122,146 @@ test('explicit protocol switches and host-specific optional capabilities remain 
   );
 });
 
-test('MCP tool code cannot reference or construct a ReviewKernel outside the typed adapters', async () => {
-  const files = await workspaceSources();
-  assert.throws(
-    () =>
-      assertTypedServiceArchitecture(
-        [
-          ...files,
-          extra(
-            'packages/transport-mcp/bypass-kernel.ts',
-            [
-              "import type { ReviewKernel } from '@cospace/review-core';",
-              'export async function bypass(kernel: ReviewKernel) {',
-              "  return kernel.readReviewDocument('doc');",
-              '}',
-              '',
-            ].join('\n'),
-          ),
-        ],
-        root,
-      ),
-    /must use ReviewToolService, not reference ReviewKernel directly/u,
-  );
-  assert.throws(
-    () =>
-      assertTypedServiceArchitecture(
-        [
-          ...files,
-          extra(
-            'packages/transport-mcp/construct-kernel.ts',
-            [
-              "import { ReviewKernel } from '@cospace/review-core';",
-              'export const bypass = (storage: ConstructorParameters<typeof ReviewKernel>[0]) =>',
-              '  new ReviewKernel(storage);',
-              '',
-            ].join('\n'),
-          ),
-        ],
-        root,
-      ),
-    /must not construct a ReviewKernel/u,
-  );
+testArchitectureProbes(workspaceSources, (files) => assertTypedServiceArchitecture(files, root), {
+  'broad service contracts are rejected by their type, without relying on names': [
+    {
+      file: 'packages/transport-mcp/backend.ts',
+      source: [
+        'export interface Backend { [name: string]: unknown }',
+        'export type DispatchMap = object;',
+        'export type CapabilityBag = Record<string, unknown>;',
+        '',
+      ].join('\n'),
+      reason:
+        /exported service-layer contract must not be a broad object or unconstrained index signature/u,
+    },
+  ],
+  'reflection is rejected regardless of the weak parameter name': [
+    {
+      file: 'packages/transport-mcp/reflecting-backend.ts',
+      source: [
+        'export function invokeBackend(',
+        '  backend: object,',
+        '  operation: string,',
+        '  args: unknown[],',
+        '): unknown {',
+        '  const member = Reflect.get(backend, operation);',
+        '  return Reflect.apply(member, backend, args);',
+        '}',
+        '',
+      ].join('\n'),
+      reason: /Reflect\.get\/Reflect\.apply/u,
+    },
+  ],
+  'service-port aliases, type aliases, and legal key types cannot use computed dispatch': [
+    {
+      file: 'packages/transport-mcp/aliased-variable.ts',
+      source: [
+        "import type { ReviewToolService } from '@cospace/transport-mcp/service';",
+        'export function call(service: ReviewToolService, key: keyof ReviewToolService) {',
+        '  const alias = service;',
+        '  return alias[key];',
+        '}',
+        '',
+      ].join('\n'),
+      reason: /computed access cannot dispatch ReviewToolService capabilities/u,
+    },
+    {
+      file: 'packages/transport-mcp/type-alias-with-a-string-literal-key.ts',
+      source: [
+        "import type { ReviewToolService } from '@cospace/transport-mcp/service';",
+        'type PortAlias = ReviewToolService;',
+        'export function call(port: PortAlias) {',
+        "  return port['readDocument']('doc-1');",
+        '}',
+        '',
+      ].join('\n'),
+      reason: /computed access cannot dispatch ReviewToolService capabilities/u,
+    },
+    {
+      file: 'packages/transport-mcp/typed-handler-map-keyed-by-the-port-contract.ts',
+      source: [
+        "import type { ReviewToolService } from '@cospace/transport-mcp/service';",
+        'type Method = keyof ReviewToolService;',
+        'export function call(',
+        '  handlers: Record<Method, (docId: string) => Promise<unknown>>,',
+        '  method: Method,',
+        ') {',
+        "  return handlers[method]('doc-1');",
+        '}',
+        '',
+      ].join('\n'),
+      reason: /computed access cannot dispatch ReviewToolService capabilities/u,
+    },
+  ],
+  'runtime Proxies and dynamically invoked weak service maps are rejected': [
+    {
+      file: 'packages/transport-mcp/proxy-service.ts',
+      source: 'export const service = new Proxy({}, { get: () => undefined });\n',
+      reason: /runtime Proxy dispatch/u,
+    },
+    {
+      file: 'packages/transport-mcp/bare-dispatch.ts',
+      source: [
+        'export function dispatch(',
+        '  backend: Record<string, (...args: unknown[]) => unknown>,',
+        '  operation: string,',
+        ') {',
+        '  return backend[operation]();',
+        '}',
+        '',
+      ].join('\n'),
+      reason: /dynamic service dispatch/u,
+    },
+  ],
+  'unsafe assertions and raw kernel wiring cannot escape the service port': [
+    {
+      file: 'packages/transport-mcp/escaped-service.ts',
+      source: [
+        "import type { ReviewToolService } from '@cospace/transport-mcp/service';",
+        'export function erase(service: ReviewToolService) {',
+        '  return service as Record<string, unknown>;',
+        '}',
+        'declare const raw: unknown;',
+        'export const service = raw as unknown as ReviewToolService;',
+        'export const nothing = raw as never;',
+        '',
+      ].join('\n'),
+      reason: /unsafe type assertion/u,
+    },
+    {
+      file: 'adapters/dsh/server/raw-kernel-wiring.ts',
+      source: [
+        'import { createToolSpecs } from "@cospace/transport-mcp/handlers";',
+        'export function wire(kernel: object) {',
+        '  return createToolSpecs(kernel);',
+        '}',
+        '',
+      ].join('\n'),
+      reason: /must receive ReviewToolService, not the raw ReviewKernel/u,
+    },
+  ],
+  'MCP tool code cannot reference or construct a ReviewKernel outside the typed adapters': [
+    {
+      file: 'packages/transport-mcp/bypass-kernel.ts',
+      source: [
+        "import type { ReviewKernel } from '@cospace/review-core';",
+        'export async function bypass(kernel: ReviewKernel) {',
+        "  return kernel.readReviewDocument('doc');",
+        '}',
+        '',
+      ].join('\n'),
+      reason: /must use ReviewToolService, not reference ReviewKernel directly/u,
+    },
+    {
+      file: 'packages/transport-mcp/construct-kernel.ts',
+      source: [
+        "import { ReviewKernel } from '@cospace/review-core';",
+        'export const bypass = (storage: ConstructorParameters<typeof ReviewKernel>[0]) =>',
+        '  new ReviewKernel(storage);',
+        '',
+      ].join('\n'),
+      reason: /must not construct a ReviewKernel/u,
+    },
+  ],
 });

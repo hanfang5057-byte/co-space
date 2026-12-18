@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { testArchitectureProbes } from './support/architecture.ts';
 import {
   assertReviewApiArchitecture,
   type ReviewApiSource,
@@ -99,78 +100,7 @@ test('an alternate Review API schema or method list outside the registry is reje
   );
 });
 
-test('kernel aliases and differently named kernel operations are rejected', async () => {
-  const testSources = await workspaceSources();
-  const hostBypass = [
-    ...testSources,
-    {
-      file: 'packages/host-api/src/review-api-bypass.ts',
-      source: [
-        "import type { ReviewKernel } from '@cospace/review-core';",
-        'export async function bypass(kernel: ReviewKernel) {',
-        '  const alias = kernel;',
-        "  await alias.readReviewDocument('doc-1');",
-        '  await kernel.updateContent({',
-        "    docId: 'doc-1',",
-        '    baseVersion: 0,',
-        "    content: 'body',",
-        "    operationId: 'op-1',",
-        '  });',
-        '  return kernel.readTree();',
-        '}',
-        '',
-      ].join('\n'),
-    },
-  ];
-  assert.throws(
-    () => assertReviewApiArchitecture(hostBypass, root),
-    /ReviewKernel\.readReviewDocument bypasses[\s\S]*ReviewKernel\.updateContent bypasses[\s\S]*ReviewKernel\.readTree bypasses/u,
-  );
-});
-
-test('computed property access and destructuring cannot bypass the kernel boundary', async () => {
-  const testSources = await workspaceSources();
-  const computedBypass = [
-    ...testSources,
-    {
-      file: 'packages/host-api/src/review-api-computed-bypass.ts',
-      source: [
-        "import type { ReviewKernel } from '@cospace/review-core';",
-        'export async function bypass(kernel: ReviewKernel) {',
-        "  const member = 'readTree' as const;",
-        '  await kernel[member]();',
-        '  const { updateContent } = kernel;',
-        '  return updateContent;',
-        '}',
-        '',
-      ].join('\n'),
-    },
-  ];
-  assert.throws(
-    () => assertReviewApiArchitecture(computedBypass, root),
-    /ReviewKernel\.readTree bypasses[\s\S]*ReviewKernel\.updateContent bypasses/u,
-  );
-
-  const dynamicComputedBypass = [
-    ...testSources,
-    {
-      file: 'packages/host-api/src/review-api-dynamic-bypass.ts',
-      source: [
-        "import type { ReviewKernel } from '@cospace/review-core';",
-        'export async function bypass(kernel: ReviewKernel, member: string) {',
-        '  return kernel[member]();',
-        '}',
-        '',
-      ].join('\n'),
-    },
-  ];
-  assert.throws(
-    () => assertReviewApiArchitecture(dynamicComputedBypass, root),
-    /dynamic computed ReviewKernel access/u,
-  );
-});
-
-test('public execution outside the authoritative dispatcher is rejected', async () => {
+test('the dispatcher rejects execution outside reviewApiHandlers', async () => {
   const testSources = await workspaceSources();
   const handlerMapBypass = changed(
     testSources,
@@ -181,23 +111,6 @@ test('public execution outside the authoritative dispatcher is rejected', async 
   assert.throws(
     () => assertReviewApiArchitecture(handlerMapBypass, root),
     /called outside reviewApiHandlers; route public Review API execution through dispatchReviewApi/u,
-  );
-  const extensionBypass = [
-    ...testSources,
-    {
-      file: 'apps/browser-extension/review-api-bypass.ts',
-      source: [
-        "import type { ReviewKernel } from '../../packages/review-core/index.ts';",
-        'export async function bypass(kernel: ReviewKernel) {',
-        "  return kernel.readReviewDocument('doc-1');",
-        '}',
-        '',
-      ].join('\n'),
-    },
-  ];
-  assert.throws(
-    () => assertReviewApiArchitecture(extensionBypass, root),
-    /ReviewKernel\.readReviewDocument bypasses the authoritative Review API dispatcher/u,
   );
 });
 
@@ -249,4 +162,69 @@ test('local Zod schemas outside the public Review contract remain allowed', asyn
     source: "import { z } from 'zod'; export const localForm = z.object({ title: z.string() });\n",
   };
   assert.doesNotThrow(() => assertReviewApiArchitecture([...testSources, localSchema], root));
+});
+
+testArchitectureProbes(workspaceSources, (files) => assertReviewApiArchitecture(files, root), {
+  'kernel aliases and differently named kernel operations are rejected': [
+    {
+      file: 'packages/host-api/src/review-api-bypass.ts',
+      source: [
+        "import type { ReviewKernel } from '@cospace/review-core';",
+        'export async function bypass(kernel: ReviewKernel) {',
+        '  const alias = kernel;',
+        "  await alias.readReviewDocument('doc-1');",
+        '  await kernel.updateContent({',
+        "    docId: 'doc-1',",
+        '    baseVersion: 0,',
+        "    content: 'body',",
+        "    operationId: 'op-1',",
+        '  });',
+        '  return kernel.readTree();',
+        '}',
+        '',
+      ].join('\n'),
+      reason:
+        /ReviewKernel\.readReviewDocument bypasses[\s\S]*ReviewKernel\.updateContent bypasses[\s\S]*ReviewKernel\.readTree bypasses/u,
+    },
+  ],
+  'computed property access and destructuring cannot bypass the kernel boundary': [
+    {
+      file: 'packages/host-api/src/review-api-computed-bypass.ts',
+      source: [
+        "import type { ReviewKernel } from '@cospace/review-core';",
+        'export async function bypass(kernel: ReviewKernel) {',
+        "  const member = 'readTree' as const;",
+        '  await kernel[member]();',
+        '  const { updateContent } = kernel;',
+        '  return updateContent;',
+        '}',
+        '',
+      ].join('\n'),
+      reason: /ReviewKernel\.readTree bypasses[\s\S]*ReviewKernel\.updateContent bypasses/u,
+    },
+    {
+      file: 'packages/host-api/src/review-api-dynamic-bypass.ts',
+      source: [
+        "import type { ReviewKernel } from '@cospace/review-core';",
+        'export async function bypass(kernel: ReviewKernel, member: string) {',
+        '  return kernel[member]();',
+        '}',
+        '',
+      ].join('\n'),
+      reason: /dynamic computed ReviewKernel access/u,
+    },
+  ],
+  'public execution outside the authoritative dispatcher is rejected': [
+    {
+      file: 'apps/browser-extension/review-api-bypass.ts',
+      source: [
+        "import type { ReviewKernel } from '../../packages/review-core/index.ts';",
+        'export async function bypass(kernel: ReviewKernel) {',
+        "  return kernel.readReviewDocument('doc-1');",
+        '}',
+        '',
+      ].join('\n'),
+      reason: /ReviewKernel\.readReviewDocument bypasses the authoritative Review API dispatcher/u,
+    },
+  ],
 });

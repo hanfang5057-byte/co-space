@@ -4,9 +4,63 @@ import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createDependencyCheck } from '../scripts/lib/architecture-dependencies.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const checker = path.join(root, 'scripts/verify-adapter-boundaries.mts');
+const core = 'packages/review-core/src';
+const ui = 'packages/review-ui/src';
+const valid = "export type { ReviewKernel } from '../index.ts';";
+
+// Use distinct files so each diagnostic can be attributed to exactly one probe.
+const imports = [
+  ...[
+    `import type { SpaceAdapter } from '../../review-ui/src/space-adapter.ts';`,
+    `import { SpaceApp } from '../../review-ui/src/SpaceApp.tsx';`,
+    `export type { SpaceAdapter } from '@cospace/review-ui/space-adapter.ts';`,
+    `export type View = import('../../review-ui/src/space-adapter.ts').SpaceAdapter;`,
+    `export const load = () => import('../../review-ui/src/SpaceApp.tsx');`,
+    `import { SpaceApp } from '../../review-ui/src/SpaceApp.js';`,
+    `import ui = require('../../review-ui/src/SpaceApp.tsx');`,
+  ].map((source, index) => ({
+    file: `${core}/architecture-probe-${index}.mts`,
+    source,
+    reason: /forbidden package @cospace\/review-ui/u,
+  })),
+  ...['import', 'require'].map((load) => ({
+    file: `${ui}/architecture-${load}.mts`,
+    source: `const specifier = '../../review-core/src/kernel.ts'; export const load = () => ${load}(specifier);`,
+    reason: /module specifier must be a string literal/u,
+  })),
+  {
+    file: `${ui}/architecture-private.mts`,
+    source: `import type { ReviewKernel } from '../../review-core/src/kernel.ts';`,
+    reason: /public entry point.*@cospace\/review-core/u,
+  },
+  {
+    file: `${ui}/architecture-runtime.mts`,
+    source: `import { ReviewKernel } from '@cospace/review-core';`,
+    reason: /forbidden package @cospace\/review-core/u,
+  },
+  {
+    file: `${ui}/architecture-transport.mts`,
+    source: `import { HttpClient } from '../../transport-http/client.ts';`,
+    reason: /forbidden package @cospace\/transport-http/u,
+  },
+  {
+    file: 'apps/site/architecture-probe.ts',
+    source: `import { SpaceService } from '../../packages/storage-sqlite/src/space-service.ts'; export const value = SpaceService;`,
+    reason: /public entry point.*@cospace\/storage-sqlite/u,
+  },
+];
+
+test('dependency rules check each import independently against the workspace policy', () => {
+  const check = createDependencyCheck(root);
+  check(`${core}/architecture-valid.mts`, valid);
+  for (const { file, source, reason } of imports) {
+    assert.throws(() => check(file, source), { name: 'AssertionError', message: reason }, source);
+  }
+});
 
 test('the architecture command checks source dependencies before TypeScript erases them', (t) => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'cospace-boundaries-'));
@@ -20,76 +74,30 @@ test('the architecture command checks source dependencies before TypeScript eras
   }
   symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'junction');
 
-  const probe = 'packages/review-core/src/architecture-probe.mts';
-  const verify = (source: string, file = probe) => {
-    writeFileSync(path.join(workspace, file), source);
+  const verify = (status: number) => {
     const run = spawnSync(process.execPath, [checker, '--root', workspace], { encoding: 'utf8' });
-    rmSync(path.join(workspace, file));
     assert.ifError(run.error);
-    return { status: run.status, output: run.stdout + run.stderr };
+    assert.equal(run.status, status, run.stdout + run.stderr);
+    return run.stderr.trim().split(/\r?\n/u);
   };
 
-  const valid = verify(`export type { ReviewKernel } from '../index.ts';`);
-  assert.equal(valid.status, 0, valid.output);
+  writeFileSync(path.join(workspace, core, 'architecture-valid.mts'), valid);
+  verify(0);
 
-  for (const source of [
-    `import type { SpaceAdapter } from '../../review-ui/src/space-adapter.ts';`,
-    `import { SpaceApp } from '../../review-ui/src/SpaceApp.tsx';`,
-    `export type { SpaceAdapter } from '@cospace/review-ui/space-adapter.ts';`,
-    `export type View = import('../../review-ui/src/space-adapter.ts').SpaceAdapter;`,
-    `export const load = () => import('../../review-ui/src/SpaceApp.tsx');`,
-    `import { SpaceApp } from '../../review-ui/src/SpaceApp.js';`,
-    `import ui = require('../../review-ui/src/SpaceApp.tsx');`,
-  ]) {
-    const run = verify(source);
-    assert.equal(run.status, 1, source);
-    assert.match(run.output, /packages\/review-core\/src\/architecture-probe\.mts/);
-    assert.match(run.output, /review-ui/);
+  const probes = [
+    ...imports,
+    {
+      file: 'packages/transport-mcp/architecture-probe.ts',
+      source: `export const host = 'DSH';`,
+      reason: /crosses its host-neutral package boundary/u,
+    },
+  ];
+  for (const { file, source } of probes) writeFileSync(path.join(workspace, file), source);
+  const diagnostics = verify(1);
+  assert.equal(diagnostics.length, probes.length, diagnostics.join('\n'));
+  for (const { file, reason } of probes) {
+    const diagnostic = diagnostics.find((line) => line.startsWith(file + ' '));
+    assert.ok(diagnostic, `Missing violation for ${file}`);
+    assert.match(diagnostic, reason);
   }
-
-  for (const load of ['import', 'require']) {
-    const run = verify(
-      `const specifier = '../../review-core/src/kernel.ts'; export const load = () => ${load}(specifier);`,
-      'packages/review-ui/src/architecture-probe.mts',
-    );
-    assert.equal(run.status, 1, run.output);
-    assert.match(run.output, /module specifier must be a string literal/);
-  }
-
-  const privateImport = verify(
-    `import type { ReviewKernel } from '../../review-core/src/kernel.ts';`,
-    'packages/review-ui/src/architecture-probe.mts',
-  );
-  assert.equal(privateImport.status, 1, privateImport.output);
-  assert.match(privateImport.output, /public entry point.*@cospace\/review-core/);
-
-  const runtimeImport = verify(
-    `import { ReviewKernel } from '@cospace/review-core';`,
-    'packages/review-ui/src/architecture-probe.mts',
-  );
-  assert.equal(runtimeImport.status, 1, runtimeImport.output);
-  assert.match(runtimeImport.output, /forbidden package @cospace\/review-core/);
-
-  // The dependency graph owns import paths; host-name and legacy checks must
-  // keep rejecting the same sources without duplicating those import rules.
-  const transportImport = verify(
-    `import { HttpClient } from '../../transport-http/client.ts';`,
-    'packages/review-ui/src/architecture-probe.mts',
-  );
-  assert.equal(transportImport.status, 1, transportImport.output);
-  assert.match(transportImport.output, /forbidden package @cospace\/transport-http/);
-
-  const legacyStorage = verify(
-    `import { SpaceService } from '../../packages/storage-sqlite/src/space-service.ts'; export const value = SpaceService;`,
-    'apps/site/architecture-probe.ts',
-  );
-  assert.equal(legacyStorage.status, 1, legacyStorage.output);
-  assert.match(legacyStorage.output, /public entry point.*@cospace\/storage-sqlite/);
-
-  const hostName = verify(
-    `export const host = 'DSH';`,
-    'packages/transport-mcp/architecture-probe.ts',
-  );
-  assert.equal(hostName.status, 1, hostName.output);
-  assert.match(hostName.output, /crosses its host-neutral package boundary/);
 });
