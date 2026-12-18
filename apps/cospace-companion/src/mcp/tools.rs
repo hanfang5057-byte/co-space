@@ -553,7 +553,7 @@ fn suggestion_list(
         Some(value) => {
             let wanted_text = match value {
                 Value::String(text) => text.clone(),
-                Value::Number(number) => number.to_string(),
+                Value::Number(_) => crate::json::integer_text(value).ok_or_else(invalid_input)?,
                 _ => return Err(invalid_input()),
             };
             suggestions

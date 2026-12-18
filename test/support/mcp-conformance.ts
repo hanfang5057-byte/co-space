@@ -13,6 +13,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -23,12 +24,15 @@ import { cospaceReviewSkill } from '../../packages/agent-contract/src/index.ts';
 import { ReviewKernel } from '../../packages/review-core/index.ts';
 import { SqliteReviewStorage } from '../../packages/storage-sqlite/src/review-storage.ts';
 import { createKernelReviewToolService } from '../../packages/transport-mcp/kernel-service.ts';
+import { createToolSpecs } from '../../packages/transport-mcp/handlers.ts';
 import type { ReviewToolService } from '../../packages/transport-mcp/service.ts';
+import { normalizeMcpSessionAuthor } from '../../packages/transport-mcp/tool-contract.ts';
 import {
   dispatchKernelBridgeCall,
   unpackKernelArguments,
 } from '../../packages/transport-mcp/kernel-bridge.ts';
 import { createMcpServer } from '../../packages/transport-mcp/server.ts';
+import { toToolDefinition } from '../../adapters/dsh/server/native-tools.ts';
 import {
   MCP_TOOL_DEFINITIONS,
   type McpToolDefinition,
@@ -132,7 +136,9 @@ export interface ConformanceScenario {
   steps: Array<{
     id: string;
     tool: string;
-    arguments: unknown;
+    arguments?: unknown;
+    /** Exact JSON arguments used by the raw-Rust wire path; `$var` tokens are substituted lexically. */
+    rawArguments?: string;
     expect: ConformanceStepExpectation;
     generatedOperationIds?: boolean;
     description?: string;
@@ -154,7 +160,9 @@ type Observation =
   | { kind: 'success'; payload: unknown }
   | { kind: 'error'; error: Record<string, unknown> }
   | { kind: 'schemaError'; tool: string; path: string; reason: string }
-  | { kind: 'protocolError'; code: number; message: string };
+  | { kind: 'protocolError'; code: number; message: string }
+  | { kind: 'nativeError'; tool: string; message: string }
+  | { kind: 'missingTool'; tool: string };
 
 export async function loadConformanceFixture(): Promise<ConformanceFixture> {
   const directory = path.join(root, 'apps/cospace-companion/contract/conformance');
@@ -337,6 +345,22 @@ async function resolveValue(value: unknown, state: SeedState): Promise<unknown> 
     );
   }
   return value;
+}
+
+/**
+ * Substitute quoted fixture variables in raw JSON while preserving every other
+ * token, including exact `1.0`, `1e0`, and `-0.0` numeric spellings.
+ */
+function resolveRawArguments(raw: string, state: SeedState): string {
+  let result = raw;
+  const tokens = raw.match(/"\$[A-Za-z0-9_.]+"/gu) ?? [];
+  for (const quotedToken of new Set(tokens)) {
+    const token = quotedToken.slice(1, -1);
+    const resolved = resolvePath(state.vars, token.slice(1).split('.'));
+    if (resolved === undefined) throw new Error(`Unresolved fixture variable ${token}`);
+    result = result.replaceAll(quotedToken, JSON.stringify(resolved));
+  }
+  return result;
 }
 
 function parseSchemaError(text: string): { tool: string; path: string; reason: string } | null {
@@ -569,19 +593,26 @@ class RustHarness {
   }
 
   request(method: string, params: unknown): Promise<Record<string, unknown>> {
+    const id = this.#nextId++;
+    return this.#sendLine(
+      id,
+      `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`,
+      method,
+    );
+  }
+
+  #sendLine(id: number, line: string, method: string): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
-      const id = this.#nextId++;
       const timer = setTimeout(() => {
         this.#pending.delete(id);
         reject(new Error(`Rust Companion timed out on ${method}; stderr: ${this.#stderr}`));
       }, 15_000);
       this.#pending.set(id, { resolve, reject, timer });
-      this.#child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      this.#child.stdin?.write(line);
     });
   }
 
-  async call(tool: string, args: unknown): Promise<Observation> {
-    const response = await this.request('tools/call', { name: tool, arguments: args });
+  #observe(response: Record<string, unknown>): Observation {
     if (isRecord(response.error)) {
       const code = response.error.code;
       const message = response.error.message;
@@ -593,6 +624,17 @@ class RustHarness {
     const result = response.result;
     assert.ok(isRecord(result), 'tools/call result object');
     return outcomeFromResult(result);
+  }
+
+  async call(tool: string, args: unknown): Promise<Observation> {
+    return this.#observe(await this.request('tools/call', { name: tool, arguments: args }));
+  }
+
+  /** Send exact JSON numeric tokens without JavaScript `JSON.stringify` rewriting them. */
+  async callRaw(tool: string, rawArguments: string): Promise<Observation> {
+    const id = this.#nextId++;
+    const line = `{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":${JSON.stringify(tool)},"arguments":${rawArguments}}}\n`;
+    return this.#observe(await this.#sendLine(id, line, 'tools/call'));
   }
 
   async catalog(): Promise<Record<string, unknown>> {
@@ -623,13 +665,73 @@ class RustHarness {
   }
 }
 
+/** Actual DSH native ToolDefinition adapter registered by `adapters/dsh/index.ts`. */
+class DshHarness {
+  readonly state: SeedState;
+  readonly #storage: SqliteReviewStorage;
+  readonly #tools: Map<string, { execute: (args: Record<string, unknown>) => Promise<unknown> }>;
+
+  private constructor(
+    state: SeedState,
+    storage: SqliteReviewStorage,
+    tools: Map<string, { execute: (args: Record<string, unknown>) => Promise<unknown> }>,
+  ) {
+    this.state = state;
+    this.#storage = storage;
+    this.#tools = tools;
+  }
+
+  static async start(home: string, scenario: ConformanceScenario): Promise<DshHarness> {
+    const storage = new SqliteReviewStorage(path.join(home, 'review.sqlite'));
+    const kernel = new ReviewKernel(storage, {
+      createId: idFactory(),
+      now: () => fixedNow,
+    });
+    const state = await createSeedState(kernel);
+    await seedScenario(state, scenario);
+    const service = createKernelReviewToolService(kernel);
+    const specs = createToolSpecs(service);
+    const tools = new Map<string, { execute: (args: Record<string, unknown>) => Promise<unknown> }>(
+      [...specs].map(([name, spec]) => [name, toToolDefinition(name, spec)]),
+    );
+    return new DshHarness(state, storage, tools);
+  }
+
+  async call(tool: string, args: unknown): Promise<Observation> {
+    const definition = this.#tools.get(tool);
+    if (!definition) return { kind: 'missingTool', tool };
+    try {
+      return {
+        kind: 'success',
+        // DSH native ToolDefinition renders its result as JSON text; compare
+        // that wire representation (for example `-0` becomes `0`).
+        payload: JSON.parse(JSON.stringify(await definition.execute(isRecord(args) ? args : {}))),
+      };
+    } catch (error: unknown) {
+      if (!(error instanceof Error)) throw error;
+      const prefix = 'INVALID_INPUT: ';
+      if (error.message.startsWith(prefix)) {
+        const schema = parseSchemaError(error.message.slice(prefix.length));
+        if (schema) return { kind: 'schemaError', ...schema };
+      }
+      return { kind: 'nativeError', tool, message: error.message };
+    }
+  }
+
+  close(): void {
+    this.#storage.close();
+  }
+}
+
 function lineReader(
   stream: NodeJS.ReadableStream | null,
   onLine: (line: string) => void,
 ): { dispose(): void } {
   let buffer = '';
+  const decoder = new StringDecoder('utf8');
   const listener = (chunk: Buffer | string) => {
-    buffer += chunk.toString();
+    // Keep multi-byte UTF-8 sequences split across stdout chunks intact.
+    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
     let end = buffer.indexOf('\n');
     while (end >= 0) {
       onLine(buffer.slice(0, end));
@@ -726,6 +828,43 @@ function normalizeObservation(
   }
   if (generatedOperationIds) payload = normalizeGeneratedOperationIds(payload);
   return { kind: 'success', payload };
+}
+
+/** Opaque cursor bytes are not a cross-runtime interchange promise. */
+export function maskOpaqueCursors(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(maskOpaqueCursors);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      key === 'nextCursor' && typeof item === 'string'
+        ? '<opaque-cursor>'
+        : maskOpaqueCursors(item),
+    ]),
+  );
+}
+
+/**
+ * DSH native tools may not have a session identity; Kernel fallback `agent` is
+ * an allowed host difference from an MCP client's normalized session label.
+ */
+function normalizeHostAuthorDefaults(value: unknown, sessionAuthor: string | undefined): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeHostAuthorDefaults(item, sessionAuthor));
+  }
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => {
+      if (
+        key === 'author' &&
+        typeof item === 'string' &&
+        (item === 'agent' || (sessionAuthor !== undefined && item === sessionAuthor))
+      ) {
+        return [key, '<host-default-author>'];
+      }
+      return [key, normalizeHostAuthorDefaults(item, sessionAuthor)];
+    }),
+  );
 }
 
 function matchMatcher(expected: Record<string, unknown>, actual: unknown): boolean {
@@ -848,6 +987,85 @@ async function assertExpectation(
   assertPartialMatch(expectation.error, observation.error);
 }
 
+async function assertDshExpectation(
+  tool: string,
+  observation: Observation,
+  stepExpectation: ConformanceStepExpectation,
+  state: SeedState,
+  sessionAuthor: string | undefined,
+): Promise<void> {
+  const expectation = await resolveValue(stepExpectation, state);
+  assert.ok(isRecord(expectation), 'fixture expectation must be an object');
+  if (expectation.success === true) {
+    assert.equal(
+      observation.kind,
+      'success',
+      `DSH ${tool} should succeed: ${JSON.stringify(observation)}`,
+    );
+    if ('equals' in expectation) {
+      assertPartialMatch(
+        normalizeHostAuthorDefaults(expectation.equals, sessionAuthor),
+        normalizeHostAuthorDefaults(observation.payload, sessionAuthor),
+      );
+    }
+    return;
+  }
+  assert.notEqual(observation.kind, 'success', `DSH ${tool} should fail`);
+  if (isRecord(expectation.schemaError)) {
+    assert.equal(
+      observation.kind,
+      'schemaError',
+      `DSH ${tool} should fail schema validation: ${JSON.stringify(observation)}`,
+    );
+    assert.equal(observation.kind, 'schemaError');
+    assert.equal(observation.tool, tool);
+    assert.equal(observation.path, expectation.schemaError.path);
+    if (typeof expectation.schemaError.reason === 'string') {
+      assert.equal(observation.reason, expectation.schemaError.reason);
+    }
+    return;
+  }
+  if (isRecord(expectation.protocolError)) {
+    // DSH registers only real tools; an absent tool fails before any handler.
+    assert.equal(observation.kind, 'missingTool', `DSH ${tool} should not be registered`);
+    return;
+  }
+  assert.equal(
+    observation.kind,
+    'nativeError',
+    `DSH ${tool} should throw its native error message: ${JSON.stringify(observation)}`,
+  );
+  assert.equal(observation.kind, 'nativeError');
+  assert.ok(isRecord(expectation.error), 'failure expectation needs an error envelope');
+  const expected = expectation.error;
+  assert.equal(typeof expected.code, 'string');
+  assert.ok(
+    observation.message.startsWith(`${expected.code}: `),
+    `DSH ${tool} error code differs: ${observation.message}`,
+  );
+  const remaining = observation.message.slice(String(expected.code).length + 2);
+  if (typeof expected.message === 'string') {
+    const prefix = `${expected.message}`;
+    assert.ok(
+      remaining.startsWith(prefix),
+      `DSH ${tool} error message differs: ${observation.message}`,
+    );
+    if ('details' in expected) {
+      const suffix = remaining.slice(prefix.length);
+      if (suffix === '') {
+        assertPartialMatch(expected.details, {}, `DSH ${tool} empty error details`);
+      } else {
+        assert.ok(
+          suffix.startsWith(': '),
+          `DSH ${tool} error suffix differs: ${observation.message}`,
+        );
+        const details: unknown = JSON.parse(suffix.slice(2));
+        assertPartialMatch(expected.details, details, `DSH ${tool} error details`);
+      }
+    }
+  }
+}
+
 function resolveVariableishFile(value: unknown, vars: Record<string, unknown>): unknown {
   if (typeof value === 'string' && value.startsWith('$') && !value.startsWith('$$')) {
     const resolved = resolvePath(vars, value.slice(1).split('.'));
@@ -950,22 +1168,40 @@ async function businessSnapshot(kernel: ReviewKernel): Promise<unknown> {
 
 export async function runConformanceScenario(scenario: ConformanceScenario): Promise<void> {
   const base = process.platform === 'win32' ? os.tmpdir() : '/tmp';
-  const [homeTs, homeRust] = await Promise.all([
+  const [homeTs, homeRust, homeDsh] = await Promise.all([
     mkdtemp(path.join(base, 'c-mcp-ts-')),
     mkdtemp(path.join(base, 'c-mcp-rs-')),
+    mkdtemp(path.join(base, 'c-mcp-dsh-')),
   ]);
   let ts: TsHarness | undefined;
   let rust: RustHarness | undefined;
+  let dsh: DshHarness | undefined;
   try {
     ts = await TsHarness.start(homeTs, scenario);
     rust = await RustHarness.start(homeRust, scenario);
+    dsh = await DshHarness.start(homeDsh, scenario);
+    const clientName = scenario.clientInfo?.name ?? 'cospace-conformance';
+    const sessionAuthor = normalizeMcpSessionAuthor(clientName);
+    const resolveArguments = async (
+      step: ConformanceScenario['steps'][number],
+      state: SeedState,
+    ): Promise<unknown> =>
+      step.rawArguments !== undefined
+        ? JSON.parse(resolveRawArguments(step.rawArguments, state))
+        : await resolveValue(step.arguments, state);
     for (const step of scenario.steps) {
-      const argsTs = await resolveValue(step.arguments, ts.state);
+      const argsTs = await resolveArguments(step, ts.state);
       const argsRust = await resolveValue(step.arguments, rust.state);
+      const argsDsh = await resolveArguments(step, dsh.state);
       const observationTs = await ts.call(step.tool, argsTs);
-      const observationRust = await rust.call(step.tool, argsRust);
+      const observationRust =
+        step.rawArguments !== undefined
+          ? await rust.callRaw(step.tool, resolveRawArguments(step.rawArguments, rust.state))
+          : await rust.call(step.tool, argsRust);
+      const observationDsh = await dsh.call(step.tool, argsDsh);
       await refreshDocumentVariables(ts.state);
       await refreshDocumentVariables(rust.state);
+      await refreshDocumentVariables(dsh.state);
       const normalizedTs = normalizeObservation(
         step.tool,
         observationTs,
@@ -976,29 +1212,60 @@ export async function runConformanceScenario(scenario: ConformanceScenario): Pro
         observationRust,
         step.generatedOperationIds === true,
       );
+      const normalizedDsh = normalizeObservation(
+        step.tool,
+        observationDsh,
+        step.generatedOperationIds === true,
+      );
       await assertExpectation(step.tool, normalizedTs, step.expect, ts.state);
       await assertExpectation(step.tool, normalizedRust, step.expect, rust.state);
-      assertSameObservable(normalizedTs, normalizedRust, `${scenario.id}/${step.id}`);
-      const payload = normalizedTs.kind === 'success' ? normalizedTs.payload : null;
-      (ts.state.vars.steps as Record<string, unknown>)[step.id] = payload;
-      (rust.state.vars.steps as Record<string, unknown>)[step.id] = payload;
+      await assertDshExpectation(step.tool, normalizedDsh, step.expect, dsh.state, sessionAuthor);
+      assertSameObservable(
+        maskOpaqueCursors(normalizedTs),
+        maskOpaqueCursors(normalizedRust),
+        `${scenario.id}/${step.id}`,
+      );
+      if (normalizedDsh.kind === 'success' || normalizedDsh.kind === 'schemaError') {
+        assertSameObservable(
+          normalizeHostAuthorDefaults(maskOpaqueCursors(normalizedTs), sessionAuthor),
+          normalizeHostAuthorDefaults(maskOpaqueCursors(normalizedDsh), sessionAuthor),
+          `${scenario.id}/${step.id}/dsh-native`,
+        );
+      }
+      // Each implementation keeps its own raw result and opaque cursor for
+      // later fixture steps; only schema-checked normalized copies are compared.
+      const ownPayload = (observation: Observation): unknown =>
+        observation.kind === 'success' ? clone(observation.payload) : null;
+      (ts.state.vars.steps as Record<string, unknown>)[step.id] = ownPayload(observationTs);
+      (rust.state.vars.steps as Record<string, unknown>)[step.id] = ownPayload(observationRust);
+      (dsh.state.vars.steps as Record<string, unknown>)[step.id] = ownPayload(observationDsh);
       await refreshDocumentVariables(ts.state);
       await refreshDocumentVariables(rust.state);
+      await refreshDocumentVariables(dsh.state);
     }
     for (const check of scenario.state ?? []) {
       await assertStateCheck(ts.state, check);
       await assertStateCheck(rust.state, check);
+      await assertStateCheck(dsh.state, check);
     }
-    const [tsState, rustState] = await Promise.all([
+    const [tsState, rustState, dshState] = await Promise.all([
       businessSnapshot(ts.state.kernel),
       businessSnapshot(rust.state.kernel),
+      businessSnapshot(dsh.state.kernel),
     ]);
     assert.deepEqual(tsState, rustState, `${scenario.id}: final business state differs`);
+    assert.deepEqual(
+      normalizeHostAuthorDefaults(dshState, sessionAuthor),
+      normalizeHostAuthorDefaults(tsState, sessionAuthor),
+      `${scenario.id}: DSH native final business state differs beyond host default author`,
+    );
   } finally {
     await ts?.close().catch(() => {});
     await rust?.close().catch(() => {});
+    dsh?.close();
     await rm(homeTs, { recursive: true, force: true });
     await rm(homeRust, { recursive: true, force: true });
+    await rm(homeDsh, { recursive: true, force: true });
   }
 }
 

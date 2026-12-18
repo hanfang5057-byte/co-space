@@ -146,10 +146,8 @@ fn check_integer(
             ),
         ));
     };
-    let integer = if let Some(integer) = number.as_u64() {
-        integer
-    } else if let Some(integer) = number.as_i64() {
-        if integer < 0 {
+    let Some(integer) = crate::json::integer_value(value) else {
+        if number.as_i64().is_some_and(|integer| integer < 0) {
             return Err(validation_error(
                 tool,
                 path,
@@ -159,50 +157,39 @@ fn check_integer(
                 ),
             ));
         }
-        u64::try_from(integer).map_err(|_| invalid_input())?
-    } else {
-        let Some(float) = number.as_f64() else {
-            return Err(invalid_input());
-        };
-        if !float.is_finite() || float.fract() != 0.0 {
-            return Err(validation_error(
+        if let Some(float) = number.as_f64() {
+            if !float.is_finite() || float.fract() != 0.0 {
+                return Err(validation_error(
+                    tool,
+                    path,
+                    "Invalid input: expected int, received number",
+                ));
+            }
+            if float < 0.0 {
+                return Err(validation_error(
+                    tool,
+                    path,
+                    &format!(
+                        "Too small: expected number to be {}{minimum}",
+                        if exclusive_minimum { ">" } else { ">=" }
+                    ),
+                ));
+            }
+        }
+        let reason = format!(
+            "Too big: expected int to be <={}",
+            contract::MAX_SAFE_INTEGER
+        );
+        return Err(if maximum < contract::MAX_SAFE_INTEGER {
+            validation_error(
                 tool,
                 path,
-                "Invalid input: expected int, received number",
-            ));
-        }
-        if float < 0.0 {
-            return Err(validation_error(
-                tool,
-                path,
-                &format!(
-                    "Too small: expected number to be {}{minimum}",
-                    if exclusive_minimum { ">" } else { ">=" }
-                ),
-            ));
-        }
-        if float > contract::MAX_SAFE_INTEGER as f64 {
-            return Err(validation_error(
-                tool,
-                path,
-                &format!(
-                    "Too big: expected int to be <={}",
-                    contract::MAX_SAFE_INTEGER
-                ),
-            ));
-        }
-        float as u64
+                &format!("{reason}, {path}: Too big: expected number to be <={maximum}"),
+            )
+        } else {
+            validation_error(tool, path, &reason)
+        });
     };
-    if integer > contract::MAX_SAFE_INTEGER {
-        return Err(validation_error(
-            tool,
-            path,
-            &format!(
-                "Too big: expected int to be <={}",
-                contract::MAX_SAFE_INTEGER
-            ),
-        ));
-    }
     if integer > maximum {
         return Err(validation_error(
             tool,
@@ -299,8 +286,25 @@ fn validate_cursor(tool: &str, args: &Map<String, Value>) -> Result<(), ReviewEr
 fn validate_author(tool: &str, path: &str, value: Option<&Value>) -> Result<(), ReviewError> {
     let Some(value) = value else { return Ok(()) };
     let text = string_error(tool, path, Some(value), true)?.ok_or_else(invalid_input)?;
-    check_string_bounds(tool, path, text, 0, 32)?;
-    if !valid_author_label(text) {
+    let pattern_valid = valid_author_label(text);
+    let length = text.chars().count();
+    if length > 32 {
+        if !pattern_valid {
+            return Err(validation_error(
+                tool,
+                path,
+                &format!(
+                    "Too big: expected string to have <=32 characters, {path}: Invalid string: must match pattern /{LABEL_PATTERN}/u",
+                ),
+            ));
+        }
+        return Err(validation_error(
+            tool,
+            path,
+            "Too big: expected string to have <=32 characters",
+        ));
+    }
+    if !pattern_valid {
         return Err(validation_error(
             tool,
             path,
@@ -416,22 +420,26 @@ fn suggestion_list(tool: &str, args: &Map<String, Value>) -> Result<(), ReviewEr
                 check_string_bounds(tool, "suggestionId", text, 1, contract::MAX_ID_LENGTH)?
             }
             Value::Number(_) => {
-                check_integer(
+                if let Err(error) = check_integer(
                     tool,
                     "suggestionId",
                     value,
                     0,
                     true,
                     contract::MAX_SAFE_INTEGER,
-                )?;
+                ) {
+                    // Zod's number|string union collapses a number that is not
+                    // an integer into the generic union diagnostic.
+                    if error
+                        .message
+                        .ends_with("Invalid input: expected int, received number")
+                    {
+                        return Err(validation_error(tool, "suggestionId", "Invalid input"));
+                    }
+                    return Err(error);
+                }
             }
-            _ => {
-                return Err(validation_error(
-                    tool,
-                    "suggestionId",
-                    "Invalid input: expected number or string",
-                ))
-            }
+            _ => return Err(validation_error(tool, "suggestionId", "Invalid input")),
         }
     }
     Ok(())
@@ -578,4 +586,416 @@ fn bounded_text(value: &str, max: usize) -> bool {
 /// new release.
 pub(super) fn valid_author_label(value: &str) -> bool {
     bounded_text(value, 32) && crate::label::valid(value) && !value.is_empty()
+}
+
+#[cfg(test)]
+mod schema_drift_tests {
+    use super::*;
+    use crate::mcp::catalog::catalog;
+    use serde_json::{json, Value};
+
+    fn as_object(value: &Value) -> &Map<String, Value> {
+        value
+            .as_object()
+            .expect("generated schema entry must be an object")
+    }
+
+    fn string_value(schema: &Map<String, Value>) -> String {
+        if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+            return values[0].as_str().expect("string enum value").to_string();
+        }
+        if schema.get("pattern").is_some() {
+            return "agent".to_string();
+        }
+        let min = schema.get("minLength").and_then(Value::as_u64).unwrap_or(0) as usize;
+        "a".repeat(min)
+    }
+
+    fn valid_value(schema: &Value) -> Value {
+        let schema = as_object(schema);
+        if let Some(branches) = schema.get("anyOf").and_then(Value::as_array) {
+            return valid_value(&branches[0]);
+        }
+        if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+            return values[0].clone();
+        }
+        match schema.get("type").and_then(Value::as_str) {
+            Some("string") => Value::String(string_value(schema)),
+            Some("integer" | "number") => {
+                let minimum = schema
+                    .get("exclusiveMinimum")
+                    .and_then(Value::as_u64)
+                    .map_or_else(
+                        || schema.get("minimum").and_then(Value::as_u64).unwrap_or(0),
+                        |value| value + 1,
+                    );
+                Value::from(minimum)
+            }
+            Some("boolean") => Value::Bool(false),
+            Some("array") => {
+                let items = schema.get("items").expect("array items schema");
+                let min = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0) as usize;
+                Value::Array((0..min).map(|_| valid_value(items)).collect())
+            }
+            Some("object") => {
+                let properties = schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .expect("object properties");
+                Value::Object(
+                    properties
+                        .iter()
+                        .map(|(key, value)| (key.clone(), valid_value(value)))
+                        .collect(),
+                )
+            }
+            other => panic!("unsupported generated schema type: {other:?}"),
+        }
+    }
+
+    fn set_path(root: &mut Value, path: &[String], replacement: Option<Value>) {
+        let (head, tail) = path.split_first().expect("probe path");
+        match root {
+            Value::Object(map) if tail.is_empty() => match replacement {
+                Some(value) => {
+                    map.insert(head.clone(), value);
+                }
+                None => {
+                    map.remove(head);
+                }
+            },
+            Value::Object(map) => set_path(
+                map.get_mut(head).expect("probe path exists"),
+                tail,
+                replacement,
+            ),
+            Value::Array(items) if tail.is_empty() => {
+                let index: usize = head.parse().expect("array probe index");
+                match replacement {
+                    Some(value) => items[index] = value,
+                    None => {
+                        items.remove(index);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                let index: usize = head.parse().expect("array probe index");
+                set_path(&mut items[index], tail, replacement);
+            }
+            _ => panic!("probe path traverses a scalar"),
+        }
+    }
+
+    fn accepts(tool: &str, root: &Value) -> bool {
+        validate_schema(tool, as_object(root)).is_ok()
+    }
+
+    fn mutation(
+        tool: &str,
+        root: &Value,
+        path: &[String],
+        replacement: Option<Value>,
+        expected_valid: bool,
+        label: &str,
+    ) {
+        let mut candidate = root.clone();
+        set_path(&mut candidate, path, replacement);
+        assert_eq!(
+            accepts(tool, &candidate),
+            expected_valid,
+            "{tool} {label} at {}",
+            path.join(".")
+        );
+    }
+
+    fn probe_constraints(
+        tool: &str,
+        root: &Value,
+        path: &[String],
+        schema: &Value,
+        check_wrong_type: bool,
+    ) {
+        let schema = as_object(schema);
+        if check_wrong_type {
+            mutation(tool, root, path, Some(Value::Null), false, "wrong type");
+        }
+        if let Some(branches) = schema.get("anyOf").and_then(Value::as_array) {
+            for branch in branches {
+                let mut branch_root = root.clone();
+                set_path(&mut branch_root, path, Some(valid_value(branch)));
+                assert!(
+                    accepts(tool, &branch_root),
+                    "{tool} valid anyOf branch at {}",
+                    path.join(".")
+                );
+                probe_constraints(tool, &branch_root, path, branch, false);
+            }
+            return;
+        }
+        let field_type = schema
+            .get("type")
+            .and_then(Value::as_str)
+            .expect("generated schema type");
+        match field_type {
+            "string" => {
+                if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+                    for value in values {
+                        mutation(tool, root, path, Some(value.clone()), true, "enum member");
+                    }
+                    mutation(
+                        tool,
+                        root,
+                        path,
+                        Some(Value::String("__not_an_enum_member__".to_string())),
+                        false,
+                        "invalid enum member",
+                    );
+                    return;
+                }
+                if schema.get("pattern").is_some() {
+                    mutation(
+                        tool,
+                        root,
+                        path,
+                        Some(Value::String("Invalid".to_string())),
+                        false,
+                        "invalid pattern",
+                    );
+                }
+                let min = schema.get("minLength").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let max = schema
+                    .get("maxLength")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize);
+                let pattern = schema.get("pattern").is_some();
+                let repeat = |count: usize| {
+                    Value::String(if pattern {
+                        "a".repeat(count)
+                    } else {
+                        "😀".repeat(count)
+                    })
+                };
+                if min > 0 {
+                    mutation(tool, root, path, Some(repeat(min)), true, "string minimum");
+                    mutation(
+                        tool,
+                        root,
+                        path,
+                        Some(repeat(min - 1)),
+                        false,
+                        "string below minimum",
+                    );
+                } else if !pattern {
+                    mutation(
+                        tool,
+                        root,
+                        path,
+                        Some(Value::String(String::new())),
+                        true,
+                        "empty string minimum",
+                    );
+                }
+                if let Some(max) = max {
+                    mutation(tool, root, path, Some(repeat(max)), true, "string maximum");
+                    mutation(
+                        tool,
+                        root,
+                        path,
+                        Some(repeat(max + 1)),
+                        false,
+                        "string above maximum",
+                    );
+                }
+            }
+            "integer" | "number" => {
+                let minimum = schema
+                    .get("exclusiveMinimum")
+                    .and_then(Value::as_u64)
+                    .map_or_else(
+                        || schema.get("minimum").and_then(Value::as_u64).unwrap_or(0),
+                        |value| value + 1,
+                    );
+                let maximum = schema
+                    .get("maximum")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(contract::MAX_SAFE_INTEGER);
+                mutation(
+                    tool,
+                    root,
+                    path,
+                    Some(Value::from(minimum)),
+                    true,
+                    "integer minimum",
+                );
+                let float_min: Value =
+                    serde_json::from_str(&format!("{minimum}.0")).expect("integral float JSON");
+                mutation(
+                    tool,
+                    root,
+                    path,
+                    Some(float_min),
+                    true,
+                    "integral float minimum",
+                );
+                if minimum > 0 {
+                    mutation(
+                        tool,
+                        root,
+                        path,
+                        Some(Value::from(minimum - 1)),
+                        false,
+                        "integer below minimum",
+                    );
+                }
+                mutation(
+                    tool,
+                    root,
+                    path,
+                    Some(Value::from(maximum)),
+                    true,
+                    "integer maximum",
+                );
+                mutation(
+                    tool,
+                    root,
+                    path,
+                    Some(Value::from(maximum + 1)),
+                    false,
+                    "integer above maximum",
+                );
+                mutation(
+                    tool,
+                    root,
+                    path,
+                    Some(json!(1.5)),
+                    false,
+                    "fractional number",
+                );
+            }
+            "boolean" => {
+                mutation(tool, root, path, Some(Value::Bool(true)), true, "boolean");
+                mutation(tool, root, path, Some(Value::Bool(false)), true, "boolean");
+            }
+            "array" => {
+                let items = schema.get("items").expect("item schema");
+                let min = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let max = schema
+                    .get("maxItems")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as usize);
+                if min > 0 {
+                    let valid_min = Value::Array((0..min).map(|_| valid_value(items)).collect());
+                    mutation(tool, root, path, Some(valid_min), true, "array minimum");
+                    let below = Value::Array((0..min - 1).map(|_| valid_value(items)).collect());
+                    mutation(tool, root, path, Some(below), false, "array below minimum");
+                } else {
+                    mutation(
+                        tool,
+                        root,
+                        path,
+                        Some(Value::Array(Vec::new())),
+                        true,
+                        "empty array",
+                    );
+                }
+                if let Some(max) = max {
+                    let valid_max = Value::Array((0..max).map(|_| valid_value(items)).collect());
+                    mutation(tool, root, path, Some(valid_max), true, "array maximum");
+                    let above = Value::Array((0..=max).map(|_| valid_value(items)).collect());
+                    mutation(tool, root, path, Some(above), false, "array above maximum");
+                }
+                let count = min.max(1);
+                let mut array_root = root.clone();
+                set_path(
+                    &mut array_root,
+                    path,
+                    Some(Value::Array(
+                        (0..count).map(|_| valid_value(items)).collect(),
+                    )),
+                );
+                assert!(
+                    accepts(tool, &array_root),
+                    "{tool} array item base at {}",
+                    path.join(".")
+                );
+                let mut item_path = path.to_vec();
+                item_path.push("0".to_string());
+                probe_constraints(tool, &array_root, &item_path, items, true);
+            }
+            "object" => {
+                let properties = schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .expect("object properties");
+                if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                    for key in required {
+                        let key = key.as_str().expect("required property name");
+                        let mut missing = path.to_vec();
+                        missing.push(key.to_string());
+                        mutation(
+                            tool,
+                            root,
+                            &missing,
+                            None,
+                            false,
+                            "required property absent",
+                        );
+                    }
+                }
+                if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+                    let mut extra = path.to_vec();
+                    extra.push("__not_in_schema__".to_string());
+                    mutation(
+                        tool,
+                        root,
+                        &extra,
+                        Some(Value::Bool(true)),
+                        false,
+                        "strict object extra property",
+                    );
+                }
+                for (key, property) in properties {
+                    let mut child = path.to_vec();
+                    child.push(key.clone());
+                    probe_constraints(tool, root, &child, property, true);
+                }
+            }
+            other => panic!("unsupported generated schema type: {other}"),
+        }
+    }
+
+    #[test]
+    fn generated_input_schema_field_types_enums_and_bounds_match_the_validator() {
+        let tools = catalog().tools.as_array().expect("generated catalog tools");
+        assert_eq!(tools.len(), 8);
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            let input_schema = as_object(&tool["inputSchema"]);
+            let root = valid_value(&Value::Object(input_schema.clone()));
+            assert!(accepts(name, &root), "{name}: derived valid input rejected");
+            let properties = input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .expect("input properties");
+            let required = input_schema
+                .get("required")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for (key, property) in properties {
+                let path = vec![key.clone()];
+                if required.iter().any(|item| item.as_str() == Some(key)) {
+                    mutation(
+                        name,
+                        &root,
+                        &path,
+                        None,
+                        false,
+                        "required top-level field absent",
+                    );
+                }
+                probe_constraints(name, &root, &path, property, true);
+            }
+        }
+    }
 }

@@ -553,9 +553,26 @@ export function createToolSpecs(
   // Wrap every body once: enrichment on success, raw rethrow on failure.
   const wrapped = new Map<string, ToolSpec>();
   for (const [name, spec] of specs) {
+    const schema = z.object(spec.inputSchema);
     wrapped.set(name, {
       ...spec,
-      execute: async (args, options) => tool(args, await spec.execute(args, options)),
+      execute: async (args, options) => {
+        const parsed = schema.safeParse(args ?? {});
+        if (!parsed.success) {
+          const details = parsed.error.issues
+            .map((issue) => {
+              const fieldPath = issue.path.join('.');
+              return fieldPath ? `${fieldPath}: ${issue.message}` : issue.message;
+            })
+            .join(', ');
+          throw Object.assign(
+            new Error(`Input validation error: Invalid arguments for tool ${name}: ${details}`),
+            { code: 'INVALID_INPUT' },
+          );
+        }
+        const parsedArgs = parsed.data as ToolInput;
+        return tool(parsedArgs, await spec.execute(parsedArgs, options));
+      },
     });
   }
   return wrapped;

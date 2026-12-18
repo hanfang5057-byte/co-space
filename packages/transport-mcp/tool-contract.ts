@@ -56,6 +56,9 @@ export type McpReadOnlyAnnotations = typeof READ_ONLY;
 
 const nonNegativeInteger = z.number().int().nonnegative();
 const boundedIdentifier = z.string().min(1).max(MCP_MAX_ID_LENGTH);
+// `int().min(1)` already excludes negative values; avoid a redundant
+// `nonnegative()` check that would emit two diagnostics for one invalid limit.
+const paginationLimit = z.number().int().min(MCP_MIN_LIMIT).max(MCP_MAX_LIMIT).optional();
 const operationId = boundedIdentifier
   .optional()
   .describe('Optional idempotency key; reuse it only to replay an uncertain operation.');
@@ -304,7 +307,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       version,
       query: z.string().min(1).max(MCP_MAX_QUERY_LENGTH),
       caseSensitive: z.boolean().optional(),
-      limit: nonNegativeInteger.min(MCP_MIN_LIMIT).max(MCP_MAX_LIMIT).optional(),
+      limit: paginationLimit,
       cursor: z.string().max(MCP_MAX_CURSOR_LENGTH).optional(),
     },
     outputSchema: documentFindOutput,
@@ -315,7 +318,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     description:
       'List folder paths and IDs in the document tree. Paths use "/" between folder names and are case-sensitive. Use a path with space_document_create; omit path to create at the root.',
     inputSchema: {
-      limit: nonNegativeInteger.min(MCP_MIN_LIMIT).max(MCP_MAX_LIMIT).optional(),
+      limit: paginationLimit,
       cursor: z.string().max(MCP_MAX_CURSOR_LENGTH).optional(),
     },
     outputSchema: folderListOutput,
@@ -329,7 +332,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       docId,
       commentIds: z.array(boundedIdentifier).max(MCP_MAX_COMMENT_IDS).optional(),
       status: z.string().max(MCP_MAX_COMMENT_STATUS_LENGTH).optional(),
-      limit: nonNegativeInteger.min(MCP_MIN_LIMIT).max(MCP_MAX_LIMIT).optional(),
+      limit: paginationLimit,
       cursor: z.string().max(MCP_MAX_CURSOR_LENGTH).optional(),
     },
     outputSchema: commentListOutput,
