@@ -16,7 +16,21 @@ use interprocess::TryClone;
 use serde_json::{json, Value};
 
 const ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
-const PROFILE: &str = "limitstest";
+
+fn profile_for(home: &std::path::Path) -> String {
+    home.file_name()
+        .expect("temp home name")
+        .to_string_lossy()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
 
 struct Host {
     child: Child,
@@ -64,9 +78,10 @@ fn home(name: &str) -> PathBuf {
 #[cfg(unix)]
 fn wait_for_socket(home: &std::path::Path) -> interprocess::local_socket::Stream {
     use interprocess::local_socket::GenericFilePath;
+    let profile = profile_for(home);
     let path = home
         .join(".cospace-browser-bridge")
-        .join(PROFILE)
+        .join(profile)
         .join("bridge.sock");
     let name = path
         .as_path()
@@ -83,9 +98,9 @@ fn wait_for_socket(home: &std::path::Path) -> interprocess::local_socket::Stream
 }
 
 #[cfg(windows)]
-fn wait_for_socket(_home: &std::path::Path) -> interprocess::local_socket::Stream {
+fn wait_for_socket(home: &std::path::Path) -> interprocess::local_socket::Stream {
     use interprocess::local_socket::GenericNamespaced;
-    let name = cospace_companion::paths::bridge_pipe_name(PROFILE)
+    let name = cospace_companion::paths::bridge_pipe_name(&profile_for(home))
         .to_ns_name::<GenericNamespaced>()
         .expect("pipe name");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -100,13 +115,14 @@ fn wait_for_socket(_home: &std::path::Path) -> interprocess::local_socket::Strea
 
 fn spawn_host(home: &std::path::Path) -> Host {
     std::fs::create_dir_all(home).expect("temp home");
+    let profile = profile_for(home);
     let mut child = Command::new(env!("CARGO_BIN_EXE_cospace-companion"))
         .arg(ORIGIN)
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("LOCALAPPDATA", home.join("AppData/Local"))
         .env_remove("XDG_DATA_HOME")
-        .env("COSPACE_BROWSER_PROFILE", PROFILE)
+        .env("COSPACE_BROWSER_PROFILE", profile)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
