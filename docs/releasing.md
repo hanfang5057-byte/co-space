@@ -82,6 +82,19 @@ actually completed for the candidate.
 | Extension | Rust Companion end-to-end acceptance builds and verifies the packaged extension archive before the ZIP is staged. |
 | Companion | The native Linux x64 release scope runs before packaging. All other target binaries are built in the same prepare workflow, and every generated archive and skill digest is verified. |
 
+DSH command responsibilities are intentionally separate:
+
+- `npm run check` is the full workspace gate. Its `precheck` lifecycle covers
+  generated outputs, install commands, Market Index validation, and architecture;
+  its tests and coverage cover the package behavior.
+- `npm run verify:dsh-package` builds the DSH package and verifies the staged
+  package contents and in-process lifecycle. It does not repeat unrelated
+  workspace gates.
+- `npm run pack:dsh` packages only after `npm run check` and
+  `npm run check:dsh-version`; the DSH prepare workflow enforces that order and
+  then runs the pinned DSH seam acceptance. Publishing verifies and publishes
+  the exact prepared candidate without rebuilding.
+
 The `CI: Platform compatibility` workflow still runs weekly and on demand,
 separately from PR checks. It covers Node 22.22.2 on Ubuntu, macOS and Windows
 plus Companion checks on macOS and Windows.

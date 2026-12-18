@@ -15,11 +15,20 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { build } from 'esbuild';
 
+const windowsChrome = [
+  process.env.PROGRAMFILES,
+  process.env['PROGRAMFILES(X86)'],
+  process.env.LOCALAPPDATA,
+]
+  .filter((root): root is string => Boolean(root))
+  .map((root) => path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+
 export const chromeBinary = [
   process.env.CHROME_BIN,
   '/usr/bin/google-chrome',
   '/usr/bin/chromium',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ...windowsChrome,
 ].find((file): file is string => typeof file === 'string' && existsSync(file));
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
