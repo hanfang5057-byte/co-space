@@ -2,7 +2,6 @@ import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
-  activeAgentCount,
   agentRows,
   agentSummary,
   assistantPhase,
@@ -59,20 +58,6 @@ test('the manage page only calls a genuinely fresh state first-run', () => {
   assert.equal(setupView({ ...fresh, hostVersion: '0.3.7' }), 'unknown');
   assert.equal(setupView({ ...fresh, hasUpdateStatus: true }), 'unknown');
   assert.equal(setupView({ ...fresh, phase: 'idle' }), 'unknown');
-});
-
-test('the active count counts Agents, not windows', () => {
-  const session = (id: string, agent: string | null) => ({
-    instanceId: id,
-    agent,
-    companionVersion: '0.3.6',
-    lastSeenAt: 0,
-  });
-  assert.equal(activeAgentCount([]), 0);
-  assert.equal(activeAgentCount([session('a', 'claude-code'), session('b', 'claude-code')]), 1);
-  assert.equal(activeAgentCount([session('a', 'claude-code'), session('b', 'codex')]), 2);
-  // An unlabelled session still counts as one Agent.
-  assert.equal(activeAgentCount([session('a', null)]), 1);
 });
 
 test('manage rows prefer live sessions, then configured, then the rest', () => {

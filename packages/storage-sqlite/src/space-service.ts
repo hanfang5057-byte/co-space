@@ -22,16 +22,6 @@ function titleFor(content: unknown, id: string) {
   return documentTitle(String(content ?? ''), id);
 }
 
-export function documentFromMarkdown(text: string) {
-  return normalizeDocumentContent({ content: text });
-}
-
-// A new human-created document carries its title as the leading heading; the
-// body stays empty and later changes still go through suggestions.
-export function documentWithTitle(title: string) {
-  return normalizeDocumentContent({ title });
-}
-
 /** Legacy SQLite service retained for migration tooling and compatibility tests. */
 export class SpaceService {
   home: string;

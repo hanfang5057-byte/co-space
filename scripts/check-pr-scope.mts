@@ -5,7 +5,12 @@ interface CheckPaths {
   prefixes: readonly string[];
 }
 
-const everyCheck: CheckPaths = {
+/**
+ * Pull requests only add checks that the full workspace gate does not cover.
+ * The packaged extension + Rust Companion round trip is a real external
+ * process exercise; ordinary workspace tests already run in `npm run check`.
+ */
+const extension: CheckPaths = {
   files: [
     'package.json',
     'package-lock.json',
@@ -14,41 +19,6 @@ const everyCheck: CheckPaths = {
     'scripts/check-pr-scope.mts',
     'scripts/check-scope.mts',
     'scripts/lib/release-acceptance.mts',
-  ],
-  prefixes: ['packages/review-core/'],
-};
-
-const migration: CheckPaths = {
-  files: [
-    'test/kernel-state-autoupgrade.test.ts',
-    'test/review-kernel-state-migration.test.ts',
-    'test/sqlite-schema-migration.test.ts',
-    'test/profile-backup.test.ts',
-    'test/migrate-data.test.ts',
-  ],
-  prefixes: [
-    'packages/storage-sqlite/',
-    'packages/storage-indexeddb/',
-    'packages/profile/',
-    'adapters/dsh/server/',
-    'scripts/migrate-',
-    'test/fixtures/',
-  ],
-};
-
-const sending: CheckPaths = {
-  files: ['test/space-review-send.test.ts'],
-  prefixes: [
-    'packages/host-api/',
-    'packages/adapter-contract/',
-    'packages/review-ui/',
-    'adapters/dsh/',
-    'test/host-send-',
-  ],
-};
-
-const extension: CheckPaths = {
-  files: [
     '.github/workflows/build-companion.yml',
     '.github/workflows/e2e-companion.yml',
     '.github/workflows/prepare-browser-extension.yml',
@@ -60,8 +30,8 @@ const extension: CheckPaths = {
     'release/browser-extension-version.json',
     'scripts/e2e-companion.mts',
     'scripts/generate-agents.mts',
-    'scripts/generate-mcp-contract.mts',
     'scripts/generate-locales.mjs',
+    'scripts/generate-mcp-contract.mts',
     'scripts/generate-popup-tokens.mts',
     'scripts/lib/companion-bridge-protocol.mts',
     'scripts/verify-extension-package.mts',
@@ -80,6 +50,7 @@ const extension: CheckPaths = {
     'packages/id/',
     'packages/locales/',
     'packages/profile/',
+    'packages/review-core/',
     'packages/review-ui/',
     'packages/skill-install/',
     'packages/storage-indexeddb/',
@@ -101,13 +72,9 @@ function matches(files: readonly string[], paths: CheckPaths): boolean {
   );
 }
 
+/** Select the checks a pull request needs in addition to the full workspace gate. */
 export function prChecks(files: readonly string[]) {
-  const sharedChanged = matches(files, everyCheck);
-  return {
-    migration: sharedChanged || matches(files, migration),
-    sending: sharedChanged || matches(files, sending),
-    extension: sharedChanged || matches(files, extension),
-  };
+  return { extension: matches(files, extension) };
 }
 
 if (import.meta.main) {

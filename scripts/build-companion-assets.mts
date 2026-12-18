@@ -35,7 +35,7 @@
  *                                           [--version <semver>] [--output <dir>]
  *
  * `--skills` defaults to `apps/cospace-companion/skill`, the skill the Rust
- * binary embeds; `apps/agent-co-space/dist/skills` is the legacy Node build.
+ * binary embeds; `apps/agent-co-space/dist/skills` is the legacy contract reference.
  */
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';

@@ -74,11 +74,6 @@ const agentLabel = z
 const docId = boundedIdentifier.describe('space:<docId> reference or decoded document ID.');
 const version = nonNegativeInteger;
 
-export const mcpOperationIdSchema = operationId;
-export const mcpStatusFilterSchema = statusFilter;
-export const mcpSuggestionStatusSchema = statusFilter;
-export const mcpAgentLabelSchema = agentLabel;
-export const mcpVersionSchema = version;
 export const mcpFromSchema = z.number().int().nonnegative();
 export const mcpToSchema = z.number().int().nonnegative();
 export const mcpExpectedSchema = z.string();
@@ -239,14 +234,6 @@ const suggestionBatchOutput = z.strictObject({
   ),
   reference: z.string().min(1),
   ...hostLinks,
-});
-
-/** Public error envelope produced by MCP tool failures. */
-export const mcpErrorEnvelopeSchema = z.strictObject({
-  code: z.string().min(1),
-  faultDomain: z.enum(['core', 'edge', 'external', 'unknown']),
-  message: z.string(),
-  details: z.record(z.string(), z.unknown()),
 });
 
 export interface McpToolDefinition {

@@ -69,4 +69,27 @@ test('the architecture command checks source dependencies before TypeScript eras
   );
   assert.equal(runtimeImport.status, 1, runtimeImport.output);
   assert.match(runtimeImport.output, /forbidden package @cospace\/review-core/);
+
+  // The dependency graph owns import paths; host-name and legacy checks must
+  // keep rejecting the same sources without duplicating those import rules.
+  const transportImport = verify(
+    `import { HttpClient } from '../../transport-http/client.ts';`,
+    'packages/review-ui/src/architecture-probe.mts',
+  );
+  assert.equal(transportImport.status, 1, transportImport.output);
+  assert.match(transportImport.output, /forbidden package @cospace\/transport-http/);
+
+  const legacyStorage = verify(
+    `import { SpaceService } from '../../packages/storage-sqlite/src/space-service.ts'; export const value = SpaceService;`,
+    'apps/site/architecture-probe.ts',
+  );
+  assert.equal(legacyStorage.status, 1, legacyStorage.output);
+  assert.match(legacyStorage.output, /public entry point.*@cospace\/storage-sqlite/);
+
+  const hostName = verify(
+    `export const host = 'DSH';`,
+    'packages/transport-mcp/architecture-probe.ts',
+  );
+  assert.equal(hostName.status, 1, hostName.output);
+  assert.match(hostName.output, /crosses its host-neutral package boundary/);
 });

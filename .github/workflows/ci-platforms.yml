@@ -39,7 +39,9 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
-      - run: npm audit --audit-level=low
+      - name: Audit dependencies once on Ubuntu
+        if: runner.os == 'Linux'
+        run: npm audit --audit-level=low
       - run: npm run check
 
   companion:
