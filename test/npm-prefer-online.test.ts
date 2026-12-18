@@ -20,7 +20,7 @@ interface NpmOptions {
 }
 const npmOptions = (options: NpmOptions) => ({
   ...options,
-  ...(process.platform === 'win32' && !process.env.npm_execpath ? { shell: true } : {}),
+  ...(process.platform === 'win32' ? { shell: true } : {}),
 });
 const runNpmSync = (args: string[], options: NpmOptions): string =>
   execFileSync(npmCommand[0]!, [...npmCommand.slice(1), ...args], {

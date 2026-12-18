@@ -1,18 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { build } from 'esbuild';
+import { chromeBinary } from './support/browser.ts';
 
-const chrome = [
-  process.env.CHROME_BIN,
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-].find((file): file is string => typeof file === 'string' && existsSync(file));
+const chrome = chromeBinary;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 async function until<T>(fn: () => Promise<T> | T, message: string, attempts = 100): Promise<T> {
   for (let i = 0; i < attempts; i++) {
