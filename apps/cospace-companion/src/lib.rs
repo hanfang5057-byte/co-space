@@ -34,6 +34,7 @@ pub mod json;
 pub mod label;
 mod label_generated;
 pub mod mcp;
+mod mcp_contract_generated;
 pub mod paths;
 mod preview;
 pub mod update;

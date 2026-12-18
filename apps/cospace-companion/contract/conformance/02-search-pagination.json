@@ -1,0 +1,216 @@
+{
+  "scenarios": [
+    {
+      "id": "search-pagination",
+      "description": "Literal UTF-16 search, Unicode case folding vs normalization, overlapping matches, default limits and cursor scope.",
+      "seed": {
+        "documents": [
+          {
+            "key": "search",
+            "content": "😀 a b A B\n中文搜索 中文搜索\nStraße STRASSE K K ſ S İ i I ı\ncafé CAFÉ cafe\u0301\nfoo foo foo foo\naaaa\n"
+          },
+          { "key": "many", "repeat": { "text": "x", "count": 51, "separator": " " } }
+        ]
+      },
+      "steps": [
+        {
+          "id": "find-chinese",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "中文搜索" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [
+                { "from": 11, "to": 15, "text": "中文搜索" },
+                { "from": 16, "to": 20, "text": "中文搜索" }
+              ],
+              "nextCursor": { "$kind": "absent" }
+            }
+          }
+        },
+        {
+          "id": "find-chinese-insensitive",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "中文搜索", "caseSensitive": false },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [
+                { "from": 11, "to": 15, "text": "中文搜索" },
+                { "from": 16, "to": 20, "text": "中文搜索" }
+              ]
+            }
+          }
+        },
+        {
+          "id": "find-emoji",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "😀" },
+          "expect": { "success": true, "equals": { "items": [{ "from": 0, "to": 2, "text": "😀" }] } }
+        },
+        {
+          "id": "find-german-case-insensitive",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "straße", "caseSensitive": false },
+          "expect": { "success": true, "equals": { "items": [{ "from": 21, "to": 27, "text": "Straße" }] } }
+        },
+        {
+          "id": "find-sharp-s-no-multichar-fold",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "strasse", "caseSensitive": false },
+          "expect": { "success": true, "equals": { "items": [{ "from": 28, "to": 35, "text": "STRASSE" }] } }
+        },
+        {
+          "id": "find-no-normalization-composed",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "é" },
+          "expect": { "success": true, "equals": { "items": [{ "from": 55, "to": 56, "text": "é" }] } }
+        },
+        {
+          "id": "find-accent-insensitive",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "é", "caseSensitive": false },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [
+                { "from": 55, "to": 56, "text": "é" },
+                { "from": 60, "to": 61, "text": "É" }
+              ]
+            }
+          }
+        },
+        {
+          "id": "find-no-normalization-decomposed",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "cafe\u0301", "caseSensitive": true },
+          "expect": { "success": true, "equals": { "items": [{ "from": 62, "to": 67, "text": "cafe\u0301" }] } }
+        },
+        {
+          "id": "find-kelvin-sensitive",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "k", "caseSensitive": true },
+          "expect": { "success": true, "equals": { "items": [] } }
+        },
+        {
+          "id": "find-kelvin-insensitive",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "k", "caseSensitive": false },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [
+                { "from": 36, "to": 37, "text": "K" },
+                { "from": 38, "to": 39, "text": "K" }
+              ]
+            }
+          }
+        },
+        {
+          "id": "find-non-overlapping",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "aa" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [
+                { "from": 84, "to": 86, "text": "aa" },
+                { "from": 86, "to": 88, "text": "aa" }
+              ]
+            }
+          }
+        },
+        {
+          "id": "find-empty-result",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "不存在" },
+          "expect": { "success": true, "equals": { "items": [], "nextCursor": { "$kind": "absent" } } }
+        },
+        {
+          "id": "find-default-limit",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$many.id", "version": 0, "query": "x" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": { "$kind": "array", "length": 50 },
+              "nextCursor": { "$kind": "nonEmptyString" }
+            }
+          }
+        },
+        {
+          "id": "find-default-limit-next-page",
+          "tool": "space_document_find",
+          "arguments": {
+            "docId": "$many.id",
+            "version": 0,
+            "query": "x",
+            "cursor": "$steps.find-default-limit.nextCursor"
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [{ "from": 100, "to": 101, "text": "x" }],
+              "nextCursor": { "$kind": "absent" }
+            }
+          }
+        },
+        {
+          "id": "find-stale-cursor",
+          "tool": "space_document_find",
+          "arguments": {
+            "docId": "$many.id",
+            "version": 0,
+            "query": "y",
+            "cursor": "$steps.find-default-limit.nextCursor"
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_CURSOR",
+              "faultDomain": "edge",
+              "message": "Invalid cursor",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "find-malformed-cursor",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$many.id", "version": 0, "query": "x", "cursor": "%%%" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_CURSOR",
+              "faultDomain": "edge",
+              "message": "Invalid cursor",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "schema/find-empty-query",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "" },
+          "expect": {
+            "success": false,
+            "schemaError": { "path": "query", "reason": "Too small: expected string to have >=1 characters" }
+          }
+        },
+        {
+          "id": "schema/find-limit-one-hundred-one",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$search.id", "version": 0, "query": "foo", "limit": 101 },
+          "expect": {
+            "success": false,
+            "schemaError": { "path": "limit", "reason": "Too big: expected number to be <=100" }
+          }
+        }
+      ],
+      "state": [
+        { "kind": "documentCount", "equals": 2 },
+        { "kind": "document", "target": "$search", "field": "version", "equals": 0 }
+      ]
+    }
+  ]
+}

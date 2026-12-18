@@ -27,7 +27,8 @@ const normalizeExplanation = (value: unknown): string => {
   if (typeof value !== 'string')
     return fail('INVALID_INPUT', 'Suggestion explanation must be text');
   const result = value.trim();
-  if (result.length > 200)
+  // Public schema limits count Unicode code points, not UTF-16 units.
+  if ([...result].length > 200)
     fail('INVALID_INPUT', 'Suggestion explanation must be 200 characters or fewer');
   return result;
 };

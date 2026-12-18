@@ -50,15 +50,43 @@ pub fn optional_string(
     }
 }
 
+/// Read a JSON number that denotes a non-negative JavaScript safe integer.
+///
+/// JSON has one number type. `1`, `1.0`, and `1e0` all mean the same integer
+/// in JavaScript; Rust keeps their lexical form, so validation and execution
+/// share this conversion instead of treating integral floats as missing.
+pub fn integer_value(value: &Value) -> Option<u64> {
+    let Value::Number(number) = value else {
+        return None;
+    };
+    if let Some(integer) = number.as_u64() {
+        return (integer <= crate::mcp_contract_generated::MAX_SAFE_INTEGER).then_some(integer);
+    }
+    let float = number.as_f64()?;
+    if !float.is_finite()
+        || float.fract() != 0.0
+        || float < 0.0
+        || float > crate::mcp_contract_generated::MAX_SAFE_INTEGER as f64
+    {
+        return None;
+    }
+    Some(float as u64)
+}
+
+/// Canonical decimal text for a JSON integer, independent of lexical spelling.
+pub fn integer_text(value: &Value) -> Option<String> {
+    integer_value(value).map(|integer| integer.to_string())
+}
+
 /// Read a required non-negative safe integer field.
 ///
 /// # Errors
 ///
 /// Returns `INVALID_INPUT` when the field is missing, not a number, negative,
-/// fractional, or larger than `u64`.
+/// fractional, or larger than JavaScript's safe integer range.
 pub fn required_u64(args: &Map<String, Value>, key: &str) -> Result<u64, ReviewError> {
     match args.get(key) {
-        Some(Value::Number(number)) => number.as_u64().map_or_else(|| Err(invalid_input()), Ok),
+        Some(value) => integer_value(value).ok_or_else(invalid_input),
         _ => Err(invalid_input()),
     }
 }
@@ -221,5 +249,40 @@ mod tests {
         let encoded = base64url_encode(b"fingerprint");
         assert!(!encoded.contains('='));
         assert_eq!(base64url_decode(&encoded), Some(b"fingerprint".to_vec()));
+    }
+
+    #[test]
+    fn integer_values_match_javascript_number_semantics() {
+        let parse = |text: &str| serde_json::from_str::<Value>(text).expect("valid JSON number");
+        for text in ["0", "0.0", "-0.0", "1", "1.0", "1e0", "9007199254740991"] {
+            assert!(integer_value(&parse(text)).is_some(), "{text}");
+        }
+        assert_eq!(integer_value(&parse("-0.0")), Some(0));
+        assert_eq!(integer_value(&parse("1.0")), Some(1));
+        assert_eq!(integer_value(&parse("1e0")), Some(1));
+        assert_eq!(integer_text(&parse("1.0")).as_deref(), Some("1"));
+        assert_eq!(integer_text(&parse("1e0")).as_deref(), Some("1"));
+        for text in ["-1", "-1.0", "0.5", "1.5", "1e-1", "9007199254740992"] {
+            assert!(integer_value(&parse(text)).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn integer_readers_consume_every_representation_validation_accepts() {
+        for text in ["1", "1.0", "1e0", "0.0", "-0.0"] {
+            let value = serde_json::from_str::<Value>(text).expect("valid JSON number");
+            let mut args = Map::new();
+            args.insert("value".to_string(), value);
+            let parsed = optional_u64(&args, "value")
+                .expect("validated integral number must be readable")
+                .expect("present value");
+            assert_eq!(parsed, u64::from(text != "0.0" && text != "-0.0"));
+        }
+        for text in ["-1", "1.5", "9007199254740992"] {
+            let value = serde_json::from_str::<Value>(text).expect("valid JSON number");
+            let mut args = Map::new();
+            args.insert("value".to_string(), value);
+            assert!(optional_u64(&args, "value").is_err(), "{text}");
+        }
     }
 }

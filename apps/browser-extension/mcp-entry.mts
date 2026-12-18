@@ -130,6 +130,7 @@ const handle = serveStdio(
     createMcpServer(service, {
       serverVersion: AGENT_CO_SPACE_VERSION,
       skillCatalog,
+      sessionIdentity: true,
     }),
   { transport: new StdioServerTransport() },
 );

@@ -9,7 +9,6 @@
  * @module
  */
 import { z } from 'zod';
-import { agentLabelPattern, agentLabelMaxLength } from '../agents/label.generated.ts';
 import { createHash } from 'node:crypto';
 import { createId } from '@cospace/id';
 import { TOOL } from '../agent-contract/src/index.ts';
@@ -18,13 +17,15 @@ import { validateReviewApiResult } from '@cospace/adapter-contract';
 import type { SuggestionBatchInput, SuggestionInput, SuggestionStatus } from '@cospace/review-core';
 import { requireVersion, page, readRange, findMatches } from './document-tools.ts';
 import type { ReviewToolService } from './service.ts';
+import {
+  MCP_DEFAULT_CASE_SENSITIVE,
+  MCP_DEFAULT_LIMIT,
+  MCP_DEFAULT_SUGGESTION_STATUS,
+  MCP_TOOL_DEFINITIONS,
+  mcpBatchItemSchema,
+  type McpReadOnlyAnnotations,
+} from './tool-contract.ts';
 
-const READ_ONLY = Object.freeze({
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
-});
 type ToolInput = Record<string, unknown>;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -60,11 +61,13 @@ const isSuggestionFilter = (value: string): value is SuggestionStatus | 'all' =>
   suggestionFilters.some((candidate) => candidate === value);
 interface ToolOptions {
   signal?: AbortSignal;
+  /** Host/session identity used only when the caller omits an explicit author. */
+  defaultAuthor?: string;
 }
 export interface ToolSpec {
   description: string;
   inputSchema: Record<string, z.ZodType>;
-  annotations?: typeof READ_ONLY;
+  annotations?: McpReadOnlyAnnotations;
   execute: (args: ToolInput, options?: ToolOptions) => unknown | Promise<unknown>;
 }
 /** Map an unexpected failure to the public error envelope; unexpected details stay out. */
@@ -134,6 +137,21 @@ interface FolderPathRow {
   id: string;
   path: string;
 }
+/** Deterministic code-point order shared with the Rust Companion. */
+export const compareUnicodeCodePoints = (left: string, right: string): number => {
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftPoint = left.codePointAt(leftIndex) ?? 0;
+    const rightPoint = right.codePointAt(rightIndex) ?? 0;
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
+  }
+  if (leftIndex < left.length) return 1;
+  if (rightIndex < right.length) return -1;
+  return 0;
+};
 interface FolderSnapshot {
   treeRevision: number;
   folders: FolderRow[];
@@ -177,32 +195,8 @@ const folderPathRows = (folders: FolderRow[]): FolderPathRow[] => {
     }
     if (valid) rows.push({ id: folder.id, path: names.join('/') });
   }
-  return rows.sort((left, right) => left.path.localeCompare(right.path));
+  return rows.sort((left, right) => compareUnicodeCodePoints(left.path, right.path));
 };
-
-const opId = z
-  .string()
-  .min(1)
-  .max(200)
-  .optional()
-  .describe('Optional idempotency key; reuse it only to replay an uncertain operation.');
-const status = z
-  .enum(['all', 'pending', 'accepted', 'rejected', 'conflicted'])
-  .optional()
-  .describe('Decision status; omit or use "all" for history.');
-const id = z.string().min(1).max(200);
-/**
- * Self-declared Agent label. It is a display name, never authorization: the
- * companion falls back to its session identity when a call omits it, and an
- * unknown label is shown verbatim rather than being coerced.
- */
-const agentLabel = z
-  .string()
-  .max(agentLabelMaxLength)
-  .regex(agentLabelPattern)
-  .describe('Calling Agent identity; omit to use the session identity.');
-const docId = id.describe('space:<docId> reference or decoded document ID.');
-const version = z.number().int().nonnegative();
 
 function documentFromMarkdown(text: unknown): string {
   if (typeof text !== 'string')
@@ -301,382 +295,284 @@ export function createToolSpecs(
   /** Wrap one body: enrich success, rethrow failure for the transport to present. */
   const tool = (args: ToolInput, body: unknown) => enrich(args, body);
   const specs = new Map<string, ToolSpec>();
+  const contract = new Map(MCP_TOOL_DEFINITIONS.map((definition) => [definition.name, definition]));
+  const register = (name: string, execute: ToolSpec['execute']) => {
+    const definition = contract.get(name);
+    if (!definition) throw new Error(`Missing MCP tool contract for ${name}`);
+    specs.set(name, {
+      description: definition.description,
+      inputSchema: definition.inputSchema,
+      ...(definition.annotations ? { annotations: definition.annotations } : {}),
+      execute,
+    });
+  };
 
-  specs.set(TOOL.documentCreate, {
-    description:
-      'Create a document from initial CommonMark Markdown. Optionally place it in an existing folder with path or parentId (mutually exclusive); omit both for the root. Returns the generated document ID and space:<id> reference.',
-    inputSchema: {
-      text: z
-        .string()
-        .describe(
-          'Complete initial Markdown content; include a heading if the document should have a title.',
-        ),
-      path: z
-        .string()
-        .max(1000)
-        .optional()
-        .describe('Slash-separated existing folder path, for example "项目/周报"; omit for root.'),
-      parentId: id.optional().describe('Exact folder ID; alternative to path.'),
-      operationId: opId,
-    },
-    async execute(args) {
-      const pathValue = optionalString(args, 'path');
-      const parentIdValue = optionalString(args, 'parentId');
-      if (pathValue !== undefined && parentIdValue !== undefined) return invalidInput();
-      let parentId: string | null = null;
-      let path: string | null = null;
-      let baseTreeRevision: number | undefined;
-      if (pathValue !== undefined) {
-        const segments = folderPathSegments(pathValue);
-        if (!segments) return invalidInput();
-        if (segments.length > 0) {
-          const target = segments.join('/');
-          const snapshot = await readFolderSnapshot();
-          const matches = snapshot.paths.filter((row) => row.path === target);
-          if (matches.length === 0)
-            throw Object.assign(new Error(`Folder not found: ${target}`), {
-              code: 'FOLDER_NOT_FOUND',
-              faultDomain: 'core',
-              details: { path: target },
-            });
-          if (matches.length > 1)
-            throw Object.assign(new Error(`Folder path is ambiguous: ${target}`), {
-              code: 'FOLDER_AMBIGUOUS',
-              faultDomain: 'core',
-              details: { path: target, candidates: matches.map((row) => row.id) },
-            });
-          const match = matches[0];
-          if (!match) return invalidInput();
-          parentId = match.id;
-          path = match.path;
-          baseTreeRevision = snapshot.treeRevision;
-        }
-      } else if (parentIdValue !== undefined) {
+  register(TOOL.documentCreate, async (args) => {
+    const pathValue = optionalString(args, 'path');
+    const parentIdValue = optionalString(args, 'parentId');
+    if (pathValue !== undefined && parentIdValue !== undefined) return invalidInput();
+    let parentId: string | null = null;
+    let path: string | null = null;
+    let baseTreeRevision: number | undefined;
+    if (pathValue !== undefined) {
+      const segments = folderPathSegments(pathValue);
+      if (!segments) return invalidInput();
+      if (segments.length > 0) {
+        const target = segments.join('/');
         const snapshot = await readFolderSnapshot();
-        const match = snapshot.paths.find((row) => row.id === parentIdValue);
-        if (!match)
-          throw Object.assign(new Error('Parent folder was not found'), {
+        const matches = snapshot.paths.filter((row) => row.path === target);
+        if (matches.length === 0)
+          throw Object.assign(new Error(`Folder not found: ${target}`), {
             code: 'FOLDER_NOT_FOUND',
             faultDomain: 'core',
-            details: { parentId: parentIdValue },
+            details: { path: target },
           });
+        if (matches.length > 1)
+          throw Object.assign(new Error(`Folder path is ambiguous: ${target}`), {
+            code: 'FOLDER_AMBIGUOUS',
+            faultDomain: 'core',
+            details: { path: target, candidates: matches.map((row) => row.id) },
+          });
+        const match = matches[0];
+        if (!match) return invalidInput();
         parentId = match.id;
         path = match.path;
         baseTreeRevision = snapshot.treeRevision;
       }
-      const raw = await service.createDocument({
-        content: documentFromMarkdown(requiredString(args, 'text')),
-        operationId: optionalString(args, 'operationId') || createId(),
-        ...(parentId === null ? {} : { parentId }),
-        ...(baseTreeRevision === undefined ? {} : { baseTreeRevision }),
-      });
-      const result = validateReviewApiResult('createDocument', raw);
-      return { ...result, reference: referenceFor(result.id), path, parentId };
-    },
-  });
-  specs.set(TOOL.documentRead, {
-    annotations: READ_ONLY,
-    description:
-      'Read the specified document’s accepted Markdown, current version, pending suggestions, and comments. Pass from/to together with version to read a verified UTF-16 source range. Use space_suggestion_list to inspect suggestion decisions.',
-    inputSchema: {
-      id: docId,
-      from: z
-        .number()
-        .int()
-        .nonnegative()
-        .optional()
-        .describe('Range start (UTF-16); requires to and version.'),
-      to: z
-        .number()
-        .int()
-        .nonnegative()
-        .optional()
-        .describe('Range end; requires from and version.'),
-      version: version.optional().describe('Version to verify; required with from/to.'),
-    },
-    async execute(args) {
-      const rawId = requiredString(args, 'id');
-      const from = optionalNumber(args, 'from');
-      const to = optionalNumber(args, 'to');
-      if ((from === undefined) !== (to === undefined)) return invalidInput();
-      const requestedVersion = optionalNumber(args, 'version');
-      if (from !== undefined && requestedVersion === undefined) return invalidInput();
-      const document = await readTarget(rawId, requestedVersion);
-      const docId = resolveSpaceRef(rawId);
-      if (from !== undefined && to !== undefined) {
-        return {
-          docId,
-          version: document.version,
-          from,
-          to,
-          content: readRange(document.content, from, to),
-        };
-      }
-      const preferences = await service.readCollaboration(docId);
-      return {
-        ...document,
-        comments: document.comments.map(agentComment),
-        collaboration: {
-          instructions: [preferences.global?.content, preferences.document?.content]
-            .filter(Boolean)
-            .join('\n\n'),
-        },
-      };
-    },
-  });
-  const paging = {
-    limit: z.number().int().min(1).max(100).optional(),
-    cursor: z.string().max(1000).optional(),
-  };
-  specs.set(TOOL.documentFind, {
-    annotations: READ_ONLY,
-    description:
-      'Find literal non-overlapping matches in the specified accepted document at the given version. Returns absolute UTF-16 offsets and bounded context.',
-    inputSchema: {
-      docId,
-      version,
-      query: z.string().min(1).max(1000),
-      caseSensitive: z.boolean().optional(),
-      ...paging,
-    },
-    async execute(args) {
-      const rawDocId = requiredString(args, 'docId');
-      const document = await readTarget(rawDocId, requiredNumber(args, 'version'));
-      const docId = resolveSpaceRef(rawDocId);
-      const rest = {
-        limit: optionalNumber(args, 'limit'),
-        cursor: optionalString(args, 'cursor'),
-        query: requiredString(args, 'query'),
-        caseSensitive:
-          args.caseSensitive === undefined
-            ? undefined
-            : typeof args.caseSensitive === 'boolean'
-              ? args.caseSensitive
-              : invalidInput(),
-      };
-      const fingerprint = [docId, document.version, rest.query, rest.caseSensitive];
-      let searchCursor = 0;
-      if (rest.cursor) {
-        let state;
-        try {
-          const parsed: unknown = JSON.parse(
-            Buffer.from(rest.cursor, 'base64url').toString('utf8'),
-          );
-          if (!isRecord(parsed)) throw new TypeError('Invalid cursor');
-          state = parsed;
-        } catch {
-          throw Object.assign(new Error('Invalid cursor'), { code: 'INVALID_CURSOR' });
-        }
-        if (
-          typeof state.fingerprint !== 'string' ||
-          typeof state.offset !== 'number' ||
-          state.fingerprint !==
-            createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex') ||
-          !Number.isSafeInteger(state.offset) ||
-          state.offset < 0 ||
-          state.offset > document.content.length
-        )
-          throw Object.assign(new Error('Invalid cursor'), { code: 'INVALID_CURSOR' });
-        searchCursor = state.offset;
-      }
-      const result = findMatches(document.content, rest.query, rest.caseSensitive ?? true, {
-        limit: rest.limit ?? 50,
-        cursor: searchCursor,
-      });
-      const nextCursor =
-        result.nextCursor === null
-          ? undefined
-          : Buffer.from(
-              JSON.stringify({
-                fingerprint: createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex'),
-                offset: result.nextCursor,
-              }),
-            ).toString('base64url');
-      return {
-        docId: resolveSpaceRef(docId),
-        version: document.version,
-        items: result.items,
-        ...(nextCursor ? { nextCursor } : {}),
-      };
-    },
-  });
-  specs.set(TOOL.folderList, {
-    annotations: READ_ONLY,
-    description:
-      'List folder paths and IDs in the document tree. Paths use "/" between folder names and are case-sensitive. Use a path with space_document_create; omit path to create at the root.',
-    inputSchema: { ...paging },
-    async execute(args) {
+    } else if (parentIdValue !== undefined) {
       const snapshot = await readFolderSnapshot();
-      const rest = { limit: optionalNumber(args, 'limit'), cursor: optionalString(args, 'cursor') };
-      return {
-        treeRevision: snapshot.treeRevision,
-        ...page(snapshot.paths, rest, [snapshot.treeRevision, snapshot.paths]),
-      };
-    },
-  });
-  specs.set(TOOL.commentList, {
-    annotations: READ_ONLY,
-    description:
-      'List comments in the specified document. Omit commentIds to include all comments; optionally filter by IDs or status. Results are paginated. Reading alone does not authorize processing comments.',
-    inputSchema: {
-      docId,
-      commentIds: z.array(id).max(100).optional(),
-      status: z.string().max(40).optional(),
-      ...paging,
-    },
-    async execute(args) {
-      const rawDocId = requiredString(args, 'docId');
-      const document = await readTarget(rawDocId);
-      const ids = args.commentIds === undefined ? undefined : stringArray(args.commentIds);
-      const commentStatus = optionalString(args, 'status');
-      const comments = document.comments
-        .map(agentComment)
-        .filter(
-          (comment: ReturnType<typeof agentComment>) =>
-            (!ids || ids.includes(comment.id)) &&
-            (!commentStatus || comment.status === commentStatus),
-        );
-      const docId = rawDocId;
-      const rest = { limit: optionalNumber(args, 'limit'), cursor: optionalString(args, 'cursor') };
-      return {
-        docId: resolveSpaceRef(docId),
-        version: document.version,
-        // The page carries at most `limit` rows; report the full filtered
-        // result so a card does not present the page size as the total.
-        total: comments.length,
-        pending: comments.filter((comment) => comment.status === 'pending').length,
-        ...page(comments, rest, [docId, ids, commentStatus, comments]),
-      };
-    },
-  });
-  specs.set(TOOL.suggest, {
-    description:
-      'Submit one suggestion replacing the expected Markdown source in the given UTF-16 range. Use an empty expected string for insertion and an empty replacement for deletion. The source version and expected text must match. Optionally associate the suggestion with a comment using commentId.',
-    inputSchema: {
-      docId,
-      baseVersion: version,
-      from: z.number().int().nonnegative(),
-      to: z.number().int().nonnegative(),
-      expected: z.string(),
-      replacement: z.string(),
-      explanation: z
-        .string()
-        .max(200)
-        .optional()
-        .describe('Brief reason for this suggestion, up to 200 characters.'),
-      author: agentLabel.optional(),
-      commentId: id
-        .optional()
-        .describe(
-          'Optional comment from space_document_read that this suggestion answers; links it and marks the comment processed.',
-        ),
-      operationId: opId,
-    },
-    async execute(args) {
-      const target = resolveSpaceRef(requiredString(args, 'docId'));
-      const commentId = optionalString(args, 'commentId');
-      const input: SuggestionInput = {
-        docId: target,
-        baseVersion: requiredNumber(args, 'baseVersion'),
-        from: requiredNumber(args, 'from'),
-        to: requiredNumber(args, 'to'),
-        expected: typeof args.expected === 'string' ? args.expected : invalidInput(),
-        replacement: typeof args.replacement === 'string' ? args.replacement : invalidInput(),
-        operationId: optionalString(args, 'operationId') || createId(),
-        ...(optionalString(args, 'author') ? { author: optionalString(args, 'author') } : {}),
-        ...(optionalString(args, 'explanation')
-          ? { explanation: optionalString(args, 'explanation') }
-          : {}),
-      };
-      return service.propose(commentId ? { ...input, commentId } : input);
-    },
-  });
-  specs.set(TOOL.suggestionList, {
-    annotations: READ_ONLY,
-    description:
-      'List suggestions for a document with their decision status (pending, accepted, rejected, conflicted). Optionally filter by status or suggestionId.',
-    inputSchema: {
-      docId,
-      status,
-      suggestionId: z
-        .union([z.number().int().positive(), id])
-        .optional()
-        .describe('Return only this suggestion.'),
-    },
-    async execute(args) {
-      const status = optionalString(args, 'status') ?? 'all';
-      if (!isSuggestionFilter(status)) return invalidInput();
-      const result = await service.listSuggestions(
-        resolveSpaceRef(requiredString(args, 'docId')),
-        status,
-      );
-      if (result === null)
-        throw Object.assign(new Error('Document not found'), {
-          code: 'DOCUMENT_NOT_FOUND',
+      const match = snapshot.paths.find((row) => row.id === parentIdValue);
+      if (!match)
+        throw Object.assign(new Error('Parent folder was not found'), {
+          code: 'FOLDER_NOT_FOUND',
           faultDomain: 'core',
+          details: { parentId: parentIdValue },
         });
-      if (!isRecord(result) || typeof result.id !== 'string' || !Array.isArray(result.suggestions))
-        return invalidInput();
-      const wanted = args.suggestionId;
-      const suggestions =
-        wanted === undefined
-          ? result.suggestions
-          : result.suggestions.filter(
-              (item) => isRecord(item) && String(item.id) === String(wanted),
-            );
-      if (wanted !== undefined && suggestions.length === 0)
-        throw Object.assign(new Error('Suggestion not found'), { code: 'SUGGESTION_NOT_FOUND' });
-      return { ...result, suggestions, reference: referenceFor(result.id) };
-    },
+      parentId = match.id;
+      path = match.path;
+      baseTreeRevision = snapshot.treeRevision;
+    }
+    const raw = await service.createDocument({
+      content: documentFromMarkdown(requiredString(args, 'text')),
+      operationId: optionalString(args, 'operationId') || createId(),
+      ...(parentId === null ? {} : { parentId }),
+      ...(baseTreeRevision === undefined ? {} : { baseTreeRevision }),
+    });
+    const result = validateReviewApiResult('createDocument', raw);
+    return { ...result, reference: referenceFor(result.id), path, parentId };
   });
-  const batchItem = z
-    .object({
-      operationId: opId,
-      from: z.number().int().nonnegative(),
-      to: z.number().int().nonnegative(),
-      expected: z.string().max(100000),
-      replacement: z.string().max(100000),
-      explanation: z.string().max(200).optional(),
-      author: agentLabel.optional(),
-    })
-    .strict();
-  specs.set(TOOL.suggestBatch, {
-    description:
-      'Submit multiple suggestions atomically: all are committed together or none are. Optionally associate the batch with one comment using commentId.',
-    inputSchema: {
-      docId,
-      baseVersion: version,
-      commentId: id
-        .optional()
-        .describe(
-          'Optional comment this batch answers; successful suggestions are associated with it.',
-        ),
-      suggestions: z.array(batchItem).min(1).max(50),
-    },
-    async execute(args) {
-      const target = resolveSpaceRef(requiredString(args, 'docId'));
-      if (!Array.isArray(args.suggestions)) return invalidInput();
-      const suggestions = args.suggestions.map((value) => {
-        const item = batchItem.parse(value);
-        return { ...item, operationId: item.operationId || createId() };
-      });
-      const input: SuggestionBatchInput = {
-        docId: target,
-        baseVersion: requiredNumber(args, 'baseVersion'),
-        suggestions,
-        ...(optionalString(args, 'commentId')
-          ? { commentId: optionalString(args, 'commentId') }
-          : {}),
+  register(TOOL.documentRead, async (args) => {
+    const rawId = requiredString(args, 'id');
+    const from = optionalNumber(args, 'from');
+    const to = optionalNumber(args, 'to');
+    if ((from === undefined) !== (to === undefined)) return invalidInput();
+    const requestedVersion = optionalNumber(args, 'version');
+    if (from !== undefined && requestedVersion === undefined) return invalidInput();
+    const document = await readTarget(rawId, requestedVersion);
+    const docId = resolveSpaceRef(rawId);
+    if (from !== undefined && to !== undefined) {
+      return {
+        docId,
+        version: document.version,
+        from,
+        to,
+        content: readRange(document.content, from, to),
       };
-      return service.proposeBatch(input);
-    },
+    }
+    const preferences = await service.readCollaboration(docId);
+    return {
+      ...document,
+      comments: document.comments.map(agentComment),
+      collaboration: {
+        instructions: [preferences.global?.content, preferences.document?.content]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
+    };
+  });
+  register(TOOL.documentFind, async (args) => {
+    const rawDocId = requiredString(args, 'docId');
+    const document = await readTarget(rawDocId, requiredNumber(args, 'version'));
+    const docId = resolveSpaceRef(rawDocId);
+    const rest = {
+      limit: optionalNumber(args, 'limit'),
+      cursor: optionalString(args, 'cursor'),
+      query: requiredString(args, 'query'),
+      caseSensitive:
+        args.caseSensitive === undefined
+          ? undefined
+          : typeof args.caseSensitive === 'boolean'
+            ? args.caseSensitive
+            : invalidInput(),
+    };
+    const fingerprint = [docId, document.version, rest.query, rest.caseSensitive];
+    let searchCursor = 0;
+    if (rest.cursor) {
+      let state;
+      try {
+        const parsed: unknown = JSON.parse(Buffer.from(rest.cursor, 'base64url').toString('utf8'));
+        if (!isRecord(parsed)) throw new TypeError('Invalid cursor');
+        state = parsed;
+      } catch {
+        throw Object.assign(new Error('Invalid cursor'), { code: 'INVALID_CURSOR' });
+      }
+      if (
+        typeof state.fingerprint !== 'string' ||
+        typeof state.offset !== 'number' ||
+        state.fingerprint !==
+          createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex') ||
+        !Number.isSafeInteger(state.offset) ||
+        state.offset < 0 ||
+        state.offset > document.content.length
+      )
+        throw Object.assign(new Error('Invalid cursor'), { code: 'INVALID_CURSOR' });
+      searchCursor = state.offset;
+    }
+    const result = findMatches(
+      document.content,
+      rest.query,
+      rest.caseSensitive ?? MCP_DEFAULT_CASE_SENSITIVE,
+      {
+        limit: rest.limit ?? MCP_DEFAULT_LIMIT,
+        cursor: searchCursor,
+      },
+    );
+    const nextCursor =
+      result.nextCursor === null
+        ? undefined
+        : Buffer.from(
+            JSON.stringify({
+              fingerprint: createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex'),
+              offset: result.nextCursor,
+            }),
+          ).toString('base64url');
+    return {
+      docId: resolveSpaceRef(docId),
+      version: document.version,
+      items: result.items,
+      ...(nextCursor ? { nextCursor } : {}),
+    };
+  });
+  register(TOOL.folderList, async (args) => {
+    const snapshot = await readFolderSnapshot();
+    const rest = { limit: optionalNumber(args, 'limit'), cursor: optionalString(args, 'cursor') };
+    return {
+      treeRevision: snapshot.treeRevision,
+      ...page(snapshot.paths, rest, [snapshot.treeRevision, snapshot.paths]),
+    };
+  });
+  register(TOOL.commentList, async (args) => {
+    const rawDocId = requiredString(args, 'docId');
+    const document = await readTarget(rawDocId);
+    const ids = args.commentIds === undefined ? undefined : stringArray(args.commentIds);
+    const commentStatus = optionalString(args, 'status');
+    const comments = document.comments
+      .map(agentComment)
+      .filter(
+        (comment: ReturnType<typeof agentComment>) =>
+          (!ids || ids.includes(comment.id)) &&
+          (!commentStatus || comment.status === commentStatus),
+      );
+    const docId = rawDocId;
+    const rest = { limit: optionalNumber(args, 'limit'), cursor: optionalString(args, 'cursor') };
+    return {
+      docId: resolveSpaceRef(docId),
+      version: document.version,
+      // The page carries at most `limit` rows; report the full filtered
+      // result so a card does not present the page size as the total.
+      total: comments.length,
+      pending: comments.filter((comment) => comment.status === 'pending').length,
+      ...page(comments, rest, [docId, ids, commentStatus, comments]),
+    };
+  });
+  register(TOOL.suggest, async (args, options) => {
+    const target = resolveSpaceRef(requiredString(args, 'docId'));
+    const commentId = optionalString(args, 'commentId');
+    const explicitAuthor = optionalString(args, 'author');
+    const author = explicitAuthor || options?.defaultAuthor;
+    const input: SuggestionInput = {
+      docId: target,
+      baseVersion: requiredNumber(args, 'baseVersion'),
+      from: requiredNumber(args, 'from'),
+      to: requiredNumber(args, 'to'),
+      expected: typeof args.expected === 'string' ? args.expected : invalidInput(),
+      replacement: typeof args.replacement === 'string' ? args.replacement : invalidInput(),
+      operationId: optionalString(args, 'operationId') || createId(),
+      ...(author ? { author } : {}),
+      ...(optionalString(args, 'explanation')
+        ? { explanation: optionalString(args, 'explanation') }
+        : {}),
+    };
+    return service.propose(commentId ? { ...input, commentId } : input);
+  });
+  register(TOOL.suggestionList, async (args) => {
+    const status = optionalString(args, 'status') ?? MCP_DEFAULT_SUGGESTION_STATUS;
+    if (!isSuggestionFilter(status)) return invalidInput();
+    const result = await service.listSuggestions(
+      resolveSpaceRef(requiredString(args, 'docId')),
+      status,
+    );
+    if (result === null)
+      throw Object.assign(new Error('Document not found'), {
+        code: 'DOCUMENT_NOT_FOUND',
+        faultDomain: 'core',
+      });
+    if (!isRecord(result) || typeof result.id !== 'string' || !Array.isArray(result.suggestions))
+      return invalidInput();
+    const wanted = args.suggestionId;
+    const suggestions =
+      wanted === undefined
+        ? result.suggestions
+        : result.suggestions.filter((item) => isRecord(item) && String(item.id) === String(wanted));
+    if (wanted !== undefined && suggestions.length === 0)
+      throw Object.assign(new Error('Suggestion not found'), { code: 'SUGGESTION_NOT_FOUND' });
+    return { ...result, suggestions, reference: referenceFor(result.id) };
+  });
+  register(TOOL.suggestBatch, async (args, options) => {
+    const target = resolveSpaceRef(requiredString(args, 'docId'));
+    if (!Array.isArray(args.suggestions)) return invalidInput();
+    const suggestions = args.suggestions.map((value) => {
+      const item = mcpBatchItemSchema.parse(value);
+      const author = item.author || options?.defaultAuthor;
+      return {
+        ...item,
+        ...(author ? { author } : {}),
+        operationId: item.operationId || createId(),
+      };
+    });
+    const input: SuggestionBatchInput = {
+      docId: target,
+      baseVersion: requiredNumber(args, 'baseVersion'),
+      suggestions,
+      ...(optionalString(args, 'commentId')
+        ? { commentId: optionalString(args, 'commentId') }
+        : {}),
+    };
+    return service.proposeBatch(input);
   });
   // Wrap every body once: enrichment on success, raw rethrow on failure.
   const wrapped = new Map<string, ToolSpec>();
   for (const [name, spec] of specs) {
+    const schema = z.object(spec.inputSchema);
     wrapped.set(name, {
       ...spec,
-      execute: async (args, options) => tool(args, await spec.execute(args, options)),
+      execute: async (args, options) => {
+        const parsed = schema.safeParse(args ?? {});
+        if (!parsed.success) {
+          const details = parsed.error.issues
+            .map((issue) => {
+              const fieldPath = issue.path.join('.');
+              return fieldPath ? `${fieldPath}: ${issue.message}` : issue.message;
+            })
+            .join(', ');
+          throw Object.assign(
+            new Error(`Input validation error: Invalid arguments for tool ${name}: ${details}`),
+            { code: 'INVALID_INPUT' },
+          );
+        }
+        const parsedArgs = parsed.data as ToolInput;
+        return tool(parsedArgs, await spec.execute(parsedArgs, options));
+      },
     });
   }
   return wrapped;

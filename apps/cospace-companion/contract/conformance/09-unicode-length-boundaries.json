@@ -1,0 +1,402 @@
+{
+  "scenarios": [
+    {
+      "id": "unicode-length-boundaries",
+      "description": "Public string limits count Unicode code points across identifiers, paths, queries, explanations, comment IDs and batch text, including astral and combining characters.",
+      "clientInfo": { "name": "Unicode Boundary", "version": "1.0.0" },
+      "seed": {
+        "documents": [
+          { "key": "emoji", "content": "😀" },
+          { "key": "combining", "content": "z" },
+          { "key": "batch", "content": "x" },
+          { "key": "author", "content": "q" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "schema/read-doc-id-201-astral",
+          "tool": "space_document_read",
+          "arguments": { "id": { "$repeat": { "text": "😀", "count": 201 } } },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "id",
+              "reason": "Too big: expected string to have <=200 characters"
+            }
+          }
+        },
+        {
+          "id": "read-doc-id-200-astral-valid",
+          "tool": "space_document_read",
+          "arguments": { "id": { "$repeat": { "text": "😀", "count": 200 } } },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "DOCUMENT_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Document not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "schema/create-operation-id-201-astral",
+          "tool": "space_document_create",
+          "arguments": {
+            "text": "# rejected",
+            "operationId": { "$repeat": { "text": "😀", "count": 201 } }
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "operationId",
+              "reason": "Too big: expected string to have <=200 characters"
+            }
+          }
+        },
+        {
+          "id": "create-operation-id-200-astral-valid",
+          "tool": "space_document_create",
+          "arguments": {
+            "text": "# astral operation id",
+            "operationId": { "$repeat": { "text": "😀", "count": 200 } }
+          },
+          "expect": { "success": true, "equals": { "id": { "$kind": "id" } } }
+        },
+        {
+          "id": "schema/create-path-1001-astral",
+          "tool": "space_document_create",
+          "arguments": {
+            "text": "# rejected",
+            "path": { "$repeat": { "text": "😀", "count": 1001 } }
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "path",
+              "reason": "Too big: expected string to have <=1000 characters"
+            }
+          }
+        },
+        {
+          "id": "create-path-1000-astral-valid",
+          "tool": "space_document_create",
+          "arguments": {
+            "text": "# missing folder",
+            "path": { "$repeat": { "text": "😀", "count": 1000 } },
+            "operationId": "unicode-path-max"
+          },
+          "expect": {
+            "success": false,
+            "error": { "code": "FOLDER_NOT_FOUND", "faultDomain": "core" }
+          }
+        },
+        {
+          "id": "schema/find-query-1001-astral",
+          "tool": "space_document_find",
+          "arguments": {
+            "docId": "$emoji.id",
+            "version": 0,
+            "query": { "$repeat": { "text": "😀", "count": 1001 } }
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "query",
+              "reason": "Too big: expected string to have <=1000 characters"
+            }
+          }
+        },
+        {
+          "id": "find-query-1000-astral-valid",
+          "tool": "space_document_find",
+          "arguments": {
+            "docId": "$emoji.id",
+            "version": 0,
+            "query": { "$repeat": { "text": "😀", "count": 1000 } }
+          },
+          "expect": { "success": true, "equals": { "items": [] } }
+        },
+        {
+          "id": "schema/comment-ids-item-201-astral",
+          "tool": "space_comment_list",
+          "arguments": {
+            "docId": "$emoji.id",
+            "commentIds": [{ "$repeat": { "text": "😀", "count": 201 } }]
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "commentIds.0",
+              "reason": "Too big: expected string to have <=200 characters"
+            }
+          }
+        },
+        {
+          "id": "comment-ids-item-200-astral-valid",
+          "tool": "space_comment_list",
+          "arguments": {
+            "docId": "$emoji.id",
+            "commentIds": [{ "$repeat": { "text": "😀", "count": 200 } }]
+          },
+          "expect": { "success": true, "equals": { "items": [], "total": 0, "pending": 0 } }
+        },
+        {
+          "id": "schema/suggest-explanation-201-astral",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$emoji.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 2,
+            "expected": "😀",
+            "replacement": "😀",
+            "explanation": { "$repeat": { "text": "😀", "count": 201 } }
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "explanation",
+              "reason": "Too big: expected string to have <=200 characters"
+            }
+          }
+        },
+        {
+          "id": "suggest-explanation-200-astral-valid",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$emoji.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 2,
+            "expected": "😀",
+            "replacement": "😀",
+            "explanation": { "$repeat": { "text": "😀", "count": 200 } },
+            "operationId": "unicode-explanation-astral"
+          },
+          "expect": { "success": true, "equals": { "suggestion": { "status": "pending" } } }
+        },
+        {
+          "id": "schema/suggest-explanation-202-combining",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$combining.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 0,
+            "expected": "",
+            "replacement": "c",
+            "explanation": { "$repeat": { "text": "é", "count": 101 } }
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "explanation",
+              "reason": "Too big: expected string to have <=200 characters"
+            }
+          }
+        },
+        {
+          "id": "suggest-explanation-200-combining-valid",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$combining.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 0,
+            "expected": "",
+            "replacement": "c",
+            "explanation": { "$repeat": { "text": "é", "count": 100 } },
+            "operationId": "unicode-explanation-combining"
+          },
+          "expect": { "success": true, "equals": { "suggestion": { "status": "pending" } } }
+        },
+        {
+          "id": "schema/suggest-author-33",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$author.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 0,
+            "expected": "",
+            "replacement": "x",
+            "author": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "author",
+              "reason": "Too big: expected string to have <=32 characters, author: Invalid string: must match pattern /^[a-z][a-z0-9-]{1,31}$/u"
+            }
+          }
+        },
+        {
+          "id": "suggest-author-32-valid",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$author.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 1,
+            "expected": "q",
+            "replacement": "Q",
+            "author": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "operationId": "unicode-author-max"
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "suggestion": {
+                "status": "pending",
+                "author": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          }
+        },
+        {
+          "id": "schema/suggestion-id-string-201-astral",
+          "tool": "space_suggestion_list",
+          "arguments": {
+            "docId": "$emoji.id",
+            "suggestionId": { "$repeat": { "text": "😀", "count": 201 } }
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestionId",
+              "reason": "Too big: expected string to have <=200 characters"
+            }
+          }
+        },
+        {
+          "id": "suggestion-id-string-200-astral-valid",
+          "tool": "space_suggestion_list",
+          "arguments": {
+            "docId": "$emoji.id",
+            "suggestionId": { "$repeat": { "text": "😀", "count": 200 } }
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "SUGGESTION_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Suggestion not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "schema/batch-expected-100001-astral",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "suggestions": [
+              {
+                "from": 0,
+                "to": 0,
+                "expected": { "$repeat": { "text": "😀", "count": 100001 } },
+                "replacement": "X",
+                "operationId": "unicode-batch-expected-invalid"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestions.0.expected",
+              "reason": "Too big: expected string to have <=100000 characters"
+            }
+          }
+        },
+        {
+          "id": "batch-expected-100000-astral-valid",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "suggestions": [
+              {
+                "from": 0,
+                "to": 0,
+                "expected": { "$repeat": { "text": "😀", "count": 100000 } },
+                "replacement": "X",
+                "operationId": "unicode-batch-expected-valid"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "ANCHOR_STALE",
+              "faultDomain": "core",
+              "message": "Expected text does not match the document",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "schema/batch-replacement-100001-astral",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "suggestions": [
+              {
+                "from": 0,
+                "to": 0,
+                "expected": "",
+                "replacement": { "$repeat": { "text": "😀", "count": 100001 } },
+                "operationId": "unicode-batch-replacement-invalid"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestions.0.replacement",
+              "reason": "Too big: expected string to have <=100000 characters"
+            }
+          }
+        },
+        {
+          "id": "batch-replacement-100000-astral-valid",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "suggestions": [
+              {
+                "from": 0,
+                "to": 0,
+                "expected": "",
+                "replacement": { "$repeat": { "text": "😀", "count": 100000 } },
+                "operationId": "unicode-batch-replacement-valid"
+              }
+            ]
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "results": [
+                {
+                  "success": true,
+                  "suggestion": { "status": "pending" }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "state": [
+        { "kind": "documentCount", "equals": 5 },
+        { "kind": "document", "target": "$batch", "field": "content", "equals": "x" },
+        { "kind": "suggestionCount", "document": "$emoji", "equals": 1 },
+        { "kind": "suggestionCount", "document": "$combining", "equals": 1 },
+        { "kind": "suggestionCount", "document": "$author", "equals": 1 },
+        { "kind": "suggestionCount", "document": "$batch", "equals": 1 }
+      ]
+    }
+  ]
+}

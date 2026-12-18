@@ -1,0 +1,511 @@
+{
+  "scenarios": [
+    {
+      "id": "suggest-write-replay-atomicity",
+      "description": "Single and batch suggestion writes, comment linking, session author default, replay, conflicts and atomic rollback.",
+      "clientInfo": { "name": "Claude Code", "version": "1.0.0" },
+      "seed": {
+        "documents": [
+          { "key": "doc", "content": "alpha beta gamma delta" },
+          { "key": "batch", "content": "one two" }
+        ],
+        "comments": [
+          { "key": "c1", "document": "doc", "from": 6, "to": 10, "quote": "beta", "body": "change beta" },
+          { "key": "c2", "document": "doc", "from": 11, "to": 16, "quote": "gamma", "body": "change gamma" },
+          { "key": "batchComment", "document": "batch", "from": 4, "to": 7, "quote": "two", "body": "change two" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "suggest-single",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.reference",
+            "baseVersion": 0,
+            "from": 6,
+            "to": 10,
+            "expected": "beta",
+            "replacement": "BETA",
+            "operationId": "conf-suggest-1",
+            "commentId": "$c1.id",
+            "explanation": "Capitalize"
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "docId": "$doc.id",
+              "version": 0,
+              "suggestion": {
+                "status": "pending",
+                "baseVersion": 0,
+                "from": 6,
+                "to": 10,
+                "expected": "beta",
+                "replacement": "BETA",
+                "order": 1,
+                "author": "claude-code",
+                "explanation": "Capitalize"
+              },
+              "reference": "$doc.reference"
+            }
+          }
+        },
+        {
+          "id": "suggest-replay",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.reference",
+            "baseVersion": 0,
+            "from": 6,
+            "to": 10,
+            "expected": "beta",
+            "replacement": "BETA",
+            "operationId": "conf-suggest-1",
+            "commentId": "$c1.id",
+            "explanation": "Capitalize"
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "id": "$steps.suggest-single.id",
+              "suggestion": { "id": "$steps.suggest-single.suggestion.id" }
+            }
+          }
+        },
+        {
+          "id": "suggest-operation-conflict",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.id",
+            "baseVersion": 0,
+            "from": 6,
+            "to": 10,
+            "expected": "beta",
+            "replacement": "BETA2",
+            "operationId": "conf-suggest-1"
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "OPERATION_ID_CONFLICT",
+              "faultDomain": "core",
+              "message": "Operation ID reused with different input",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "suggest-overlap",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.id",
+            "baseVersion": 0,
+            "from": 6,
+            "to": 10,
+            "expected": "beta",
+            "replacement": "B",
+            "operationId": "conf-suggest-overlap"
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "OVERLAPPING_SUGGESTION",
+              "faultDomain": "core",
+              "message": "Suggestion overlaps another pending suggestion",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "suggest-stale-anchor",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.id",
+            "baseVersion": 0,
+            "from": 11,
+            "to": 16,
+            "expected": "nope",
+            "replacement": "GAMMA",
+            "operationId": "conf-suggest-stale"
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "ANCHOR_STALE",
+              "faultDomain": "core",
+              "message": "Expected text does not match the document",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "suggest-missing-comment",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.id",
+            "baseVersion": 0,
+            "from": 11,
+            "to": 16,
+            "expected": "gamma",
+            "replacement": "GAMMA",
+            "operationId": "conf-suggest-missing-comment",
+            "commentId": "missing-comment"
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "COMMENT_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Comment not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "batch-fails-atomically-on-overlap",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$doc.id",
+            "baseVersion": 0,
+            "commentId": "$c2.id",
+            "suggestions": [
+              {
+                "operationId": "atomic-1",
+                "from": 11,
+                "to": 16,
+                "expected": "gamma",
+                "replacement": "GAMMA"
+              },
+              {
+                "operationId": "atomic-2",
+                "from": 6,
+                "to": 10,
+                "expected": "beta",
+                "replacement": "B"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "OVERLAPPING_SUGGESTION",
+              "faultDomain": "core",
+              "message": "Suggestion overlaps another pending suggestion",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "batch-fails-atomically-on-missing-comment",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "commentId": "missing-comment",
+            "suggestions": [
+              {
+                "operationId": "atomic-missing-comment-1",
+                "from": 0,
+                "to": 3,
+                "expected": "one",
+                "replacement": "ONE"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "COMMENT_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Comment not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "batch-success",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.reference",
+            "baseVersion": 0,
+            "commentId": "$batchComment.id",
+            "suggestions": [
+              {
+                "operationId": "batch-success-1",
+                "from": 0,
+                "to": 3,
+                "expected": "one",
+                "replacement": "ONE",
+                "author": "workbuddy"
+              },
+              {
+                "operationId": "batch-success-2",
+                "from": 4,
+                "to": 7,
+                "expected": "two",
+                "replacement": "TWO",
+                "explanation": "Second edit"
+              }
+            ]
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "docId": "$batch.id",
+              "baseVersion": 0,
+              "results": [
+                {
+                  "index": 0,
+                  "operationId": "batch-success-1",
+                  "success": true,
+                  "suggestion": {
+                    "status": "pending",
+                    "expected": "one",
+                    "replacement": "ONE",
+                    "author": "workbuddy"
+                  }
+                },
+                {
+                  "index": 1,
+                  "operationId": "batch-success-2",
+                  "success": true,
+                  "suggestion": {
+                    "status": "pending",
+                    "expected": "two",
+                    "replacement": "TWO",
+                    "author": "claude-code",
+                    "explanation": "Second edit"
+                  }
+                }
+              ],
+              "reference": "$batch.reference"
+            }
+          }
+        },
+        {
+          "id": "batch-replay",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.reference",
+            "baseVersion": 0,
+            "commentId": "$batchComment.id",
+            "suggestions": [
+              {
+                "operationId": "batch-success-1",
+                "from": 0,
+                "to": 3,
+                "expected": "one",
+                "replacement": "ONE",
+                "author": "workbuddy"
+              },
+              {
+                "operationId": "batch-success-2",
+                "from": 4,
+                "to": 7,
+                "expected": "two",
+                "replacement": "TWO",
+                "explanation": "Second edit"
+              }
+            ]
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "results": [
+                {
+                  "operationId": "batch-success-1",
+                  "suggestion": { "id": "$steps.batch-success.results.0.suggestion.id" }
+                },
+                {
+                  "operationId": "batch-success-2",
+                  "suggestion": { "id": "$steps.batch-success.results.1.suggestion.id" }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "batch-operation-conflict",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "suggestions": [
+              {
+                "operationId": "batch-success-1",
+                "from": 0,
+                "to": 3,
+                "expected": "one",
+                "replacement": "CHANGED"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "OPERATION_ID_CONFLICT",
+              "faultDomain": "core",
+              "message": "Operation ID reused with different input",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "schema/suggest-bad-author",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 5,
+            "expected": "alpha",
+            "replacement": "A",
+            "author": "Bad"
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "author",
+              "reason": "Invalid string: must match pattern /^[a-z][a-z0-9-]{1,31}$/u"
+            }
+          }
+        },
+        {
+          "id": "schema/suggest-explanation-too-long",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 5,
+            "expected": "alpha",
+            "replacement": "A",
+            "explanation": { "$repeat": { "text": "a", "count": 201 } }
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "explanation",
+              "reason": "Too big: expected string to have <=200 characters"
+            }
+          }
+        },
+        {
+          "id": "schema/suggest-empty-comment-id",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$doc.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 5,
+            "expected": "alpha",
+            "replacement": "A",
+            "commentId": ""
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "commentId",
+              "reason": "Too small: expected string to have >=1 characters"
+            }
+          }
+        },
+        {
+          "id": "schema/batch-empty",
+          "tool": "space_suggest_batch",
+          "arguments": { "docId": "$batch.id", "baseVersion": 0, "suggestions": [] },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestions",
+              "reason": "Too small: expected array to have >=1 items"
+            }
+          }
+        },
+        {
+          "id": "schema/batch-extra-item-field",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "suggestions": [
+              {
+                "operationId": "batch-bad-field",
+                "from": 0,
+                "to": 3,
+                "expected": "one",
+                "replacement": "ONE",
+                "commentId": "$batchComment.id"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestions.0",
+              "reason": "Unrecognized key: \"commentId\""
+            }
+          }
+        },
+        {
+          "id": "schema/batch-expected-too-long",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "suggestions": [
+              {
+                "operationId": "batch-too-long",
+                "from": 0,
+                "to": 0,
+                "expected": { "$repeat": { "text": "a", "count": 100001 } },
+                "replacement": "X"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestions.0.expected",
+              "reason": "Too big: expected string to have <=100000 characters"
+            }
+          }
+        },
+        {
+          "id": "schema/batch-author-invalid",
+          "tool": "space_suggest_batch",
+          "arguments": {
+            "docId": "$batch.id",
+            "baseVersion": 0,
+            "suggestions": [
+              {
+                "operationId": "batch-bad-author",
+                "from": 0,
+                "to": 3,
+                "expected": "one",
+                "replacement": "ONE",
+                "author": "Bad"
+              }
+            ]
+          },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestions.0.author",
+              "reason": "Invalid string: must match pattern /^[a-z][a-z0-9-]{1,31}$/u"
+            }
+          }
+        }
+      ],
+      "state": [
+        { "kind": "document", "target": "$doc", "field": "version", "equals": 0 },
+        { "kind": "document", "target": "$batch", "field": "version", "equals": 0 },
+        { "kind": "suggestionCount", "document": "$doc", "equals": 1 },
+        { "kind": "comment", "document": "$doc", "target": "$c1", "field": "status", "equals": "processed" },
+        { "kind": "comment", "document": "$doc", "target": "$c2", "field": "status", "equals": "pending" },
+        { "kind": "suggestionCount", "document": "$batch", "equals": 2 },
+        { "kind": "comment", "document": "$batch", "target": "$batchComment", "field": "status", "equals": "processed" }
+      ]
+    }
+  ]
+}

@@ -26,7 +26,7 @@
   "scripts": {
     "acceptance": "node scripts/acceptance.mts",
     "test": "node scripts/check-scope.mts scope node",
-    "precheck": "npm run check:agents && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && node scripts/check-node-floor.mts && npm run verify:architecture",
+    "precheck": "npm run check:agents && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && npm run check:mcp-contract && node scripts/check-node-floor.mts && npm run verify:architecture",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run check:install-commands && npm test && npm run check:copy",
     "check:scope": "node scripts/check-scope.mts scope",
     "check:case": "node scripts/check-scope.mts case",
@@ -63,6 +63,8 @@
     "test:companion": "node scripts/check-scope.mts scope companion",
     "capture:companion-contract": "node scripts/companion-contract.mts",
     "check:companion-contract": "node scripts/companion-contract.mts --check",
+    "generate:mcp-contract": "node scripts/generate-mcp-contract.mts",
+    "check:mcp-contract": "node scripts/generate-mcp-contract.mts --check",
     "sync:companion-skill": "node scripts/check-companion-skill.mts --write",
     "check:companion-skill": "node scripts/check-companion-skill.mts",
     "build:companion-assets": "node scripts/build-companion-assets.mts",

@@ -1,0 +1,148 @@
+{
+  "scenarios": [
+    {
+      "id": "text-and-schema-boundaries",
+      "description": "Empty insertion/deletion text, whitespace normalization, missing fields, and JavaScript safe-integer boundaries.",
+      "clientInfo": { "name": "cospace-conformance", "version": "1.0.0" },
+      "seed": {
+        "documents": [
+          { "key": "insertDoc", "content": "abc" },
+          { "key": "deleteDoc", "content": "abc" },
+          { "key": "spaceDoc", "content": "a b" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "insert-empty-expected",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$insertDoc.id",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 0,
+            "expected": "",
+            "replacement": "X",
+            "explanation": "   ",
+            "operationId": "empty-insert"
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "suggestion": {
+                "status": "pending",
+                "expected": "",
+                "replacement": "X",
+                "before": "",
+                "after": "abc",
+                "explanation": "",
+                "author": "cospace-conformance"
+              }
+            }
+          }
+        },
+        {
+          "id": "delete-empty-replacement",
+          "tool": "space_suggest",
+          "arguments": {
+            "docId": "$deleteDoc.id",
+            "baseVersion": 0,
+            "from": 1,
+            "to": 2,
+            "expected": "b",
+            "replacement": "",
+            "operationId": "empty-delete"
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "suggestion": {
+                "status": "pending",
+                "expected": "b",
+                "replacement": "",
+                "before": "a",
+                "after": "c"
+              }
+            }
+          }
+        },
+        {
+          "id": "find-literal-space",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$spaceDoc.id", "version": 0, "query": " " },
+          "expect": {
+            "success": true,
+            "equals": { "items": [{ "from": 1, "to": 2, "text": " " }] }
+          }
+        },
+        {
+          "id": "max-safe-version-valid-schema",
+          "tool": "space_document_read",
+          "arguments": { "id": "$spaceDoc.id", "version": 9007199254740991, "from": 0, "to": 1 },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "VERSION_CONFLICT",
+              "faultDomain": "core",
+              "message": "Document changed; read it again",
+              "details": { "currentVersion": 0 }
+            }
+          }
+        },
+        {
+          "id": "schema/find-version-above-safe-integer",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$spaceDoc.id", "version": 9007199254740992, "query": "a" },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "version",
+              "reason": "Too big: expected int to be <=9007199254740991"
+            }
+          }
+        },
+        {
+          "id": "schema/read-negative-version",
+          "tool": "space_document_read",
+          "arguments": { "id": "$spaceDoc.id", "version": -1 },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "version",
+              "reason": "Too small: expected number to be >=0"
+            }
+          }
+        },
+        {
+          "id": "schema/find-fractional-version",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$spaceDoc.id", "version": 1.5, "query": "a" },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "version",
+              "reason": "Invalid input: expected int, received number"
+            }
+          }
+        },
+        {
+          "id": "schema/read-missing-id",
+          "tool": "space_document_read",
+          "arguments": {},
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "id",
+              "reason": "Invalid input: expected string, received undefined"
+            }
+          }
+        }
+      ],
+      "state": [
+        { "kind": "documentCount", "equals": 3 },
+        { "kind": "document", "target": "$insertDoc", "field": "content", "equals": "abc" },
+        { "kind": "suggestionCount", "document": "$insertDoc", "equals": 1 },
+        { "kind": "suggestionCount", "document": "$deleteDoc", "equals": 1 }
+      ]
+    }
+  ]
+}

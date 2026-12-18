@@ -1,0 +1,96 @@
+{
+  "scenarios": [
+    {
+      "id": "instructions-and-empty-results",
+      "description": "Collaboration instructions in full reads and empty result shapes across listing tools.",
+      "seed": {
+        "documents": [
+          { "key": "doc", "content": "hello" },
+          { "key": "plain", "content": "world" }
+        ],
+        "instructions": [
+          { "scope": "global", "content": "Global rule", "baseVersion": 0, "operationId": "seed-global-rule" },
+          {
+            "scope": "document",
+            "document": "doc",
+            "content": "Doc rule",
+            "baseVersion": 0,
+            "operationId": "seed-doc-rule"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "read-with-both-preferences",
+          "tool": "space_document_read",
+          "arguments": { "id": "$doc.id" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "content": "hello",
+              "collaboration": { "instructions": "Global rule\n\nDoc rule" },
+              "comments": [],
+              "suggestions": []
+            }
+          }
+        },
+        {
+          "id": "read-plain-with-global",
+          "tool": "space_document_read",
+          "arguments": { "id": "$plain.id" },
+          "expect": {
+            "success": true,
+            "equals": { "content": "world", "collaboration": { "instructions": "Global rule" } }
+          }
+        },
+        {
+          "id": "read-range-omits-preferences",
+          "tool": "space_document_read",
+          "arguments": { "id": "$doc.id", "version": 0, "from": 0, "to": 5 },
+          "expect": {
+            "success": true,
+            "equals": {
+              "docId": "$doc.id",
+              "version": 0,
+              "from": 0,
+              "to": 5,
+              "content": "hello",
+              "reference": "$doc.reference"
+            }
+          }
+        },
+        {
+          "id": "empty-folder-tree",
+          "tool": "space_folder_list",
+          "arguments": {},
+          "expect": { "success": true, "equals": { "items": [], "nextCursor": { "$kind": "absent" } } }
+        },
+        {
+          "id": "empty-comments",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$plain.id" },
+          "expect": {
+            "success": true,
+            "equals": { "total": 0, "pending": 0, "items": [], "nextCursor": { "$kind": "absent" } }
+          }
+        },
+        {
+          "id": "empty-suggestions",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$plain.id" },
+          "expect": { "success": true, "equals": { "suggestions": [] } }
+        },
+        {
+          "id": "empty-search",
+          "tool": "space_document_find",
+          "arguments": { "docId": "$plain.id", "version": 0, "query": "missing" },
+          "expect": { "success": true, "equals": { "items": [], "nextCursor": { "$kind": "absent" } } }
+        }
+      ],
+      "state": [
+        { "kind": "instructions", "scope": "global", "field": "content", "equals": "Global rule" },
+        { "kind": "instructions", "scope": "document", "document": "$doc", "field": "content", "equals": "Doc rule" }
+      ]
+    }
+  ]
+}

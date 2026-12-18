@@ -14,6 +14,7 @@ import {
 } from './service-schema.ts';
 
 export const MCP_KERNEL_BRIDGE_VERSION = 1;
+export const MCP_KERNEL_BRIDGE_MAX_ARGUMENTS = 4;
 export interface McpKernelBridgeRequestMap {
   createDocument: readonly [input: ReviewApiRequestMap['createDocument']];
   readReviewDocument: readonly [docId: string];
@@ -43,7 +44,7 @@ export type KernelBridgeTransport = <Method extends McpKernelBridgeMethod>(
 ) => Promise<unknown>;
 
 export function packKernelArguments(args: readonly unknown[]) {
-  if (!Array.isArray(args) || args.length > 4)
+  if (!Array.isArray(args) || args.length > MCP_KERNEL_BRIDGE_MAX_ARGUMENTS)
     throw Object.assign(new Error('Invalid kernel bridge arguments'), {
       code: 'INVALID_INPUT',
       faultDomain: 'edge',
@@ -60,7 +61,7 @@ export function unpackKernelArguments(payload: unknown): unknown[] {
     !envelope ||
     envelope.kernelBridgeVersion !== MCP_KERNEL_BRIDGE_VERSION ||
     !Array.isArray(envelope.kernelArguments) ||
-    envelope.kernelArguments.length > 4 ||
+    envelope.kernelArguments.length > MCP_KERNEL_BRIDGE_MAX_ARGUMENTS ||
     Object.keys(envelope).some((key) => !['kernelBridgeVersion', 'kernelArguments'].includes(key))
   ) {
     throw Object.assign(new Error('Invalid kernel bridge envelope'), {

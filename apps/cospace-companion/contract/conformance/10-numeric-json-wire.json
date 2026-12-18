@@ -1,0 +1,277 @@
+{
+  "scenarios": [
+    {
+      "id": "numeric-json-wire",
+      "description": "Raw JSON numbers with integral float/exponent spellings pass schema validation only when the execution layer consumes the same numeric value; negatives, fractions and safe-integer bounds stay rejected.",
+      "clientInfo": { "name": "Numeric Wire", "version": "1.0.0" },
+      "seed": {
+        "documents": [
+          { "key": "doc", "content": "abc" },
+          { "key": "doc2", "content": "def" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "raw-folder-limit-integer-float",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":1.0}",
+          "expect": { "success": true, "equals": { "items": [] } }
+        },
+        {
+          "id": "raw-folder-limit-exponent",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":1e0}",
+          "expect": { "success": true, "equals": { "items": [] } }
+        },
+        {
+          "id": "raw-folder-limit-max-float",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":100.0}",
+          "expect": { "success": true, "equals": { "items": [] } }
+        },
+        {
+          "id": "schema/raw-folder-limit-zero-float",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":0.0}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "limit",
+              "reason": "Too small: expected number to be >=1"
+            }
+          }
+        },
+        {
+          "id": "schema/raw-folder-limit-negative-zero",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":-0.0}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "limit",
+              "reason": "Too small: expected number to be >=1"
+            }
+          }
+        },
+        {
+          "id": "schema/raw-folder-limit-negative-float",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":-1.0}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "limit",
+              "reason": "Too small: expected number to be >=1"
+            }
+          }
+        },
+        {
+          "id": "schema/raw-folder-limit-fraction",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":1.5}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "limit",
+              "reason": "Invalid input: expected int, received number"
+            }
+          }
+        },
+        {
+          "id": "schema/raw-folder-limit-above-max",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":101.0}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "limit",
+              "reason": "Too big: expected number to be <=100"
+            }
+          }
+        },
+        {
+          "id": "schema/raw-folder-limit-safe-max",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":9007199254740991}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "limit",
+              "reason": "Too big: expected number to be <=100"
+            }
+          }
+        },
+        {
+          "id": "schema/raw-folder-limit-over-safe",
+          "tool": "space_folder_list",
+          "rawArguments": "{\"limit\":9007199254740992}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "limit",
+              "reason": "Too big: expected int to be <=9007199254740991, limit: Too big: expected number to be <=100"
+            }
+          }
+        },
+        {
+          "id": "raw-read-range-integer-floats",
+          "tool": "space_document_read",
+          "rawArguments": "{\"id\":\"$doc.id\",\"version\":0.0,\"from\":0.0,\"to\":1e0}",
+          "expect": {
+            "success": true,
+            "equals": {
+              "docId": "$doc.id",
+              "version": 0,
+              "from": 0,
+              "to": 1,
+              "content": "a"
+            }
+          }
+        },
+        {
+          "id": "raw-read-range-negative-zero",
+          "tool": "space_document_read",
+          "rawArguments": "{\"id\":\"$doc.id\",\"version\":-0.0,\"from\":-0.0,\"to\":1.0}",
+          "expect": {
+            "success": true,
+            "equals": { "docId": "$doc.id", "version": 0, "from": 0, "to": 1, "content": "a" }
+          }
+        },
+        {
+          "id": "raw-read-safe-max-version",
+          "tool": "space_document_read",
+          "rawArguments": "{\"id\":\"$doc.id\",\"version\":9007199254740991}",
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "VERSION_CONFLICT",
+              "faultDomain": "core",
+              "message": "Document changed; read it again",
+              "details": { "currentVersion": 0 }
+            }
+          }
+        },
+        {
+          "id": "raw-suggest-integer-floats",
+          "tool": "space_suggest",
+          "rawArguments": "{\"docId\":\"$doc.id\",\"baseVersion\":0.0,\"from\":1.0,\"to\":2.0,\"expected\":\"b\",\"replacement\":\"B\",\"operationId\":\"raw-float-suggest\"}",
+          "expect": {
+            "success": true,
+            "equals": {
+              "docId": "$doc.id",
+              "suggestion": {
+                "status": "pending",
+                "baseVersion": 0,
+                "from": 1,
+                "to": 2,
+                "expected": "b",
+                "replacement": "B"
+              }
+            }
+          }
+        },
+        {
+          "id": "raw-suggest-exponent-ints",
+          "tool": "space_suggest",
+          "rawArguments": "{\"docId\":\"$doc2.id\",\"baseVersion\":0e0,\"from\":1e0,\"to\":2e0,\"expected\":\"e\",\"replacement\":\"E\",\"operationId\":\"raw-exp-suggest\"}",
+          "expect": {
+            "success": true,
+            "equals": {
+              "docId": "$doc2.id",
+              "suggestion": {
+                "status": "pending",
+                "baseVersion": 0,
+                "from": 1,
+                "to": 2,
+                "expected": "e",
+                "replacement": "E"
+              }
+            }
+          }
+        },
+        {
+          "id": "raw-suggestion-id-zero",
+          "tool": "space_suggestion_list",
+          "rawArguments": "{\"docId\":\"$doc.id\",\"suggestionId\":0}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestionId",
+              "reason": "Too small: expected number to be >0"
+            }
+          }
+        },
+        {
+          "id": "raw-suggestion-id-zero-float",
+          "tool": "space_suggestion_list",
+          "rawArguments": "{\"docId\":\"$doc.id\",\"suggestionId\":0.0}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestionId",
+              "reason": "Too small: expected number to be >0"
+            }
+          }
+        },
+        {
+          "id": "raw-suggestion-id-negative-zero",
+          "tool": "space_suggestion_list",
+          "rawArguments": "{\"docId\":\"$doc.id\",\"suggestionId\":-0.0}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestionId",
+              "reason": "Too small: expected number to be >0"
+            }
+          }
+        },
+        {
+          "id": "raw-suggestion-id-fraction",
+          "tool": "space_suggestion_list",
+          "rawArguments": "{\"docId\":\"$doc.id\",\"suggestionId\":1.5}",
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestionId",
+              "reason": "Invalid input"
+            }
+          }
+        },
+        {
+          "id": "raw-suggestion-id-one-float",
+          "tool": "space_suggestion_list",
+          "rawArguments": "{\"docId\":\"$doc.id\",\"suggestionId\":1.0}",
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "SUGGESTION_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Suggestion not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "raw-suggestion-id-exponent",
+          "tool": "space_suggestion_list",
+          "rawArguments": "{\"docId\":\"$doc.id\",\"suggestionId\":1e0}",
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "SUGGESTION_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Suggestion not found",
+              "details": {}
+            }
+          }
+        }
+      ],
+      "state": [
+        { "kind": "documentCount", "equals": 2 },
+        { "kind": "suggestionCount", "document": "$doc", "equals": 1 },
+        { "kind": "suggestionCount", "document": "$doc2", "equals": 1 },
+        { "kind": "document", "target": "$doc", "field": "version", "equals": 0 }
+      ]
+    }
+  ]
+}
