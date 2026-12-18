@@ -4,32 +4,167 @@
 
 分支：`feat/phase-5-cross-language-conformance`
 
-实现提交：`dcb4420`（`feat(mcp): unify cross-language contract and conformance`）
+初始实现提交：`dcb4420`（`feat(mcp): unify cross-language contract and conformance`）
+
+最终审计返修提交：`73ce016`（`fix(mcp): close cross-language conformance audit gaps`）
 
 本报告单独提交；最新 HEAD 以 `git log` 为准。未合并、未打标签、未发布。
 
 范围：MCP 工具公共契约、TypeScript/Rust 工具行为一致性、共享 Conformance 测试、跨语言防退化门禁、CI、文档与验证。未修改 Phase 1 Review API / Dispatcher、Phase 2 Typed Service Port、Phase 3 Domain Model / Invariants / Decoder / SQLite / IndexedDB、Phase 4 Document Session Controller / React UI、DSH 宿主或 Rust 原生运行架构。
 
-## 0. 最终验证结果（提交后复跑）
+## 0A. 最终审计返修（P1-01、P1-02、P1-03、P2 两项）
+
+审计返修在原有 Phase 5 架构上做最小修改，没有新增 workspace package、npm/Cargo
+依赖、通用生成框架或运行时桥接，也没有改动 Phase 1–4 的业务模块边界。
+
+### 0A.1 P1-01 Unicode 字符串长度一致性
+
+- **复现与根因：** 先扩展共享 conformance fixture，再用真实入口运行：
+  `09-unicode-length-boundaries.json` 在修复前的运行失败于 DSH native 接受
+  超长输入（例如 1001 个 `😀` 的 `path`、201 个 `😀` 的 `operationId`）。补上
+  DSH 共享校验后，真实 Kernel 仍拒绝 schema 已接受的 200 个 `😀` 的
+  `explanation`，暴露 `packages/review-core/src/suggestions.ts` 按 UTF-16
+  `.length` 检查 200，而 Zod/JSON Schema 按 Unicode 码点。
+- **统一规范：** 公共字符串上限统一按 Unicode code point（Unicode scalar
+  value）计数；组合字符各自计数，不按 grapheme cluster；仅 `from`/`to`/anchor/
+  suggestion range 使用 UTF-16 code unit，切分 surrogate pair 仍非法。Zod、
+  generated JSON Schema、Rust `chars().count()`/`bounded_text` 与 Kernel
+  `normalizeExplanation` 使用同一单位。
+- **覆盖：** 新建 fixture 对 `docId`、`operationId`、`path`、`query`、
+  `commentIds[]` item、`explanation`、`suggestionId` 字符串、batch
+  `expected`/`replacement`、author 的 max/max+1、组合字符及 emoji（非 BMP）
+  做有效/无效两侧断言；并验证合法值可真正进入业务执行（例如 200 个 emoji
+  的 explanation 成功创建 pending suggestion，100000 个 emoji 的 batch
+  replacement 成功落库）。同时消除 `limit` 上冗余的
+  `nonNegativeInteger.min(1)` 双诊断，保留 `limit>=1` 与 `<=100` 约束。
+
+### 0A.2 P1-02 JSON 数值校验与执行一致性
+
+- **复现与根因：** 新 fixture `10-numeric-json-wire.json` 使用真实 Rust wire
+  原始 JSON 词法（不经过 JavaScript `JSON.stringify` 重写）。修复前
+  `space_folder_list {"limit":1.0}` / `1e0`、`space_document_read` 的
+  `version:0.0` / `from:0.0` / `to:1e0`、`space_suggest` 的 `baseVersion:0.0`
+  等虽通过 Rust `check_integer`，随后在 `json.rs` 的
+  `required_u64`/`optional_u64` 因 `as_u64()` 对 f64 `1.0` 返回 `None` 而变成
+  `INVALID_INPUT`。
+- **修复：** `json::integer_value`/`integer_text` 成为校验和执行共享的 JSON
+  数字语义：接受 `1`、`1.0`、`1e0`、`0.0`、`-0.0` 及 safe integer 范围内的
+  有限整值，拒绝负数、分数、非有限值及 `>9007199254740991`；`required_u64`、
+  `optional_u64` 与 `tools.rs` 的 `suggestionId` 数值转换共用它
+  （`1.0`/`1e0` → `"1"`）。`check_integer` 使用同一判定，并保留 Zod 的实际
+  诊断（如 `limit: -1.0` 的单一 minimum、`suggestionId` union 的 `Invalid
+input`、超 safe 且超上限的合并诊断）。
+- **覆盖与状态：** 原始 wire fixture 验证接受后能实际读取文档范围/创建建议、
+  拒绝不会改变文档/建议计数；Rust 单元测试直接覆盖 `integer_value`、
+  `integer_text`、`required_u64`/`optional_u64` 的数值词法；错误分类与既有
+  safety/schema 约束未被放宽。
+
+### 0A.3 P1-03 真实 DSH Native Tool Adapter 纳入 Conformance
+
+- **核实：** `adapters/dsh/server/native-tools.ts` 直接把 `args` 交给共享
+  `spec.execute`；仓库中没有证据表明外部 DSH 宿主会对 `parameters` 执行完整
+  Zod 约束（现有 host 测试仅验证注册的 schema/可序列化与渲染）。因此不能依赖
+  宿主二次校验。修复前直接执行真实 DSH native tool 时，`limit:0`、`limit:101`、
+  空 `operationId`、非法 author、非法 `status`、非数组 `commentIds`、batch
+  item 多余字段等会被接受或绕过，直接测试在修复前失败。
+- **修复位置：** 在共享 `createToolSpecs` 包装层、任何业务 handler 之前，用
+  canonical `z.object(spec.inputSchema)` 执行验证；MCP SDK 仍先做自己的
+  `isError` 校验，DSH native 入口因此也先校验再执行。错误以已知
+  `INVALID_INPUT` 进入 DSH 的既有 `toToolDefinition` 错误映射，抛出
+  `INVALID_INPUT: Input validation error: Invalid arguments for tool ...: path:
+reason`；schema 多 issue 的格式化与 TypeScript MCP SDK 一致。
+- **真实三方 conformance：** Runner 现在对每个共享场景分别创建独立 SQLite
+  Kernel 并执行 TypeScript MCP、Rust MCP、DSH native adapter 三条真实链路；
+  DSH 抛错传输、默认 author `agent`（无 session identity）与缺失可选 host
+  links 被显式归一化，所有业务 payload/state/错误分类均独立断言；每个
+  schema/error 步骤都验证失败前后业务状态未变。新增
+  `test/mcp-audit-remediation.test.ts` 用真实
+  `createHarness('SQLite')` + `createToolSpecs` + `toToolDefinition` 直接
+  覆盖所列 P1-03 非法参数，并断言文档/建议数不变。
+
+### 0A.4 P2 修复
+
+- **P2-01 Runner 上下文与不透明 Cursor：** 原 runner 将 TypeScript 的归一化
+  payload 写入 Rust 的 `$steps`，会把 TS 的 cursor/生成 ID 泄漏给另一实现。
+  现每个 Harness 独立保存自己的原始 success payload（用于后继 `$steps`
+  resolution），比较时仅对非公共 `nextCursor` token 字节做 masking；分页
+  `items`/total/顺序/nextCursor 有无仍严格比较，cursor 跨 runtime 互换不作
+  承诺。另修复 runner stdout 分块 UTF-8 解码（`StringDecoder`），避免大
+  emoji 响应在 Node chunk 边界被错误替换为 U+FFFD；新增 cursor masking
+  单元断言，所有分页 fixture 通过三条路径。
+- **P2-02 Schema → Rust Validator 防漂移门禁：** 在 Rust
+  `mcp::tools::validate::schema_drift_tests` 中直接读取生成的
+  `mcp-contract.json` catalog input schemas，递归派生有效输入和字段类型/
+  必填/数组/strict object/枚举/字符串码点边界/整数 safe/float 边界 probes，
+  对每个工具运行真实 `validate_schema`。如果新增字段、改类型/枚举/上下限、
+  删除必填或放宽 strict object 而 validator 未同步，测试即失败。执行了一次
+  受控 mutation 验证：临时给 `space_document_create.inputSchema.properties`
+  增加 `driftProbe`（未提交），测试明确失败
+  `space_document_create wrong type at driftProbe`（退出 101）；随后
+  `npm run generate:mcp-contract` 恢复生成物、生成物与备份逐字节一致、测试
+  通过。未引入任何新通用生成器。
+
+### 0A.5 最终验证（返修提交 `73ce016`）
+
+环境同第 0 节（本机 Node `v26.15.0`，CI workflow 仍固定 Node 24）；完整检查
+使用工作区 npm cache。所有命令均在最终代码上执行：
+
+| 命令                                                                                   | 结果                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run check`                                                                        | **EXIT 0**；**689 tests：682 pass、0 fail、7 skipped**（含 `mcp-audit-remediation` 4 项、conformance 13 项、`mcp-contract` 3 项、typed-service 架构 8 项等完整 Node 集合）。                                                                            |
+| `npm run check:coverage`                                                               | **EXIT 0**；review-core **87.97%**（797/906，floor 81.70%）、storage-indexeddb **82.45%**（498/604，80.80%）、storage-sqlite **74.21%**（590/795，73.80%）、transport-http **68.00%**（153/225，62.70%）、transport-mcp **87.83%**（303/345，74.20%）。 |
+| `npm run typecheck` / `npm run lint` / `npm run format:check`                          | **EXIT 0**。                                                                                                                                                                                                                                            |
+| `npm run check:mcp-contract`                                                           | **EXIT 0**；8 tools / 5 protocol revisions / bridge current；生成物未漂移。                                                                                                                                                                             |
+| `npm run check:companion-contract` / `check:companion-codes` / `check:companion-skill` | **EXIT 0**；30 exchanges、72 safe codes、embedded skill/version 均 current。                                                                                                                                                                            |
+| `npm run test:companion`（完整 `cargo test --locked`，51 lib unit + integration）      | **EXIT 0**；**89 passed**（含新增 3 个 Rust unit：整数语义/读取、schema-derived drift）。                                                                                                                                                               |
+| `cargo clippy --locked --all-targets -- -D warnings` / `cargo fmt --check`             | **EXIT 0**。                                                                                                                                                                                                                                            |
+| `npm run verify:dsh-package`                                                           | **EXIT 0**；DSH client/plugin/market、架构与包内容校验通过。                                                                                                                                                                                            |
+| `npm run build:browser-extension` + store 模式包校验                                   | **EXIT 0**；25 files verified。                                                                                                                                                                                                                         |
+| `npm run pack:check --prefix apps/agent-co-space`                                      | **EXIT 0**。                                                                                                                                                                                                                                            |
+| `npm run build:companion`（release）                                                   | **EXIT 0**；macOS arm64 release 3.3 MiB；未引入 Node 运行时。                                                                                                                                                                                           |
+| `COSPACE_E2E_CHROME=.../Google Chrome for Testing ... npm run e2e:companion`           | **EXIT 0**；真实 Chrome for Testing + 验证后的 unpacked extension + Native Messaging Host + Rust Companion；**37/37 assertions passed**，identity sha=`73ce016631335896a82a2dfbfb352ffbdcc0e6cc`，含 MCP/文档/Popup/Sidebar/建议决定/离线重连。         |
+| `git diff --check`                                                                     | **EXIT 0**。                                                                                                                                                                                                                                            |
+
+### 0A.6 返修代码规模、隔离边界与剩余风险
+
+- 返修 diff（`98acfed..73ce016`）：+1,792 / -100 行；主要增量是 Rust 完整
+  schema-derived 测试（约 400 行）、两个共享 fixtures（679 行）、P1 回归
+  test/runner 与 Rust 数值/诊断对齐；无新 package、无新依赖、无新 Bridge/
+  WASM/FFI、Rust 仍无 Node.js。
+- **架构保护：** Phase 1 Review API/Dispatcher、Phase 2 `ReviewToolService`
+  端口、Phase 3 Canonical Domain Model/Invariants/Decoder/SQLite/IndexedDB、
+  Phase 4 Document Session Controller/React UI 均未重构；仅修复 Kernel
+  `normalizeExplanation` 的码点计数与共享边界校验。
+- **未改变/已知边界：** Phase 4 Host 发送崩溃窗口等既有技术债仍未处理；
+  cursor 仍不承诺跨 runtime 互换（仅非公共字节比较被 mask，业务结果严格
+  比较）；`reviewUrl`/`documentLink` 仍是宿主可选 enrichment；本机无 Node 24，
+  CI 固定 Node 24；独立交叉目标 C 编译器在本机仍不可用，未声称 Linux/Windows
+  交叉编译通过。外部真实 DSH 桌面进程仍未被本仓库自动化启动；DSH 证据是
+  其真实插件注册路径/真实 `ToolDefinition` execute/SQLite Kernel 的进程内
+  调用链与包验证。
+- **状态：** 返修提交 `73ce016631335896a82a2dfbfb352ffbdcc0e6cc`；等待人工
+  终审，未合并、未发布、未开启 Phase 6。
+
+## 0. 初始实现验证结果（`dcb4420`，历史记录）
 
 环境：macOS 15/26 宿主（darwin arm64），Node `v26.15.0`（满足仓库 `>=22.22.2`；本机没有 Node 24），Rust `1.100.1` / Cargo `1.100.1`。因为工作区外 `~/.npm` 缓存由其他用户创建，完整检查使用工作区内 `npm_config_cache=.cache/npm-check`；`acceptance` 生命周期测试需要 macOS `ps`。这两项是环境前置条件，未修改测试来放宽。
 
-| 命令 | 结果 |
-| --- | --- |
-| `npm run check` | **EXIT 0**；包含 `typecheck`、ESLint、Prettier、`check:install-commands`、`precheck`、全部 Node 测试、`check:copy`。682 tests：675 pass、0 fail、7 skipped（既有平台/宿主条件跳过）。 |
-| `npm run check:coverage` | **EXIT 0**；同一 Node 测试集与覆盖率门禁通过：review-core **87.94%**（floor 81.70%）、storage-indexeddb **82.45%**（80.80%）、storage-sqlite **74.18%**（73.80%）、transport-http **68.30%**（62.70%）、transport-mcp **86.79%**（74.20%）。 |
-| `npm run precheck` | **EXIT 0**；agents、popup tokens、locales、site-base、companion codes、mcp-contract、node-floor、架构边界全部通过。 |
-| `npm run check:mcp-contract` | **EXIT 0**；8 tools、5 protocol revisions、bridge contract 与生成文件一致。 |
-| `npm run check:companion-contract` / `check:companion-codes` / `check:companion-skill` | **EXIT 0**；30 条历史 wire 交换、72 safe error codes、skill/version 均一致。 |
-| `npm run test:companion` / `cargo test --locked` | **EXIT 0**；48 unit + 38 integration/doc test（共 86 passed）。 |
-| `cargo clippy --locked --all-targets -- -D warnings` / `cargo fmt --check` | **EXIT 0**。 |
-| `npm run check:knip` | **EXIT 0**（report-only；无新增依赖/包）。 |
-| `npm run verify:dsh-package` | **EXIT 0**；重新构建 DSH client、plugin、market，架构校验、包内容校验与 `npm pack --dry-run` 通过。 |
-| `npm run build:browser-extension` + `verify-extension-package.mts <unpacked> --store` | **EXIT 0**；25 files verified，store 模式通过。 |
-| `npm run pack:check --prefix apps/agent-co-space` | **EXIT 0**；历史参考包可构建/可打包，未指向用户安装。 |
-| `npm run build:companion` | **EXIT 0**；release binary 3,501,056 bytes（约 3.3 MiB），native arm64 Mach-O。 |
-| `COSPACE_E2E_CHROME=.../Google Chrome for Testing ... npm run e2e:companion` | **EXIT 0**；真实 Chrome for Testing + 解包验证后的 extension + Native Messaging Host + Rust Companion；sha=`dcb4420575604efe838f0e56f7e02abd211a91c7`，**37/37 assertions passed**，含 MCP/文档、Popup、Sidebar、建议与决定、离线/重连。 |
-| `git diff --check` | **EXIT 0**。 |
+| 命令                                                                                   | 结果                                                                                                                                                                                                                                         |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run check`                                                                        | **EXIT 0**；包含 `typecheck`、ESLint、Prettier、`check:install-commands`、`precheck`、全部 Node 测试、`check:copy`。682 tests：675 pass、0 fail、7 skipped（既有平台/宿主条件跳过）。                                                        |
+| `npm run check:coverage`                                                               | **EXIT 0**；同一 Node 测试集与覆盖率门禁通过：review-core **87.94%**（floor 81.70%）、storage-indexeddb **82.45%**（80.80%）、storage-sqlite **74.18%**（73.80%）、transport-http **68.30%**（62.70%）、transport-mcp **86.79%**（74.20%）。 |
+| `npm run precheck`                                                                     | **EXIT 0**；agents、popup tokens、locales、site-base、companion codes、mcp-contract、node-floor、架构边界全部通过。                                                                                                                          |
+| `npm run check:mcp-contract`                                                           | **EXIT 0**；8 tools、5 protocol revisions、bridge contract 与生成文件一致。                                                                                                                                                                  |
+| `npm run check:companion-contract` / `check:companion-codes` / `check:companion-skill` | **EXIT 0**；30 条历史 wire 交换、72 safe error codes、skill/version 均一致。                                                                                                                                                                 |
+| `npm run test:companion` / `cargo test --locked`                                       | **EXIT 0**；48 unit + 38 integration/doc test（共 86 passed）。                                                                                                                                                                              |
+| `cargo clippy --locked --all-targets -- -D warnings` / `cargo fmt --check`             | **EXIT 0**。                                                                                                                                                                                                                                 |
+| `npm run check:knip`                                                                   | **EXIT 0**（report-only；无新增依赖/包）。                                                                                                                                                                                                   |
+| `npm run verify:dsh-package`                                                           | **EXIT 0**；重新构建 DSH client、plugin、market，架构校验、包内容校验与 `npm pack --dry-run` 通过。                                                                                                                                          |
+| `npm run build:browser-extension` + `verify-extension-package.mts <unpacked> --store`  | **EXIT 0**；25 files verified，store 模式通过。                                                                                                                                                                                              |
+| `npm run pack:check --prefix apps/agent-co-space`                                      | **EXIT 0**；历史参考包可构建/可打包，未指向用户安装。                                                                                                                                                                                        |
+| `npm run build:companion`                                                              | **EXIT 0**；release binary 3,501,056 bytes（约 3.3 MiB），native arm64 Mach-O。                                                                                                                                                              |
+| `COSPACE_E2E_CHROME=.../Google Chrome for Testing ... npm run e2e:companion`           | **EXIT 0**；真实 Chrome for Testing + 解包验证后的 extension + Native Messaging Host + Rust Companion；sha=`dcb4420575604efe838f0e56f7e02abd211a91c7`，**37/37 assertions passed**，含 MCP/文档、Popup、Sidebar、建议与决定、离线/重连。     |
+| `git diff --check`                                                                     | **EXIT 0**。                                                                                                                                                                                                                                 |
 
 交叉编译检查尝试：`cargo check --target x86_64-unknown-linux-gnu` 与
 `cargo check --target x86_64-pc-windows-gnu` 均因本机缺少对应交叉 C 编译器
@@ -93,16 +228,16 @@
 
 ## 3. 公共工具实现与所有权矩阵
 
-| 工具 | TypeScript 执行职责 | Rust 执行职责 | 权威业务所有者 |
-| --- | --- | --- | --- |
+| 工具                    | TypeScript 执行职责                                                                       | Rust 执行职责                                                            | 权威业务所有者                                                 |
+| ----------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------- |
 | `space_document_create` | 契约参数归一化、路径/parent 互斥校验、reference/enrichment；经 `ReviewToolService` 写文档 | 同一校验、路径解析、bridge 转发、结果形状；经 `createDocument` 调 Kernel | Review Kernel；文件夹路径/树不变式在 Kernel，工具层仅解析/映射 |
-| `space_document_read` | 解析 `space:` ref、读取文档/协作指令、UTF-16 range 校验、视图 shaping | 同一解析/range/视图 shaping；bridge 调用读取文档/指令 | Review Kernel 文档/评论/建议/协作数据与权限无关规则 |
-| `space_document_find` | UTF-16 源位置字面量搜索、上下文窗口、cursor/fingerprint | 独立 Rust regex 实现相同规范；bridge 读取文档 | 工具层搜索规范 + Kernel 文档内容/版本 |
-| `space_folder_list` | 读取树 snapshot、生成相对路径、码点排序、分页 | 同一路径/排序/分页规范；bridge 读取树 | Kernel 树数据/顺序；工具层展示排序与分页 |
-| `space_comment_list` | 评论状态/ID 过滤、分页、`agent` 视图映射 | 同一过滤/分页/shaping 规范；bridge 读取文档 | Kernel 评论、处理状态与关联 |
-| `space_suggest` | Schema/参数校验、作者/操作 ID 归一化、comment 关联分支；经 service 调 Kernel | 同一校验/作者默认/操作 ID/bridge 映射 | Review Kernel（范围/重叠/anchor/元数据/幂等） |
-| `space_suggestion_list` | 状态/ID 过滤、结果 shaping；经 service 读取历史 | 同一枚举/ID/状态处理；bridge `listSuggestions` | Review Kernel 建议历史与状态 |
-| `space_suggest_batch` | 严格 batch item 校验、作者/操作 ID 归一化、原子提交；经 service 调 Kernel | 同一严格校验/默认/bridge 映射；调用 `proposeBatchWithComment` | Review Kernel 批量原子事务、冲突与重放 |
+| `space_document_read`   | 解析 `space:` ref、读取文档/协作指令、UTF-16 range 校验、视图 shaping                     | 同一解析/range/视图 shaping；bridge 调用读取文档/指令                    | Review Kernel 文档/评论/建议/协作数据与权限无关规则            |
+| `space_document_find`   | UTF-16 源位置字面量搜索、上下文窗口、cursor/fingerprint                                   | 独立 Rust regex 实现相同规范；bridge 读取文档                            | 工具层搜索规范 + Kernel 文档内容/版本                          |
+| `space_folder_list`     | 读取树 snapshot、生成相对路径、码点排序、分页                                             | 同一路径/排序/分页规范；bridge 读取树                                    | Kernel 树数据/顺序；工具层展示排序与分页                       |
+| `space_comment_list`    | 评论状态/ID 过滤、分页、`agent` 视图映射                                                  | 同一过滤/分页/shaping 规范；bridge 读取文档                              | Kernel 评论、处理状态与关联                                    |
+| `space_suggest`         | Schema/参数校验、作者/操作 ID 归一化、comment 关联分支；经 service 调 Kernel              | 同一校验/作者默认/操作 ID/bridge 映射                                    | Review Kernel（范围/重叠/anchor/元数据/幂等）                  |
+| `space_suggestion_list` | 状态/ID 过滤、结果 shaping；经 service 读取历史                                           | 同一枚举/ID/状态处理；bridge `listSuggestions`                           | Review Kernel 建议历史与状态                                   |
+| `space_suggest_batch`   | 严格 batch item 校验、作者/操作 ID 归一化、原子提交；经 service 调 Kernel                 | 同一严格校验/默认/bridge 映射；调用 `proposeBatchWithComment`            | Review Kernel 批量原子事务、冲突与重放                         |
 
 ## 4. 权威跨语言契约及派生关系
 
@@ -199,21 +334,24 @@
 
 ## 9. 共享 Conformance Fixture 结构与覆盖
 
-`apps/cospace-companion/contract/conformance/*.json` 共 8 个语言无关文件、
-1821 行，含 8 个场景组（`create-read-folders`、`search-pagination`、
+`apps/cospace-companion/contract/conformance/*.json` 共 10 个语言无关文件、
+2,500 行，含 10 个场景组（`create-read-folders`、`search-pagination`、
 `comment-filters`、`suggestion-lifecycle-and-filters`、
 `suggest-write-replay-atomicity`、`instructions-and-empty-results`、
 `generated-operation-ids-and-protocol-errors`、
-`text-and-schema-boundaries`）和 11 个 test 入口（含 catalog、协议、ids
-校验与每个场景）。
+`text-and-schema-boundaries`、`unicode-length-boundaries`、
+`numeric-json-wire`）和 13 个 test 入口（含 catalog、协议、ids 校验与每个
+场景）。
 
-每场景通过声明式 seed 在同一真实 Kernel 上独立建立业务基线，再按步骤调用
-MCP；测试辅助解析 `$doc`/`$steps` 等模板，支持确定性重复文本与
+每场景通过声明式 seed 在三个独立真实 Kernel 上建立业务基线，再按步骤调用
+TypeScript MCP、Rust MCP 与 DSH native adapter；测试辅助解析 `$doc`/`$steps`
+等模板，支持确定性重复文本、原始 JSON 数值词法、独立步骤上下文与
 `generatedOperationIds` 显式归一化。每个步骤同时断言：
 
 - 权威输出 Schema 与独立 `expect`（成功结果、错误 envelope、Schema 错误
   字段/原因、协议错误）；
-- TypeScript 与 Rust 归一化观察完全相等；
+- TypeScript、Rust 与归一化 DSH 业务观察一致（宿主传输/默认 author/
+  links 允许差异；非公共 cursor token 字节不要求相等）；
 - 最终业务状态快照（tree/documents/comment/suggestion history/instructions）
   与独立 state assertions。
 
@@ -227,15 +365,17 @@ MCP；测试辅助解析 `$doc`/`$steps` 等模板，支持确定性重复文本
 ## 10. 跨语言差分与真实 Kernel 状态验证
 
 Runner `test/support/mcp-conformance.ts` 不使用预写 Mock 结果：每个场景同时启动
-两个独立 SQLite `ReviewKernel`，分别由
+三个独立 SQLite `ReviewKernel`，分别由
 
 1. 实际 TypeScript `createMcpServer` + `createKernelReviewToolService` 执行；
 2. 实际 Rust Companion binary（`mcp` stdio）+ 真实本地 socket bridge +
-   `dispatchKernelBridgeCall` + 第二个独立 Kernel 执行。
+   `dispatchKernelBridgeCall` + 第二个独立 Kernel 执行；
+3. 实际 DSH `createToolSpecs` + `toToolDefinition` native adapter execute +
+   第三个独立 Kernel 执行。
 
 运行前后比较真实业务事实而非对象/日志：文档内容/版本/revision、树节点、
 评论状态与处理关联、建议及状态、操作重放结果、最终状态快照。`npm run
-check:case -- test/mcp-conformance.test.ts`：**11/11 pass**。独立断言与差分
+check:case -- test/mcp-conformance.test.ts`：**13/13 pass**。独立断言与差分
 比较同时存在；`npm run check` 中亦全部通过。
 
 ## 11. 真实宿主 / 分发验证
@@ -250,7 +390,7 @@ check:case -- test/mcp-conformance.test.ts`：**11/11 pass**。独立断言与�
   contract/limits/doctor/update 测试。
 - Chrome Extension：`build:browser-extension` + store 模式解包包验证通过；
   E2E 使用 Chrome for Testing 缓存、验证后的解包包、Native Messaging Host 与
-  Rust Companion，37/37 assertions 通过（`sha=dcb4420`）；包含离线
+  Rust Companion，37/37 assertions 通过（返修后 `sha=73ce016`）；包含离线
   `EXTENSION_OFFLINE` 与显式重连成功。
 
 ## 12. 公共协议兼容性证据
@@ -273,7 +413,7 @@ check:case -- test/mcp-conformance.test.ts`：**11/11 pass**。独立断言与�
 - `test/mcp-contract.test.ts`：契约 authority/schema/output/defaults/bridge/
   error 断言；负向验证生成物篡改、默认值变更、搜索顺序、评论过滤、公共错误
   码、输出字段缺失、真实差分都会被拒绝。
-- `test/mcp-conformance.test.ts`：真实双实现 + 真 Kernel 行为门禁；每个新增/
+- `test/mcp-conformance.test.ts`：真实跨语言实现 + DSH native 入口 + 三独立真 Kernel 行为门禁；每个新增/
   修改工具必须有共享场景覆盖。
 - Rust `mcp::catalog` / `mcp::tools` 测试：生成 catalog 工具集合必须同时等于
   `TOOL_NAMES` 与 Rust handler table；负向构造多余/缺失工具会失败。
@@ -335,7 +475,7 @@ check:case -- test/mcp-conformance.test.ts`：**11/11 pass**。独立断言与�
 - **Phase 4 客户端状态：** Document Session Controller/异步生命周期/草稿保护/
   版本/重试语义保持，相关测试通过；本次未触碰 React UI 或 Session Controller。
 - **Phase 5 跨语言：** MCP 工具公共契约单一源、确定性派生、共享行为 fixtures、
-  真实双实现/双 Kernel 差分、永久门禁与真实 E2E 形成闭环；Rust 保持原生。
+  真实三入口/三独立 Kernel 差分、永久门禁与真实 E2E 形成闭环；Rust 保持原生。
 
 ### 当前模块职责与依赖方向
 
@@ -352,12 +492,14 @@ Companion error tables；`review-ui`/Document Session Controller 只消费契约
 - 公共工具形状/默认值/输出/错误语义：`tool-contract.ts` + `diagnostics`；
 - Review API：`adapter-contract`；Bridge wire/version/method：`kernel-bridge.ts`；
 - 不得在工具层复刻或绕过领域规则；不得手改生成物；新增/修改工具必须同时
-  更新权威契约、共享场景与两种实现；Rust 不引入 Node 运行时。
+  更新权威契约、共享场景与各语言/宿主入口；Rust 不引入 Node 运行时。
 
 ## 17. 分支与提交
 
 - 分支：`feat/phase-5-cross-language-conformance`（从 `main@4fc83b8` 创建）
-- 实现提交：`dcb4420575604efe838f0e56f7e02abd211a91c7`
-- 验收报告提交：本文件所在后续 docs-only 提交
+- 初始实现提交：`dcb4420575604efe838f0e56f7e02abd211a91c7`
+- 初始验收报告提交：`98acfed86b9a3a0736d64fcb40e1d3911569029b`
+- 最终审计返修提交：`73ce016631335896a82a2dfbfb352ffbdcc0e6cc`
+- 最终报告更新提交：本文件所在后续 docs-only 提交
 - 用户原有的 4 个未跟踪 `docs/*-plan-*.md` / review 笔记未纳入本次提交、未修改。
 - 未自行合并、未创建 PR、未打 release tag。
