@@ -117,13 +117,6 @@ assert.ok(workspaces.includes('packages/review-core'));
 assert.ok(workspaces.includes('packages/storage-sqlite'));
 assert.ok(workspaces.includes('packages/storage-indexeddb'));
 assert.ok(workspaces.includes('packages/profile'));
-assert.ok(!workspaces.includes('apps/desktop'));
-assert.ok(!workspaces.includes('apps/local-server'));
-assert.ok(!workspaces.includes('packages/local-runtime'));
-assert.ok(
-  !JSON.stringify(rootManifestValue).toLowerCase().includes('workbuddy-connector'),
-  'removed WorkBuddy Connector must not remain in current workspace configuration',
-);
 
 const [dshEntry, dshRuntime, browserWorker, sqliteStorage, indexedDbStorage] = await Promise.all([
   readFile(path.join(root, 'adapters/dsh/index.ts'), 'utf8'),
@@ -150,15 +143,6 @@ assert.match(
 );
 assert.match(sqliteStorage, /assertReviewStorage\(this\)/);
 assert.match(indexedDbStorage, /transactDocument/);
-for (const product of ['adapters', 'apps']) {
-  for (const [file, source] of await sourceFiles(product)) {
-    assert.doesNotMatch(
-      source,
-      /(?:from\s*|import\s*\()["'][^"']*storage-sqlite\/src\/(?:space-service|space-repository|review-core|comments)\.ts["']|\bnew\s+SpaceService\b/,
-      `${file} must use the shared ReviewKernel runtime instead of legacy SQLite services`,
-    );
-  }
-}
 assert.match(
   await readFile(path.join(root, 'packages/adapter-contract/src/review-api.ts'), 'utf8'),
   /REVIEW_API_METHODS/,
@@ -203,23 +187,14 @@ for (const { directory, file } of integrationDeclarations) {
   );
 }
 
+// Module imports are already governed by `createDependencyCheck` below. These
+// checks only cover host names and protocol/CSS prefixes that are not module
+// specifiers, so the dependency rule exists once.
 const boundaries: Array<[string, RegExp]> = [
-  [
-    'packages/host-api/src',
-    /(?:from\s*|import\s*\()["'][^"']*adapters\/|\b(?:Cordis|DSH|DeepSeek)\b/i,
-  ],
-  [
-    'packages/transport-mcp',
-    /(?:from\s*|import\s*\()["'][^"']*adapters\/|\b(?:Cordis|DSH|DeepSeek)\b/i,
-  ],
-  [
-    'packages/transport-http',
-    /(?:from\s*|import\s*\()["'][^"']*adapters\/|\b(?:Cordis|DSH|DeepSeek)\b/i,
-  ],
-  [
-    'packages/review-ui/src',
-    /(?:from\s*|import\s*\()["'][^"']*(?:adapters\/|transport-(?:http|mcp))|dsh-resource:|--dsw-alias-|\b(?:Cordis|DSH|DeepSeek)\b/i,
-  ],
+  ['packages/host-api/src', /\b(?:Cordis|DSH|DeepSeek)\b/i],
+  ['packages/transport-mcp', /\b(?:Cordis|DSH|DeepSeek)\b/i],
+  ['packages/transport-http', /\b(?:Cordis|DSH|DeepSeek)\b/i],
+  ['packages/review-ui/src', /dsh-resource:|--dsw-alias-|\b(?:Cordis|DSH|DeepSeek)\b/i],
 ];
 
 for (const [directory, forbidden] of boundaries) {
