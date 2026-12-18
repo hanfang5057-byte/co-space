@@ -74,6 +74,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
     },
     i18n: { getMessage: () => 'en' },
     runtime: {
+      lastError: { message: '' },
       id: 'test-extension',
       getURL: (page: string) => `chrome-extension://test-extension/${page}`,
       onMessage: {
@@ -201,6 +202,17 @@ test('local operations remain available offline and on old hosts, but confirmed 
   const first = await create();
   assert.equal(first.ok, true, JSON.stringify(first));
   await assertIconColor('#c74640');
+  for (const [message, code] of [
+    ['Specified native messaging host not found.', 'HOST_NOT_FOUND'],
+    ['Access to the specified native messaging host is forbidden.', 'HOST_FORBIDDEN'],
+    ['Failed to start native messaging host.', 'HOST_START_FAILED'],
+    ['Native host has exited.', 'HOST_EXITED'],
+    ['unknown private message', 'EXTENSION_OPERATION_FAILED'],
+  ] as const) {
+    chromeMock.runtime.lastError.message = message;
+    assert.equal((await send({ type: 'bridge-ping' })).code, code);
+  }
+  chromeMock.runtime.lastError.message = '';
   mode = 'old';
   assert.equal((await send({ type: 'bridge-ping' })).code, 'UPDATE_COMPANION');
   await assertIconColor('#cc8a12');

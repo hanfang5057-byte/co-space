@@ -54,7 +54,33 @@ const reviewApi = createReviewApi({
     args: ReviewApiRequestMap[K],
   ): Promise<ReviewApiResultMap[K]> => dispatchReviewApi(reviewKernel, method, args),
 });
+// Only the browser's disconnect callback can establish a registration failure.
+// Never relay raw lastError text or trust a code supplied by the native process.
+class NativeDisconnect extends Error {
+  readonly code: string;
+  constructor(message: string | undefined) {
+    super('Native bridge disconnected');
+    switch (message) {
+      case 'Specified native messaging host not found.':
+        this.code = 'HOST_NOT_FOUND';
+        break;
+      case 'Access to the specified native messaging host is forbidden.':
+        this.code = 'HOST_FORBIDDEN';
+        break;
+      case 'Failed to start native messaging host.':
+        this.code = 'HOST_START_FAILED';
+        break;
+      case 'Native host has exited.':
+        this.code = 'HOST_EXITED';
+        break;
+      default:
+        this.code = 'EXTENSION_OPERATION_FAILED';
+    }
+  }
+}
+
 function responseErrorCode(error: unknown): string {
+  if (error instanceof NativeDisconnect) return error.code;
   const code = safeErrorCode(error);
   return code === 'INTERNAL_ERROR' ? 'EXTENSION_OPERATION_FAILED' : code;
 }
@@ -260,7 +286,8 @@ function connectHost() {
   port.onDisconnect.addListener(() => {
     port = null;
     bridgeVerified = false;
-    for (const waiter of pending.values()) waiter.reject(new Error('Native bridge disconnected'));
+    const error = new NativeDisconnect(chrome.runtime.lastError?.message);
+    for (const waiter of pending.values()) waiter.reject(error);
     pending.clear();
     setToolbarStatus(bridgeInUse || Date.now() < updateReconnectAfter ? 'attention' : 'offline');
     mcpRuntimeStatuses.clear();

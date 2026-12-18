@@ -21,6 +21,7 @@ import { parseCompanionUpdateStatus, type CompanionUpdateStatus } from './compan
 // The brand master is vector: the popup draws it directly so the mark stays
 // sharp at any device pixel ratio instead of being upscaled from a 32 px PNG.
 import brandIcon from '../../assets/cospace-icon.svg';
+import developmentManifest from './manifest.json' with { type: 'json' };
 import './ui.css';
 
 type BridgeStatus = 'checking' | 'online' | 'offline' | 'attention';
@@ -69,7 +70,25 @@ const agentPrompt = (kind: PromptKind, agent: string | null = null): string => {
 let companionExecutable: string | null = null;
 
 /** Extension version shown under the product name, like the design's header. */
-const extensionVersion = chrome.runtime.getManifest().version;
+const manifest = chrome.runtime.getManifest();
+const extensionVersion = manifest.version;
+// Store installs can also have a public key. Match only our unpacked build.
+const development = manifest.key === developmentManifest.key;
+
+function connectionHint(code: string | undefined): string {
+  switch (code) {
+    case 'HOST_FORBIDDEN':
+      return t('popup.bridge.forbidden', { extensionId });
+    case 'HOST_START_FAILED':
+      return t('popup.bridge.startFailed');
+    case 'HOST_EXITED':
+      return t('popup.bridge.exited');
+    case 'HOST_NOT_FOUND':
+      return t('popup.bridge.registrationMissing');
+    default:
+      return t('popup.bridge.unreachable');
+  }
+}
 
 /** Detection ids that predate the author vocabulary (`claude-code` → `claude`). */
 const AGENT_VOCABULARY: Record<string, string> = { 'claude-code': 'claude' };
@@ -191,6 +210,7 @@ async function readDocuments(): Promise<ReviewDocumentSummary[]> {
 
 function PopupApp() {
   const [bridge, setBridge] = useState<BridgeStatus>('checking');
+  const [failure, setFailure] = useState<string>();
   const [bridgeDetail, setBridgeDetail] = useState(t('popup.bridge.checking'));
   const [hostVersion, setHostVersion] = useState<string | null>(null);
   const [sessions, setSessions] = useState<AssistantSession[]>([]);
@@ -224,6 +244,7 @@ function PopupApp() {
   }
 
   async function refreshUpdateStatus(force = false): Promise<void> {
+    if (development) return;
     try {
       const raw: unknown = await chrome.runtime.sendMessage({
         type: force ? 'companion-update-check' : 'companion-update-query',
@@ -276,6 +297,7 @@ function PopupApp() {
   async function checkBridge() {
     const attempt = ++bridgeCheck.current;
     const stateEpoch = sessionEpoch.current;
+    setFailure(undefined);
     setBridgeState('checking');
     setBridgeDetail(t('popup.bridge.checking'));
     setHostVersion(null);
@@ -289,7 +311,11 @@ function PopupApp() {
           // A disconnect broadcast can be the one produced by this very ping
           // failing. The error branches below must still report that probe's
           // result; only a success from before the disconnect is stale.
-          if (stateEpoch !== sessionEpoch.current) return;
+          if (stateEpoch !== sessionEpoch.current) {
+            setBridgeState('offline');
+            setBridgeDetail(t('popup.bridge.disconnected'));
+            return;
+          }
           setHostVersion(version);
           setConflict(false);
           setBridgeState('online');
@@ -325,6 +351,17 @@ function PopupApp() {
       setHostVersion(null);
       setBridgeState('offline');
       setBridgeDetail(t('popup.bridge.disconnected'));
+      // A failing ping also invalidates concurrent session reads. Check stored
+      // history again before offering a first install, without probing the Host.
+      if (response.code === 'HOST_NOT_FOUND' && !development) {
+        const history: unknown = await chrome.runtime.sendMessage({ type: 'sessions' });
+        if (attempt !== bridgeCheck.current) return;
+        if (!isRecord(history) || history.ok !== true || !isRecord(history.result)) return;
+        const remembered = parseLastSession(history);
+        if (history.result.lastSession !== null && !remembered) return;
+        setLastSession(remembered);
+      }
+      setFailure(response.code);
     } catch {
       if (attempt !== bridgeCheck.current) return;
       setSessions([]);
@@ -398,7 +435,11 @@ function PopupApp() {
         sessionEpoch.current += 1;
         setSessions([]);
         setHostVersion(null);
-        if (bridgeRef.current !== 'attention') setBridgeState('offline');
+        if (bridgeRef.current === 'online') {
+          setFailure(undefined);
+          setBridgeDetail(t('popup.bridge.disconnected'));
+          setBridgeState('offline');
+        }
       }
     };
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
@@ -564,6 +605,8 @@ function PopupApp() {
         operationPhase === 'failed' ||
         (operationPhase === 'succeeded' && restartNeeded)));
   const setupView = resolveSetupView({
+    development,
+    failure,
     bridge,
     phase,
     hostVersion,
@@ -572,7 +615,8 @@ function PopupApp() {
     hasLastSession: lastSession !== null,
   });
   const firstRun = setupView === 'first-run';
-  const unknownDisconnected = setupView === 'unknown' && !updateRequired && !autoUpdateView;
+  const unknownDisconnected =
+    setupView === 'unknown' && (development || (!updateRequired && !autoUpdateView));
   const updateMessage =
     updateSwitching || operationPhase === 'switching' || operationPhase === 'rollback'
       ? t('popup.update.switching')
@@ -600,17 +644,20 @@ function PopupApp() {
                               updateStatus.check.state === 'unavailable'
                             ? t('popup.update.unavailable')
                             : null;
-  const connectorChip = updateInProgress
-    ? { tone: 'info' as ChipTone, key: 'popup.chip.updating', ring: false }
-    : operationPhase === 'failed'
-      ? { tone: 'danger' as ChipTone, key: 'popup.chip.updateFailed', ring: false }
-      : updateAvailable
-        ? { tone: 'warn' as ChipTone, key: 'popup.chip.updateAvailable', ring: true }
-        : bridge === 'attention'
-          ? { tone: 'warn' as ChipTone, key: 'popup.chip.incompatible', ring: true }
-          : bridge === 'online'
-            ? { tone: 'success' as ChipTone, key: 'popup.chip.connected', ring: false }
-            : { tone: 'idle' as ChipTone, key: 'popup.chip.notConnected', ring: true };
+  const connectorChip =
+    bridge === 'checking'
+      ? { tone: 'info' as ChipTone, key: 'popup.chip.checking', ring: false }
+      : updateInProgress
+        ? { tone: 'info' as ChipTone, key: 'popup.chip.updating', ring: false }
+        : operationPhase === 'failed'
+          ? { tone: 'danger' as ChipTone, key: 'popup.chip.updateFailed', ring: false }
+          : updateAvailable
+            ? { tone: 'warn' as ChipTone, key: 'popup.chip.updateAvailable', ring: true }
+            : bridge === 'attention'
+              ? { tone: 'warn' as ChipTone, key: 'popup.chip.incompatible', ring: true }
+              : bridge === 'online'
+                ? { tone: 'success' as ChipTone, key: 'popup.chip.connected', ring: false }
+                : { tone: 'idle' as ChipTone, key: 'popup.chip.notConnected', ring: true };
   // A stale locale catalog (Chrome caches `_locales` until the extension is
   // reloaded) must not leak a raw message key into the header.
   const versionText = t('popup.brandVersion', { version: extensionVersion });
@@ -636,13 +683,20 @@ function PopupApp() {
         })
       : row.state === 'idle'
         ? t('popup.agent.metaIdle')
-        : t('popup.agent.metaUnconfigured');
+        : t(
+            development || bridge !== 'online'
+              ? 'popup.agent.notConfigured'
+              : 'popup.agent.metaUnconfigured',
+          );
   const mcpVersionLabel = mcpVersions.join(', ');
-  const companionStatusMessage =
-    updateMessage ??
-    (unknownDisconnected
-      ? t('popup.bridge.unreachable')
-      : bridge === 'attention'
+  const companionStatusMessage = unknownDisconnected
+    ? bridge === 'checking'
+      ? t('popup.bridge.checking')
+      : development
+        ? t('popup.bridge.development', { extensionId })
+        : connectionHint(failure)
+    : (updateMessage ??
+      (bridge === 'attention'
         ? t('popup.bridge.status.incompatible')
         : bridge === 'offline'
           ? t('popup.bridge.status.notConnected')
@@ -665,7 +719,7 @@ function PopupApp() {
                         hostVersion,
                         mcpVersion: mcpVersionLabel,
                       })
-                    : t('popup.bridge.status.notConnected'));
+                    : t('popup.bridge.status.notConnected')));
 
   const copyMessage = (target: string): string => copyFeedback[target]?.message ?? '';
   const agentCopyLabel = (target: string, fallbackKey: string): string => {
@@ -761,7 +815,9 @@ function PopupApp() {
                       <span>
                         {hostVersion
                           ? t('popup.settings.connectorMeta', { version: hostVersion })
-                          : bridgeDetail}
+                          : development && bridge === 'offline'
+                            ? connectionHint(failure)
+                            : bridgeDetail}
                       </span>
                     </span>
                     <StatusChip
@@ -797,13 +853,16 @@ function PopupApp() {
                         <span>{agentMeta(row)}</span>
                       </span>
                       {row.state === 'unconfigured' ? (
-                        <button
-                          className="agent-copy"
-                          type="button"
-                          onClick={() => void copyAgentPrompt(row.id, `agent:${row.id}`)}
-                        >
-                          {agentCopyLabel(`agent:${row.id}`, 'popup.agent.copy')}
-                        </button>
+                        development ? null : (
+                          <button
+                            className="agent-copy"
+                            disabled={bridge !== 'online'}
+                            type="button"
+                            onClick={() => void copyAgentPrompt(row.id, `agent:${row.id}`)}
+                          >
+                            {agentCopyLabel(`agent:${row.id}`, 'popup.agent.copy')}
+                          </button>
+                        )
                       ) : (
                         <StatusChip
                           tone={row.state === 'online' ? 'success' : 'idle'}
@@ -821,16 +880,18 @@ function PopupApp() {
                     {t('popup.agent.unavailable')}
                   </p>
                 )}
-                <div className="agent-other-block">
-                  <button
-                    className="agent-other"
-                    type="button"
-                    onClick={() => void copyAgentPrompt(null, 'other')}
-                  >
-                    {agentCopyLabel('other', 'popup.agent.other')}
-                  </button>
-                  <p className="agent-other-hint">{t('popup.agent.otherHint')}</p>
-                </div>
+                {!development && bridge === 'online' && (
+                  <div className="agent-other-block">
+                    <button
+                      className="agent-other"
+                      type="button"
+                      onClick={() => void copyAgentPrompt(null, 'other')}
+                    >
+                      {agentCopyLabel('other', 'popup.agent.other')}
+                    </button>
+                    <p className="agent-other-hint">{t('popup.agent.otherHint')}</p>
+                  </div>
+                )}
               </section>
               <section
                 ref={updateStatusRef}
@@ -847,13 +908,13 @@ function PopupApp() {
                       {t('popup.update.check')}
                     </button>
                   )}
-                {unknownDisconnected && (
+                {unknownDisconnected && bridge !== 'checking' && (
                   <button type="button" onClick={() => void checkBridge()}>
                     {t('popup.bridge.retry')}
                   </button>
                 )}
               </section>
-              {unknownDisconnected ? null : autoUpdateView ? (
+              {development || unknownDisconnected ? null : autoUpdateView ? (
                 <>
                   {(operationPhase !== 'succeeded' || updateAvailable) && (
                     <h2 className="settings-prompt-title">{t('popup.update.title')}</h2>

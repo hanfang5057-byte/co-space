@@ -1,7 +1,8 @@
+import { unzipSync } from 'fflate';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { realpath, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { evaluatePage, extensionIdFromKey, pageTargets } from '../scripts/lib/cdp-page.mts';
@@ -107,13 +108,14 @@ function assertPromptContract(
   }
 }
 
-async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
+async function entry(language: 'en' | 'zh', initialMode = 'conflict', development = false) {
   const css = await Promise.all(
     ['popup-tokens', 'ui'].map((name) =>
       readFile('apps/browser-extension/' + name + '.css', 'utf8'),
     ),
   );
   return `
+    import manifest from './apps/browser-extension/manifest.json';
     import map from './packages/locales/chrome-message-map.json';
     import extension from './packages/locales/extension/${language}.json';
     import review from './packages/locales/review/${language}.json';
@@ -183,7 +185,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
     window.copyFor = (key) => extension[key];
     window.chrome.runtime = {
       id: 'a'.repeat(32),
-      getManifest: () => ({ version: '1.0.0' }),
+      getManifest: () => ({ version: '1.0.0', key: ${development} ? manifest.key : 'store-key' }),
       onMessage: {
         addListener: (f) => listeners.add(f),
         removeListener: (f) => listeners.delete(f),
@@ -192,9 +194,13 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
         const live = ['partial', 'all', 'restart', 'failed', 'mismatch'].includes(mode);
         switch (type) {
           case 'bridge-ping': {
+            if (window.failure) return { ok: false, code: window.failure };
+            if (mode === 'pending') return new Promise(resolve => {
+              window.finishProbe = (code) => resolve({ok:false,code});
+            });
             const result =
               mode === 'fresh'
-                ? { ok: false, code: 'HOST_UNAVAILABLE' }
+                ? { ok: false, code: 'HOST_NOT_FOUND' }
                 : mode === 'conflict'
                 ? { ok: false, code: 'BRIDGE_IN_USE' }
                 : mode === 'incompatible'
@@ -230,7 +236,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
                         ]
                       : [],
                     lastSession:
-                      mode === 'idle'
+                      mode === 'idle' || window.remembered
                         ? { at: Date.now() - 31 * 24 * 60 * 60 * 1000 }
                         : null,
                   });
@@ -257,7 +263,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
                   })),
                 });
           case 'companion-update-query':
-            return mode === 'fresh'
+            return ['pending', 'fresh'].includes(mode)
               ? { ok: false, code: 'HOST_UNAVAILABLE' }
               : ok({
               currentVersion,
@@ -593,6 +599,82 @@ for (const language of ['en', 'zh'] as const)
     },
   );
 
+for (const language of ['en', 'zh'] as const) {
+  test(
+    'development popup diagnoses missing registration without installer / ' + language,
+    { skip: chromeBinary ? false : 'Chrome unavailable' },
+    async () => {
+      await withBrowserPage(await entry(language, 'fresh', true), async (page) => {
+        const run = page.evaluate;
+        await until(() => run('!!document.querySelector(".status-pill")'), 'popup');
+        await run('document.querySelector(".status-pill").click()');
+        await until(
+          () => run('document.body.innerText.includes("dev:browser-extension")'),
+          'development guidance',
+        );
+        assert.equal(await run('document.body.innerText.includes(chrome.runtime.id)'), true);
+        await expectView(
+          page,
+          ['.companion-version-status button'],
+          ['.settings-first-run', '.copy-prompt-button', '.agent-other'],
+        );
+        await run('change("partial")');
+        await until(
+          () => run('!!document.querySelector(".settings-list .status-chip.tone-success")'),
+          'connected',
+        );
+        await expectView(
+          page,
+          ['.settings-summary'],
+          ['.agent-copy', '.agent-other', '.copy-prompt-button'],
+        );
+      });
+    },
+  );
+  test(
+    'pending and failed probes only offer safe retry / ' + language,
+    { skip: chromeBinary ? false : 'Chrome unavailable' },
+    async () => {
+      await withBrowserPage(await entry(language, 'pending'), async (page) => {
+        const run = page.evaluate;
+        await until(() => run('!!window.finishProbe'), 'pending probe');
+        await run('document.querySelector(".status-pill").click()');
+        await until(() => run('!!document.querySelector(".companion-version-status")'), 'checking');
+        await expectView(
+          page,
+          ['.settings-section'],
+          ['.settings-first-run', '.companion-version-status button'],
+        );
+        await run('finishProbe("HOST_FORBIDDEN")');
+        await until(
+          () => run('document.body.innerText.includes(chrome.runtime.id)'),
+          'registration guidance',
+        );
+        for (const [code, key] of [
+          ['HOST_START_FAILED', 'startFailed'],
+          ['HOST_EXITED', 'exited'],
+          ['UNKNOWN', 'unreachable'],
+          ['HOST_NOT_FOUND', 'registrationMissing'],
+        ]) {
+          await run(
+            `window.remembered=true;window.failure="${code}";document.querySelector(".companion-version-status button").click()`,
+          );
+          await until(
+            () => run(`document.body.innerText.includes(window.copyFor("popup.bridge.${key}"))`),
+            'diagnosis ' + key,
+          );
+          assert.equal(
+            await run(
+              '!!document.querySelector(".settings-first-run,.copy-prompt-button,.agent-other:enabled,.agent-copy:enabled")',
+            ),
+            false,
+          );
+        }
+      });
+    },
+  );
+}
+
 for (const language of ['en', 'zh'] as const)
   test(
     'popup first-run install prompt and reconnect / ' + language,
@@ -842,16 +924,25 @@ test(
     );
     assert.ifError(build.error);
     assert.equal(build.status, 0, build.stdout + build.stderr);
-    const extensionDirectory = path.join(root, 'apps/browser-extension/dist/unpacked');
-    const manifest = JSON.parse(
-      await readFile(path.join(extensionDirectory, 'manifest.json'), 'utf8'),
-    ) as { key?: unknown };
-    if (typeof manifest.key !== 'string')
-      throw new Error('The built manifest has no development key');
-    const extensionId = extensionIdFromKey(manifest.key);
-    if (!extensionId) throw new Error('The built manifest key did not produce an extension id');
-    const popupUrl = `chrome-extension://${extensionId}/popup.html`;
     const profile = await mkdtemp(path.join(os.tmpdir(), 'cospace-packaged-popup-'));
+    const extensionDirectory = path.join(await realpath(profile), 'release');
+    const archive = unzipSync(
+      await readFile(path.join(root, 'apps/browser-extension/dist/cospace-browser-extension.zip')),
+    );
+    for (const [name, data] of Object.entries(archive)) {
+      const file = path.resolve(extensionDirectory, name);
+      if (!file.startsWith(extensionDirectory + path.sep)) throw new Error('Invalid ZIP path');
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, data);
+    }
+    // Chromium derives the id from the absolute directory for a keyless ZIP.
+    const extensionId = extensionIdFromKey(
+      Buffer.from(extensionDirectory, process.platform === 'win32' ? 'utf16le' : 'utf8').toString(
+        'base64',
+      ),
+    );
+    if (!extensionId) throw new Error('Missing release extension id');
+    const popupUrl = `chrome-extension://${extensionId}/popup.html`;
     let chrome: ReturnType<typeof spawn> | undefined;
     let closeClipboard: (() => void) | undefined;
     try {
@@ -859,6 +950,8 @@ test(
         extensionChrome,
         [
           '--headless',
+          '--use-mock-keychain',
+          '--password-store=basic',
           '--no-sandbox',
           '--disable-gpu',
           '--disable-dev-shm-usage',
