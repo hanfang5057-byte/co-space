@@ -19,6 +19,12 @@ runs:
           exit 1
         fi
         echo "COSPACE_E2E_CHROME=$chrome" >> "$GITHUB_ENV"
+    - name: Verify the packaged popup copies the install prompt
+      shell: bash
+      run: |
+        test -x "$COSPACE_E2E_CHROME"
+        test -f "$COSPACE_E2E_EXTENSION/manifest.json"
+        npm run check:case -- test/browser-popup.test.ts 'packaged extension popup copies the complete install prompt with its real extension id'
     - id: gate
       run: node scripts/check-scope.mts release extension apps/browser-extension/dist/cospace-browser-extension.zip
       shell: bash

@@ -1,3 +1,5 @@
+import type { SessionHistory } from './session-history.ts';
+
 /**
  * Popup state model.
  *
@@ -76,21 +78,28 @@ export function assistantPhase(input: {
  * compatibility/update guidance.
  */
 export function setupView(input: {
+  /** The unpacked development manifest uses a dedicated public key. */
+  development: boolean;
+  /** Only an explicit browser registration miss permits installation. */
+  failure: string | undefined;
   bridge: 'checking' | 'online' | 'offline' | 'attention';
   phase: 'online' | 'idle' | 'unconfigured';
   hostVersion: string | null;
   hasUpdateStatus: boolean;
   hasSessions: boolean;
-  hasLastSession: boolean;
+  history: SessionHistory['state'];
 }): 'first-run' | 'unknown' | 'normal' {
   if (input.bridge === 'online') return 'normal';
   if (input.bridge === 'attention') return 'unknown';
   if (
+    !input.development &&
+    input.bridge === 'offline' &&
+    input.failure === 'HOST_NOT_FOUND' &&
     input.phase === 'unconfigured' &&
     input.hostVersion === null &&
     !input.hasUpdateStatus &&
     !input.hasSessions &&
-    !input.hasLastSession
+    input.history === 'absent'
   )
     return 'first-run';
   return 'unknown';
