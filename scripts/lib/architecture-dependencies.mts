@@ -54,11 +54,37 @@ function exportTargets(value: unknown): string[] {
 const portable = (file: string) => file.split(path.sep).join('/');
 const packageName = (file: string) => /^packages\/([^/]+)(?:\/|$)/u.exec(file)?.[1];
 
-export function createDependencyCheck(
-  root: string,
-  allowed: Readonly<Record<string, string[]>>,
-  allowedTypes: Readonly<Record<string, string[]>>,
-) {
+const allowed: Record<string, string[]> = {
+  // `agents` holds the label shape and the known-Agent list; it has no host,
+  // transport or storage dependency, so the neutral packages may share it.
+  agents: [],
+  brand: [],
+  id: [],
+  'skill-install': [],
+  diagnostics: ['id'],
+  'agent-contract': [],
+  'review-core': ['agents', 'id'],
+  'storage-sqlite': ['diagnostics', 'id', 'review-core'],
+  'storage-indexeddb': ['review-core'],
+  profile: [],
+  'adapter-contract': ['agent-contract'],
+  'host-api': ['adapter-contract', 'id', 'review-core'],
+  locales: [],
+  'review-ui': ['adapter-contract', 'agents', 'brand', 'diagnostics', 'id', 'locales'],
+  'transport-http': ['adapter-contract', 'diagnostics', 'id'],
+  'transport-mcp': [
+    'adapter-contract',
+    'agent-contract',
+    'agents',
+    'diagnostics',
+    'id',
+    'review-core',
+  ],
+};
+const allowedTypes: Record<string, string[]> = { 'review-ui': ['review-core'] };
+
+/** Resolve imports against the workspace package policy with a per-run resolution cache. */
+export function createDependencyCheck(root: string) {
   const config = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile);
   if (config.error)
     throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
