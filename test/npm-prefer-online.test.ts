@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,18 +11,33 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 // Use npm itself: this test drives `npx --prefer-online`, and a package-manager
-// wrapper in `npm_execpath` (pnpm/yarn) does not implement that flag.
-const npmCommand = [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
+// wrapper in `npm_execpath` (pnpm/yarn) does not implement that flag. Running
+// npm-cli.js with Node keeps every argument in an argv array on Windows.
+const npmCli = [
+  process.env.npm_execpath,
+  path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  path.resolve(
+    path.dirname(process.execPath),
+    '..',
+    'lib',
+    'node_modules',
+    'npm',
+    'bin',
+    'npm-cli.js',
+  ),
+].find(
+  (file): file is string =>
+    typeof file === 'string' && /npm-cli\.js$/iu.test(file) && existsSync(file),
+);
+if (!npmCli) throw new Error('npm CLI not found; run this test through npm');
+const npmCommand = [process.execPath, npmCli];
 interface NpmOptions {
   cwd?: string;
   encoding?: 'utf8';
   timeout?: number;
   env?: NodeJS.ProcessEnv;
 }
-const npmOptions = (options: NpmOptions) => ({
-  ...options,
-  ...(process.platform === 'win32' && !process.env.npm_execpath ? { shell: true } : {}),
-});
+const npmOptions = (options: NpmOptions) => ({ ...options });
 const runNpmSync = (args: string[], options: NpmOptions): string =>
   execFileSync(npmCommand[0]!, [...npmCommand.slice(1), ...args], {
     ...npmOptions(options),
@@ -31,7 +47,7 @@ const runNpm = (args: string[], options: NpmOptions) =>
   exec(npmCommand[0]!, [...npmCommand.slice(1), ...args], npmOptions(options));
 
 test('npx --prefer-online refreshes cached latest metadata and runs the newly published version', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-prefer-online-'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace prefer online-'));
   const cache = path.join(root, 'cache');
   const name = 'cospace-online-cache-smoke';
   const packages = new Map();

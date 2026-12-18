@@ -19,7 +19,7 @@ test('an environment override is reported together with the variable that won', 
   const resolved = resolveDataHome('dsh', {
     env: environment({ COSPACE_WEB_HOME: '/tmp/rollback-profile' }),
   });
-  assert.equal(resolved.directory, '/tmp/rollback-profile');
+  assert.equal(resolved.directory, path.resolve('/tmp/rollback-profile'));
   assert.equal(resolved.source, 'env:COSPACE_WEB_HOME');
   assert.equal(resolved.overridden, true);
 });
@@ -29,7 +29,7 @@ test('an explicit home beats the environment and is reported as configuration', 
     home: '/srv/profiles/dsh',
     env: environment({ COSPACE_WEB_HOME: '/tmp/elsewhere' }),
   });
-  assert.equal(resolved.directory, '/srv/profiles/dsh');
+  assert.equal(resolved.directory, path.resolve('/srv/profiles/dsh'));
   assert.equal(resolved.source, 'config');
   assert.equal(resolved.overridden, true);
 });
@@ -39,7 +39,7 @@ test('a development profile uses the temporary root without claiming an override
     development: true,
     env: environment({ COSPACE_DEV_HOME: '/tmp/dev-profile' }),
   });
-  assert.equal(resolved.directory, '/tmp/dev-profile');
+  assert.equal(resolved.directory, path.resolve('/tmp/dev-profile'));
   assert.equal(resolved.source, 'env:COSPACE_DEV_HOME');
 });
 

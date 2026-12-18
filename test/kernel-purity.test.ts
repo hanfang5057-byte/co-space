@@ -39,9 +39,11 @@ test('the kernel type configuration rejects the document object', async () => {
         2,
       )}\n`,
     );
-    const result = spawnSync(path.join(root, 'node_modules/.bin/tsc'), ['-p', directory], {
-      encoding: 'utf8',
-    });
+    const result = spawnSync(
+      process.execPath,
+      [path.join(root, 'node_modules/typescript/bin/tsc'), '-p', directory],
+      { encoding: 'utf8' },
+    );
     assert.notEqual(result.status, 0, 'the kernel must not compile DOM access');
     assert.match(result.stdout + result.stderr, /Cannot find name 'document'/);
   } finally {

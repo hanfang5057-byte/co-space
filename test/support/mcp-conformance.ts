@@ -8,7 +8,7 @@
  * state, transaction and replay rules rather than stub return values.
  */
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -40,9 +40,11 @@ import {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const fixedNow = '2026-01-01T00:00:00.000Z';
+const companionExecutable =
+  process.platform === 'win32' ? 'cospace-companion.exe' : 'cospace-companion';
 export const companionBinaryPath =
   process.env.COSPACE_COMPANION_BIN ??
-  path.join(root, 'apps/cospace-companion/target/debug/cospace-companion');
+  path.join(root, 'apps/cospace-companion/target/debug', companionExecutable);
 
 let companionProfileCounter = 0;
 const idFactory = () => {
@@ -175,18 +177,6 @@ export async function loadConformanceFixture(): Promise<ConformanceFixture> {
   }
   assert.ok(scenarios.length > 0, 'conformance fixtures must contain scenarios');
   return { schemaVersion: 1, scenarios };
-}
-
-/** Build the actual Rust binary so the test can never pass against stale source. */
-export function buildCompanionForTests(): void {
-  if (process.env.COSPACE_COMPANION_BIN) return;
-  const build = spawnSync(
-    'cargo',
-    ['build', '--locked', '--manifest-path', path.join(root, 'apps/cospace-companion/Cargo.toml')],
-    { encoding: 'utf8', cwd: root },
-  );
-  assert.ifError(build.error);
-  assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
 }
 
 async function createSeedState(kernel: ReviewKernel): Promise<SeedState> {

@@ -70,6 +70,7 @@ const requiredModules: Partial<Record<string, readonly string[]>> = {
 };
 
 const clientBundleTests = new Set(['test/client-bundle', 'test/host', 'test/dsh-seams']);
+const rustCompanionTests = new Set(['test/mcp-conformance', 'test/mcp-audit-remediation']);
 const manifest = 'apps/cospace-companion/Cargo.toml';
 const normalize = (file: string) => file.split(path.sep).join('/');
 const command = (kind: 'case' | 'scope', args: string[]) => {
@@ -115,6 +116,19 @@ async function checkNode(
     if (build.error || build.status !== 0) {
       if (build.error) console.error(build.error.message);
       console.error('Reproduce: npm run build:client');
+      return 1;
+    }
+  }
+  if (
+    files.some((file) => rustCompanionTests.has(file.replace(/\.test\.[^.]+$/u, ''))) &&
+    !process.env.COSPACE_COMPANION_BIN
+  ) {
+    const build = spawnSync('cargo', ['build', '--locked', '--manifest-path', manifest], {
+      stdio: 'inherit',
+    });
+    if (build.error || build.status !== 0) {
+      if (build.error) console.error(build.error.message);
+      console.error(`Reproduce: cargo build --locked --manifest-path ${manifest}`);
       return 1;
     }
   }

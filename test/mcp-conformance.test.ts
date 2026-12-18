@@ -3,7 +3,6 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  buildCompanionForTests,
   inspectPublishedCatalogs,
   inspectProtocolNegotiation,
   loadConformanceFixture,
@@ -11,7 +10,6 @@ import {
   runConformanceScenario,
 } from './support/mcp-conformance.ts';
 
-buildCompanionForTests();
 const fixture = await loadConformanceFixture();
 
 test('MCP conformance fixture scenario ids are unique', () => {

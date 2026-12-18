@@ -162,6 +162,7 @@ test('P1-03 DSH native execute validates contract-invalid arguments before any b
     assert.equal(beforeDocuments.length, 1);
     assert.equal(beforeSuggestions?.suggestions.length ?? 0, 0);
   } finally {
+    harness.close();
     dispose();
   }
 });
