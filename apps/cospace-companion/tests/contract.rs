@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use interprocess::local_socket::{prelude::*, GenericFilePath, ListenerOptions};
+use interprocess::local_socket::{prelude::*, ListenerOptions};
 use interprocess::TryClone;
 use serde_json::{json, Value};
 
@@ -163,17 +163,32 @@ struct Stub;
 
 impl Stub {
     fn start(root: &Path, profile: &str) -> Self {
-        let directory = root.join(".cospace-browser-bridge").join(profile);
-        std::fs::create_dir_all(&directory).expect("bridge directory");
-        let socket_path = directory.join("bridge.sock");
-        let name = socket_path
-            .as_path()
-            .to_fs_name::<GenericFilePath>()
-            .expect("socket name");
-        let listener = ListenerOptions::new()
-            .name(name)
-            .create_sync()
-            .expect("stub listener");
+        #[cfg(unix)]
+        let listener = {
+            use interprocess::local_socket::GenericFilePath;
+            let directory = root.join(".cospace-browser-bridge").join(profile);
+            std::fs::create_dir_all(&directory).expect("bridge directory");
+            let socket_path = directory.join("bridge.sock");
+            let name = socket_path
+                .as_path()
+                .to_fs_name::<GenericFilePath>()
+                .expect("socket name");
+            ListenerOptions::new()
+                .name(name)
+                .create_sync()
+                .expect("stub listener")
+        };
+        #[cfg(windows)]
+        let listener = {
+            use interprocess::local_socket::GenericNamespaced;
+            let name = cospace_companion::paths::bridge_pipe_name(profile)
+                .to_ns_name::<GenericNamespaced>()
+                .expect("pipe name");
+            ListenerOptions::new()
+                .name(name)
+                .create_sync()
+                .expect("stub listener")
+        };
         std::thread::spawn(move || {
             for connection in listener.incoming() {
                 let Ok(connection) = connection else { break };

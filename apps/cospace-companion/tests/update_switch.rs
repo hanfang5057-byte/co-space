@@ -3,6 +3,7 @@
 //! These tests cover the two things the switch has to get right without a
 //! journal: it never overwrites an entry it does not own, and an interrupted
 //! update is reconciled from the entry itself.
+#![cfg(unix)]
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};

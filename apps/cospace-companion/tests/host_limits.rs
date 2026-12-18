@@ -11,7 +11,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cospace_companion::framing::MAX_CLIENT_LINE_BYTES;
-use interprocess::local_socket::{prelude::*, ConnectOptions, GenericFilePath};
+use interprocess::local_socket::{prelude::*, ConnectOptions};
 use interprocess::TryClone;
 use serde_json::{json, Value};
 
@@ -61,14 +61,39 @@ fn home(name: &str) -> PathBuf {
     base.join(format!("cospace-limits-{}-{name}", std::process::id()))
 }
 
-fn wait_for_socket(path: &std::path::Path) -> interprocess::local_socket::Stream {
-    let name = path.to_fs_name::<GenericFilePath>().expect("socket name");
+#[cfg(unix)]
+fn wait_for_socket(home: &std::path::Path) -> interprocess::local_socket::Stream {
+    use interprocess::local_socket::GenericFilePath;
+    let path = home
+        .join(".cospace-browser-bridge")
+        .join(PROFILE)
+        .join("bridge.sock");
+    let name = path
+        .as_path()
+        .to_fs_name::<GenericFilePath>()
+        .expect("socket name");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(stream) = ConnectOptions::new().name(name.clone()).connect_sync() {
             return stream;
         }
         assert!(Instant::now() < deadline, "host socket never appeared");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_socket(_home: &std::path::Path) -> interprocess::local_socket::Stream {
+    use interprocess::local_socket::GenericNamespaced;
+    let name = cospace_companion::paths::bridge_pipe_name(PROFILE)
+        .to_ns_name::<GenericNamespaced>()
+        .expect("pipe name");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(stream) = ConnectOptions::new().name(name.clone()).connect_sync() {
+            return stream;
+        }
+        assert!(Instant::now() < deadline, "host named pipe never appeared");
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -96,19 +121,12 @@ fn spawn_host(home: &std::path::Path) -> Host {
     }
 }
 
-fn socket_path(home: &std::path::Path) -> PathBuf {
-    home.join(".cospace-browser-bridge")
-        .join(PROFILE)
-        .join("bridge.sock")
-}
-
 #[test]
 fn an_oversized_client_line_is_refused_and_the_connection_closes() {
     let home = home("oversized");
     let _ = std::fs::remove_dir_all(&home);
     let host = spawn_host(&home);
-    let socket = socket_path(&home);
-    let stream = wait_for_socket(&socket);
+    let stream = wait_for_socket(&home);
 
     // One byte over the limit is enough; the host must answer without waiting
     // for a newline it would never accept.
@@ -137,9 +155,8 @@ fn two_connections_cannot_claim_one_request_id() {
     let home = home("duplicate");
     let _ = std::fs::remove_dir_all(&home);
     let mut host = spawn_host(&home);
-    let socket = socket_path(&home);
-    let mut first = wait_for_socket(&socket);
-    let mut second = wait_for_socket(&socket);
+    let mut first = wait_for_socket(&home);
+    let mut second = wait_for_socket(&home);
 
     // Complete the browser handshake so the host accepts bridge requests.
     host.frame(&json!({
