@@ -115,6 +115,7 @@ test('full node scope requires critical migration and sending tests to complete'
   const execute = () => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
+    delete env.COSPACE_CHECK_COVERAGE;
     const result = spawnSync(process.execPath, [checker, 'scope', 'node'], {
       cwd: workspace,
       encoding: 'utf8',
