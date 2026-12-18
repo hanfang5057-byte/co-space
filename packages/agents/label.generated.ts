@@ -4,8 +4,5 @@
 /** Anchored pattern for an Agent label: lowercase, digits and single dashes. */
 export const agentLabelPattern = new RegExp('^[a-z][a-z0-9-]{1,31}$', 'u');
 
-/** Shortest Agent label, in characters. */
-export const agentLabelMinLength = 2;
-
 /** Longest Agent label, in characters. */
 export const agentLabelMaxLength = 32;

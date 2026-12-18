@@ -170,3 +170,11 @@ SQLite reads both scoped results and older result shapes. IndexedDB can use the
 stored request to identify rows that lack a document ID. Older records that
 contain no recoverable association, historical backups, and the original tables
 retained by the SQLite representation conversion are outside this cleanup.
+
+## Downgrading an installed version
+
+Older application versions can still read most canonical fields, but a build
+from before the canonical comment state change only knows `requestId`. It cannot
+correctly finish or recover an in-flight send created by the current version.
+Before downgrading, settle or stop in-flight sends; otherwise keep the newer
+version. Keep this limitation alongside the data, not as a migration command.

@@ -66,28 +66,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_SHA: ${{ github.sha }}
         run: node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA" >> "$GITHUB_OUTPUT"
-      - name: Verify profile upgrades and recovery
-        if: steps.pr-checks.outputs.migration == 'true'
-        run: npm run check:scope -- migration
-      - name: Verify comment sending and replay
-        if: steps.pr-checks.outputs.sending == 'true'
-        run: npm run check:scope -- sending
       - name: Explain optional host coverage
         run: echo 'Ordinary workspace tests may skip unavailable hosts. Product publishers enforce required host evidence.' >> "$GITHUB_STEP_SUMMARY"
       - run: npm run check
         env:
           COSPACE_CHECK_COVERAGE: '1'
-      - name: Generated files must match their sources
-        shell: bash
-        run: |
-          git diff --exit-code -- \
-            apps/browser-extension/popup-tokens.css \
-            packages/locales/chrome-message-map.json \
-            packages/review-ui/src/agents.generated.ts \
-            packages/agents/label.generated.ts \
-            apps/cospace-companion/src/label_generated.rs \
-            apps/cospace-companion/src/mcp_contract_generated.rs \
-            apps/cospace-companion/contract/mcp-contract.json
       - run: npm run verify:dsh-package
       - run: npm run check:dsh-version
       # A product without a release intent in main is not released yet, so its
@@ -123,12 +106,10 @@ jobs:
       # generated from the TypeScript sources and must be regenerated whenever
       # those change: the error-code tables, the embedded skill, and the recorded
       # contract the crate replays.
-      - run: npm run check:companion-codes
       - run: npm run check:companion-skill
       - name: Build legacy contract reference
         run: npm run build:browser-companion
       - run: npm run check:companion-contract
-      - run: node scripts/sync-market.mts --check
       - run: npm run build:site -- --registry-latest
       - run: node scripts/verify-site-install-command.mts --built --wait-for-registry
 

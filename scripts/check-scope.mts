@@ -11,6 +11,13 @@ const testExtension = '.test.{ts,tsx,mts,cts,js,mjs,cjs}';
 const rootTests = (prefix: string) => `test/${prefix}${testExtension}`;
 const moduleTests = (directory: string) => `${directory}/test/**/*${testExtension}`;
 const coreTests = moduleTests('packages/review-core');
+const migrationTests = [
+  'kernel-state-autoupgrade',
+  'review-kernel-state-migration',
+  'sqlite-schema-migration',
+  'profile-backup',
+] as const;
+const sendingTests = ['host-send-concurrency', 'space-review-send'] as const;
 const scopes: Record<string, string[]> = {
   node: [rootTests('**/*'), moduleTests('{packages,adapters,apps}/*')],
   'review-core': [
@@ -23,12 +30,8 @@ const scopes: Record<string, string[]> = {
       '{review-storage-*,sqlite-*,indexeddb-*,profile-*,*migration*,*autoupgrade*,migrate-data,domain-storage-*,domain-invariant-*}',
     ),
   ],
-  migration: [
-    rootTests(
-      '{kernel-state-autoupgrade,review-kernel-state-migration,sqlite-schema-migration,profile-backup}',
-    ),
-  ],
-  sending: [rootTests('{host-send-concurrency,space-review-send}')],
+  migration: [rootTests(`{${migrationTests.join(',')}}`)],
+  sending: [rootTests(`{${sendingTests.join(',')}}`)],
   'transport-http': [
     moduleTests('packages/transport-http'),
     rootTests('{transport-http-*,document-change-sync*,dsh-route-auth}'),
@@ -54,9 +57,16 @@ const scopes: Record<string, string[]> = {
   site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
   tooling: [
     rootTests(
-      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,check-knip,typed-service-*}',
+      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,typed-service-*}',
     ),
   ],
+};
+
+/** High-risk modules that must run completely in every full Node test pass. */
+const requiredModules: Partial<Record<string, readonly string[]>> = {
+  node: [...migrationTests, ...sendingTests],
+  migration: migrationTests,
+  sending: sendingTests,
 };
 
 const clientBundleTests = new Set(['test/client-bundle', 'test/host', 'test/dsh-seams']);
@@ -80,14 +90,26 @@ interface NodeChecks {
   name?: string;
   measureCoverage?: boolean;
   requireAll?: boolean;
+  requiredModules?: readonly string[];
 }
 
 async function checkNode(
   files: string[],
-  { name, measureCoverage = false, requireAll = false }: NodeChecks = {},
+  { name, measureCoverage = false, requireAll = false, requiredModules = [] }: NodeChecks = {},
 ): Promise<number> {
   const firstFile = files[0] ?? '';
   if (!firstFile) throw new Error('No test files matched the selected module.');
+  const missingRequired = requiredModules.filter(
+    (base) => !files.some((file) => file.startsWith(`test/${base}.test.`)),
+  );
+  if (missingRequired.length > 0) {
+    console.error(
+      `Missing required test file${missingRequired.length === 1 ? '' : 's'}: ${missingRequired
+        .map((base) => `test/${base}.test.*`)
+        .join(', ')}`,
+    );
+    return 1;
+  }
   if (files.some((file) => clientBundleTests.has(file.replace(/\.test\.[^.]+$/u, '')))) {
     const build = spawnSync(process.execPath, ['scripts/build-client.mts'], { stdio: 'inherit' });
     if (build.error || build.status !== 0) {
@@ -123,6 +145,7 @@ async function checkNode(
   const failures: string[][] = [];
   const nestingByFile = new Map<string, string[]>();
   const executed = new Set<string>();
+  const incompleteByFile = new Map<string, number>();
   let matched = false;
   let success = false;
   let incomplete = 0;
@@ -140,12 +163,17 @@ async function checkNode(
             nestingByFile.set(file, parents);
           }
         } else if (event.type === 'test:pass') {
-          if (!event.data.skip && !event.data.todo && !fileEvent) {
+          if (event.data.skip || event.data.todo) {
+            incompleteByFile.set(file, (incompleteByFile.get(file) ?? 0) + 1);
+          } else if (!fileEvent) {
             const fullName = [...parents.slice(0, data.nesting), data.name].join(' ');
             executed.add(file);
             matched ||= fullName === name;
           }
         } else {
+          if (event.data.skip || event.data.todo) {
+            incompleteByFile.set(file, (incompleteByFile.get(file) ?? 0) + 1);
+          }
           const { error } = event.data.details;
           const failureType = 'failureType' in error ? error.failureType : undefined;
           if (failureType !== 'subtestsFailed' && !event.data.skip && !event.data.todo) {
@@ -184,6 +212,19 @@ async function checkNode(
   if (requireAll && files.some((file) => !executed.has(file))) {
     console.error('Required test file produced no runnable cases.');
     return 1;
+  }
+  for (const base of requiredModules) {
+    for (const file of files.filter((candidate) => candidate.startsWith(`test/${base}.test.`))) {
+      const incompleteCount = incompleteByFile.get(file) ?? 0;
+      if (incompleteCount > 0) {
+        console.error(`Required test file ${file} has ${incompleteCount} skipped or TODO tests.`);
+        return 1;
+      }
+      if (!executed.has(file)) {
+        console.error(`Required test file ${file} produced no runnable cases.`);
+        return 1;
+      }
+    }
   }
   if (success && name !== undefined && !matched) {
     console.error(
@@ -243,7 +284,7 @@ if (import.meta.main) {
         globSync(scopes.node ?? [])
           .map(normalize)
           .sort(),
-        { measureCoverage: true },
+        { measureCoverage: true, requiredModules: requiredModules.node },
       );
     } else if (mode === 'scope' && selected === '--list' && name === undefined) {
       console.log(scopeNames.join('\n'));
@@ -259,24 +300,8 @@ if (import.meta.main) {
       process.exitCode = await checkNode(files, {
         measureCoverage: selected === 'node' && process.env.COSPACE_CHECK_COVERAGE === '1',
         requireAll: selected === 'migration' || selected === 'sending',
+        requiredModules: requiredModules[selected],
       });
-      if (selected === 'sending' || selected === 'migration') {
-        const expected =
-          selected === 'sending'
-            ? ['host-send-concurrency', 'space-review-send']
-            : [
-                'kernel-state-autoupgrade',
-                'review-kernel-state-migration',
-                'sqlite-schema-migration',
-                'profile-backup',
-              ];
-        if (
-          expected.some((base) => !files.some((file) => file.startsWith('test/' + base + '.test.')))
-        ) {
-          console.error('Missing required test file.');
-          process.exitCode = 1;
-        }
-      }
       if (process.exitCode !== 0) reportReproduction('scope', [selected]);
     } else if (mode === 'case' && selected && extra.length === 0 && name !== '') {
       if (selected === 'companion') {

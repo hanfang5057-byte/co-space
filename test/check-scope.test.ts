@@ -59,6 +59,10 @@ it('needs chromium', { skip: 'Chromium executable missing' }, () => {});`,
     path.join(workspace, 'test/space-review-send.test.mjs'),
     `import { test } from 'node:test'; test('sender', { skip: 'Chromium executable missing' }, () => {});`,
   );
+  writeFileSync(
+    path.join(workspace, 'test/host-send-concurrency.test.mjs'),
+    `import { test } from 'node:test'; test('sender', () => {});`,
+  );
   const required = execute('scope', 'sending');
   assert.equal(required.status, 1, required.output);
   assert.match(required.output, /Required module has 1 skipped or TODO tests/);
@@ -86,6 +90,81 @@ test('release evidence requires a complete run of exactly the selected product',
     assert.ok(!assess('companion', output, code, hash).passed);
   assert.ok(!assess('companion', output, 0, '').passed);
   assert.ok(!assess('extension', output, 0, hash).passed);
+});
+
+test('full node scope requires critical migration and sending tests to complete', (t) => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'cospace-check-scope-node-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  mkdirSync(path.join(workspace, 'test'));
+  const required = [
+    'kernel-state-autoupgrade',
+    'review-kernel-state-migration',
+    'sqlite-schema-migration',
+    'profile-backup',
+    'host-send-concurrency',
+    'space-review-send',
+  ];
+  const passing = `import { test } from 'node:test';\ntest('passes', () => {});\n`;
+  const writeRequired = (name: string, source = passing) =>
+    writeFileSync(path.join(workspace, `test/${name}.test.mjs`), source);
+  for (const name of required) writeRequired(name);
+  writeFileSync(
+    path.join(workspace, 'test/env-dependent.test.mjs'),
+    `import { test } from 'node:test';\ntest('needs a browser', { skip: 'browser missing' }, () => {});\n`,
+  );
+  const execute = () => {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.COSPACE_CHECK_COVERAGE;
+    const result = spawnSync(process.execPath, [checker, 'scope', 'node'], {
+      cwd: workspace,
+      encoding: 'utf8',
+      env,
+    });
+    assert.ifError(result.error);
+    return { status: result.status, output: result.stdout + result.stderr };
+  };
+
+  const valid = execute();
+  assert.equal(valid.status, 0, valid.output);
+
+  writeRequired(
+    'space-review-send',
+    `import { test } from 'node:test';\ntest('needs a browser', { skip: 'browser missing' }, () => {});\n`,
+  );
+  const skipped = execute();
+  assert.equal(skipped.status, 1, skipped.output);
+  assert.match(
+    skipped.output,
+    /Required test file test\/space-review-send\.test\.mjs has 1 skipped or TODO tests/u,
+  );
+
+  writeRequired('space-review-send');
+  writeRequired(
+    'host-send-concurrency',
+    `import { test } from 'node:test';\ntest.todo('follow up later');\n`,
+  );
+  const todo = execute();
+  assert.equal(todo.status, 1, todo.output);
+  assert.match(
+    todo.output,
+    /Required test file test\/host-send-concurrency\.test\.mjs has 1 skipped or TODO tests/u,
+  );
+
+  writeRequired('host-send-concurrency');
+  writeRequired('profile-backup', '// intentionally no runnable tests\n');
+  const empty = execute();
+  assert.equal(empty.status, 1, empty.output);
+  assert.match(
+    empty.output,
+    /Required test file test\/profile-backup\.test\.mjs produced no runnable cases/u,
+  );
+
+  writeRequired('profile-backup');
+  rmSync(path.join(workspace, 'test/profile-backup.test.mjs'));
+  const missing = execute();
+  assert.equal(missing.status, 1, missing.output);
+  assert.match(missing.output, /Missing required test file: test\/profile-backup\.test\.\*/u);
 });
 
 test('release CLI fails closed for absent hosts, missing files, empty and skipped seams', (t) => {
@@ -144,6 +223,10 @@ test('release CLI fails closed for absent hosts, missing files, empty and skippe
 test('product publishers bind required checks to their own artifacts', () => {
   const workflow = (name: string) => readFileSync('.github/workflows/' + name + '.yml', 'utf8');
   const dsh = workflow('publish-dsh');
+  assert.match(
+    workflow('prepare-dsh'),
+    /run: npm run check\b[\s\S]+run: npm run check:dsh-version\b[\s\S]+run: npm run pack:dsh\b/,
+  );
   assert.match(
     workflow('prepare-dsh'),
     /check-scope\.mts release dsh "\$NPM_TARBALL"[\s\S]+release-manifest\.mts create[\s\S]+release dsh[\s\S]+attest-build-provenance/,

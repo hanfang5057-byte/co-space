@@ -96,13 +96,6 @@ export function setupView(input: {
   return 'unknown';
 }
 
-/** How many distinct Agents have a live session right now. */
-export function activeAgentCount(sessions: readonly AssistantSession[]): number {
-  const labels = new Set<string>();
-  for (const session of sessions) labels.add(session.agent ?? 'agent');
-  return labels.size;
-}
-
 /** One source for the manage-page rows and their summary counts. */
 export interface AgentSummary {
   total: number;
