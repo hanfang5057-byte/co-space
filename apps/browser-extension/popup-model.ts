@@ -1,3 +1,5 @@
+import type { SessionHistory } from './session-history.ts';
+
 /**
  * Popup state model.
  *
@@ -85,7 +87,7 @@ export function setupView(input: {
   hostVersion: string | null;
   hasUpdateStatus: boolean;
   hasSessions: boolean;
-  hasLastSession: boolean;
+  history: SessionHistory['state'];
 }): 'first-run' | 'unknown' | 'normal' {
   if (input.bridge === 'online') return 'normal';
   if (input.bridge === 'attention') return 'unknown';
@@ -97,7 +99,7 @@ export function setupView(input: {
     input.hostVersion === null &&
     !input.hasUpdateStatus &&
     !input.hasSessions &&
-    !input.hasLastSession
+    input.history === 'absent'
   )
     return 'first-run';
   return 'unknown';

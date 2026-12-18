@@ -115,6 +115,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
     ),
   );
   return `
+    import {readSessionHistory} from './apps/browser-extension/session-history.ts';
     import manifest from './apps/browser-extension/manifest.json';
     import map from './packages/locales/chrome-message-map.json';
     import extension from './packages/locales/extension/${language}.json';
@@ -183,6 +184,12 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
         });
     };
     window.copyFor = (key) => extension[key];
+    window.chrome.storage = {local:{async get(key) {
+      if (window.storageMode === 'failed') throw new Error('storage unavailable');
+      if (window.storageMode === 'invalid') return {[key]:{at:'broken'}};
+      if (mode === 'idle' || window.remembered) return {[key]:{at:Date.now()-31*24*60*60*1000}};
+      return {};
+    }}};
     window.chrome.runtime = {
       id: 'a'.repeat(32),
       getManifest: () => ({ version: '1.0.0', key: ${development} ? manifest.key : 'store-key' }),
@@ -220,10 +227,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
           case 'review-api':
             return ok([]);
           case 'sessions': {
-            const data =
-              mode === 'fresh'
-                ? ok({ sessions: [], lastSession: null })
-                : ok({
+            const data = ok({
                     sessions: live
                       ? [
                           {
@@ -235,10 +239,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
                           },
                         ]
                       : [],
-                    lastSession:
-                      mode === 'idle' || window.remembered
-                        ? { at: Date.now() - 31 * 24 * 60 * 60 * 1000 }
-                        : null,
+                    history: await readSessionHistory(),
                   });
             if (window.deferSessions)
               return new Promise((resolve) => {
@@ -631,6 +632,39 @@ for (const language of ['en', 'zh'] as const) {
       });
     },
   );
+  for (const storageMode of ['failed', 'invalid'])
+    test(
+      'missing Host with ' + storageMode + ' history keeps registration diagnostics / ' + language,
+      { skip: chromeBinary ? false : 'Chrome unavailable' },
+      async () => {
+        await withBrowserPage(await entry(language, 'pending'), async (page) => {
+          const run = page.evaluate;
+          await until(() => run('!!window.finishProbe'), 'pending probe');
+          await run(
+            `window.storageMode="${storageMode}";document.querySelector(".status-pill").click();finishProbe("HOST_NOT_FOUND")`,
+          );
+          await until(
+            () =>
+              run(
+                'document.body.innerText.includes(window.copyFor("popup.bridge.registrationMissing"))',
+              ),
+            'missing registration',
+          );
+          await expectView(
+            page,
+            ['.companion-version-status button'],
+            ['.settings-first-run', '.copy-prompt-button', '.agent-copy', '.agent-other'],
+          );
+          await run(
+            'window.storageMode="empty";window.failure="HOST_NOT_FOUND";document.querySelector(".companion-version-status button").click()',
+          );
+          await until(
+            () => run('!!document.querySelector(".settings-first-run .copy-prompt-button")'),
+            'confirmed empty history allows installation',
+          );
+        });
+      },
+    );
   test(
     'pending and failed probes only offer safe retry / ' + language,
     { skip: chromeBinary ? false : 'Chrome unavailable' },

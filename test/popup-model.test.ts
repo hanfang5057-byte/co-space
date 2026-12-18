@@ -44,7 +44,7 @@ test('the manage page only calls a genuinely fresh state first-run', () => {
     hostVersion: null,
     hasUpdateStatus: false,
     hasSessions: false,
-    hasLastSession: false,
+    history: 'absent' as const,
   };
   assert.equal(setupView(fresh), 'first-run');
   assert.equal(setupView({ ...fresh, bridge: 'checking' }), 'unknown');
@@ -53,7 +53,8 @@ test('the manage page only calls a genuinely fresh state first-run', () => {
     assert.equal(setupView({ ...fresh, failure }), 'unknown');
   assert.equal(setupView({ ...fresh, bridge: 'online' }), 'normal');
   assert.equal(setupView({ ...fresh, bridge: 'attention' }), 'unknown');
-  assert.equal(setupView({ ...fresh, hasLastSession: true }), 'unknown');
+  for (const history of ['present', 'unknown'] as const)
+    assert.equal(setupView({ ...fresh, history }), 'unknown');
   assert.equal(setupView({ ...fresh, hasSessions: true }), 'unknown');
   assert.equal(setupView({ ...fresh, hostVersion: '0.3.7' }), 'unknown');
   assert.equal(setupView({ ...fresh, hasUpdateStatus: true }), 'unknown');

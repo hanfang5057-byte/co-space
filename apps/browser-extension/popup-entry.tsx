@@ -1,3 +1,4 @@
+import type { SessionHistory } from './session-history.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChevronRight, Copy } from 'lucide-react';
@@ -120,12 +121,22 @@ function parseAgents(value: unknown): AgentReport[] {
   });
 }
 
-/** Read the last Agent that reached this machine, or `null` when there is none. */
-function parseLastSession(value: unknown): { at: number } | null {
-  if (!isRecord(value) || value.ok !== true || !isRecord(value.result)) return null;
-  const record = value.result.lastSession;
-  if (!isRecord(record) || typeof record.at !== 'number') return null;
-  return { at: record.at };
+/** Treat missing or malformed history responses as unknown. */
+function parseHistory(value: unknown): SessionHistory {
+  if (isRecord(value) && value.ok === true && isRecord(value.result)) {
+    const history = value.result.history;
+    if (isRecord(history)) {
+      if (history.state === 'absent') return { state: 'absent' };
+      if (
+        history.state === 'present' &&
+        typeof history.at === 'number' &&
+        Number.isSafeInteger(history.at) &&
+        history.at > 0
+      )
+        return { state: 'present', at: history.at };
+    }
+  }
+  return { state: 'unknown' };
 }
 
 function parseSessions(value: unknown): AssistantSession[] {
@@ -215,7 +226,7 @@ function PopupApp() {
   const [hostVersion, setHostVersion] = useState<string | null>(null);
   const [sessions, setSessions] = useState<AssistantSession[]>([]);
   const [agents, setAgents] = useState<AgentReport[]>([]);
-  const [lastSession, setLastSession] = useState<{ at: number } | null>(null);
+  const [history, setHistory] = useState<SessionHistory>({ state: 'unknown' });
   const [agentsFailed, setAgentsFailed] = useState(false);
   const [documents, setDocuments] = useState<ReviewDocumentSummary[]>([]);
   const [documentsLoaded, setDocumentsLoaded] = useState(false);
@@ -354,12 +365,13 @@ function PopupApp() {
       // A failing ping also invalidates concurrent session reads. Check stored
       // history again before offering a first install, without probing the Host.
       if (response.code === 'HOST_NOT_FOUND' && !development) {
-        const history: unknown = await chrome.runtime.sendMessage({ type: 'sessions' });
+        // Ignore a delayed pre-disconnect read, even if it reports absence.
+        ++sessionRequest.current;
+        const reply: unknown = await chrome.runtime
+          .sendMessage({ type: 'sessions' })
+          .catch(() => undefined);
         if (attempt !== bridgeCheck.current) return;
-        if (!isRecord(history) || history.ok !== true || !isRecord(history.result)) return;
-        const remembered = parseLastSession(history);
-        if (history.result.lastSession !== null && !remembered) return;
-        setLastSession(remembered);
+        setHistory(parseHistory(reply));
       }
       setFailure(response.code);
     } catch {
@@ -379,7 +391,7 @@ function PopupApp() {
       const raw: unknown = await chrome.runtime.sendMessage({ type: 'sessions' });
       if (!current()) return;
       const next = parseSessions(raw);
-      setLastSession(parseLastSession(raw));
+      setHistory(parseHistory(raw));
       // A bridge disconnect invalidates its sessions. Keep the remembered
       // timestamp for the idle state, but never present a stale session as live.
       setSessions(bridgeRef.current === 'online' ? next : []);
@@ -591,7 +603,11 @@ function PopupApp() {
     (!restartNeeded && (versionMismatch || versionBehind));
   // Detection cannot see every client (remote hosts, in-process plugins), so the
   // remembered session decides whether this machine has ever been configured.
-  const phase = assistantPhase({ sessions: currentSessions, lastSession, now: Date.now() });
+  const phase = assistantPhase({
+    sessions: currentSessions,
+    lastSession: history.state === 'present' ? history : null,
+    now: Date.now(),
+  });
   const promptKind: PromptKind = resolvePromptKind({
     updateRequired,
     connectorOnline: bridge === 'online',
@@ -612,7 +628,7 @@ function PopupApp() {
     hostVersion,
     hasUpdateStatus: updateStatus !== null,
     hasSessions: currentSessions.length > 0,
-    hasLastSession: lastSession !== null,
+    history: history.state,
   });
   const firstRun = setupView === 'first-run';
   const unknownDisconnected =
@@ -853,7 +869,7 @@ function PopupApp() {
                         <span>{agentMeta(row)}</span>
                       </span>
                       {row.state === 'unconfigured' ? (
-                        development ? null : (
+                        development || failure === 'HOST_NOT_FOUND' ? null : (
                           <button
                             className="agent-copy"
                             disabled={bridge !== 'online'}

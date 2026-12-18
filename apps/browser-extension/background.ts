@@ -1,3 +1,4 @@
+import { LAST_SESSION_KEY, readSessionHistory } from './session-history.ts';
 import { translateExtension } from './i18n.ts';
 import { compatibleCompanionVersion, hasExclusiveAccess } from './bridge-access.ts';
 import { setToolbarStatus } from './toolbar-status.ts';
@@ -128,8 +129,6 @@ let nextId = 0;
 const pending = new Map<string, PendingReply>();
 const mcpRuntimeStatuses = new Map<string, McpRuntimeStatus>();
 
-/** Storage key for the last Agent that reached this machine. */
-const LAST_SESSION_KEY = 'cospace.lastSession';
 /** Throttle for that record: the popup only needs minute precision. */
 let lastSessionWriteAt = 0;
 const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
@@ -325,19 +324,6 @@ async function rememberSession(status: McpRuntimeStatus): Promise<void> {
       [LAST_SESSION_KEY]: { at: now, agent: status.agent },
     });
   } catch {}
-}
-
-async function readLastSession(): Promise<{ at: number; agent: string | null } | null> {
-  try {
-    const stored = await chrome.storage.local.get(LAST_SESSION_KEY);
-    const value = stored[LAST_SESSION_KEY];
-    if (typeof value !== 'object' || value === null) return null;
-    const record = value as { at?: unknown; agent?: unknown };
-    if (typeof record.at !== 'number' || !Number.isFinite(record.at)) return null;
-    return { at: record.at, agent: typeof record.agent === 'string' ? record.agent : null };
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -721,7 +707,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
         });
       } else if (message.type === 'bridge-ping') result = await ensureBridgeConnected();
       else if (message.type === 'sessions')
-        result = { sessions: getActiveMcpRuntimeStatuses(), lastSession: await readLastSession() };
+        result = { sessions: getActiveMcpRuntimeStatuses(), history: await readSessionHistory() };
       else if (message.type === 'agents') result = await queryAgents();
       else if (message.type === 'bridge-state-query') {
         if (bridgeCheck) await bridgeCheck.catch(() => {});
