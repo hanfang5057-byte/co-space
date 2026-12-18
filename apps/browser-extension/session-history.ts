@@ -5,18 +5,19 @@ export const LAST_SESSION_KEY = 'cospace.lastSession';
 export type SessionHistory =
   { state: 'absent' } | { state: 'present'; at: number } | { state: 'unknown' };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** Read the remembered timestamp without exposing the Agent label to the popup. */
 export async function readSessionHistory(): Promise<SessionHistory> {
   try {
     const stored: unknown = await chrome.storage.local.get(LAST_SESSION_KEY);
-    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return { state: 'unknown' };
+    if (!isRecord(stored)) return { state: 'unknown' };
     if (!Object.hasOwn(stored, LAST_SESSION_KEY)) return { state: 'absent' };
-    const record: unknown = Reflect.get(stored, LAST_SESSION_KEY);
+    const record = stored[LAST_SESSION_KEY];
     if (
-      record &&
-      typeof record === 'object' &&
-      !Array.isArray(record) &&
-      'at' in record &&
+      isRecord(record) &&
       typeof record.at === 'number' &&
       Number.isSafeInteger(record.at) &&
       record.at > 0
