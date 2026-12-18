@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cospace_companion::update::{write_update_state, UpdatePhase, UpdateState};
-use interprocess::local_socket::{prelude::*, ConnectOptions, GenericFilePath};
+use interprocess::local_socket::{prelude::*, ConnectOptions};
 use serde_json::{json, Value};
 
 const ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
@@ -60,14 +60,39 @@ fn home() -> PathBuf {
     base.join(format!("cospace-host-{}", std::process::id()))
 }
 
-fn wait_for_socket(path: &std::path::Path) -> interprocess::local_socket::Stream {
-    let name = path.to_fs_name::<GenericFilePath>().expect("socket name");
+#[cfg(unix)]
+fn wait_for_socket(home: &std::path::Path) -> interprocess::local_socket::Stream {
+    use interprocess::local_socket::GenericFilePath;
+    let path = home
+        .join(".cospace-browser-bridge")
+        .join(PROFILE)
+        .join("bridge.sock");
+    let name = path
+        .as_path()
+        .to_fs_name::<GenericFilePath>()
+        .expect("socket name");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(stream) = ConnectOptions::new().name(name.clone()).connect_sync() {
             return stream;
         }
         assert!(Instant::now() < deadline, "host socket never appeared");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_socket(_home: &std::path::Path) -> interprocess::local_socket::Stream {
+    use interprocess::local_socket::GenericNamespaced;
+    let name = cospace_companion::paths::bridge_pipe_name(PROFILE)
+        .to_ns_name::<GenericNamespaced>()
+        .expect("pipe name");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(stream) = ConnectOptions::new().name(name.clone()).connect_sync() {
+            return stream;
+        }
+        assert!(Instant::now() < deadline, "host named pipe never appeared");
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -118,11 +143,7 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     };
 
     // Before the handshake the host must refuse calls instead of hanging.
-    let socket = home
-        .join(".cospace-browser-bridge")
-        .join(PROFILE)
-        .join("bridge.sock");
-    let mut early = wait_for_socket(&socket);
+    let mut early = wait_for_socket(&home);
     early
         .write_all(
             format!(
@@ -250,7 +271,7 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
 
     // A session announcement is not a kernel call: the host forwards it as its
     // own message kind and acknowledges it on the socket.
-    let mut announcer = wait_for_socket(&socket);
+    let mut announcer = wait_for_socket(&home);
     announcer
         .write_all(
             format!(
@@ -316,7 +337,7 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     }
 
     // Drive one kernel call through the local socket.
-    let mut client = wait_for_socket(&socket);
+    let mut client = wait_for_socket(&home);
     client
         .write_all(
             format!(

@@ -144,14 +144,16 @@ export async function uninstallManagedSkill(directory: string): Promise<boolean>
 
 async function ensureSafePath(directory: string, create: boolean): Promise<boolean> {
   if (!path.isAbsolute(directory)) return false;
-  const parts = path.resolve(directory).split(path.sep).filter(Boolean);
-  let current = path.parse(directory).root;
+  const resolved = path.resolve(directory);
+  const root = path.parse(resolved).root;
+  const parts = resolved.slice(root.length).split(path.sep).filter(Boolean);
+  let current = root;
   for (const part of parts) {
     current = path.join(current, part);
     try {
       const info = await lstat(current);
       if (info.isSymbolicLink()) return false;
-      if (current === directory || current === path.resolve(directory)) {
+      if (current === resolved) {
         if (!info.isDirectory()) return false;
       }
     } catch (error) {

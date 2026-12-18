@@ -291,3 +291,53 @@ fn explicit_staging_is_idempotent_and_preserves_the_running_entry() {
     drop(lock);
     std::fs::remove_dir_all(root).expect("remove installation");
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_is_check_only_and_refuses_to_apply_without_touching_the_install() {
+    let root =
+        std::env::temp_dir().join(format!("cospace-windows-check-only-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let install = root.join("versions/1.2.3/cospace-companion.exe");
+    std::fs::create_dir_all(install.parent().expect("install parent")).expect("install dir");
+    std::fs::write(&install, b"active installation").expect("seed install");
+    let key = SigningKey::from_bytes(&[41u8; 32]);
+    let service = UpdateService::new(
+        Arc::new(Source {
+            manifest: Vec::new(),
+            signature: Vec::new(),
+            requests: AtomicUsize::new(0),
+        }),
+        Some(TrustedKey {
+            id: "fixture",
+            public_key: key.verifying_key().to_bytes(),
+        }),
+        root.join("locks"),
+        root.join("update"),
+    );
+    assert!(
+        service.can_check(),
+        "signed metadata checking stays available"
+    );
+    assert!(
+        !service.can_apply(),
+        "Windows must not claim the Unix auto-apply capability"
+    );
+    let error = service
+        .start_update(1, 1)
+        .expect_err("unsupported apply must fail safely");
+    assert_eq!(error.code, "UNAVAILABLE");
+    assert_eq!(
+        std::fs::read(&install).expect("read installation"),
+        b"active installation"
+    );
+    assert!(
+        !root.join("locks").exists(),
+        "refused apply must not acquire an update lock"
+    );
+    assert!(
+        !root.join("update").exists(),
+        "refused apply must not write update state"
+    );
+    std::fs::remove_dir_all(root).expect("remove test installation");
+}
