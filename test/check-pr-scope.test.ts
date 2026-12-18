@@ -17,6 +17,7 @@ test('PR paths only select the packaged extension end-to-end check', () => {
     'packages/review-core/src/kernel.ts',
     'package-lock.json',
     'scripts/check-pr-scope.mts',
+    'scripts/lib/cdp-page.mts',
     '.github/workflows/ci.yml',
   ]) {
     assert.deepEqual(prChecks([path]), { extension: true }, path);

@@ -5,7 +5,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { realpath, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { evaluatePage, extensionIdFromKey, pageTargets } from '../scripts/lib/cdp-page.mts';
+import {
+  evaluatePage,
+  extensionIdFromKey,
+  listTargets,
+  focusPage,
+  openTab,
+} from '../scripts/lib/cdp-page.mts';
 import { chromeBinary, withBrowserPage, until, type BrowserPage } from './support/browser.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -977,6 +983,7 @@ test(
     if (!extensionChrome) throw new Error('A Chromium executable is unavailable');
     const profile = await mkdtemp(path.join(os.tmpdir(), 'cospace-packaged-popup-'));
     let chrome: ReturnType<typeof spawn> | undefined;
+    let releaseFocus: (() => void) | undefined;
     let closeClipboard: (() => void) | undefined;
     try {
       const extensionDirectory = await packagedExtension(profile);
@@ -991,7 +998,9 @@ test(
       chrome = spawn(
         extensionChrome,
         [
-          '--headless',
+          '--headless=new',
+          '--no-first-run',
+          '--no-default-browser-check',
           '--use-mock-keychain',
           '--password-store=basic',
           '--no-sandbox',
@@ -1000,7 +1009,8 @@ test(
           '--remote-debugging-port=0',
           `--user-data-dir=${profile}`,
           `--load-extension=${extensionDirectory}`,
-          popupUrl,
+          `--disable-extensions-except=${extensionDirectory}`,
+          'about:blank',
         ],
         { stdio: 'ignore' },
       );
@@ -1010,21 +1020,29 @@ test(
         'Chrome did not start',
         400,
       );
-      closeClipboard = await grantClipboardRead(Number(port), `chrome-extension://${extensionId}`);
-      const target = await until(
+      // Navigating to an extension URL on the command line can race registration.
+      const origin = `chrome-extension://${extensionId}`;
+      await until(
         async () =>
-          (await pageTargets(Number(port))).find((candidate) => candidate.url === popupUrl),
-        'The packaged popup did not open',
+          (await listTargets(Number(port))).some(
+            (target) => target.type === 'service_worker' && target.url.startsWith(origin + '/'),
+          ),
+        'The packaged extension service worker did not start',
       );
-      if (!target) throw new Error('The packaged popup did not open');
-      const evaluate = (expression: string) =>
-        evaluatePage({ debuggerUrl: target.webSocketDebuggerUrl }, expression);
+      closeClipboard = await grantClipboardRead(Number(port), origin);
+      const debuggerUrl = await openTab(Number(port), popupUrl);
+      releaseFocus = await focusPage(debuggerUrl);
+      const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
       await until(
         async () =>
           (await evaluate(`String(Boolean(document.querySelector('.status-pill')))`)) === 'true',
         'The packaged popup did not render',
       );
       assert.equal(await evaluate('location.origin'), `chrome-extension://${extensionId}`);
+      await until(
+        async () => (await evaluate('String(document.hasFocus())')) === 'true',
+        'The packaged popup did not gain clipboard focus',
+      );
       const language = await evaluate('document.documentElement.lang');
       const locale = language.startsWith('zh') ? 'zh' : language === 'en' ? 'en' : undefined;
       if (!locale) throw new Error(`Unexpected packaged popup language: ${language}`);
@@ -1044,6 +1062,7 @@ test(
       assert.equal(copied, expected);
       assertPromptContract(locale, 'install', copied, null, extensionId);
     } finally {
+      releaseFocus?.();
       closeClipboard?.();
       chrome?.kill('SIGKILL');
       await new Promise((resolve) => setTimeout(resolve, 100));

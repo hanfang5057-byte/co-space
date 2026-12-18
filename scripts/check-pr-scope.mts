@@ -17,6 +17,7 @@ const extension: CheckPaths = {
     'tsconfig.json',
     '.github/workflows/ci.yml',
     'scripts/check-pr-scope.mts',
+    'scripts/lib/cdp-page.mts',
     'scripts/check-scope.mts',
     'scripts/lib/release-acceptance.mts',
     '.github/workflows/build-companion.yml',
