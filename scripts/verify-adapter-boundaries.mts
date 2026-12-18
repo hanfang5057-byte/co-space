@@ -190,6 +190,7 @@ for (const { directory, file } of integrationDeclarations) {
 // Module imports are already governed by `createDependencyCheck` below. These
 // checks only cover host names and protocol/CSS prefixes that are not module
 // specifiers, so the dependency rule exists once.
+const violations: string[] = [];
 const boundaries: Array<[string, RegExp]> = [
   ['packages/host-api/src', /\b(?:Cordis|DSH|DeepSeek)\b/i],
   ['packages/transport-mcp', /\b(?:Cordis|DSH|DeepSeek)\b/i],
@@ -212,43 +213,12 @@ for (const [directory, forbidden] of boundaries) {
       .replace(/deepseekAvatar|\.\/assets\/avatars\/deepseek\.png/g, 'agentAvatar')
       .replace(/DeepSeek/gi, 'AgentName')
       .replace(/\.is-agent-deepseek/gi, '.is-agent');
-    assert.doesNotMatch(
-      boundarySource,
-      forbidden,
-      `${file} crosses its host-neutral package boundary`,
-    );
+    if (forbidden.test(boundarySource))
+      violations.push(`${file.replaceAll('\\', '/')} crosses its host-neutral package boundary`);
   }
 }
 
-const allowed: Record<string, string[]> = {
-  // `agents` holds the label shape and the known-Agent list; it has no host,
-  // transport or storage dependency, so the neutral packages may share it.
-  agents: [],
-  brand: [],
-  id: [],
-  'skill-install': [],
-  diagnostics: ['id'],
-  'agent-contract': [],
-  'review-core': ['agents', 'id'],
-  'storage-sqlite': ['diagnostics', 'id', 'review-core'],
-  'storage-indexeddb': ['review-core'],
-  profile: [],
-  'adapter-contract': ['agent-contract'],
-  'host-api': ['adapter-contract', 'id', 'review-core'],
-  locales: [],
-  'review-ui': ['adapter-contract', 'agents', 'brand', 'diagnostics', 'id', 'locales'],
-  'transport-http': ['adapter-contract', 'diagnostics', 'id'],
-  'transport-mcp': [
-    'adapter-contract',
-    'agent-contract',
-    'agents',
-    'diagnostics',
-    'id',
-    'review-core',
-  ],
-};
-const violations: string[] = [];
-const checkDependencies = createDependencyCheck(root, allowed, { 'review-ui': ['review-core'] });
+const checkDependencies = createDependencyCheck(root);
 for (const directory of ['packages', 'adapters', 'apps']) {
   for (const [file, source] of await sourceFiles(directory)) {
     if (!moduleSource.test(file)) continue;
