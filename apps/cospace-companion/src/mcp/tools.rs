@@ -3,8 +3,8 @@
 //! Every business decision stays in the browser extension: these functions
 //! validate arguments, translate them into the kernel calls the reference
 //! implementation makes, and shape the result the Agent sees. The tool list and
-//! JSON Schemas come from the captured catalog, so the contract is generated
-//! rather than retyped. Shared helpers live in [`support`].
+//! JSON Schemas come from the generated cross-language contract, so the
+//! contract is derived rather than retyped. Shared helpers live in [`support`].
 #![allow(clippy::result_large_err)]
 
 mod support;
@@ -23,13 +23,25 @@ use support::{
     read_folder_snapshot, read_preferences, read_range, read_target, reference_for,
     resolve_space_ref, validation_error, with_page, FolderPathRow,
 };
-use validate::{valid_author_label, validate_schema};
+use validate::validate_schema;
 
 /// Decision statuses accepted by `space_suggestion_list`.
 const STATUSES: [&str; 5] = ["all", "pending", "accepted", "rejected", "conflicted"];
+use crate::mcp_contract_generated as contract;
 
-/// Default page size for paginated tools.
-const DEFAULT_LIMIT: u64 = 50;
+type ToolHandler = fn(&Bridge, &Map<String, Value>, Option<&str>) -> Result<Value, ReviewError>;
+
+/// The Rust implementation of every public tool.
+const TOOL_HANDLERS: &[(&str, ToolHandler)] = &[
+    ("space_document_create", document_create),
+    ("space_document_read", document_read),
+    ("space_document_find", document_find),
+    ("space_folder_list", folder_list),
+    ("space_comment_list", comment_list),
+    ("space_suggest", suggest),
+    ("space_suggestion_list", suggestion_list),
+    ("space_suggest_batch", suggest_batch),
+];
 
 /// Execute one tool call and return the enriched result payload.
 ///
@@ -53,20 +65,11 @@ pub fn call_tool(
         Some(Value::Object(map)) => map.clone(),
         Some(_) => return Err(invalid_input()),
     };
-    let mut result = match name {
-        "space_document_create" => document_create(bridge, &args),
-        "space_document_read" => document_read(bridge, &args),
-        "space_document_find" => document_find(bridge, &args),
-        "space_folder_list" => folder_list(bridge, &args),
-        "space_comment_list" => comment_list(bridge, &args),
-        "space_suggest" => suggest(bridge, &args, default_author),
-        "space_suggestion_list" => suggestion_list(bridge, &args),
-        "space_suggest_batch" => suggest_batch(bridge, &args, default_author),
-        _ => Err(ReviewError::new(
-            "METHOD_NOT_FOUND",
-            format!("Tool {name} not found"),
-        )),
-    }?;
+    let handler = TOOL_HANDLERS
+        .iter()
+        .find_map(|(tool, handler)| (*tool == name).then_some(*handler))
+        .ok_or_else(|| ReviewError::new("METHOD_NOT_FOUND", format!("Tool {name} not found")))?;
+    let mut result = handler(bridge, &args, default_author)?;
     if let Some(document) = preview_document(name, &args, &result) {
         let url = bridge.call_with_timeout(
             crate::preview::ISSUE_METHOD,
@@ -111,7 +114,11 @@ fn resolve_author(explicit: Option<String>, default: Option<&str>) -> Option<Str
     }
 }
 
-fn document_create(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewError> {
+fn document_create(
+    bridge: &Bridge,
+    args: &Map<String, Value>,
+    _default_author: Option<&str>,
+) -> Result<Value, ReviewError> {
     validate_schema("space_document_create", args)?;
     let path_value = optional_string(args, "path")?;
     let parent_id_value = optional_string(args, "parentId")?;
@@ -216,7 +223,11 @@ fn document_create(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, 
     Ok(enrich(args, Value::Object(result)))
 }
 
-fn document_read(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewError> {
+fn document_read(
+    bridge: &Bridge,
+    args: &Map<String, Value>,
+    _default_author: Option<&str>,
+) -> Result<Value, ReviewError> {
     validate_schema("space_document_read", args)?;
     let raw_id = required_string(args, "id")?;
     let from = optional_u64(args, "from")?;
@@ -276,14 +287,18 @@ fn document_read(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Re
     Ok(enrich(args, Value::Object(result)))
 }
 
-fn document_find(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewError> {
+fn document_find(
+    bridge: &Bridge,
+    args: &Map<String, Value>,
+    _default_author: Option<&str>,
+) -> Result<Value, ReviewError> {
     validate_schema("space_document_find", args)?;
     let raw_doc_id = required_string(args, "docId")?;
     let version = required_u64(args, "version")?;
     let document = read_target(bridge, &raw_doc_id, Some(version))?;
     let doc_id = resolve_space_ref(&raw_doc_id)?;
-    let limit = optional_u64(args, "limit")?.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=100).contains(&limit) {
+    let limit = optional_u64(args, "limit")?.unwrap_or(contract::DEFAULT_LIMIT);
+    if !(contract::MIN_LIMIT..=contract::MAX_LIMIT).contains(&limit) {
         return Err(validation_error(
             "space_document_find",
             "limit",
@@ -323,7 +338,7 @@ fn document_find(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Re
     let (rows, next_cursor) = find_matches(
         content,
         &query,
-        case_sensitive.unwrap_or(true),
+        case_sensitive.unwrap_or(contract::DEFAULT_CASE_SENSITIVE),
         limit,
         search_cursor,
     );
@@ -356,10 +371,14 @@ fn document_find(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Re
     Ok(enrich(args, Value::Object(result)))
 }
 
-fn folder_list(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewError> {
+fn folder_list(
+    bridge: &Bridge,
+    args: &Map<String, Value>,
+    _default_author: Option<&str>,
+) -> Result<Value, ReviewError> {
     validate_schema("space_folder_list", args)?;
     let snapshot = read_folder_snapshot(bridge)?;
-    let limit = optional_u64(args, "limit")?.unwrap_or(DEFAULT_LIMIT);
+    let limit = optional_u64(args, "limit")?.unwrap_or(contract::DEFAULT_LIMIT);
     let cursor = optional_string(args, "cursor")?;
     let items: Vec<Value> = snapshot
         .paths
@@ -376,12 +395,17 @@ fn folder_list(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Revi
     Ok(enrich(args, Value::Object(with_page(result, page))))
 }
 
-fn comment_list(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewError> {
+fn comment_list(
+    bridge: &Bridge,
+    args: &Map<String, Value>,
+    _default_author: Option<&str>,
+) -> Result<Value, ReviewError> {
     validate_schema("space_comment_list", args)?;
     let raw_doc_id = required_string(args, "docId")?;
     let document = read_target(bridge, &raw_doc_id, None)?;
     let ids = string_array(args.get("commentIds"))?;
     let comment_status = optional_string(args, "status")?;
+    let status_filter = comment_status.as_deref().filter(|value| !value.is_empty());
     let Some(raw_comments) = document.get("comments").and_then(Value::as_array) else {
         return Err(ReviewError::new(
             "INVALID_RESPONSE",
@@ -402,9 +426,7 @@ fn comment_list(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Rev
         let id_matches = ids
             .as_ref()
             .is_none_or(|wanted| wanted.iter().any(|value| value == id));
-        let status_matches = comment_status
-            .as_ref()
-            .is_none_or(|wanted| wanted == status);
+        let status_matches = status_filter.is_none_or(|wanted| wanted == status);
         if id_matches && status_matches {
             comments.push(comment);
         }
@@ -414,7 +436,7 @@ fn comment_list(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, Rev
         .iter()
         .filter(|comment| comment.get("status").and_then(Value::as_str) == Some("pending"))
         .count();
-    let limit = optional_u64(args, "limit")?.unwrap_or(DEFAULT_LIMIT);
+    let limit = optional_u64(args, "limit")?.unwrap_or(contract::DEFAULT_LIMIT);
     let cursor = optional_string(args, "cursor")?;
     let identity = json!([raw_doc_id, ids, comment_status, comments,]);
     let page = page(&comments, limit, cursor.as_deref(), identity)?;
@@ -496,9 +518,14 @@ fn required_any_string(args: &Map<String, Value>, key: &str) -> Result<String, R
     }
 }
 
-fn suggestion_list(bridge: &Bridge, args: &Map<String, Value>) -> Result<Value, ReviewError> {
+fn suggestion_list(
+    bridge: &Bridge,
+    args: &Map<String, Value>,
+    _default_author: Option<&str>,
+) -> Result<Value, ReviewError> {
     validate_schema("space_suggestion_list", args)?;
-    let status = optional_string(args, "status")?.unwrap_or_else(|| "all".to_string());
+    let status = optional_string(args, "status")?
+        .unwrap_or_else(|| contract::DEFAULT_SUGGESTION_STATUS.to_string());
     if !STATUSES.contains(&status.as_str()) {
         return Err(invalid_input());
     }
@@ -566,18 +593,6 @@ fn suggest_batch(
         let Some(map) = as_object(item) else {
             return Err(invalid_input());
         };
-        const ALLOWED: [&str; 7] = [
-            "operationId",
-            "from",
-            "to",
-            "expected",
-            "replacement",
-            "explanation",
-            "author",
-        ];
-        if map.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-            return Err(invalid_input());
-        }
         let mut shaped = Map::new();
         shaped.insert(
             "operationId".to_string(),
@@ -597,13 +612,6 @@ fn suggest_batch(
         );
         let expected = required_any_string(map, "expected")?;
         let replacement = required_any_string(map, "replacement")?;
-        if expected.chars().count() > 100_000 || replacement.chars().count() > 100_000 {
-            return Err(validation_error(
-                "space_suggest_batch",
-                "suggestions",
-                "expected text of at most 100000 characters",
-            ));
-        }
         shaped.insert("expected".to_string(), Value::String(expected));
         shaped.insert("replacement".to_string(), Value::String(replacement));
         if let Some(explanation) =
@@ -612,9 +620,6 @@ fn suggest_batch(
             shaped.insert("explanation".to_string(), Value::String(explanation));
         }
         if let Some(author) = resolve_author(optional_string(map, "author")?, default_author) {
-            if !valid_author_label(&author) {
-                return Err(invalid_input());
-            }
             shaped.insert("author".to_string(), Value::String(author));
         }
         suggestions.push(Value::Object(shaped));
@@ -641,6 +646,13 @@ fn suggest_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use validate::valid_author_label;
+
+    #[test]
+    fn every_generated_tool_has_a_rust_handler() {
+        let handled: Vec<&str> = TOOL_HANDLERS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(handled, crate::mcp_contract_generated::TOOL_NAMES);
+    }
 
     #[test]
     fn review_links_follow_successful_document_tools() {

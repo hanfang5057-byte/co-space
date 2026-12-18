@@ -260,13 +260,13 @@ fn connect(profile: &str) -> std::io::Result<interprocess::local_socket::Stream>
 /// Returns `INVALID_INPUT` when more than four positional arguments are supplied,
 /// because the envelope has no slot for them.
 pub fn pack_kernel_arguments(arguments: &[Value]) -> Result<Value, ReviewError> {
-    if arguments.len() > 4 {
+    if arguments.len() > crate::mcp_contract_generated::KERNEL_BRIDGE_MAX_ARGUMENTS {
         return Err(
             ReviewError::new("INVALID_INPUT", "Invalid kernel bridge arguments").in_domain("edge"),
         );
     }
     Ok(json!({
-        "kernelBridgeVersion": 1,
+        "kernelBridgeVersion": crate::mcp_contract_generated::KERNEL_BRIDGE_VERSION,
         "kernelArguments": arguments,
     }))
 }

@@ -1,0 +1,222 @@
+{
+  "scenarios": [
+    {
+      "id": "suggestion-lifecycle-and-filters",
+      "description": "Suggestion history status filters, ID lookup, accepted state and version conflicts.",
+      "seed": {
+        "documents": [
+          { "key": "doc", "content": "alpha beta gamma delta" },
+          { "key": "acceptedDoc", "content": "alpha beta" }
+        ],
+        "suggestions": [
+          {
+            "key": "pendingSuggestion",
+            "document": "doc",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 5,
+            "expected": "alpha",
+            "replacement": "ALPHA",
+            "operationId": "seed-pending-suggestion"
+          },
+          {
+            "key": "rejectedSuggestion",
+            "document": "doc",
+            "baseVersion": 0,
+            "from": 17,
+            "to": 22,
+            "expected": "delta",
+            "replacement": "DELTA",
+            "operationId": "seed-rejected-suggestion"
+          },
+          {
+            "key": "acceptedSuggestion",
+            "document": "acceptedDoc",
+            "baseVersion": 0,
+            "from": 0,
+            "to": 5,
+            "expected": "alpha",
+            "replacement": "ALPHA",
+            "operationId": "seed-accepted-suggestion"
+          }
+        ],
+        "decisions": [
+          { "suggestion": "rejectedSuggestion", "decision": "reject", "operationId": "seed-reject" },
+          { "suggestion": "acceptedSuggestion", "decision": "accept", "operationId": "seed-accept" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "all-statuses",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.reference" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "id": "$doc.id",
+              "version": 0,
+              "suggestions": [
+                { "id": "$pendingSuggestion.id", "status": "pending", "expected": "alpha" },
+                { "id": "$rejectedSuggestion.id", "status": "rejected", "expected": "delta" }
+              ],
+              "reference": "$doc.reference"
+            }
+          }
+        },
+        {
+          "id": "pending-filter",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "status": "pending" },
+          "expect": {
+            "success": true,
+            "equals": { "suggestions": [{ "id": "$pendingSuggestion.id", "status": "pending" }] }
+          }
+        },
+        {
+          "id": "rejected-filter",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "status": "rejected" },
+          "expect": {
+            "success": true,
+            "equals": { "suggestions": [{ "id": "$rejectedSuggestion.id", "status": "rejected" }] }
+          }
+        },
+        {
+          "id": "accepted-filter-empty-on-doc",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "status": "accepted" },
+          "expect": { "success": true, "equals": { "suggestions": [] } }
+        },
+        {
+          "id": "suggestion-id-string",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "suggestionId": "$pendingSuggestion.id" },
+          "expect": {
+            "success": true,
+            "equals": { "suggestions": [{ "id": "$pendingSuggestion.id", "status": "pending" }] }
+          }
+        },
+        {
+          "id": "suggestion-id-number-not-found",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "suggestionId": 1 },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "SUGGESTION_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Suggestion not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "missing-suggestion",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "suggestionId": "no-such-suggestion" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "SUGGESTION_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Suggestion not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "missing-document",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "missing" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "DOCUMENT_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Document not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "accepted-document-state",
+          "tool": "space_document_read",
+          "arguments": { "id": "$acceptedDoc.id" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "id": "$acceptedDoc.id",
+              "content": "ALPHA beta",
+              "version": 1,
+              "suggestions": []
+            }
+          }
+        },
+        {
+          "id": "accepted-history-filter",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$acceptedDoc.id", "status": "accepted" },
+          "expect": {
+            "success": true,
+            "equals": { "suggestions": [{ "id": "$acceptedSuggestion.id", "status": "accepted" }] }
+          }
+        },
+        {
+          "id": "old-version-range-conflict",
+          "tool": "space_document_read",
+          "arguments": { "id": "$acceptedDoc.id", "version": 0, "from": 0, "to": 5 },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "VERSION_CONFLICT",
+              "faultDomain": "core",
+              "message": "Document changed; read it again",
+              "details": { "currentVersion": 1 }
+            }
+          }
+        },
+        {
+          "id": "schema/suggestion-status-invalid",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "status": "bogus" },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "status",
+              "reason": "Invalid option: expected one of \"all\"|\"pending\"|\"accepted\"|\"rejected\"|\"conflicted\""
+            }
+          }
+        },
+        {
+          "id": "schema/suggestion-id-zero",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "suggestionId": 0 },
+          "expect": {
+            "success": false,
+            "schemaError": { "path": "suggestionId", "reason": "Too small: expected number to be >0" }
+          }
+        },
+        {
+          "id": "schema/suggestion-id-empty",
+          "tool": "space_suggestion_list",
+          "arguments": { "docId": "$doc.id", "suggestionId": "" },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "suggestionId",
+              "reason": "Too small: expected string to have >=1 characters"
+            }
+          }
+        }
+      ],
+      "state": [
+        { "kind": "document", "target": "$doc", "field": "version", "equals": 0 },
+        { "kind": "suggestion", "document": "$doc", "target": "$pendingSuggestion", "field": "status", "equals": "pending" },
+        { "kind": "suggestion", "document": "$doc", "target": "$rejectedSuggestion", "field": "status", "equals": "rejected" },
+        { "kind": "suggestion", "document": "$acceptedDoc", "target": "$acceptedSuggestion", "field": "status", "equals": "accepted" },
+        { "kind": "document", "target": "$acceptedDoc", "field": "version", "equals": 1 },
+        { "kind": "document", "target": "$acceptedDoc", "field": "content", "equals": "ALPHA beta" }
+      ]
+    }
+  ]
+}

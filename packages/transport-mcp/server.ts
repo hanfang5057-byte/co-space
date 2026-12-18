@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { TOOL_GUIDANCE } from '../agent-contract/src/index.ts';
 import { createToolSpecs, publicError } from './handlers.ts';
 import type { ReviewToolService } from './service.ts';
+import { normalizeMcpSessionAuthor } from './tool-contract.ts';
 
 interface ServerOptions {
   reviewUrl?: string | (() => string);
@@ -13,6 +14,8 @@ interface ServerOptions {
   onRequestStart?: () => void;
   onRequestEnd?: () => void;
   skillCatalog?: { attach(server: McpServer): void };
+  /** Whether this host supplies the MCP client's normalized name as session author. */
+  sessionIdentity?: boolean;
 }
 const text = (result: unknown) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(result) }],
@@ -32,6 +35,7 @@ export function createMcpServer(
     onRequestStart,
     onRequestEnd,
     skillCatalog,
+    sessionIdentity = false,
   }: ServerOptions = {},
 ): McpServer {
   const instructions = [
@@ -59,7 +63,12 @@ export function createMcpServer(
       try {
         const gateError = await toolCallGuard?.(name, args);
         if (gateError) throw gateError;
-        return text(await spec.execute(args));
+        const defaultAuthor = sessionIdentity
+          ? normalizeMcpSessionAuthor(server.server.getClientVersion()?.name)
+          : undefined;
+        return text(
+          await spec.execute(args, defaultAuthor === undefined ? undefined : { defaultAuthor }),
+        );
       } catch (error) {
         return { isError: true, ...text({ error: publicError(error) }) };
       } finally {

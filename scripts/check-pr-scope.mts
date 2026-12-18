@@ -60,6 +60,7 @@ const extension: CheckPaths = {
     'release/browser-extension-version.json',
     'scripts/e2e-companion.mts',
     'scripts/generate-agents.mts',
+    'scripts/generate-mcp-contract.mts',
     'scripts/generate-locales.mjs',
     'scripts/generate-popup-tokens.mts',
     'scripts/lib/companion-bridge-protocol.mts',

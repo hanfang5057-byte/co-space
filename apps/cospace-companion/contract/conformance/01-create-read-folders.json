@@ -1,0 +1,350 @@
+{
+  "scenarios": [
+    {
+      "id": "create-read-folders",
+      "description": "Document creation, UTF-16 ranges, folder paths, deterministic ordering and pagination, missing/ambiguous targets, and schema validation.",
+      "seed": {
+        "folders": [
+          { "key": "b", "name": "B" },
+          { "key": "lower", "name": "a" },
+          { "key": "upper", "name": "A" },
+          { "key": "accent", "name": "é" },
+          { "key": "emoji", "name": "😀" },
+          { "key": "dup1", "name": "重复" },
+          { "key": "dup2", "name": "重复" }
+        ],
+        "documents": [
+          { "key": "doc", "content": "# 标题\n\nHello 世界 😀 end\n" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "read-full",
+          "tool": "space_document_read",
+          "arguments": { "id": "$doc.reference" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "id": "$doc.id",
+              "title": "标题",
+              "content": "# 标题\n\nHello 世界 😀 end\n",
+              "version": 0,
+              "suggestions": [],
+              "comments": [],
+              "editable": true,
+              "collaboration": { "instructions": "" },
+              "reference": "$doc.reference"
+            }
+          }
+        },
+        {
+          "id": "read-range-unicode",
+          "tool": "space_document_read",
+          "arguments": { "id": "$doc.id", "version": 0, "from": 12, "to": 17 },
+          "expect": {
+            "success": true,
+            "equals": {
+              "docId": "$doc.id",
+              "version": 0,
+              "from": 12,
+              "to": 17,
+              "content": "世界 😀",
+              "reference": "$doc.reference"
+            }
+          }
+        },
+        {
+          "id": "read-range-splits-surrogate",
+          "tool": "space_document_read",
+          "arguments": { "id": "$doc.id", "version": 0, "from": 16, "to": 17 },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_RANGE",
+              "faultDomain": "core",
+              "message": "Invalid UTF-16 range",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "read-range-missing-version",
+          "tool": "space_document_read",
+          "arguments": { "id": "$doc.id", "from": 0, "to": 1 },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_INPUT",
+              "faultDomain": "core",
+              "message": "Invalid tool arguments",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "read-range-version-conflict",
+          "tool": "space_document_read",
+          "arguments": { "id": "$doc.id", "version": 7, "from": 0, "to": 1 },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "VERSION_CONFLICT",
+              "faultDomain": "core",
+              "message": "Document changed; read it again",
+              "details": { "currentVersion": 0 }
+            }
+          }
+        },
+        {
+          "id": "read-missing-document",
+          "tool": "space_document_read",
+          "arguments": { "id": "space:missing" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "DOCUMENT_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Document not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "read-malformed-reference",
+          "tool": "space_document_read",
+          "arguments": { "id": "space:%E0%A4%A" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_INPUT",
+              "faultDomain": "core",
+              "message": "Invalid Space reference",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "folder-list-order",
+          "tool": "space_folder_list",
+          "arguments": {},
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [
+                { "id": "$upper.id", "path": "A" },
+                { "id": "$b.id", "path": "B" },
+                { "id": "$lower.id", "path": "a" },
+                { "id": "$accent.id", "path": "é" },
+                { "id": "$dup1.id", "path": "重复" },
+                { "id": "$dup2.id", "path": "重复" },
+                { "id": "$emoji.id", "path": "😀" }
+              ],
+              "nextCursor": { "$kind": "absent" }
+            }
+          }
+        },
+        {
+          "id": "folder-list-page-1",
+          "tool": "space_folder_list",
+          "arguments": { "limit": 2 },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [
+                { "id": "$upper.id", "path": "A" },
+                { "id": "$b.id", "path": "B" }
+              ],
+              "nextCursor": { "$kind": "nonEmptyString" }
+            }
+          }
+        },
+        {
+          "id": "folder-list-page-2",
+          "tool": "space_folder_list",
+          "arguments": { "limit": 2, "cursor": "$steps.folder-list-page-1.nextCursor" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [
+                { "id": "$lower.id", "path": "a" },
+                { "id": "$accent.id", "path": "é" }
+              ],
+              "nextCursor": { "$kind": "nonEmptyString" }
+            }
+          }
+        },
+        {
+          "id": "folder-list-invalid-cursor",
+          "tool": "space_folder_list",
+          "arguments": { "cursor": "not-a-cursor" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_CURSOR",
+              "faultDomain": "edge",
+              "message": "Invalid pagination cursor",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "create-empty-text-rejected",
+          "tool": "space_document_create",
+          "arguments": { "text": "", "operationId": "conformance-create-root" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_INPUT",
+              "faultDomain": "core",
+              "message": "Invalid tool arguments",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "create-minimal-root",
+          "tool": "space_document_create",
+          "arguments": { "text": "# Minimal" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "content": "# Minimal",
+              "path": null,
+              "parentId": null,
+              "reference": { "$kind": "nonEmptyString" }
+            }
+          }
+        },
+        {
+          "id": "read-created-minimal",
+          "tool": "space_document_read",
+          "arguments": { "id": "$steps.create-minimal-root.id" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "id": "$steps.create-minimal-root.id",
+              "content": "# Minimal",
+              "version": 0,
+              "collaboration": { "instructions": "" }
+            }
+          }
+        },
+        {
+          "id": "create-by-path",
+          "tool": "space_document_create",
+          "arguments": { "text": "# 周报", "path": "/A/", "operationId": "conformance-create-path" },
+          "expect": {
+            "success": true,
+            "equals": { "path": "A", "parentId": "$upper.id" }
+          }
+        },
+        {
+          "id": "create-by-parent",
+          "tool": "space_document_create",
+          "arguments": { "text": "# 月报", "parentId": "$b.id", "operationId": "conformance-create-parent" },
+          "expect": {
+            "success": true,
+            "equals": { "path": "B", "parentId": "$b.id" }
+          }
+        },
+        {
+          "id": "create-ambiguous-path",
+          "tool": "space_document_create",
+          "arguments": { "text": "# 歧义", "path": "重复", "operationId": "conformance-create-ambiguous" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "FOLDER_AMBIGUOUS",
+              "faultDomain": "core",
+              "message": "Folder path is ambiguous: 重复",
+              "details": { "path": "重复" }
+            }
+          }
+        },
+        {
+          "id": "create-missing-path",
+          "tool": "space_document_create",
+          "arguments": { "text": "# 缺失", "path": "不存在", "operationId": "conformance-create-missing-path" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "FOLDER_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Folder not found: 不存在",
+              "details": { "path": "不存在" }
+            }
+          }
+        },
+        {
+          "id": "create-both-location-options",
+          "tool": "space_document_create",
+          "arguments": { "text": "x", "path": "A", "parentId": "$b.id" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_INPUT",
+              "faultDomain": "core",
+              "message": "Invalid tool arguments",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "create-bad-folder-path",
+          "tool": "space_document_create",
+          "arguments": { "text": "x", "path": "../escape" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "INVALID_INPUT",
+              "faultDomain": "core",
+              "message": "Invalid tool arguments",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "schema/create-empty-operation-id",
+          "tool": "space_document_create",
+          "arguments": { "text": "x", "operationId": "" },
+          "expect": {
+            "success": false,
+            "schemaError": { "path": "operationId", "reason": "Too small: expected string to have >=1 characters" }
+          }
+        },
+        {
+          "id": "schema/create-null-path",
+          "tool": "space_document_create",
+          "arguments": { "text": "x", "path": null },
+          "expect": {
+            "success": false,
+            "schemaError": { "path": "path", "reason": "Invalid input: expected string, received null" }
+          }
+        },
+        {
+          "id": "schema/folder-limit-zero",
+          "tool": "space_folder_list",
+          "arguments": { "limit": 0 },
+          "expect": {
+            "success": false,
+            "schemaError": { "path": "limit", "reason": "Too small: expected number to be >=1" }
+          }
+        },
+        {
+          "id": "schema/read-empty-id",
+          "tool": "space_document_read",
+          "arguments": { "id": "" },
+          "expect": {
+            "success": false,
+            "schemaError": { "path": "id", "reason": "Too small: expected string to have >=1 characters" }
+          }
+        }
+      ],
+      "state": [
+        { "kind": "documentCount", "equals": 4 },
+        { "kind": "document", "target": "$doc", "field": "version", "equals": 0 },
+        { "kind": "document", "target": "$steps.create-minimal-root.id", "field": "content", "equals": "# Minimal" }
+      ]
+    }
+  ]
+}

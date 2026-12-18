@@ -24,8 +24,19 @@ import { AGENT_CO_SPACE_VERSION } from '../apps/agent-co-space/version.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixturePath = path.join(root, 'apps/cospace-companion/contract/contract.json');
-const catalogPath = path.join(root, 'apps/cospace-companion/contract/catalog.json');
 const checkOnly = process.argv.includes('--check');
+const contractSource = JSON.parse(
+  await readFile(path.join(root, 'apps/cospace-companion/contract/mcp-contract.json'), 'utf8'),
+) as { protocol?: { supported?: unknown } };
+const protocolVersionValues = contractSource.protocol?.supported;
+if (
+  !Array.isArray(protocolVersionValues) ||
+  protocolVersionValues.length === 0 ||
+  !protocolVersionValues.every((value) => typeof value === 'string')
+) {
+  throw new Error('mcp-contract.json does not declare supported protocol versions');
+}
+const protocolVersions: string[] = protocolVersionValues.map(String);
 
 /** Stable document/comment payloads the stub bridge returns for read tools. */
 const document = {
@@ -311,7 +322,10 @@ async function runCapture(home: string): Promise<void> {
     capabilities: {},
     clientInfo: { name: 'contract', version: '1.0.0' },
   });
-  for (const version of ['2024-11-05', '2025-03-26', '2025-06-18', '2099-01-01']) {
+  for (const version of [...protocolVersions].reverse()) {
+    await step(`initialize/${version}`, 'initialize', initialize(version));
+  }
+  for (const version of ['2099-01-01']) {
     await step(`initialize/${version}`, 'initialize', initialize(version));
   }
   await step('initialize', 'initialize', initialize('2025-06-18'));
@@ -404,12 +418,6 @@ if (!isRecord(serverInfo) || serverInfo.version !== AGENT_CO_SPACE_VERSION) {
     `The reference server did not report version ${AGENT_CO_SPACE_VERSION}. Run npm run build:browser-companion before capturing or checking the contract.`,
   );
 }
-const catalog = {
-  capabilities: initialize?.capabilities,
-  instructions: initialize?.instructions,
-  tools: capturedResult('tools/list')?.tools,
-};
-
 /** Replace values the companion generates per run so the fixture is stable. */
 const GENERATED_ID = /^[0-9A-Za-z]{16}$/;
 function normaliseGenerated(value: unknown): unknown {
@@ -488,10 +496,7 @@ function firstDifference(
 }
 
 if (checkOnly) {
-  const [current, currentCatalog] = await Promise.all([
-    readFile(fixturePath, 'utf8').catch(() => ''),
-    readFile(catalogPath, 'utf8').catch(() => ''),
-  ]);
+  const current = await readFile(fixturePath, 'utf8').catch(() => '');
   /** Canonical JSON: key order must not decide whether the fixture is current. */
   const canonical = (value: unknown): string =>
     JSON.stringify(value, (_key, item: unknown) => {
@@ -510,7 +515,7 @@ if (checkOnly) {
       return false;
     }
   })();
-  if (!sameFixture || currentCatalog !== `${JSON.stringify(catalog, null, 2)}\n`) {
+  if (!sameFixture) {
     console.error(
       'companion-contract: apps/cospace-companion/contract/contract.json is stale; run `npm run capture:companion-contract` and commit the result.',
     );
@@ -529,9 +534,7 @@ if (checkOnly) {
 } else {
   await mkdir(path.dirname(fixturePath), { recursive: true });
   await writeFile(fixturePath, serialized);
-  await writeFile(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
   console.log(
     `companion-contract: wrote ${transcript.length} exchanges and ${bridgeCalls.length} bridge calls to ${path.relative(root, fixturePath)}`,
   );
-  console.log(`companion-contract: wrote the tool catalog to ${path.relative(root, catalogPath)}`);
 }

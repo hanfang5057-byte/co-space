@@ -16,9 +16,8 @@ pub const BRIDGE_PROTOCOL_MIN_SUPPORTED: u32 = 1;
 /// Newest bridge protocol this binary serves.
 pub const BRIDGE_PROTOCOL_MAX_SUPPORTED: u32 = 1;
 
-/// MCP protocol revisions the reference server answers, oldest first.
-pub const SUPPORTED_MCP_PROTOCOLS: [&str; 4] =
-    ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+/// MCP protocol revisions accepted by the equally authoritative TypeScript server.
+pub const SUPPORTED_MCP_PROTOCOLS: &[&str] = crate::mcp_contract_generated::SUPPORTED_MCP_PROTOCOLS;
 
 /// Pick the MCP revision to answer with.
 ///
@@ -30,8 +29,8 @@ pub fn negotiate_mcp_protocol(requested: Option<&str>) -> &'static str {
             .iter()
             .find(|known| **known == version)
             .copied()
-            .unwrap_or_else(|| SUPPORTED_MCP_PROTOCOLS[SUPPORTED_MCP_PROTOCOLS.len() - 1]),
-        None => SUPPORTED_MCP_PROTOCOLS[SUPPORTED_MCP_PROTOCOLS.len() - 1],
+            .unwrap_or(crate::mcp_contract_generated::LATEST_MCP_PROTOCOL_VERSION),
+        None => crate::mcp_contract_generated::LATEST_MCP_PROTOCOL_VERSION,
     }
 }
 

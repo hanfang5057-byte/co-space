@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MCP_DEFAULT_LIMIT, MCP_MAX_RANGE_UNITS } from './tool-contract.ts';
 
 const fail = (code: string, message: string, details?: unknown): never => {
   throw Object.assign(new Error(message), { code, details });
@@ -26,7 +27,7 @@ export function requireVersion(document: { version: number }, version: number): 
 
 export function page<T>(
   items: T[],
-  { limit = 50, cursor }: { limit?: number; cursor?: string } = {},
+  { limit = MCP_DEFAULT_LIMIT, cursor }: { limit?: number; cursor?: string } = {},
   identity: unknown = null,
 ): { items: T[]; nextCursor?: string } {
   const fingerprint = hash(identity);
@@ -70,7 +71,8 @@ export function page<T>(
 export function readRange(content: string, from: number, to: number): string {
   if (to < from || to > content.length || !boundary(content, from) || !boundary(content, to))
     fail('INVALID_RANGE', 'Invalid UTF-16 range');
-  if (to - from > 100_000) fail('LIMIT_EXCEEDED', 'Range exceeds 100000 UTF-16 code units');
+  if (to - from > MCP_MAX_RANGE_UNITS)
+    fail('LIMIT_EXCEEDED', 'Range exceeds 100000 UTF-16 code units');
   return content.slice(from, to);
 }
 

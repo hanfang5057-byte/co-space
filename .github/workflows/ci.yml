@@ -57,6 +57,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=low
+      - name: Build Rust Companion for cross-language conformance
+        run: cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml
       - name: Select high-risk checks for this pull request
         id: pr-checks
         if: github.event_name == 'pull_request'
@@ -83,7 +85,9 @@ jobs:
             packages/locales/chrome-message-map.json \
             packages/review-ui/src/agents.generated.ts \
             packages/agents/label.generated.ts \
-            apps/cospace-companion/src/label_generated.rs
+            apps/cospace-companion/src/label_generated.rs \
+            apps/cospace-companion/src/mcp_contract_generated.rs \
+            apps/cospace-companion/contract/mcp-contract.json
       - run: npm run verify:dsh-package
       - run: npm run check:dsh-version
       # A product without a release intent in main is not released yet, so its

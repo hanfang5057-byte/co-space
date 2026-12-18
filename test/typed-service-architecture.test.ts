@@ -308,3 +308,46 @@ test('explicit protocol switches and host-specific optional capabilities remain 
     ),
   );
 });
+
+test('MCP tool code cannot reference or construct a ReviewKernel outside the typed adapters', async () => {
+  const files = await workspaceSources();
+  assert.throws(
+    () =>
+      assertTypedServiceArchitecture(
+        [
+          ...files,
+          extra(
+            'packages/transport-mcp/bypass-kernel.ts',
+            [
+              "import type { ReviewKernel } from '@cospace/review-core';",
+              'export async function bypass(kernel: ReviewKernel) {',
+              "  return kernel.readReviewDocument('doc');",
+              '}',
+              '',
+            ].join('\n'),
+          ),
+        ],
+        root,
+      ),
+    /must use ReviewToolService, not reference ReviewKernel directly/u,
+  );
+  assert.throws(
+    () =>
+      assertTypedServiceArchitecture(
+        [
+          ...files,
+          extra(
+            'packages/transport-mcp/construct-kernel.ts',
+            [
+              "import { ReviewKernel } from '@cospace/review-core';",
+              'export const bypass = (storage: ConstructorParameters<typeof ReviewKernel>[0]) =>',
+              '  new ReviewKernel(storage);',
+              '',
+            ].join('\n'),
+          ),
+        ],
+        root,
+      ),
+    /must not construct a ReviewKernel/u,
+  );
+});

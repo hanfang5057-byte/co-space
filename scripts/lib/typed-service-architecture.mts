@@ -70,6 +70,25 @@ export function assertTypedServiceArchitecture(
   );
   const portMemberNames = new Set(portMembers.keys());
   const portDeclarationSuffix = `/${PORT_FILE}`;
+  const kernelDeclarationSuffix = '/packages/review-core/src/kernel.ts';
+
+  const isReviewKernelDeclaration = (declaration: ts.Declaration): boolean =>
+    ts.isClassDeclaration(declaration) &&
+    declaration.name?.text === 'ReviewKernel' &&
+    normalized(declaration.getSourceFile().fileName).endsWith(kernelDeclarationSuffix);
+  const symbolIsReviewKernel = (symbol: ts.Symbol | undefined): boolean =>
+    Boolean(symbol?.declarations?.some(isReviewKernelDeclaration));
+  const resolvedSymbol = (symbol: ts.Symbol | undefined): ts.Symbol | undefined => {
+    if (!symbol) return undefined;
+    return symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  };
+  const isReviewKernelFile = (file: string): boolean =>
+    normalized(path.resolve(root, file)).startsWith(
+      `${normalized(path.resolve(root, SERVICE_PACKAGE_PREFIX))}/`,
+    );
+  const kernelAdapterFile = (file: string): boolean =>
+    file === 'packages/transport-mcp/kernel-bridge.ts' ||
+    file === 'packages/transport-mcp/kernel-service.ts';
 
   function isPortSymbol(symbol: ts.Symbol | undefined): boolean {
     return Boolean(
@@ -208,7 +227,37 @@ export function assertTypedServiceArchitecture(
   for (const { file } of files) {
     const source = program.getSourceFile(normalized(path.resolve(root, file)));
     if (!source) continue;
+    const serviceToolCode = isReviewKernelFile(file) && !kernelAdapterFile(file);
     const visit = (node: ts.Node): void => {
+      if (serviceToolCode && ts.isIdentifier(node)) {
+        const isImportName = ts.isImportSpecifier(node.parent) || ts.isExportSpecifier(node.parent);
+        if (!isImportName) {
+          const owner = symbolIsReviewKernel(checker.getSymbolAtLocation(node))
+            ? checker.getSymbolAtLocation(node)
+            : checker.getTypeAtLocation(node).getSymbol();
+          if (symbolIsReviewKernel(owner)) {
+            report(
+              node,
+              'MCP tool implementation must use ReviewToolService, not reference ReviewKernel directly',
+            );
+          }
+        }
+      }
+      if (
+        isReviewKernelFile(file) &&
+        ts.isNewExpression(node) &&
+        symbolIsReviewKernel(
+          resolvedSymbol(
+            checker.getSymbolAtLocation(node.expression) ??
+              checker.getTypeAtLocation(node.expression).getSymbol(),
+          ),
+        )
+      ) {
+        report(
+          node,
+          'MCP tool implementation must not construct a ReviewKernel; the host owns the runtime',
+        );
+      }
       if (ts.isElementAccessExpression(node)) {
         const receiverType = checker.getTypeAtLocation(node.expression);
         const keyType = checker.getTypeAtLocation(node.argumentExpression);

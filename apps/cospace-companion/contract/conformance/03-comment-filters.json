@@ -1,0 +1,188 @@
+{
+  "scenarios": [
+    {
+      "id": "comment-filters",
+      "description": "Comment ID/status filtering, empty wildcard status, pagination and comment-linked processing state.",
+      "seed": {
+        "documents": [
+          { "key": "doc", "content": "# Comments\n\nalpha beta gamma delta\n" },
+          { "key": "empty", "content": "no comments" }
+        ],
+        "comments": [
+          { "key": "c1", "document": "doc", "from": 12, "to": 17, "quote": "alpha", "body": "one" },
+          { "key": "c2", "document": "doc", "from": 18, "to": 22, "quote": "beta", "body": "two" },
+          { "key": "c3", "document": "doc", "from": 23, "to": 28, "quote": "gamma", "body": "three" }
+        ],
+        "suggestions": [
+          {
+            "key": "linked",
+            "document": "doc",
+            "baseVersion": 0,
+            "from": 18,
+            "to": 22,
+            "expected": "beta",
+            "replacement": "BETA",
+            "operationId": "seed-comment-link",
+            "commentKey": "c2"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "all",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.reference" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "docId": "$doc.id",
+              "version": 0,
+              "total": 3,
+              "pending": 2,
+              "items": [
+                { "id": "$c1.id", "status": "pending" },
+                { "id": "$c2.id", "status": "processed" },
+                { "id": "$c3.id", "status": "pending" }
+              ],
+              "nextCursor": { "$kind": "absent" },
+              "reference": "$doc.reference"
+            }
+          }
+        },
+        {
+          "id": "pending-only",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "status": "pending" },
+          "expect": {
+            "success": true,
+            "equals": { "total": 2, "pending": 2, "items": [{ "id": "$c1.id" }, { "id": "$c3.id" }] }
+          }
+        },
+        {
+          "id": "processed-only",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "status": "processed" },
+          "expect": { "success": true, "equals": { "total": 1, "pending": 0, "items": [{ "id": "$c2.id" }] } }
+        },
+        {
+          "id": "empty-status-is-wildcard",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "status": "" },
+          "expect": {
+            "success": true,
+            "equals": {
+              "total": 3,
+              "pending": 2,
+              "items": [{ "id": "$c1.id" }, { "id": "$c2.id" }, { "id": "$c3.id" }]
+            }
+          }
+        },
+        {
+          "id": "unknown-status-empty",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "status": "needs_clarification" },
+          "expect": {
+            "success": true,
+            "equals": { "total": 0, "pending": 0, "items": [], "nextCursor": { "$kind": "absent" } }
+          }
+        },
+        {
+          "id": "filter-by-ids-keeps-document-order",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "commentIds": ["$c3.id", "$c1.id"] },
+          "expect": {
+            "success": true,
+            "equals": {
+              "total": 2,
+              "pending": 2,
+              "items": [{ "id": "$c1.id" }, { "id": "$c3.id" }]
+            }
+          }
+        },
+        {
+          "id": "filter-empty-ids",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "commentIds": [] },
+          "expect": { "success": true, "equals": { "total": 0, "pending": 0, "items": [] } }
+        },
+        {
+          "id": "comment-page-1",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "limit": 1 },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [{ "id": "$c1.id" }],
+              "nextCursor": { "$kind": "nonEmptyString" }
+            }
+          }
+        },
+        {
+          "id": "comment-page-2",
+          "tool": "space_comment_list",
+          "arguments": {
+            "docId": "$doc.id",
+            "limit": 1,
+            "cursor": "$steps.comment-page-1.nextCursor"
+          },
+          "expect": {
+            "success": true,
+            "equals": {
+              "items": [{ "id": "$c2.id" }],
+              "nextCursor": { "$kind": "nonEmptyString" }
+            }
+          }
+        },
+        {
+          "id": "empty-document-comments",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$empty.id" },
+          "expect": {
+            "success": true,
+            "equals": { "total": 0, "pending": 0, "items": [], "nextCursor": { "$kind": "absent" } }
+          }
+        },
+        {
+          "id": "missing-document",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "missing" },
+          "expect": {
+            "success": false,
+            "error": {
+              "code": "DOCUMENT_NOT_FOUND",
+              "faultDomain": "core",
+              "message": "Document not found",
+              "details": {}
+            }
+          }
+        },
+        {
+          "id": "schema/comment-id-empty-string",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "commentIds": [""] },
+          "expect": {
+            "success": false,
+            "schemaError": {
+              "path": "commentIds.0",
+              "reason": "Too small: expected string to have >=1 characters"
+            }
+          }
+        },
+        {
+          "id": "schema/comment-ids-null",
+          "tool": "space_comment_list",
+          "arguments": { "docId": "$doc.id", "commentIds": null },
+          "expect": {
+            "success": false,
+            "schemaError": { "path": "commentIds", "reason": "Invalid input: expected array, received null" }
+          }
+        }
+      ],
+      "state": [
+        { "kind": "commentCount", "document": "$doc", "equals": 3 },
+        { "kind": "comment", "document": "$doc", "target": "$c2", "field": "status", "equals": "processed" },
+        { "kind": "document", "target": "$doc", "field": "version", "equals": 0 }
+      ]
+    }
+  ]
+}

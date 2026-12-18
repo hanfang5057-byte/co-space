@@ -15,23 +15,12 @@ use crate::json::{
     utf16_slice,
 };
 
-/// Maximum UTF-16 range returned by `space_document_read`.
-pub(super) const MAX_RANGE_UNITS: usize = 100_000;
-
 /// Schema-shaped validation failure, matching the SDK's pre-dispatch message.
 pub(super) fn validation_error(tool: &str, path: &str, reason: &str) -> ReviewError {
     ReviewError::new(
         "INVALID_INPUT",
         format!("Input validation error: Invalid arguments for tool {tool}: {path}: {reason}"),
     )
-}
-
-pub(super) fn non_empty(value: Option<&Value>) -> bool {
-    matches!(value, Some(Value::String(text)) if !text.is_empty())
-}
-
-pub(super) fn bounded_string(value: Option<&Value>, max: usize) -> bool {
-    matches!(value, Some(Value::String(text)) if text.chars().count() <= max)
 }
 
 /// Call one kernel method through the versioned bridge envelope.
@@ -384,7 +373,7 @@ pub(super) fn read_range(content: &str, from: u64, to: u64) -> Result<String, Re
     if to < from || to > length || !utf16_boundary(content, from) || !utf16_boundary(content, to) {
         return Err(invalid());
     }
-    if to - from > MAX_RANGE_UNITS {
+    if to - from > crate::mcp_contract_generated::MAX_RANGE_UNITS {
         return Err(ReviewError::with_details(
             "LIMIT_EXCEEDED",
             "Range exceeds 100000 UTF-16 code units",
