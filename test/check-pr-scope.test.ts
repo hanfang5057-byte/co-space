@@ -40,3 +40,17 @@ test('the extension round trip is selected without duplicating workspace test sc
   assert.match(workspace, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
   assert.match(workspace, /npm run check\s+env:\s+COSPACE_CHECK_COVERAGE: '1'/u);
 });
+
+test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {
+  const action = readFileSync(
+    new URL('../.github/actions/companion-round-trip/action.yml', import.meta.url),
+    'utf8',
+  );
+  const install = action.indexOf('COSPACE_E2E_CHROME=$chrome');
+  const popup = action.indexOf(
+    "npm run check:case -- test/browser-popup.test.ts 'packaged extension popup copies the complete install prompt with its real extension id'",
+  );
+  const gate = action.indexOf('check-scope.mts release extension');
+  assert.ok(install >= 0 && install < popup && popup < gate);
+  assert.match(action.slice(install, popup), /COSPACE_E2E_EXTENSION/u);
+});

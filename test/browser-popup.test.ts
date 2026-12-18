@@ -937,6 +937,34 @@ for (const language of ['en', 'zh'] as const)
     },
   );
 
+/** CI supplies the same verified directory that the Companion round trip loads. */
+async function packagedExtension(profile: string): Promise<string> {
+  const existing = process.env.COSPACE_E2E_EXTENSION;
+  if (existing) return realpath(existing);
+  const build = spawnSync(
+    process.platform === 'win32' ? 'npm.cmd' : 'npm',
+    ['run', 'build:browser-extension'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 120_000,
+    },
+  );
+  assert.ifError(build.error);
+  assert.equal(build.status, 0, build.stdout + build.stderr);
+  const extensionDirectory = path.join(await realpath(profile), 'release');
+  const archive = unzipSync(
+    await readFile(path.join(root, 'apps/browser-extension/dist/cospace-browser-extension.zip')),
+  );
+  for (const [name, data] of Object.entries(archive)) {
+    const file = path.resolve(extensionDirectory, name);
+    if (!file.startsWith(extensionDirectory + path.sep)) throw new Error('Invalid ZIP path');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, data);
+  }
+  return extensionDirectory;
+}
+
 test(
   'packaged extension popup copies the complete install prompt with its real extension id',
   {
@@ -947,39 +975,19 @@ test(
   },
   async () => {
     if (!extensionChrome) throw new Error('A Chromium executable is unavailable');
-    const build = spawnSync(
-      process.platform === 'win32' ? 'npm.cmd' : 'npm',
-      ['run', 'build:browser-extension'],
-      {
-        cwd: root,
-        encoding: 'utf8',
-        timeout: 120_000,
-      },
-    );
-    assert.ifError(build.error);
-    assert.equal(build.status, 0, build.stdout + build.stderr);
     const profile = await mkdtemp(path.join(os.tmpdir(), 'cospace-packaged-popup-'));
-    const extensionDirectory = path.join(await realpath(profile), 'release');
-    const archive = unzipSync(
-      await readFile(path.join(root, 'apps/browser-extension/dist/cospace-browser-extension.zip')),
-    );
-    for (const [name, data] of Object.entries(archive)) {
-      const file = path.resolve(extensionDirectory, name);
-      if (!file.startsWith(extensionDirectory + path.sep)) throw new Error('Invalid ZIP path');
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, data);
-    }
-    // Chromium derives the id from the absolute directory for a keyless ZIP.
-    const extensionId = extensionIdFromKey(
-      Buffer.from(extensionDirectory, process.platform === 'win32' ? 'utf16le' : 'utf8').toString(
-        'base64',
-      ),
-    );
-    if (!extensionId) throw new Error('Missing release extension id');
-    const popupUrl = `chrome-extension://${extensionId}/popup.html`;
     let chrome: ReturnType<typeof spawn> | undefined;
     let closeClipboard: (() => void) | undefined;
     try {
+      const extensionDirectory = await packagedExtension(profile);
+      // Chromium derives the id from the absolute directory for a keyless ZIP.
+      const extensionId = extensionIdFromKey(
+        Buffer.from(extensionDirectory, process.platform === 'win32' ? 'utf16le' : 'utf8').toString(
+          'base64',
+        ),
+      );
+      if (!extensionId) throw new Error('Missing release extension id');
+      const popupUrl = `chrome-extension://${extensionId}/popup.html`;
       chrome = spawn(
         extensionChrome,
         [
