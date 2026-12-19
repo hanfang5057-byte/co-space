@@ -18,6 +18,7 @@ import {
   type PromptKind,
 } from './popup-model.ts';
 import { parseCompanionUpdateStatus, type CompanionUpdateStatus } from './companion-update.ts';
+import { EXTENSION_DEBUG_BUILD, extensionDisplayVersion } from './build-info.ts';
 // The brand master is vector: the popup draws it directly so the mark stays
 // sharp at any device pixel ratio instead of being upscaled from a 32 px PNG.
 import brandIcon from '../../assets/cospace-icon.svg';
@@ -69,7 +70,7 @@ const agentPrompt = (kind: PromptKind, agent: string | null = null): string => {
 let companionExecutable: string | null = null;
 
 /** Extension version shown under the product name, like the design's header. */
-const extensionVersion = chrome.runtime.getManifest().version;
+const extensionVersion = extensionDisplayVersion(chrome.runtime.getManifest().version);
 
 /** Detection ids that predate the author vocabulary (`claude-code` → `claude`). */
 const AGENT_VOCABULARY: Record<string, string> = { 'claude-code': 'claude' };
@@ -192,6 +193,7 @@ async function readDocuments(): Promise<ReviewDocumentSummary[]> {
 function PopupApp() {
   const [bridge, setBridge] = useState<BridgeStatus>('checking');
   const [bridgeDetail, setBridgeDetail] = useState(t('popup.bridge.checking'));
+  const [bridgeIssue, setBridgeIssue] = useState<'environment' | 'update' | null>(null);
   const [hostVersion, setHostVersion] = useState<string | null>(null);
   const [sessions, setSessions] = useState<AssistantSession[]>([]);
   const [agents, setAgents] = useState<AgentReport[]>([]);
@@ -277,6 +279,7 @@ function PopupApp() {
     const attempt = ++bridgeCheck.current;
     const stateEpoch = sessionEpoch.current;
     setBridgeState('checking');
+    setBridgeIssue(null);
     setBridgeDetail(t('popup.bridge.checking'));
     setHostVersion(null);
     try {
@@ -292,6 +295,7 @@ function PopupApp() {
           if (stateEpoch !== sessionEpoch.current) return;
           setHostVersion(version);
           setConflict(false);
+          setBridgeIssue(null);
           setBridgeState('online');
           setBridgeDetail(t('popup.bridge.companionVersion', { version }));
           await refreshSessions();
@@ -299,6 +303,7 @@ function PopupApp() {
         }
         setHostVersion(null);
         setSessions([]);
+        setBridgeIssue('update');
         setBridgeState('attention');
         setBridgeDetail(t('popup.bridge.incompatible'));
         return;
@@ -306,6 +311,7 @@ function PopupApp() {
       if (response.code === 'BRIDGE_IN_USE') {
         setSessions([]);
         setHostVersion(null);
+        setBridgeIssue(null);
         setConflict(true);
         setBridgeState('offline');
         return;
@@ -317,18 +323,29 @@ function PopupApp() {
       ) {
         setSessions([]);
         setHostVersion(null);
+        setBridgeIssue('update');
         setBridgeState('attention');
         setBridgeDetail(t('popup.bridge.extensionMismatch'));
         return;
       }
+      if (response.code === 'ENVIRONMENT_MISMATCH') {
+        setSessions([]);
+        setHostVersion(null);
+        setBridgeIssue('environment');
+        setBridgeState('attention');
+        setBridgeDetail(t('popup.bridge.environmentMismatch'));
+        return;
+      }
       setSessions([]);
       setHostVersion(null);
+      setBridgeIssue(null);
       setBridgeState('offline');
       setBridgeDetail(t('popup.bridge.disconnected'));
     } catch {
       if (attempt !== bridgeCheck.current) return;
       setSessions([]);
       setHostVersion(null);
+      setBridgeIssue(null);
       setBridgeState('offline');
       setBridgeDetail(t('popup.bridge.unreachable'));
     }
@@ -542,8 +559,9 @@ function PopupApp() {
     );
   const updateAvailable = updateStatus?.check.state === 'available';
   const canSelfUpdate = updateStatus?.capabilities.includes('start') === true;
+  const environmentMismatch = bridge === 'attention' && bridgeIssue === 'environment';
   const updateRequired =
-    bridge === 'attention' ||
+    (!environmentMismatch && bridge === 'attention') ||
     updateAvailable ||
     operationPhase === 'retryable' ||
     operationPhase === 'failed' ||
@@ -557,7 +575,8 @@ function PopupApp() {
   });
   const autoUpdateView =
     updateSwitching ||
-    (canSelfUpdate &&
+    (!environmentMismatch &&
+      canSelfUpdate &&
       (updateAvailable ||
         updateInProgress ||
         operationPhase === 'retryable' ||
@@ -572,7 +591,8 @@ function PopupApp() {
     hasLastSession: lastSession !== null,
   });
   const firstRun = setupView === 'first-run';
-  const unknownDisconnected = setupView === 'unknown' && !updateRequired && !autoUpdateView;
+  const unknownDisconnected =
+    setupView === 'unknown' && !environmentMismatch && !updateRequired && !autoUpdateView;
   const updateMessage =
     updateSwitching || operationPhase === 'switching' || operationPhase === 'rollback'
       ? t('popup.update.switching')
@@ -615,6 +635,7 @@ function PopupApp() {
   // reloaded) must not leak a raw message key into the header.
   const versionText = t('popup.brandVersion', { version: extensionVersion });
   const versionLabel = versionText === 'popup.brandVersion' ? `v${extensionVersion}` : versionText;
+  const versionTitle = EXTENSION_DEBUG_BUILD ? t('popup.debugBuildTitle') : undefined;
   const rows = agentRows(agents, currentSessions);
   const summary = agentSummary(rows);
   const activeAgents = summary.active;
@@ -640,32 +661,34 @@ function PopupApp() {
   const mcpVersionLabel = mcpVersions.join(', ');
   const companionStatusMessage =
     updateMessage ??
-    (unknownDisconnected
-      ? t('popup.bridge.unreachable')
-      : bridge === 'attention'
-        ? t('popup.bridge.status.incompatible')
-        : bridge === 'offline'
-          ? t('popup.bridge.status.notConnected')
-          : versionBehind && recommendedVersion
-            ? t('popup.bridge.status.updateAvailable', { version: recommendedVersion })
-            : versionMismatch
-              ? t('popup.bridge.status.versionMismatch', {
-                  hostVersion: hostVersion ?? '',
-                  mcpVersion: mcpVersionLabel,
-                })
-              : hostVersion && !mcpVersions.length
-                ? t('popup.bridge.status.waitingForAssistant', { version: hostVersion })
-                : hostVersion && mcpVersionLabel && recommendedVersion
-                  ? t('popup.bridge.status.upToDate', {
-                      hostVersion,
-                      mcpVersion: mcpVersionLabel,
-                    })
-                  : hostVersion && mcpVersionLabel
-                    ? t('popup.bridge.status.connectedNoLatest', {
+    (environmentMismatch
+      ? t('popup.bridge.environmentMismatch')
+      : unknownDisconnected
+        ? t('popup.bridge.unreachable')
+        : bridge === 'attention'
+          ? t('popup.bridge.status.incompatible')
+          : bridge === 'offline'
+            ? t('popup.bridge.status.notConnected')
+            : versionBehind && recommendedVersion
+              ? t('popup.bridge.status.updateAvailable', { version: recommendedVersion })
+              : versionMismatch
+                ? t('popup.bridge.status.versionMismatch', {
+                    hostVersion: hostVersion ?? '',
+                    mcpVersion: mcpVersionLabel,
+                  })
+                : hostVersion && !mcpVersions.length
+                  ? t('popup.bridge.status.waitingForAssistant', { version: hostVersion })
+                  : hostVersion && mcpVersionLabel && recommendedVersion
+                    ? t('popup.bridge.status.upToDate', {
                         hostVersion,
                         mcpVersion: mcpVersionLabel,
                       })
-                    : t('popup.bridge.status.notConnected'));
+                    : hostVersion && mcpVersionLabel
+                      ? t('popup.bridge.status.connectedNoLatest', {
+                          hostVersion,
+                          mcpVersion: mcpVersionLabel,
+                        })
+                      : t('popup.bridge.status.notConnected'));
 
   const copyMessage = (target: string): string => copyFeedback[target]?.message ?? '';
   const agentCopyLabel = (target: string, fallbackKey: string): string => {
@@ -688,7 +711,9 @@ function PopupApp() {
           <>
             <div className="brand-copy">
               <h1 id="popup-title">{t('popup.agentSettingsTitle')}</h1>
-              <p className="brand-version">{versionLabel}</p>
+              <p className="brand-version" title={versionTitle}>
+                {versionLabel}
+              </p>
             </div>
             <button className="settings-back" type="button" onClick={() => setSettingsOpen(false)}>
               {t('popup.settings.back')}
@@ -699,7 +724,9 @@ function PopupApp() {
             <img className="brand-logo" src={brandIcon} alt="" aria-hidden="true" />
             <div className="brand-copy">
               <h1 id="popup-title">{t('popup.workspaceTitle')}</h1>
-              <p className="brand-version">{versionLabel}</p>
+              <p className="brand-version" title={versionTitle}>
+                {versionLabel}
+              </p>
             </div>
           </>
         )}
@@ -837,7 +864,7 @@ function PopupApp() {
                 tabIndex={-1}
                 className="companion-version-status"
                 aria-live="polite"
-                hidden={!updateMessage && bridge === 'online'}
+                hidden={environmentMismatch || (!updateMessage && bridge === 'online')}
               >
                 {(updateMessage || bridge !== 'online') && <span>{companionStatusMessage}</span>}
                 {updateStatus?.capabilities.includes('check') &&

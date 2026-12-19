@@ -134,28 +134,48 @@ later release after the compatibility window.
 Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,
 kernel, IndexedDB storage, MCP sources and Rust Companion, then rebuilds the
-unpacked extension at `apps/browser-extension/dist/unpacked`, the packaged ZIP
-and the Rust Companion at `apps/cospace-companion/target/release`.
+debug extension package at `apps/browser-extension/dist/dev-unpacked` and the
+Rust Companion at `apps/cospace-companion/target/release`. The debug build keeps
+the release version in `manifest.json` but shows `-dev` in the popup and review
+UI version label; the production `dist/unpacked` and store ZIP inputs are not
+overwritten.
 
-On macOS or Linux the first build prints a private development HOME. Use
-Chrome for Testing with that HOME and a separate user data directory.
-Replace the two values below with the printed directory and browser executable.
+Load `apps/browser-extension/dist/dev-unpacked` in Chrome. The debug build
+connects only to the debug-only Native Messaging host
+`com.cospace.review_bridge.dev`. While the watcher runs, it registers that
+debug-only host for the Chromium profiles that already exist on this computer
+(Chrome, Chromium, Edge and Brave), and removes those debug registrations when
+it stops. The release registration `com.cospace.review_bridge` is never
+modified, so a debug extension can never reach the release Host and a release
+extension can never reach the debug Host.
+
+If you prefer a fully isolated browser profile, the first build also prints a
+private development HOME. Use Chrome for Testing with that HOME and a separate
+user data directory.
 
 ```sh
 DEV_HOME=/tmp/cospace-dev-XXXXXX
 CHROME=/path/to/chrome
-HOME="$DEV_HOME" "$CHROME" --user-data-dir="$DEV_HOME/chrome" --load-extension="$PWD/apps/browser-extension/dist/unpacked"
+HOME="$DEV_HOME" "$CHROME" --user-data-dir="$DEV_HOME/chrome" --load-extension="$PWD/apps/browser-extension/dist/dev-unpacked"
 ```
 
-The Host and test MCP launcher share an isolated IPC endpoint. The test
-config and Skill live under `$DEV_HOME/.workbuddy`. Reload the extension
-and restart the test MCP after rebuilding. The watcher never stops other
-Hosts or edits personal registrations, MCP settings or Skills. If isolation
-fails, stop and fix the error. Windows automatic setup is unavailable.
+The Host and test MCP launcher share an isolated IPC endpoint. The test config
+and Skill live under `$DEV_HOME/.workbuddy`. Reload the extension and restart
+the test MCP after rebuilding.
+
+The watcher owns the debug session lifecycle: it writes a heartbeat lease, and
+the generated Host/MCP launchers require that lease. A debug extension accepts
+only a debug Host (and a release extension rejects a debug Host), so the two
+builds cannot cross-connect. When the watcher stops, the lease is removed and
+the debug Host/MCP processes exit; the debug-only browser registration is
+removed too, and starting them again requires a running watcher. The watcher
+never stops other Hosts, modifies the release Host registration, or edits
+personal MCP settings or Skills. If isolation fails, stop and fix the error.
+Windows automatic setup is unavailable.
 
 To connect a real WorkBuddy client, close it and run
-`node scripts/configure-workbuddy-browser-mcp.mts --workbuddy` after building.
-Launch the browser with the **new** printed HOME. This adds only
+`node scripts/configure-workbuddy-browser-mcp.mts --workbuddy` while the watcher
+is running; it reuses the active development HOME when available. This adds only
 `cospace-browser-test` to an existing mcpServers object and refuses a name collision.
 Close WorkBuddy before running
 `node scripts/configure-workbuddy-browser-mcp.mts --restore`.

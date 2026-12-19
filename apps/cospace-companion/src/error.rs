@@ -64,6 +64,7 @@ const EXTERNAL_CODES: &[&str] = &[
 /// Codes produced at the boundary between components.
 const EDGE_CODES: &[&str] = &[
     "BRIDGE_PROTOCOL_MISMATCH",
+    "ENVIRONMENT_MISMATCH",
     "EXTENSION_OFFLINE",
     "EXTENSION_OPERATION_FAILED",
     "FORBIDDEN",
@@ -106,6 +107,7 @@ const SAFE_CODES: &[&str] = &[
     "DOCUMENT_EXISTS",
     "DOCUMENT_NOT_FOUND",
     "EDIT_REQUIRES_UNANNOTATED_DOCUMENT",
+    "ENVIRONMENT_MISMATCH",
     "EXTENSION_OFFLINE",
     "EXTENSION_OPERATION_FAILED",
     "FOLDER_AMBIGUOUS",

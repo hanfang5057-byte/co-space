@@ -199,6 +199,8 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
                 ? { ok: false, code: 'BRIDGE_IN_USE' }
                 : mode === 'incompatible'
                   ? { ok: false, code: 'UPDATE_EXTENSION' }
+                : mode === 'environment'
+                  ? { ok: false, code: 'ENVIRONMENT_MISMATCH' }
                 : ok({
                     companionVersion: currentVersion,
                     negotiatedProtocolVersion: 1,
@@ -241,7 +243,9 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
             return data;
           }
           case 'agents':
-            return mode === 'unknown' || mode === 'fresh'
+            return mode === 'environment'
+              ? ok({ executable: null, agents: [] })
+              : mode === 'unknown' || mode === 'fresh'
               ? undefined
               : ok({
                   executable: ${JSON.stringify(TEST_EXECUTABLE)},
@@ -257,7 +261,9 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict') {
                   })),
                 });
           case 'companion-update-query':
-            return mode === 'fresh'
+            return mode === 'environment'
+              ? { ok: false, code: 'ENVIRONMENT_MISMATCH' }
+              : mode === 'fresh'
               ? { ok: false, code: 'HOST_UNAVAILABLE' }
               : ok({
               currentVersion,
@@ -589,6 +595,38 @@ for (const language of ['en', 'zh'] as const)
           true,
         );
         await run('window.broadcastPingFailures = false');
+      });
+    },
+  );
+
+for (const language of ['en', 'zh'] as const)
+  test(
+    'popup refuses to offer update instructions for a build environment mismatch / ' + language,
+    { skip: chromeBinary ? false : 'Chrome unavailable' },
+    async () => {
+      await withBrowserPage(await entry(language, 'environment'), async (page) => {
+        const run = page.evaluate;
+        const wait = (expr: string) => until(() => run(expr), expr, 80);
+        await wait('!!document.querySelector(".status-pill")');
+        await run('document.querySelector(".status-pill").click()');
+        await wait(
+          'document.querySelector(".settings-copy span")?.textContent===window.copyFor("popup.bridge.environmentMismatch")',
+        );
+        assert.equal(
+          await run('document.querySelector(".companion-version-status").hidden'),
+          true,
+          'the update-status box must stay hidden for a build environment mismatch',
+        );
+        await expectView(
+          page,
+          ['.settings-screen', '.settings-copy'],
+          [
+            '.settings-prompt-title',
+            '.settings-prompt-description',
+            '.copy-prompt-button',
+            '.companion-version-status:not([hidden])',
+          ],
+        );
       });
     },
   );
