@@ -23,6 +23,7 @@
 
 pub mod agents;
 pub mod bridge;
+pub mod dev_session;
 pub mod diagnostics;
 pub mod doctor;
 pub mod error;

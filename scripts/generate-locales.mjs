@@ -12,8 +12,9 @@ const artifacts = buildLocaleArtifacts({
   extensionEn: await readCatalog('packages/locales/extension/en.json'),
   extensionZh: await readCatalog('packages/locales/extension/zh.json'),
 });
+const requestedOutput = process.argv.slice(2).find((argument) => !argument.startsWith('-'));
 const output = path.resolve(
-  process.argv[2] ??
+  requestedOutput ??
     process.env.COSPACE_LOCALES_DIR ??
     path.join(root, 'apps/browser-extension/dist/unpacked'),
 );

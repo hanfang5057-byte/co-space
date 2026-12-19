@@ -24,6 +24,8 @@ import {
   syncInstalledSkills,
 } from '../scripts/dev-skill.mts';
 import type { SkillSyncResult } from '../scripts/dev-skill.mts';
+import { extensionDevSessionPath } from '../scripts/lib/browser-extension-dev-session.mts';
+import { DEBUG_NATIVE_HOST_NAME } from '../apps/agent-co-space/native-host-config.ts';
 
 const desired = cospaceReviewSkill();
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -289,11 +291,21 @@ test(
     for (const file of [script, binary, config, skill, host])
       await mkdir(path.dirname(file), { recursive: true });
     await copyFile('scripts/configure-workbuddy-browser-mcp.mts', script);
+    await mkdir(path.join(home, 'scripts/lib'), { recursive: true });
+    await copyFile(
+      'scripts/lib/browser-extension-dev-session.mts',
+      path.join(home, 'scripts/lib/browser-extension-dev-session.mts'),
+    );
+    await copyFile(
+      'scripts/lib/browser-extension-dev-host.mts',
+      path.join(home, 'scripts/lib/browser-extension-dev-host.mts'),
+    );
     await symlink(path.resolve('packages'), path.join(home, 'packages'));
     await symlink(
       path.resolve('apps/browser-extension'),
       path.join(home, 'apps/browser-extension'),
     );
+    await symlink(path.resolve('apps/agent-co-space'), path.join(home, 'apps/agent-co-space'));
     const initial = '{"mcpServers":{"cospace":{"args":["custom"]}}}';
     await writeFile(config, initial);
     await writeFile(host, 'managed');
@@ -317,11 +329,21 @@ test(
       );
       for (const relative of [
         '.workbuddy/mcp.json',
-        'chrome/NativeMessagingHosts/com.cospace.review_bridge.json',
+        `chrome/NativeMessagingHosts/${DEBUG_NATIVE_HOST_NAME}.json`,
       ])
         assert.ok(
           (await readFile(path.join(dir, relative), 'utf8')).includes(path.join(dir, 'companion')),
         );
+      const hostManifest = JSON.parse(
+        await readFile(
+          path.join(dir, 'chrome/NativeMessagingHosts', `${DEBUG_NATIVE_HOST_NAME}.json`),
+          'utf8',
+        ),
+      ) as { name?: unknown };
+      assert.equal(hostManifest.name, DEBUG_NATIVE_HOST_NAME);
+      const launcher = await readFile(path.join(dir, 'companion'), 'utf8');
+      assert.ok(launcher.includes('COSPACE_DEV_SESSION='));
+      assert.ok(launcher.includes(extensionDevSessionPath(home)));
       assert.equal(await readFile(config, 'utf8'), initial);
     }
     assert.equal(run('--workbuddy').status, 0);

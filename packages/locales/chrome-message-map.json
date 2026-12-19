@@ -2217,6 +2217,14 @@
       "version"
     ]
   },
+  "extension.popup.debugBuildTitle": {
+    "name": "extension_popup_debugBuildTitle",
+    "placeholders": []
+  },
+  "extension.popup.bridge.environmentMismatch": {
+    "name": "extension_popup_bridge_environmentMismatch",
+    "placeholders": []
+  },
   "extension.popup.agent.otherHint": {
     "name": "extension_popup_agent_otherHint",
     "placeholders": []

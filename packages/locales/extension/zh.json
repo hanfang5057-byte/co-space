@@ -102,6 +102,8 @@
   "popup.agent.metaUnconfigured": "未配置 · 复制后发给它",
   "popup.agent.unavailable": "暂时读不到本机 Agent，请在连接恢复后重试。",
   "popup.brandVersion": "扩展 {version}",
+  "popup.debugBuildTitle": "本地调试构建；仅连接由调试命令管理的 Host",
+  "popup.bridge.environmentMismatch": "扩展与本地 Host 的构建类型不一致（调试 / 正式），已拒绝连接。",
   "popup.agent.otherHint": "复制给不在列表里的助手，它会自己完成接入。",
   "popup.agent.summary": "{total} 个 · {unconfigured} 个未配置",
   "popup.agent.summaryAll": "{total} 个 · 全部已配置"
