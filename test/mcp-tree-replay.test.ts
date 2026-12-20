@@ -3,8 +3,30 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createDshLocalSpace } from '../adapters/dsh/server/local-space.ts';
 import { createToolSpecs } from '../packages/transport-mcp/handlers.ts';
+import { createMcpServer } from '../packages/transport-mcp/server.ts';
+
+function toolPayload(result: unknown): Record<string, unknown> {
+  assert.ok(typeof result === 'object' && result !== null && 'content' in result);
+  const content = (result as { content?: unknown }).content;
+  assert.ok(Array.isArray(content));
+  const block = content.find(
+    (item): item is { type: string; text: string } =>
+      typeof item === 'object' &&
+      item !== null &&
+      'type' in item &&
+      item.type === 'text' &&
+      'text' in item &&
+      typeof item.text === 'string',
+  );
+  assert.ok(block);
+  const parsed: unknown = JSON.parse(block.text);
+  assert.ok(typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed));
+  return Object.fromEntries(Object.entries(parsed));
+}
 
 /**
  * The tool handler resolves `path`/`parentId` to a fresh tree revision on every
@@ -53,6 +75,78 @@ test('a folder-scoped document create replays after the tree revision advances',
       content: string;
     };
     assert.equal(document.content, '# 周报');
+  } finally {
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('an MCP create whose response was lost replays once and conflicts on a different payload', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-mcp-lost-response-'));
+  const runtime = createDshLocalSpace({ home: path.join(root, 'profile') });
+  try {
+    const { kernel, toolService } = await runtime.ensure();
+    const args = {
+      text: '# Committed before response loss\n\nBody',
+      operationId: 'mcp-lost-response',
+    };
+    const server = createMcpServer(toolService);
+    const client = new Client({ name: 'lost-response-test', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const deliver = clientTransport.onmessage;
+    let dropResponse = true;
+    let droppedResponse = false;
+    clientTransport.onmessage = (message, extra) => {
+      if (
+        dropResponse &&
+        typeof message === 'object' &&
+        message !== null &&
+        ('result' in message || 'error' in message)
+      ) {
+        dropResponse = false;
+        droppedResponse = true;
+        return;
+      }
+      deliver?.call(clientTransport, message, extra);
+    };
+    try {
+      const started = Date.now();
+      await assert.rejects(
+        client.callTool({ name: 'space_document_create', arguments: args }, undefined, {
+          timeout: 100,
+        }),
+      );
+      const elapsed = Date.now() - started;
+      assert.equal(droppedResponse, true, 'the first MCP response was not dropped');
+      assert.ok(elapsed >= 80 && elapsed < 2_000, `MCP lost response took ${elapsed}ms`);
+      const committed = (await kernel.listDocuments()) as { id: string }[];
+      assert.equal(committed.length, 1, 'the dropped write was not committed before retry');
+      const committedId = committed[0]!.id;
+      assert.equal((await kernel.readReviewDocument(committedId))?.content, args.text);
+
+      const replay = toolPayload(
+        await client.callTool({ name: 'space_document_create', arguments: args }),
+      );
+      assert.equal(replay.id, committedId);
+      const repeated = toolPayload(
+        await client.callTool({ name: 'space_document_create', arguments: args }),
+      );
+      assert.equal(repeated.id, committedId);
+      assert.equal((await kernel.listDocuments()).length, 1);
+      const conflict = await client.callTool({
+        name: 'space_document_create',
+        arguments: { ...args, text: '# Different payload\n' },
+      });
+      assert.equal(conflict.isError, true);
+      const failure = toolPayload(conflict);
+      assert.equal((failure.error as { code?: unknown })?.code, 'OPERATION_ID_CONFLICT');
+      assert.equal((await kernel.listDocuments()).length, 1);
+      assert.equal((await kernel.readReviewDocument(committedId))?.content, args.text);
+    } finally {
+      await client.close();
+      await server.close();
+    }
   } finally {
     await runtime.close();
     await rm(root, { recursive: true, force: true });
