@@ -132,11 +132,33 @@ fn windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manife
     assert_eq!(brave_key.get_u32("").expect("brave wrong type"), 7);
     assert!(chromium_key.get_string("").is_err());
 
-    // Repairing the missing default value resolves the retry while other
-    // preserved keys remain untouched.
+    // Adding only the default value still leaves the extra named value, so
+    // the registration remains preserved until the extra value is removed.
     chromium_key
         .set_string("", &manifest_value)
         .expect("repair chromium default");
+    let still_extra =
+        uninstall_with_registry_root(&BROWSERS[3..4], &executable, &fixture.root).expect("retry");
+    assert_eq!(still_extra.entries[0].state, UninstallState::Preserved);
+    assert!(still_extra.entries[0]
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.contains("additional values or subkeys")));
+    assert_eq!(
+        chromium_key
+            .get_string("KeepOnlyNamed")
+            .expect("chromium named value must remain"),
+        "value"
+    );
+    assert_eq!(
+        chromium_key
+            .get_string("")
+            .expect("chromium default remains"),
+        manifest_value
+    );
+    chromium_key
+        .remove_value("KeepOnlyNamed")
+        .expect("remove test-only extra value");
     let report =
         uninstall_with_registry_root(&BROWSERS[3..4], &executable, &fixture.root).expect("retry");
     assert_eq!(report.entries[0].state, UninstallState::Removed);

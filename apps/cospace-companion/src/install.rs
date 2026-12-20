@@ -920,9 +920,14 @@ enum RegistryRemoveError {
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn registry_win32_error_is_missing(code: u32) -> bool {
+    matches!(code, 2 | 3)
+}
+
+#[cfg(any(target_os = "windows", test))]
 fn registry_error_is_missing(code: i32) -> bool {
     let code = code as u32;
-    code & 0xffff_0000 == 0x8007_0000 && matches!(code & 0xffff, 2 | 3)
+    code & 0xffff_0000 == 0x8007_0000 && registry_win32_error_is_missing(code & 0xffff)
 }
 
 #[cfg(target_os = "windows")]
@@ -993,6 +998,22 @@ fn registry_key_present(key: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn delete_registry_key_non_recursive(key: &str) -> Result<(), u32> {
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
+    let wide: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is a live, null-terminated UTF-16 buffer for the duration
+    // of the call, and HKEY_CURRENT_USER is a valid predefined registry root.
+    // RegDeleteKeyW only reads the path and refuses keys with subkeys.
+    let status = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide.as_ptr()) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(status)
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn remove_owned_registry_key(key: &str, expected: &Path) -> Result<(), RegistryRemoveError> {
     use windows_registry::CURRENT_USER;
     let entry = CURRENT_USER
@@ -1005,10 +1026,14 @@ fn remove_owned_registry_key(key: &str, expected: &Path) -> Result<(), RegistryR
         return Err(RegistryRemoveError::Changed);
     }
     drop(entry);
-    match CURRENT_USER.remove_tree(key) {
+    match delete_registry_key_non_recursive(key) {
         Ok(()) => Ok(()),
-        Err(error) if registry_error_is_missing(error.code().0) => Ok(()),
-        Err(_) => Err(RegistryRemoveError::Failed),
+        Err(code) if registry_win32_error_is_missing(code) => Ok(()),
+        Err(_) => match inspect_registry_registration(key, expected) {
+            RegistryRegistration::Missing => Ok(()),
+            RegistryRegistration::Owned { extra: false } => Err(RegistryRemoveError::Failed),
+            _ => Err(RegistryRemoveError::Changed),
+        },
     }
 }
 
@@ -1020,12 +1045,11 @@ fn registry_key_exists(key: &str) -> bool {
 
 #[cfg(target_os = "windows")]
 fn remove_registry_key(key: &str) -> Result<(), String> {
-    use windows_registry::CURRENT_USER;
-    match CURRENT_USER.remove_tree(key) {
+    match delete_registry_key_non_recursive(key) {
         Ok(()) => Ok(()),
         // A missing key is the desired end state.
-        Err(error) if registry_error_is_missing(error.code().0) => Ok(()),
-        Err(error) => Err(error.to_string()),
+        Err(code) if registry_win32_error_is_missing(code) => Ok(()),
+        Err(_) => Err("cannot remove registry key".to_string()),
     }
 }
 
@@ -1047,6 +1071,9 @@ mod tests {
     fn windows_registry_errors_distinguish_missing_paths_from_other_failures() {
         assert!(registry_error_is_missing(0x8007_0002_u32 as i32));
         assert!(registry_error_is_missing(0x8007_0003_u32 as i32));
+        assert!(registry_win32_error_is_missing(2));
+        assert!(registry_win32_error_is_missing(3));
+        assert!(!registry_win32_error_is_missing(5));
         assert!(!registry_error_is_missing(0x8007_0005_u32 as i32));
         assert!(!registry_error_is_missing(0x8004_0154_u32 as i32));
     }
