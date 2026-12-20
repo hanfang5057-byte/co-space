@@ -143,6 +143,7 @@ const toolingBTests = new Set([
   'test/build-version',
   'test/check-copy',
   'test/check-coverage',
+  'test/check-mutations',
   'test/check-pr-scope',
   'test/client-bundle',
   'test/companion-update-signing',

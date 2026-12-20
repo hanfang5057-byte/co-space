@@ -1,0 +1,33 @@
+name: 'CI: Targeted mutation regressions'
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '43 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  mutations:
+    name: Targeted mutation regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Run targeted mutation samples
+        run: npm run check:mutations -- --report mutation-report.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: mutation-report
+          path: mutation-report.json
+          if-no-files-found: error
+          retention-days: 14

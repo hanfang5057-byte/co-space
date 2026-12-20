@@ -31,6 +31,7 @@
     "check:scope": "node scripts/check-scope.mts scope",
     "check:case": "node scripts/check-scope.mts case",
     "check:coverage": "node scripts/check-scope.mts coverage",
+    "check:mutations": "node scripts/check-mutations.mts",
     "typecheck": "tsc --noEmit && tsc -p packages/review-core/tsconfig.json",
     "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,mjs,cjs}\" --concurrency auto",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts}\"",
