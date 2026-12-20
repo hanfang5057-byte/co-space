@@ -213,22 +213,21 @@ fn windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manife
 }
 
 fn powershell_script(script: &str) -> Result<(), String> {
-    for program in ["powershell.exe", "pwsh"] {
-        let output = Command::new(program)
+    let mut errors = Vec::new();
+    for program in ["pwsh", "powershell.exe"] {
+        match Command::new(program)
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .output();
-        let Ok(output) = output else {
-            continue;
-        };
-        if output.status.success() {
-            return Ok(());
+            .output()
+        {
+            Ok(output) if output.status.success() => return Ok(()),
+            Ok(output) => errors.push(format!(
+                "{program}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )),
+            Err(error) => errors.push(format!("{program}: {error}")),
         }
-        return Err(format!(
-            "{program} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
     }
-    Err("PowerShell was not available".to_string())
+    Err(errors.join("; "))
 }
 
 fn clear_acl_denies_script(key: &str) -> String {
