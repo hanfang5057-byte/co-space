@@ -32,7 +32,7 @@
     "check:case": "node scripts/check-scope.mts case",
     "check:coverage": "node scripts/check-scope.mts coverage",
     "typecheck": "tsc --noEmit && tsc -p packages/review-core/tsconfig.json",
-    "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,mjs,cjs}\" --cache --cache-location .cache/eslint --cache-strategy content --concurrency auto",
+    "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,mjs,cjs}\" --concurrency auto",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts}\" --cache --cache-location .cache/prettier --cache-strategy content",
     "build:client": "node scripts/build-client.mts",

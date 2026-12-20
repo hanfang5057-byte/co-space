@@ -80,13 +80,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=low
-      - name: Cache lint and format caches
+      - name: Cache format-check cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: .cache
-          key: ${{ runner.os }}-workspace-cache-node24-${{ hashFiles('package-lock.json', 'eslint.config.mjs', '.prettierrc.json') }}
+          path: .cache/prettier
+          key: ${{ runner.os }}-workspace-format-cache-node24-${{ hashFiles('package-lock.json', '.prettierrc.json') }}
           restore-keys: |
-            ${{ runner.os }}-workspace-cache-node24-
+            ${{ runner.os }}-workspace-format-cache-node24-
       - run: node scripts/check-workspace.mts --stage static
 
   tests:

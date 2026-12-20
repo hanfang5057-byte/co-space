@@ -9,12 +9,13 @@
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { eslintInvocation } from './lib/workspace-lint.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const node = process.execPath;
 const tsc = path.join(root, 'node_modules/typescript/bin/tsc');
-const eslint = path.join(root, 'node_modules/eslint/bin/eslint.js');
 const prettier = path.join(root, 'node_modules/prettier/bin/prettier.cjs');
+const lint = eslintInvocation(root);
 const companionManifest = 'apps/cospace-companion/Cargo.toml';
 const companionBinary = path.join(
   root,
@@ -85,21 +86,7 @@ const staticTasks: Task[] = [
     command: node,
     args: [tsc, '-p', 'packages/review-core/tsconfig.json'],
   },
-  {
-    name: 'lint',
-    command: node,
-    args: [
-      eslint,
-      '**/*.{ts,tsx,mts,cts,js,mjs,cjs}',
-      '--cache',
-      '--cache-location',
-      '.cache/eslint',
-      '--cache-strategy',
-      'content',
-      '--concurrency',
-      'auto',
-    ],
-  },
+  { name: 'lint', command: lint.command, args: lint.args },
   {
     name: 'format:check',
     command: node,
