@@ -91,6 +91,36 @@ test('the protected workspace gate requires the Windows cross-check result', () 
   assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"/u);
 });
 
+test('the extension gate distinguishes skipped, verified, and malformed selection', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const scope = job('scope');
+  const extension = job('extension-round-trip');
+  const verify = job('verify');
+  assert.ok(scope);
+  assert.ok(extension);
+  assert.ok(verify);
+  assert.match(scope, /did not report a valid \$key selection/u);
+  assert.match(
+    extension,
+    /outputs:\s*\n\s+verified: \$\{\{ steps\.acceptance\.outputs\.archive \}\}/u,
+  );
+  assert.match(extension, /did not report a valid extension selection/u);
+  assert.match(extension, /id: acceptance/u);
+  assert.match(extension, /Confirm extension acceptance artifact/u);
+  assert.match(verify, /SCOPE: \$\{\{ needs\.scope\.result \}\}/u);
+  assert.match(
+    verify,
+    /EXTENSION_VERIFIED: \$\{\{ needs\.extension-round-trip\.outputs\.verified \}\}/u,
+  );
+  assert.match(verify, /REQUIRED_EXTENSION: \$\{\{ needs\.scope\.outputs\.extension \}\}/u);
+  assert.match(verify, /true:success\)/u);
+  assert.match(verify, /false:success\)/u);
+  assert.match(verify, /grep -Eq '\^\[a-f0-9\]\{64\}\$'/u);
+  assert.match(verify, /test -z "\$EXTENSION_VERIFIED"/u);
+});
+
 test('optional native jobs stay gated by scope and are checked by the protected gate', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const job = (name: string) =>

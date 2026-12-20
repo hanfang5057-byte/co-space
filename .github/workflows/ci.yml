@@ -65,7 +65,17 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_SHA: ${{ github.sha }}
-        run: node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA" >> "$GITHUB_OUTPUT"
+        run: |
+          output="$(node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA")"
+          printf '%s\n' "$output"
+          for key in extension browserDev installer; do
+            value="$(printf '%s\n' "$output" | awk -F= -v key="$key" '$1 == key { print $2 }')"
+            case "$value" in
+              true|false) ;;
+              *) echo "::error::check-pr-scope did not report a valid $key selection"; exit 1 ;;
+            esac
+          done
+          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
 
   static-checks:
     name: Static checks
@@ -254,6 +264,8 @@ jobs:
 
   extension-round-trip:
     name: Verify extension with Rust Companion
+    outputs:
+      verified: ${{ steps.acceptance.outputs.archive }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -270,7 +282,14 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_SHA: ${{ github.sha }}
-        run: node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA" >> "$GITHUB_OUTPUT"
+        run: |
+          output="$(node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA")"
+          extension="$(printf '%s\n' "$output" | awk -F= '$1 == "extension" { print $2 }')"
+          case "$extension" in
+            true|false) ;;
+            *) echo "::error::check-pr-scope did not report a valid extension selection"; exit 1 ;;
+          esac
+          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
       - run: npm ci
         if: steps.scope.outputs.extension == 'true'
       - run: npm run build:browser-extension
@@ -285,9 +304,15 @@ jobs:
           unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
           node scripts/verify-extension-package.mts "$package_dir" --store
       - uses: ./.github/actions/companion-round-trip
+        id: acceptance
         if: steps.scope.outputs.extension == 'true'
         env:
           COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
+      - name: Confirm extension acceptance artifact
+        if: steps.scope.outputs.extension == 'true'
+        env:
+          VERIFIED: ${{ steps.acceptance.outputs.archive }}
+        run: printf '%s' "$VERIFIED" | grep -Eq '^[a-f0-9]{64}$'
 
   browser-dev:
     needs: scope
@@ -361,17 +386,38 @@ jobs:
           ARCHITECTURE_API: ${{ needs.architecture-api.result }}
           BUILDS: ${{ needs.builds.result }}
           COMPANION_WINDOWS: ${{ needs.companion-windows.result }}
+          SCOPE: ${{ needs.scope.result }}
           EXTENSION: ${{ needs.extension-round-trip.result }}
+          EXTENSION_VERIFIED: ${{ needs.extension-round-trip.outputs.verified }}
+          REQUIRED_EXTENSION: ${{ needs.scope.outputs.extension }}
           BROWSER_DEV: ${{ needs.browser-dev.result }}
           REQUIRED_BROWSER_DEV: ${{ needs.scope.outputs.browserDev }}
           REQUIRED_INSTALLER: ${{ needs.scope.outputs.installer }}
           INSTALLER_MACOS: ${{ needs.installer-macos.result }}
           INSTALLER_WINDOWS: ${{ needs.installer-windows.result }}
         run: |
-          for result in "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_BROWSER" "$OTHER_TOOLING_A" "$OTHER_TOOLING_B" "$ARCHITECTURE_CORE" "$ARCHITECTURE_API" "$BUILDS" "$COMPANION_WINDOWS" "$EXTENSION"; do
+          for result in "$SCOPE" "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_BROWSER" "$OTHER_TOOLING_A" "$OTHER_TOOLING_B" "$ARCHITECTURE_CORE" "$ARCHITECTURE_API" "$BUILDS" "$COMPANION_WINDOWS" "$EXTENSION"; do
             test "$result" = success
           done
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            case "$REQUIRED_EXTENSION:$EXTENSION" in
+              true:success)
+                printf '%s' "$EXTENSION_VERIFIED" | grep -Eq '^[a-f0-9]{64}$' || {
+                  echo "::error::Extension acceptance was required but no verified artifact was reported."
+                  exit 1
+                }
+                ;;
+              false:success)
+                test -z "$EXTENSION_VERIFIED" || {
+                  echo "::error::Extension acceptance ran even though scope did not select it."
+                  exit 1
+                }
+                ;;
+              *)
+                echo "::error::Unexpected extension result: $REQUIRED_EXTENSION:$EXTENSION"
+                exit 1
+                ;;
+            esac
             for pair in "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" \
                         "$REQUIRED_INSTALLER:$INSTALLER_MACOS" "$REQUIRED_INSTALLER:$INSTALLER_WINDOWS"; do
               case "$pair" in
@@ -379,6 +425,11 @@ jobs:
                 *) echo "Unexpected check result: $pair"; exit 1 ;;
               esac
             done
+          else
+            test -z "$EXTENSION_VERIFIED" || {
+              echo "::error::Extension acceptance ran outside a pull request."
+              exit 1
+            }
           fi
 
   companion:
