@@ -24,16 +24,21 @@ test('debug builds select a separate Native Messaging host name', () => {
 });
 
 test("browser host locations follow each platform's profile layout", () => {
-  assert.deepEqual(browserHostLocations('darwin', {}, '/Users/example')[0], {
-    root: '/Users/example/Library/Application Support/Google/Chrome',
-    directory: '/Users/example/Library/Application Support/Google/Chrome/NativeMessagingHosts',
+  const chrome = (root: string) => ({
+    root: path.normalize(root),
+    directory: path.join(root, 'NativeMessagingHosts'),
   });
   assert.deepEqual(
-    browserHostLocations('linux', { XDG_CONFIG_HOME: '/home/example/.config' }, '/home/example')[0],
-    {
-      root: '/home/example/.config/google-chrome',
-      directory: '/home/example/.config/google-chrome/NativeMessagingHosts',
-    },
+    browserHostLocations('darwin', {}, '/Users/example')[0],
+    chrome('/Users/example/Library/Application Support/Google/Chrome'),
+  );
+  assert.deepEqual(
+    browserHostLocations('linux', { XDG_CONFIG_HOME: '/custom' }, '/home/example')[0],
+    chrome('/custom/google-chrome'),
+  );
+  assert.deepEqual(
+    browserHostLocations('linux', {}, '/home/example')[0],
+    chrome('/home/example/.config/google-chrome'),
   );
 });
 
