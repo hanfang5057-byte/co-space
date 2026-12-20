@@ -657,6 +657,10 @@ body {
   font-size: 13px;
   font-weight: 600;
 }
+.settings-copy span,
+.companion-version-status span {
+  overflow-wrap: anywhere;
+}
 .settings-copy span {
   color: var(--popup-muted);
   font-size: 11px;
@@ -732,6 +736,10 @@ body {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+}
+.agent-copy:disabled {
+  color: var(--popup-muted);
+  cursor: default;
 }
 .agent-copy:focus-visible,
 .agent-other:focus-visible {

@@ -35,6 +35,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
   let updateChecks = 0;
   let connections = 0;
   let lastUpdatePayload: unknown;
+  let storedHistory: unknown = {};
   const sessionValues: Record<string, unknown> = {};
   let iconColor: string | undefined;
   const assertIconColor = async (color: string) => {
@@ -74,6 +75,7 @@ test('local operations remain available offline and on old hosts, but confirmed 
     },
     i18n: { getMessage: () => 'en' },
     runtime: {
+      lastError: { message: '' },
       id: 'test-extension',
       getURL: (page: string) => `chrome-extension://test-extension/${page}`,
       onMessage: {
@@ -154,6 +156,14 @@ test('local operations remain available offline and on old hosts, but confirmed 
       },
     },
     storage: {
+      local: {
+        async get(key: string) {
+          assert.equal(key, 'cospace.lastSession');
+          if (storedHistory instanceof Error) throw storedHistory;
+          return storedHistory;
+        },
+        async set() {},
+      },
       session: {
         get: async (key: string) => ({ [key]: sessionValues[key] }),
         set: async (values: Record<string, unknown>) => {
@@ -188,6 +198,33 @@ test('local operations remain available offline and on old hosts, but confirmed 
       });
     });
   };
+  await context.test(
+    'session history distinguishes an absent key from corrupt or unreadable storage',
+    async () => {
+      const key = 'cospace.lastSession';
+      const history = async (stored: unknown) => {
+        storedHistory = stored;
+        const response = await send({ type: 'sessions' });
+        assert.equal(response.ok, true);
+        assert.ok(isRecordPayload(response.result));
+        return response.result.history;
+      };
+      for (const stored of [
+        new Error('read failed'),
+        null,
+        [],
+        { [key]: null },
+        { [key]: { at: 'invalid' } },
+        { [key]: { at: NaN } },
+      ])
+        assert.deepEqual(await history(stored), { state: 'unknown' });
+      assert.deepEqual(await history({ [key]: { at: 123, agent: 'codex' } }), {
+        state: 'present',
+        at: 123,
+      });
+      assert.deepEqual(await history({}), { state: 'absent' });
+    },
+  );
   let treeRevision = 0;
   const create = async () => {
     const result = await send({
@@ -201,6 +238,17 @@ test('local operations remain available offline and on old hosts, but confirmed 
   const first = await create();
   assert.equal(first.ok, true, JSON.stringify(first));
   await assertIconColor('#c74640');
+  for (const [message, code] of [
+    ['Specified native messaging host not found.', 'HOST_NOT_FOUND'],
+    ['Access to the specified native messaging host is forbidden.', 'HOST_FORBIDDEN'],
+    ['Failed to start native messaging host.', 'HOST_START_FAILED'],
+    ['Native host has exited.', 'HOST_EXITED'],
+    ['unknown private message', 'EXTENSION_OPERATION_FAILED'],
+  ] as const) {
+    chromeMock.runtime.lastError.message = message;
+    assert.equal((await send({ type: 'bridge-ping' })).code, code);
+  }
+  chromeMock.runtime.lastError.message = '';
   mode = 'old';
   assert.equal((await send({ type: 'bridge-ping' })).code, 'UPDATE_COMPANION');
   await assertIconColor('#cc8a12');

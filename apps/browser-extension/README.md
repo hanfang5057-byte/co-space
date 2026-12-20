@@ -11,8 +11,10 @@ independent from DSH.
 
 When the Companion confirms that another browser owns the connection, close
 that browser and retry. If the Companion is missing, unavailable or too old,
-local documents remain usable; install or update the Companion from the popup
-to connect an AI assistant. Without a compatible Companion, the extension
+local documents remain usable. The store build offers first-time installation
+only when the browser reports a missing Host registration and no previous setup
+is known. For access, startup or connection errors, check the reported cause
+and retry. Without a compatible Companion, the extension
 cannot reliably detect a browser conflict. Each browser profile has its own
 data and does not sync automatically. Installing another browser's extension
 preserves valid existing CoSpace Native Messaging origins.
@@ -130,6 +132,12 @@ protocol, so users can update either side first. Remove a protocol only in a
 later release after the compatibility window.
 
 ## Debug the unpacked extension
+
+The unpacked build identifies itself by its development manifest key. Its
+popup shows connection diagnostics and retry controls without offering the
+production installer, updater or Agent configuration prompts. Loading it into
+your regular browser uses the watcher-managed debug Host instead of the
+release Host registration.
 
 Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,

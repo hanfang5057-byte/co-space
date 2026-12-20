@@ -1852,6 +1852,30 @@
     "name": "extension_popup_bridge_unreachable",
     "placeholders": []
   },
+  "extension.popup.bridge.development": {
+    "name": "extension_popup_bridge_development",
+    "placeholders": [
+      "extensionId"
+    ]
+  },
+  "extension.popup.bridge.forbidden": {
+    "name": "extension_popup_bridge_forbidden",
+    "placeholders": [
+      "extensionId"
+    ]
+  },
+  "extension.popup.bridge.startFailed": {
+    "name": "extension_popup_bridge_startFailed",
+    "placeholders": []
+  },
+  "extension.popup.bridge.exited": {
+    "name": "extension_popup_bridge_exited",
+    "placeholders": []
+  },
+  "extension.popup.bridge.registrationMissing": {
+    "name": "extension_popup_bridge_registrationMissing",
+    "placeholders": []
+  },
   "extension.popup.bridge.retry": {
     "name": "extension_popup_bridge_retry",
     "placeholders": []
@@ -2094,6 +2118,10 @@
     "name": "extension_popup_module_connector",
     "placeholders": []
   },
+  "extension.popup.chip.checking": {
+    "name": "extension_popup_chip_checking",
+    "placeholders": []
+  },
   "extension.popup.chip.connected": {
     "name": "extension_popup_chip_connected",
     "placeholders": []
@@ -2201,6 +2229,10 @@
   },
   "extension.popup.agent.metaIdle": {
     "name": "extension_popup_agent_metaIdle",
+    "placeholders": []
+  },
+  "extension.popup.agent.notConfigured": {
+    "name": "extension_popup_agent_notConfigured",
     "placeholders": []
   },
   "extension.popup.agent.metaUnconfigured": {

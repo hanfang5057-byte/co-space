@@ -447,3 +447,16 @@ export function extensionIdFromKey(key: string): string | undefined {
 
 /** The fixed synthetic page used to exercise interaction without private data. */
 export const SYNTHETIC_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>CoSpace synthetic acceptance</title></head><body><main><h1>Synthetic acceptance</h1><label for="name">Name</label><input id="name" type="text"><button id="apply" type="button">Apply</button><p id="status">Ready for synthetic input</p></main></body></html>`;
+
+/** Keep an isolated headless page focused for the browser Clipboard API. */
+export async function focusPage(debuggerUrl: string): Promise<() => void> {
+  const connection = await connect(debuggerUrl);
+  try {
+    await connection.command('Page.bringToFront');
+    await connection.command('Emulation.setFocusEmulationEnabled', { enabled: true });
+    return () => connection.close();
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
+}

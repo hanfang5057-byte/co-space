@@ -195,7 +195,12 @@ for (;;) {
     const initial = '{"mcpServers":{"cospace":{"args":["custom"]}}}';
     await mkdir(path.dirname(config), { recursive: true });
     await writeFile(config, initial);
-    const browserRoot = path.join(userHome, '.config/google-chrome');
+    const browserRoot = path.join(
+      userHome,
+      process.platform === 'darwin'
+        ? 'Library/Application Support/Google/Chrome'
+        : '.config/google-chrome',
+    );
     await mkdir(browserRoot, { recursive: true });
     // A file where the registration directory belongs makes Host registration fail.
     await writeFile(path.join(browserRoot, 'NativeMessagingHosts'), 'blocked');
