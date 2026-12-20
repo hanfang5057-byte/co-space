@@ -747,9 +747,10 @@ if (Test-Path -LiteralPath $deleteTarget) { throw 'The fresh file was not remove
 
 [IO.File]::WriteAllText($target, 'installed-bytes')
 $state = Get-InstallFileState -LiteralPath $target
+$sameWrite = (Get-Item -LiteralPath $target -Force).LastWriteTimeUtc
 [IO.File]::WriteAllText($backup, 'old-bytes')
 [IO.File]::WriteAllText($external, 'installed-bytes')
-[IO.File]::SetLastWriteTimeUtc($external, [DateTime]::FromFileTimeUtc($state.LastWriteTimeUtcTicks).AddSeconds(5))
+[IO.File]::SetLastWriteTimeUtc($external, $sameWrite)
 [IO.File]::Delete($target)
 [IO.File]::Move($external, $target)
 
@@ -758,9 +759,10 @@ $entryBackup = Join-Path $work 'entry-backup.exe'
 $entryExternal = Join-Path $work 'entry-external.exe'
 [IO.File]::WriteAllText($entry, 'installed-bytes')
 $entryState = Get-InstallFileState -LiteralPath $entry
+$entrySameWrite = (Get-Item -LiteralPath $entry -Force).LastWriteTimeUtc
 [IO.File]::WriteAllText($entryBackup, 'old-entry')
 [IO.File]::WriteAllText($entryExternal, 'installed-bytes')
-[IO.File]::SetLastWriteTimeUtc($entryExternal, [DateTime]::FromFileTimeUtc($entryState.LastWriteTimeUtcTicks).AddSeconds(5))
+[IO.File]::SetLastWriteTimeUtc($entryExternal, $entrySameWrite)
 [IO.File]::Delete($entry)
 [IO.File]::Move($entryExternal, $entry)
 
@@ -769,12 +771,23 @@ $rollback = Restore-InstallChanges -Changes @(
   @{ Path = $entry; Backup = $entryBackup; State = $entryState }
 )
 if (-not $rollback.Conflict -or @($rollback.Residual).Count) {
-  throw "External replacements were not reported as conflicts: conflict=$($rollback.Conflict); residual=$($rollback.Residual -join '; ')"
+  throw "Same-content same-timestamp replacements were not reported as conflicts: conflict=$($rollback.Conflict); residual=$($rollback.Residual -join '; ')"
 }
 if ([IO.File]::ReadAllText($target) -ne 'installed-bytes') { throw 'The external target file was overwritten.' }
 if ([IO.File]::ReadAllText($entry) -ne 'installed-bytes') { throw 'The external entry file was overwritten.' }
 if ([IO.File]::ReadAllText($backup) -ne 'old-bytes') { throw 'The target recovery backup was lost.' }
 if ([IO.File]::ReadAllText($entryBackup) -ne 'old-entry') { throw 'The entry recovery backup was lost.' }
+
+$retryTarget = Join-Path $work 'retry.exe'
+$retryBackup = Join-Path $work 'retry-backup.exe'
+[IO.File]::WriteAllText($retryTarget, 'retry-new')
+$retryState = Get-InstallFileState -LiteralPath $retryTarget
+[IO.File]::WriteAllText($retryBackup, 'retry-old')
+$retryRollback = Restore-InstallChanges -Changes @(@{ Path = $retryTarget; Backup = $retryBackup; State = $retryState })
+if ($retryRollback.Conflict -or @($retryRollback.Residual).Count) {
+  throw "A retry restore did not roll back: conflict=$($retryRollback.Conflict); residual=$($retryRollback.Residual -join '; ')"
+}
+if ([IO.File]::ReadAllText($retryTarget) -ne 'retry-old') { throw 'The retry restore did not replace the file.' }
 Write-Output 'POWERSHELL_CONCURRENCY_OK'
 `;
 

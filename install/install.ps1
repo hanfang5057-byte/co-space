@@ -121,22 +121,125 @@ function Open-InstallLock {
   }
 }
 
+function Get-InstallFileIdentity {
+  param([string]$LiteralPath)
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    if (-not ('CoSpaceFileIdentity' -as [type])) {
+      try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class CoSpaceFileIdentity
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME
+    {
+        public uint Low;
+        public uint High;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BY_HANDLE_FILE_INFORMATION
+    {
+        public uint FileAttributes;
+        public FILETIME CreationTime;
+        public FILETIME LastAccessTime;
+        public FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(
+        SafeFileHandle hFile,
+        out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+    public static string GetIdentity(string path)
+    {
+        using (SafeFileHandle handle = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero))
+        {
+            if (handle.IsInvalid)
+            {
+                return null;
+            }
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(handle, out info))
+            {
+                return null;
+            }
+            return info.VolumeSerialNumber.ToString("x8") + ":" +
+                info.FileIndexHigh.ToString("x8") + info.FileIndexLow.ToString("x8");
+        }
+    }
+}
+'@ -ErrorAction Stop
+      }
+      catch {
+        return $null
+      }
+    }
+    try {
+      $identity = [CoSpaceFileIdentity]::GetIdentity($LiteralPath)
+      if ($identity) { return [string]$identity }
+    }
+    catch {
+      return $null
+    }
+    return $null
+  }
+  $stat = Get-Command stat -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($null -eq $stat) { return $null }
+  foreach ($format in @(@('-c', '%d:%i'), @('-f', '%d:%i'))) {
+    try {
+      $output = & $stat.Source $format[0] $format[1] $LiteralPath 2>$null
+      $value = ([string]$output).Trim()
+      if ($LASTEXITCODE -eq 0 -and $value -match '^\d+:\d+$') {
+        return 'unix:' + $value
+      }
+    }
+    catch {
+      continue
+    }
+  }
+  return $null
+}
+
 function Get-InstallFileState {
   param([string]$LiteralPath)
   $item = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
   if ($item.PSIsContainer -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
     throw 'The installed file is not a regular file.'
   }
+  $identity = Get-InstallFileIdentity -LiteralPath $LiteralPath
+  if (-not $identity) {
+    throw 'Could not determine the installed file object identity.'
+  }
   return [pscustomobject]@{
+    Identity = $identity
     Length = $item.Length
-    LastWriteTimeUtcTicks = $item.LastWriteTimeUtc.Ticks
     Sha256 = (Get-FileHash -LiteralPath $LiteralPath -Algorithm SHA256).Hash.ToLowerInvariant()
   }
 }
 
 function Test-InstallFileState {
   param([string]$LiteralPath, $Expected)
-  if ($null -eq $Expected) { return $false }
+  if ($null -eq $Expected -or -not $Expected.Identity) { return $false }
   try {
     $current = Get-InstallFileState -LiteralPath $LiteralPath
   }
@@ -144,8 +247,8 @@ function Test-InstallFileState {
     return $false
   }
   return (
+    $current.Identity -eq $Expected.Identity -and
     $current.Length -eq $Expected.Length -and
-    $current.LastWriteTimeUtcTicks -eq $Expected.LastWriteTimeUtcTicks -and
     $current.Sha256 -eq $Expected.Sha256
   )
 }
@@ -232,28 +335,10 @@ try {
     foreach ($destination in @($targetBin, $binPath)) {
       $next = Join-Path $journal 'next.exe'
       $backup = Join-Path $journal ("previous-" + $changes.Count)
-      $previousWrite = $null
-      if (Test-Path -LiteralPath $destination) {
-        try {
-          $previousWrite = (Get-Item -LiteralPath $destination -Force).LastWriteTimeUtc
-        }
-        catch {
-          $previousWrite = $null
-        }
-      }
       Copy-Item -LiteralPath $candidate -Destination $next
-      # Stamp the staged file, not the destination: ReplaceFile keeps the
-      # replacement file's last write time, so ownership never depends on a
-      # post-commit read of a path another process may already have changed.
-      $stamp = [DateTime]::UtcNow
-      if ($null -ne $previousWrite -and $stamp -le $previousWrite) {
-        $stamp = $previousWrite.AddTicks(1)
-      }
-      [IO.File]::SetLastWriteTimeUtc($next, $stamp)
-      $storedStamp = (Get-Item -LiteralPath $next -Force).LastWriteTimeUtc
-      if ($null -ne $previousWrite -and $storedStamp -eq $previousWrite) {
-        [IO.File]::SetLastWriteTimeUtc($next, $storedStamp.AddSeconds(1))
-      }
+      # Record the staged file's object identity before commit. ReplaceFile
+      # preserves the replacement file's file ID at the destination, so
+      # rollback never depends on a post-commit read of a mutable path.
       $state = Get-InstallFileState -LiteralPath $next
       if (Test-Path -LiteralPath $destination) {
         [IO.File]::Replace($next, $destination, $backup)
