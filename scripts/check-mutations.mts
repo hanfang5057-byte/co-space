@@ -181,7 +181,38 @@ export interface ParsedTapCase {
   readonly diagnostic: string;
 }
 
-/** Extract the target test's own TAP result and its attached diagnostic block. */
+function tapErrorField(blockLines: readonly string[]): string {
+  for (let index = 0; index < blockLines.length; index += 1) {
+    const line = blockLines[index] ?? '';
+    const match = /^(\s*)error:\s*(.*)$/u.exec(line);
+    if (!match) continue;
+    const fieldIndent = match[1]?.length ?? 0;
+    let value = (match[2] ?? '').trim();
+    if (value === '' || /^[>|][+-]?$/u.test(value)) {
+      const folded = value.startsWith('>');
+      const parts: string[] = [];
+      for (let next = index + 1; next < blockLines.length; next += 1) {
+        const lineValue = blockLines[next] ?? '';
+        if (lineValue.trim() === '') {
+          if (parts.length) parts.push('');
+          continue;
+        }
+        const indent = lineValue.length - lineValue.trimStart().length;
+        if (indent <= fieldIndent) break;
+        parts.push(lineValue.trimStart());
+      }
+      value = (folded ? parts.join(' ') : parts.join('\n')).trim();
+    } else if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+      value = value.slice(1, -1).replaceAll("''", "'");
+    } else if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.slice(1, -1).replaceAll('\\"', '"').replaceAll('\\n', '\n');
+    }
+    return value;
+  }
+  return '';
+}
+
+/** Extract the target test's own TAP result and its attached error field. */
 export function parseTapCase(output: string, caseName: string): ParsedTapCase {
   const lines = output.split(/\r?\n/u);
   const linePattern = new RegExp(
@@ -202,22 +233,30 @@ export function parseTapCase(output: string, caseName: string): ParsedTapCase {
   }
   if (!found) return { executed: false, skipped: false, failed: false, diagnostic: '' };
   if (found.skipped) return { executed: true, skipped: true, failed: false, diagnostic: '' };
-  const diagnosticLines: string[] = [];
+  let started = false;
+  let blockIndent = 0;
+  const blockLines: string[] = [];
   for (let index = found.lineIndex + 1; index < lines.length; index += 1) {
     const line = lines[index] ?? '';
-    if (line.trim() === '') {
-      if (diagnosticLines.length) diagnosticLines.push('');
-      continue;
-    }
     const indent = line.length - line.trimStart().length;
-    if (indent <= found.indent) break;
-    diagnosticLines.push(line);
+    if (!started) {
+      if (line.trim() === '') continue;
+      if (line.trim() === '---' && indent > found.indent) {
+        started = true;
+        blockIndent = indent;
+        continue;
+      }
+      if (indent <= found.indent) break;
+      break;
+    }
+    if (line.trim() === '...' && indent === blockIndent) break;
+    blockLines.push(line);
   }
   return {
     executed: true,
     skipped: false,
     failed: found.status === 'not ok',
-    diagnostic: diagnosticLines.join('\n'),
+    diagnostic: started ? tapErrorField(blockLines) : '',
   };
 }
 

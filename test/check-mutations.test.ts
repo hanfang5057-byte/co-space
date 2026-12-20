@@ -70,6 +70,28 @@ test('only the target case failure with its own expected diagnostic counts as ca
     classifyMutationRun(sample, { status: 1, output: wrongDiagnostic }),
     'unexpected_failure',
   );
+  const closedBlockLog = [
+    'TAP version 13',
+    `not ok 1 - ${sample.caseName}`,
+    '  ---',
+    "  error: 'Chromium failed to start'",
+    '  ...',
+    `  # ${sample.expectedPattern}`,
+  ].join('\n');
+  assert.equal(
+    classifyMutationRun(sample, { status: 1, output: closedBlockLog }),
+    'unexpected_failure',
+  );
+  const stackOnly = [
+    'TAP version 13',
+    `not ok 1 - ${sample.caseName}`,
+    '  ---',
+    "  error: 'Chromium failed to start'",
+    '  stack: |-',
+    `    ${sample.expectedPattern}`,
+    '  ...',
+  ].join('\n');
+  assert.equal(classifyMutationRun(sample, { status: 1, output: stackOnly }), 'unexpected_failure');
   const caught = [
     'TAP version 13',
     `not ok 1 - ${sample.caseName}`,
