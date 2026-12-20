@@ -26,14 +26,14 @@ async function sources(directory: string): Promise<TypedServiceSource[]> {
   return found;
 }
 
+let cachedSources: Promise<TypedServiceSource[]> | undefined;
 async function workspaceSources(): Promise<TypedServiceSource[]> {
-  return (
-    await Promise.all(
-      ['packages/transport-mcp', 'packages/host-api', 'adapters/dsh', 'apps/browser-extension'].map(
-        sources,
-      ),
-    )
-  ).flat();
+  cachedSources ??= Promise.all(
+    ['packages/transport-mcp', 'packages/host-api', 'adapters/dsh', 'apps/browser-extension'].map(
+      sources,
+    ),
+  ).then((groups) => groups.flat());
+  return cachedSources;
 }
 
 const extra = (file: string, source: string): TypedServiceSource => ({ file, source });

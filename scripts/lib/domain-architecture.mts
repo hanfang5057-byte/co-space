@@ -3,6 +3,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import {
   createTypeScriptSourceProgram,
+  storageCompilerOptions,
   type TypeScriptSource,
 } from './typescript-source-program.mts';
 
@@ -139,9 +140,8 @@ function typeNodeUsesDomainModel(
 export function assertDomainStorageArchitecture(
   files: readonly TypeScriptSource[],
   root: string = path.resolve(import.meta.dirname, '../..'),
+  providedProgram?: ts.Program,
 ): void {
-  const program = createTypeScriptSourceProgram(files, root);
-  const checker = program.getTypeChecker();
   const modelFile = MODEL_FILE;
   const registeredStorageFiles = new Set<string>([
     ...DOMAIN_STORAGE_BOUNDARY_FILES,
@@ -158,6 +158,9 @@ export function assertDomainStorageArchitecture(
         `${normalized} is a new storage module; register it for domain architecture review`,
       );
   }
+  const program =
+    providedProgram ?? createTypeScriptSourceProgram(files, root, storageCompilerOptions);
+  const checker = program.getTypeChecker();
 
   const resolvedSymbol = (symbol: ts.Symbol | undefined): ts.Symbol | undefined =>
     symbol && (symbol.flags & ts.SymbolFlags.Alias) !== 0

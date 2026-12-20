@@ -1,4 +1,4 @@
-name: "Prepare: Companion candidate"
+name: 'Prepare: Companion candidate'
 
 # Builds every supported target once and stores the verified bytes in a draft
 # GitHub Release. Publishing is a separate tag-triggered action that never
@@ -99,6 +99,10 @@ jobs:
             target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: ./.github/actions/cargo-cache
+        with:
+          key-suffix: release-${{ matrix.platform }}-${{ matrix.target }}
+          target-dir: target
       - name: Add the Rust target
         run: rustup target add ${{ matrix.target }}
       - name: Install the aarch64 Linux linker
@@ -254,22 +258,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           assets="$RUNNER_TEMP/companion-candidate"
-          for file in "$assets"/*; do
-            verified=false
+          verify_asset() {
+            local file="$1"
             for attempt in 1 2 3 4 5 6; do
               if node scripts/verify-release-provenance.mts "$file" \
                 "$GITHUB_REPOSITORY" .github/workflows/build-companion.yml \
                 refs/heads/main "$GITHUB_SHA" >/dev/null 2>&1; then
-                verified=true
-                break
+                return 0
               fi
               sleep 10
             done
-            if [ "$verified" != "true" ]; then
-              echo "::error::Could not verify provenance for $file."
-              exit 1
-            fi
+            echo "::error::Could not verify provenance for $file." >&2
+            return 1
+          }
+          pids=()
+          for file in "$assets"/*; do
+            verify_asset "$file" &
+            pids+=("$!")
           done
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
       - name: Store the immutable candidate in a draft release
         shell: bash
         env:

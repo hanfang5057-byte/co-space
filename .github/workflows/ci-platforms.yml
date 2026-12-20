@@ -1,4 +1,4 @@
-name: "CI: Platform compatibility"
+name: 'CI: Platform compatibility'
 
 on:
   schedule:
@@ -61,6 +61,9 @@ jobs:
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 22.22.2
+      - uses: ./.github/actions/cargo-cache
+        with:
+          key-suffix: platform-companion
       - run: rustup component add rustfmt clippy
       # The install tests detect whether a Chromium-family browser exists; without
       # one they assert the documented "no installed browser" failure instead.

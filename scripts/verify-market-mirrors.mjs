@@ -25,7 +25,9 @@ const purgeResponse = await fetch(purgeUrl, {
 if (!purgeResponse.ok) throw new Error(`jsDelivr purge returned HTTP ${purgeResponse.status}`);
 console.log(`Requested jsDelivr cache purge for dsh-plugin-space@${expectedVersion}.`);
 
-for (let attempt = 1; attempt <= 20; attempt += 1) {
+const deadline = Date.now() + 5 * 60_000;
+let delay = 2_000;
+for (let attempt = 1; Date.now() < deadline; attempt += 1) {
   const checks = await Promise.allSettled(
     urls.map(async (url) => {
       const response = await fetch(url, {
@@ -60,9 +62,12 @@ for (let attempt = 1; attempt <= 20; attempt += 1) {
     process.exit(0);
   }
   console.log(
-    `Mirrors are still converging (attempt ${attempt}/20): ${failures.map((check) => check.reason.message).join('; ')}`,
+    `Mirrors are still converging (attempt ${attempt}): ${failures.map((check) => check.reason.message).join('; ')}`,
   );
-  await new Promise((resolve) => setTimeout(resolve, 15_000));
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) break;
+  await new Promise((resolve) => setTimeout(resolve, Math.min(delay, remaining)));
+  delay = Math.min(5_000, Math.round(delay * 1.5));
 }
 
 throw new Error(`Market mirrors did not converge to ${expectedVersion}`);

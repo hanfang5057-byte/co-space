@@ -10,13 +10,15 @@ import type { TypeScriptSource } from '../scripts/lib/typescript-source-program.
 
 const root = path.resolve(import.meta.dirname, '..');
 
+let cachedSources: Promise<TypeScriptSource[]> | undefined;
 async function boundarySources(): Promise<TypeScriptSource[]> {
-  return Promise.all(
+  cachedSources ??= Promise.all(
     DOMAIN_STORAGE_BOUNDARY_FILES.map(async (file) => ({
       file,
       source: await readFile(path.join(root, file), 'utf8'),
     })),
   );
+  return cachedSources;
 }
 
 function changed(

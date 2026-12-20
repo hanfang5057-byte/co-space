@@ -280,7 +280,7 @@ test('product publishers bind required checks to their own artifacts', () => {
   assert.doesNotMatch(dsh, /release extension/);
   assert.match(
     workflow('prepare-browser-extension'),
-    /needs: \[preflight, acceptance\][\s\S]+accepted-extension[\s\S]+needs.acceptance.outputs.archive[\s\S]+sha256sum[\s\S]+attest-build-provenance/,
+    /needs: \[preflight, acceptance, verify\][\s\S]+accepted-extension[\s\S]+needs.acceptance.outputs.archive[\s\S]+sha256sum[\s\S]+attest-build-provenance/,
   );
   assert.match(
     workflow('e2e-companion'),

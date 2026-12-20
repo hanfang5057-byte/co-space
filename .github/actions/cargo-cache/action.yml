@@ -1,0 +1,22 @@
+name: Cache Cargo
+description: Cache the Rust toolchain downloads, registry and target directory for a job
+inputs:
+  key-suffix:
+    description: Distinguishes caches with different target directories or build profiles
+    required: true
+  target-dir:
+    description: Cargo target directory to cache
+    required: false
+    default: apps/cospace-companion/target
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ${{ inputs.target-dir }}
+        key: ${{ runner.os }}-cargo-${{ inputs.key-suffix }}-${{ hashFiles('apps/cospace-companion/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-${{ inputs.key-suffix }}-
