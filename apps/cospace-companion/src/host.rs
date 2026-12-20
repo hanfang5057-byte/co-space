@@ -29,6 +29,7 @@ use crate::ids::is_bridge_request_id;
 use crate::json::{as_object, compact};
 
 use crate::paths;
+#[cfg(unix)]
 use crate::version::COMPANION_VERSION;
 use protocol::{
     bridge_ping_response, ping_response, runtime_status_from, start_response, status_response,

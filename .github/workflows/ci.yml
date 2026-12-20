@@ -44,8 +44,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Verify workspace (ubuntu-latest, Node 24)
+  workspace:
+    name: Workspace tests and builds
+    outputs:
+      browserDev: ${{ steps.pr-checks.outputs.browserDev }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -111,6 +113,42 @@ jobs:
       - run: npm run build:site -- --registry-latest
       - run: node scripts/verify-site-install-command.mts --built --wait-for-registry
 
+  browser-dev:
+    needs: workspace
+    if: needs.workspace.outputs.browserDev == 'true'
+    name: Browser development lifecycle (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check:scope -- browser-dev
+
+  # Keep the existing protected check present even when macOS is not selected.
+  verify:
+    name: Verify workspace (ubuntu-latest, Node 24)
+    needs: [workspace, browser-dev]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require workspace success and the selected macOS result
+        env:
+          WORKSPACE: ${{ needs.workspace.result }}
+          REQUIRED: ${{ needs.workspace.outputs.browserDev }}
+          MACOS: ${{ needs.browser-dev.result }}
+        run: |
+          test "$WORKSPACE" = success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            case "$REQUIRED:$MACOS" in
+              true:success|false:skipped) ;;
+              *) exit 1 ;;
+            esac
+          fi
+
   companion:
     name: Verify Rust Companion (ubuntu-latest)
     runs-on: ubuntu-latest
@@ -130,9 +168,8 @@ jobs:
       # Replays the recorded MCP contract against the Rust binary, including the
       # error envelopes and the embedded catalog; no Node build is required.
       - run: npm run check:scope -- companion
-      # Windows is supported but never executed here; require that it at least
-      # compiles, which is what the README claims.
-      - run: cargo check --manifest-path apps/cospace-companion/Cargo.toml --target x86_64-pc-windows-gnu
+      - name: Check Windows code and tests with the same lint policy
+        run: cargo clippy --locked --manifest-path apps/cospace-companion/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
   dsh-floor:
     name: DSH on its declared Node floor

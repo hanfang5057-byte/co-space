@@ -162,11 +162,11 @@ fn document() -> Value {
 struct Stub;
 
 impl Stub {
-    fn start(root: &Path, profile: &str) -> Self {
+    fn start(_root: &Path, profile: &str) -> Self {
         #[cfg(unix)]
         let listener = {
             use interprocess::local_socket::GenericFilePath;
-            let directory = root.join(".cospace-browser-bridge").join(profile);
+            let directory = _root.join(".cospace-browser-bridge").join(profile);
             std::fs::create_dir_all(&directory).expect("bridge directory");
             let socket_path = directory.join("bridge.sock");
             let name = socket_path
