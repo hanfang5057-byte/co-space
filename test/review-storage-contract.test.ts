@@ -750,9 +750,7 @@ const realChromiumUpgradeEntry = String.raw`
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-
-  window.__blockedUpgradeProbe = async () => {
-    await seedLegacy();
+  const openLegacyWorker = async () => {
     const workerSource =
       'self.conn = null;' +
       'self.onmessage = function (event) {' +
@@ -778,40 +776,108 @@ const realChromiumUpgradeEntry = String.raw`
       };
       worker.postMessage('open');
     });
+    let closed = false;
+    return {
+      async close() {
+        if (closed) return;
+        closed = true;
+        await new Promise((resolve) => {
+          worker.onmessage = (event) => {
+            if (event.data === 'closed') resolve();
+          };
+          worker.postMessage('close');
+        });
+        worker.terminate();
+        URL.revokeObjectURL(url);
+      },
+    };
+  };
+
+  window.__blockedUpgradeProbe = async () => {
+    await seedLegacy();
+    const oldConnection = await openLegacyWorker();
     const storage = new IndexedDbReviewStorage({openTimeoutMs: 150});
-    const started = performance.now();
-    let blocked;
-    try {
-      await storage.readDocument('legacy-doc');
-      blocked = {ok: true, elapsed: performance.now() - started};
-    } catch (error) {
-      blocked = {
-        ok: false,
-        code: error && error.code,
-        reason: error && error.details && error.details.reason,
-        elapsed: performance.now() - started,
-      };
-    }
-    await new Promise((resolve) => {
-      worker.onmessage = (event) => {
-        if (event.data === 'closed') resolve();
-      };
-      worker.postMessage('close');
-    });
-    worker.terminate();
-    URL.revokeObjectURL(url);
+    const attempt = async () => {
+      const started = performance.now();
+      try {
+        const document = await storage.readDocument('legacy-doc');
+        return {
+          ok: true,
+          content: document && document.content,
+          elapsed: performance.now() - started,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          code: error && error.code,
+          reason: error && error.details && error.details.reason,
+          elapsed: performance.now() - started,
+        };
+      }
+    };
+    const first = await attempt();
+    const concurrent = await Promise.all([attempt(), attempt(), attempt()]);
+    const earlyRetry = await attempt();
+    await oldConnection.close();
     const retried = await storage.readDocument('legacy-doc');
     const db = await openCurrent();
     const placements = await countStore(db, 'placements');
     const version = db.version;
     db.close();
     return {
-      blocked,
+      first,
+      concurrent,
+      earlyRetry,
       retryContent: retried && retried.content,
       retryRevision: retried && retried.revision,
       placements,
       version,
     };
+  };
+
+  window.__nearDeadlineUpgradeProbe = async () => {
+    await seedLegacy();
+    const oldConnection = await openLegacyWorker();
+    const originalPut = IDBObjectStore.prototype.put;
+    let slowed = false;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === 'placements' && !slowed) {
+        slowed = true;
+        const until = performance.now() + 300;
+        while (performance.now() < until) {}
+      }
+      return originalPut.call(this, value, key);
+    };
+    const storage = new IndexedDbReviewStorage({openTimeoutMs: 200});
+    const started = performance.now();
+    let result;
+    try {
+      const pending = storage.readDocument('legacy-doc');
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      await oldConnection.close();
+      const document = await pending;
+      result = {
+        ok: true,
+        content: document && document.content,
+        elapsed: performance.now() - started,
+      };
+    } catch (error) {
+      result = {
+        ok: false,
+        code: error && error.code,
+        reason: error && error.details && error.details.reason,
+        message: String(error && error.message ? error.message : error),
+        elapsed: performance.now() - started,
+      };
+    } finally {
+      IDBObjectStore.prototype.put = originalPut;
+      await oldConnection.close();
+    }
+    const db = await openCurrent();
+    const placements = await countStore(db, 'placements');
+    const version = db.version;
+    db.close();
+    return {result, slowed, placements, version};
   };
 
   window.__interruptedUpgradeProbe = async () => {
@@ -914,26 +980,57 @@ test(
       await until(
         () =>
           page.evaluate(
-            'typeof window.__blockedUpgradeProbe === "function" && typeof window.__interruptedUpgradeProbe === "function"',
+            'typeof window.__blockedUpgradeProbe === "function" && typeof window.__nearDeadlineUpgradeProbe === "function" && typeof window.__interruptedUpgradeProbe === "function"',
           ),
         'The real IndexedDB probes did not load',
       );
+      interface BlockedAttempt {
+        ok: boolean;
+        code?: string;
+        reason?: string;
+        elapsed: number;
+      }
+      const assertBoundedBlocked = (attempt: BlockedAttempt, label: string) => {
+        assert.equal(attempt.ok, false, label);
+        assert.equal(attempt.code, 'CONFLICT', label);
+        assert.equal(attempt.reason, 'upgrade_blocked', label);
+        assert.ok(attempt.elapsed >= 100, `${label} duration ${attempt.elapsed}`);
+        assert.ok(attempt.elapsed < 1500, `${label} duration ${attempt.elapsed}`);
+      };
       const blocked = (await page.evaluate('window.__blockedUpgradeProbe()')) as {
-        blocked: { ok: boolean; code?: string; reason?: string; elapsed: number };
+        first: BlockedAttempt;
+        concurrent: BlockedAttempt[];
+        earlyRetry: BlockedAttempt;
         retryContent: string;
         retryRevision: number;
         placements: number;
         version: number;
       };
-      assert.equal(blocked.blocked.ok, false);
-      assert.equal(blocked.blocked.code, 'CONFLICT');
-      assert.equal(blocked.blocked.reason, 'upgrade_blocked');
-      assert.ok(blocked.blocked.elapsed >= 100, `blocked duration ${blocked.blocked.elapsed}`);
-      assert.ok(blocked.blocked.elapsed < 2000, `blocked duration ${blocked.blocked.elapsed}`);
+      assertBoundedBlocked(blocked.first, 'first blocked open');
+      assert.equal(blocked.concurrent.length, 3);
+      for (const [index, attempt] of blocked.concurrent.entries())
+        assertBoundedBlocked(attempt, `concurrent blocked open ${index}`);
+      assertBoundedBlocked(blocked.earlyRetry, 'early retry while old connection stays open');
       assert.equal(blocked.retryContent, 'Original body');
       assert.equal(blocked.retryRevision, 1);
       assert.equal(blocked.placements, 1);
       assert.equal(blocked.version, 4);
+
+      const nearDeadline = (await page.evaluate('window.__nearDeadlineUpgradeProbe()')) as {
+        result: BlockedAttempt & { content?: string; message?: string };
+        slowed: boolean;
+        placements: number;
+        version: number;
+      };
+      assert.equal(nearDeadline.result.ok, true, JSON.stringify(nearDeadline.result));
+      assert.equal(nearDeadline.result.content, 'Original body');
+      assert.ok(
+        nearDeadline.result.elapsed >= 300,
+        `migration duration ${nearDeadline.result.elapsed}`,
+      );
+      assert.equal(nearDeadline.slowed, true);
+      assert.equal(nearDeadline.placements, 1);
+      assert.equal(nearDeadline.version, 4);
 
       const interrupted = (await page.evaluate('window.__interruptedUpgradeProbe()')) as {
         failure: { ok: boolean; message?: string };
