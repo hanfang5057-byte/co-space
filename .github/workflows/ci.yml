@@ -51,6 +51,7 @@ jobs:
       extension: ${{ steps.pr-checks.outputs.extension }}
       browserDev: ${{ steps.pr-checks.outputs.browserDev }}
       installer: ${{ steps.pr-checks.outputs.installer }}
+      windowsUninstall: ${{ steps.pr-checks.outputs.windowsUninstall }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -68,7 +69,7 @@ jobs:
         run: |
           output="$(node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA")"
           printf '%s\n' "$output"
-          for key in extension browserDev installer; do
+          for key in extension browserDev installer windowsUninstall; do
             value="$(printf '%s\n' "$output" | awk -F= -v key="$key" '$1 == key { print $2 }')"
             case "$value" in
               true|false) ;;
@@ -374,12 +375,18 @@ jobs:
       - name: Run installer regressions with PowerShell available
         shell: pwsh
         run: npm run check:scope -- installer
+      - name: Exercise isolated Windows registry uninstall
+        if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
+        run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manifest
+      - name: Exercise PowerShell uninstall
+        if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
+        run: npm run check:case -- test/windows-uninstall.test.ts "PowerShell uninstall preserves retry and shared installations"
 
   installer-windows:
     needs: scope
-    if: needs.scope.outputs.installer == 'true'
+    if: needs.scope.outputs.installer == 'true' || needs.scope.outputs.windowsUninstall == 'true'
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps: *installer-steps
 
   # Keep the existing protected check present even when optional checks are not selected.
@@ -428,6 +435,7 @@ jobs:
           REQUIRED_BROWSER_DEV: ${{ needs.scope.outputs.browserDev }}
           REQUIRED_INSTALLER: ${{ needs.scope.outputs.installer }}
           INSTALLER_MACOS: ${{ needs.installer-macos.result }}
+          REQUIRED_INSTALLER_WINDOWS: ${{ needs.scope.outputs.installer == 'true' || needs.scope.outputs.windowsUninstall == 'true' }}
           INSTALLER_WINDOWS: ${{ needs.installer-windows.result }}
         run: |
           for result in "$SCOPE" "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_BROWSER" "$OTHER_POPUP" "$OTHER_TOOLING_A" "$OTHER_TOOLING_B" "$ARCHITECTURE_CORE" "$ARCHITECTURE_API" "$BUILDS" "$COMPANION_WINDOWS" "$COMPANION_TEST" "$EXTENSION"; do
@@ -453,7 +461,7 @@ jobs:
                 ;;
             esac
             for pair in "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" \
-                        "$REQUIRED_INSTALLER:$INSTALLER_MACOS" "$REQUIRED_INSTALLER:$INSTALLER_WINDOWS"; do
+                        "$REQUIRED_INSTALLER:$INSTALLER_MACOS" "$REQUIRED_INSTALLER_WINDOWS:$INSTALLER_WINDOWS"; do
               case "$pair" in
                 true:success|false:skipped) ;;
                 *) echo "Unexpected check result: $pair"; exit 1 ;;

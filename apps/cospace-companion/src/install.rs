@@ -370,17 +370,10 @@ fn rollback(changes: Vec<Change>, written: &[u8]) -> String {
             #[cfg(windows)]
             Change::Registry(browser) => {
                 let key = browser.registration_key();
-                let Ok(entry) = windows_registry::CURRENT_USER.open(&key) else {
-                    residual.push(key);
-                    continue;
-                };
-                // A failed set can leave an empty key. Never remove a key
-                // that now contains unrelated values or child registrations.
-                let empty_children = entry.keys().is_ok_and(|mut keys| keys.next().is_none());
-                let owned = entry.values().is_ok_and(|mut values| {
-                    values.all(|(name, _)| name.is_empty() && browser.is_registered())
-                });
-                if !empty_children || !owned || remove_registry_key(&key).is_err() {
+                // A failed set can leave an empty key. The transaction only
+                // removes an empty or provably owned key and never deletes
+                // unrelated values or child registrations.
+                if remove_registry_key_transacted(&key, &browser.manifest_path(), true).is_err() {
                     residual.push(key);
                 }
             }
@@ -577,6 +570,37 @@ pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallRep
 /// Returns an error only if the platform registration root cannot be inspected.
 #[cfg(target_os = "windows")]
 pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallReport, String> {
+    uninstall_in(browsers, executable, DEFAULT_REGISTRY_ROOT)
+}
+
+/// Test seam that runs the Windows uninstaller under an isolated registry root.
+///
+/// # Errors
+///
+/// Returns an error for an invalid root or when the registration tree cannot be inspected.
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub fn uninstall_with_registry_root(
+    browsers: &[Browser],
+    executable: &Path,
+    registry_root: &str,
+) -> Result<UninstallReport, String> {
+    if registry_root.is_empty()
+        || registry_root.starts_with('\\')
+        || registry_root.ends_with('\\')
+        || registry_root.contains('/')
+    {
+        return Err("invalid registry root".into());
+    }
+    uninstall_in(browsers, executable, registry_root)
+}
+
+#[cfg(target_os = "windows")]
+fn uninstall_in(
+    browsers: &[Browser],
+    executable: &Path,
+    registry_root: &str,
+) -> Result<UninstallReport, String> {
     let mut report = UninstallReport {
         entries: Vec::new(),
         remaining: Vec::new(),
@@ -584,7 +608,7 @@ pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallRep
     };
     for browser in browsers {
         let manifest = browser.manifest_path();
-        let key = browser.registration_key();
+        let key = browser.registration_key_at(registry_root);
         let mut entry = UninstallEntry {
             browser: browser.id,
             name: browser.name,
@@ -592,21 +616,53 @@ pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallRep
             manifest: manifest.clone(),
             detail: None,
         };
-        if let Some(current) = registry_string(&key) {
-            if Path::new(&current) != manifest.as_path() {
+        match inspect_registry_registration(&key, &manifest) {
+            RegistryRegistration::Missing => {}
+            RegistryRegistration::Unreadable => {
+                entry.state = UninstallState::Preserved;
+                entry.detail =
+                    Some("cannot read browser registration; check permissions and retry".into());
+            }
+            RegistryRegistration::Empty => {
+                entry.state = UninstallState::Preserved;
+                entry.detail = Some("browser registration key is empty; left unchanged".into());
+            }
+            RegistryRegistration::InvalidDefault => {
+                entry.state = UninstallState::Preserved;
+                entry.detail = Some(
+                    "browser registration has a missing or non-string manifest path; left unchanged"
+                        .into(),
+                );
+            }
+            RegistryRegistration::Foreign => {
                 entry.state = UninstallState::Preserved;
                 entry.detail = Some(
                     "browser registration points to a different manifest; left unchanged".into(),
                 );
-            } else {
+            }
+            RegistryRegistration::Owned { extra: true } => {
+                entry.state = UninstallState::Preserved;
+                entry.detail = Some(
+                    "browser registration contains additional values or subkeys; left unchanged"
+                        .into(),
+                );
+            }
+            RegistryRegistration::Owned { extra: false } => {
                 match existing_extension_ids(&manifest, executable) {
                     Err(detail) => {
                         entry.state = UninstallState::Preserved;
                         entry.detail = Some(detail);
                     }
-                    Ok(_) => match remove_registry_key(&key) {
+                    Ok(_) => match remove_owned_registry_key(&key, &manifest) {
                         Ok(()) => entry.state = UninstallState::Removed,
-                        Err(_) => {
+                        Err(RegistryRemoveError::Changed) => {
+                            entry.state = UninstallState::Preserved;
+                            entry.detail = Some(
+                                "browser registration changed during uninstall; left unchanged"
+                                    .into(),
+                            );
+                        }
+                        Err(RegistryRemoveError::Failed) => {
                             entry.state = UninstallState::Failed;
                             entry.detail = Some(
                                 "cannot remove browser registration; check permissions and retry"
@@ -620,7 +676,9 @@ pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallRep
         report.entries.push(entry);
     }
     for browser in &BROWSERS {
-        if !browsers.contains(browser) && browser.is_registered() {
+        if !browsers.contains(browser)
+            && registry_key_present(&browser.registration_key_at(registry_root))
+        {
             report.remaining.push(browser.id);
         }
     }
@@ -628,7 +686,7 @@ pub fn uninstall(browsers: &[Browser], executable: &Path) -> Result<UninstallRep
     if shared.exists() {
         let retained_for: Vec<&'static str> = BROWSERS
             .iter()
-            .filter(|browser| browser.is_registered())
+            .filter(|browser| registry_key_present(&browser.registration_key_at(registry_root)))
             .map(|browser| browser.id)
             .collect();
         let owned = existing_extension_ids(&shared, executable);
@@ -740,14 +798,12 @@ impl Browser {
     pub fn is_registered(&self) -> bool {
         #[cfg(target_os = "windows")]
         {
-            let key = format!(
-                r"{}\NativeMessagingHosts\{}",
-                self.windows_key, NATIVE_HOST_NAME
-            );
+            let key = self.registration_key();
             let manifest = self.manifest_path();
-            registry_string(&key)
-                .map(|value| std::path::Path::new(&value) == manifest.as_path())
-                .unwrap_or(false)
+            matches!(
+                inspect_registry_registration(&key, &manifest),
+                RegistryRegistration::Owned { .. }
+            )
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -764,10 +820,16 @@ impl Browser {
 
     #[cfg(windows)]
     fn registration_key(&self) -> String {
-        format!(
-            r"{}\NativeMessagingHosts\{}",
-            self.windows_key, NATIVE_HOST_NAME
-        )
+        self.registration_key_at(DEFAULT_REGISTRY_ROOT)
+    }
+
+    #[cfg(windows)]
+    fn registration_key_at(&self, registry_root: &str) -> String {
+        let suffix = self
+            .windows_key
+            .strip_prefix(DEFAULT_REGISTRY_ROOT)
+            .unwrap_or(self.windows_key);
+        format!("{registry_root}{suffix}\\NativeMessagingHosts\\{NATIVE_HOST_NAME}")
     }
 
     #[cfg(windows)]
@@ -835,26 +897,187 @@ fn set_registry_string(key: &str, manifest_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn registry_string(key: &str) -> Option<String> {
+const DEFAULT_REGISTRY_ROOT: &str = "Software";
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegistryRegistration {
+    Missing,
+    Unreadable,
+    Empty,
+    InvalidDefault,
+    Foreign,
+    Owned { extra: bool },
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegistryRemoveError {
+    Changed,
+    Failed,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn registry_win32_error_is_missing(code: u32) -> bool {
+    matches!(code, 2 | 3)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn registry_error_is_missing(code: i32) -> bool {
+    let code = code as u32;
+    code & 0xffff_0000 == 0x8007_0000 && registry_win32_error_is_missing(code & 0xffff)
+}
+
+#[cfg(target_os = "windows")]
+fn inspect_registry_entry(entry: &windows_registry::Key, expected: &Path) -> RegistryRegistration {
+    let mut default: Option<Result<String, ()>> = None;
+    let mut values = match entry.values() {
+        Ok(values) => values,
+        Err(_) => return RegistryRegistration::Unreadable,
+    };
+    let mut extra = false;
+    let mut count = 0usize;
+    for (name, value) in values.by_ref() {
+        count += 1;
+        if count > 64 {
+            extra = true;
+            break;
+        }
+        if name.is_empty() {
+            if default.is_some() {
+                extra = true;
+            }
+            default = Some(String::try_from(value).map_err(|_| ()));
+        } else {
+            extra = true;
+        }
+    }
+    let mut keys = match entry.keys() {
+        Ok(keys) => keys,
+        Err(_) => return RegistryRegistration::Unreadable,
+    };
+    let has_children = keys.next().is_some();
+    if has_children {
+        extra = true;
+    }
+    match default {
+        None if count == 0 && !has_children => RegistryRegistration::Empty,
+        None | Some(Err(())) => RegistryRegistration::InvalidDefault,
+        Some(Ok(value)) => {
+            if Path::new(&value) != expected {
+                RegistryRegistration::Foreign
+            } else {
+                RegistryRegistration::Owned { extra }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn inspect_registry_registration(key: &str, expected: &Path) -> RegistryRegistration {
     use windows_registry::CURRENT_USER;
-    CURRENT_USER.open(key).ok()?.get_string("").ok()
+    match CURRENT_USER.open(key) {
+        Ok(entry) => inspect_registry_entry(&entry, expected),
+        Err(error) => {
+            if registry_error_is_missing(error.code().0) {
+                RegistryRegistration::Missing
+            } else {
+                RegistryRegistration::Unreadable
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn registry_key_present(key: &str) -> bool {
+    use windows_registry::CURRENT_USER;
+    match CURRENT_USER.open(key) {
+        Ok(_) => true,
+        Err(error) => !registry_error_is_missing(error.code().0),
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn delete_registry_key_transacted(
+    key: &str,
+    transaction: &windows_registry::Transaction,
+) -> Result<(), u32> {
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyTransactedW, HKEY_CURRENT_USER};
+    let wide: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is a live, null-terminated UTF-16 buffer for the call,
+    // `transaction` is a valid handle owned by the Rust wrapper, and
+    // HKEY_CURRENT_USER is a predefined root. The call only reads these
+    // pointers and records the delete in the transaction.
+    let status = unsafe {
+        RegDeleteKeyTransactedW(
+            HKEY_CURRENT_USER,
+            wide.as_ptr(),
+            0,
+            0,
+            transaction.as_raw(),
+            std::ptr::null(),
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(status)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn remove_registry_key_transacted(
+    key: &str,
+    expected: &Path,
+    allow_empty: bool,
+) -> Result<(), RegistryRemoveError> {
+    use windows_registry::{Transaction, CURRENT_USER};
+    let transaction = Transaction::new().map_err(|_| RegistryRemoveError::Failed)?;
+    let entry = match CURRENT_USER
+        .options()
+        .read()
+        .write()
+        .transaction(&transaction)
+        .open(key)
+    {
+        Ok(entry) => entry,
+        Err(error) if registry_error_is_missing(error.code().0) => return Ok(()),
+        Err(_) => return Err(RegistryRemoveError::Failed),
+    };
+    let state = inspect_registry_entry(&entry, expected);
+    let removable = state == (RegistryRegistration::Owned { extra: false })
+        || (allow_empty && state == RegistryRegistration::Empty);
+    if !removable {
+        return Err(RegistryRemoveError::Changed);
+    }
+    drop(entry);
+    match delete_registry_key_transacted(key, &transaction) {
+        Ok(()) => transaction
+            .commit()
+            .map_err(|_| RegistryRemoveError::Failed),
+        Err(code) if registry_win32_error_is_missing(code) => Ok(()),
+        Err(_) => Err(RegistryRemoveError::Failed),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn remove_owned_registry_key(key: &str, expected: &Path) -> Result<(), RegistryRemoveError> {
+    match remove_registry_key_transacted(key, expected, false) {
+        Ok(()) => Ok(()),
+        Err(RegistryRemoveError::Changed) => Err(RegistryRemoveError::Changed),
+        Err(RegistryRemoveError::Failed) => match inspect_registry_registration(key, expected) {
+            RegistryRegistration::Missing => Ok(()),
+            RegistryRegistration::Owned { extra: false } => Err(RegistryRemoveError::Failed),
+            _ => Err(RegistryRemoveError::Changed),
+        },
+    }
 }
 
 #[cfg(target_os = "windows")]
 fn registry_key_exists(key: &str) -> bool {
     use windows_registry::CURRENT_USER;
     CURRENT_USER.open(key).is_ok()
-}
-
-#[cfg(target_os = "windows")]
-fn remove_registry_key(key: &str) -> Result<(), String> {
-    use windows_registry::CURRENT_USER;
-    match CURRENT_USER.remove_tree(key) {
-        Ok(()) => Ok(()),
-        // A missing key is the desired end state.
-        Err(_) if registry_string(key).is_none() => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
 }
 
 #[cfg(test)]
@@ -869,6 +1092,17 @@ mod tests {
         assert!(result.contains("rollback incomplete") && result.contains(&format!("{path:?}")));
         assert_eq!(std::fs::read(&path).expect("read edit"), b"edited");
         std::fs::remove_file(path).expect("remove fixture");
+    }
+
+    #[test]
+    fn windows_registry_errors_distinguish_missing_paths_from_other_failures() {
+        assert!(registry_error_is_missing(0x8007_0002_u32 as i32));
+        assert!(registry_error_is_missing(0x8007_0003_u32 as i32));
+        assert!(registry_win32_error_is_missing(2));
+        assert!(registry_win32_error_is_missing(3));
+        assert!(!registry_win32_error_is_missing(5));
+        assert!(!registry_error_is_missing(0x8007_0005_u32 as i32));
+        assert!(!registry_error_is_missing(0x8004_0154_u32 as i32));
     }
 
     #[test]

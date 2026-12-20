@@ -96,6 +96,15 @@ export function prChecks(files: readonly string[]) {
     extension: matches(files, extension),
     browserDev: matches(files, browserDev),
     installer: matches(files, installer),
+    windowsUninstall: files.some((file) =>
+      [
+        ...checkInputs,
+        'apps/cospace-companion/src/install.rs',
+        'apps/cospace-companion/tests/windows_uninstall.rs',
+        'install/install.ps1',
+        'test/windows-uninstall.test.ts',
+      ].includes(file),
+    ),
   };
 }
 
