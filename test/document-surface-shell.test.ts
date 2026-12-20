@@ -254,19 +254,43 @@ for (const surface of ['page', 'sidebar'] as const) {
                 const wrap = document.querySelector('.space-paper-wrap');
                 const host = document.querySelector('.space-editor-toolbar-host');
                 const bar = document.querySelector('.milkdown-top-bar');
-                const button = bar?.querySelector('button');
-                if (!wrap || !host || !bar || !button) return {ready: false};
+                const headingButton = bar?.querySelector('.top-bar-heading-button');
+                if (!wrap || !host || !bar || !headingButton) return {ready: false};
                 const wrapRect = wrap.getBoundingClientRect();
                 const barRect = bar.getBoundingClientRect();
-                const buttonRect = button.getBoundingClientRect();
                 const barPoint = document.elementFromPoint(
                   Math.min(innerWidth - 2, Math.max(2, (barRect.left + barRect.right) / 2)),
                   Math.min(innerHeight - 2, Math.max(2, (barRect.top + barRect.bottom) / 2)),
                 );
-                const buttonPoint = document.elementFromPoint(
-                  (buttonRect.left + buttonRect.right) / 2,
-                  (buttonRect.top + buttonRect.bottom) / 2,
-                );
+                const controls = [...bar.querySelectorAll('button')].map((control, index) => {
+                  const rect = control.getBoundingClientRect();
+                  const point = document.elementFromPoint(
+                    (rect.left + rect.right) / 2,
+                    (rect.top + rect.bottom) / 2,
+                  );
+                  return {
+                    index,
+                    left: rect.left,
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                    width: rect.width,
+                    height: rect.height,
+                    disabled: control.disabled,
+                    insideBar:
+                      rect.left >= barRect.left - 2 &&
+                      rect.right <= barRect.right + 2 &&
+                      rect.top >= barRect.top - 2 &&
+                      rect.bottom <= barRect.bottom + 2,
+                    insideWrap:
+                      rect.left >= wrapRect.left - 2 &&
+                      rect.right <= wrapRect.right + 2 &&
+                      rect.top >= wrapRect.top - 2 &&
+                      rect.bottom <= wrapRect.bottom + 2,
+                    hit: Boolean(point && (control === point || control.contains(point))),
+                  };
+                });
+                const headingRect = headingButton.getBoundingClientRect();
                 return {
                   ready: true,
                   hostPosition: getComputedStyle(host).position,
@@ -274,8 +298,11 @@ for (const surface of ['page', 'sidebar'] as const) {
                   wrap: {left: wrapRect.left, top: wrapRect.top, right: wrapRect.right, bottom: wrapRect.bottom},
                   bar: {left: barRect.left, top: barRect.top, right: barRect.right, bottom: barRect.bottom, width: barRect.width, height: barRect.height},
                   barVisible: Boolean(barPoint && (bar === barPoint || bar.contains(barPoint))),
-                  buttonVisible: Boolean(buttonPoint && (button === buttonPoint || button.contains(buttonPoint))),
-                  buttonDisabled: button.disabled,
+                  controls,
+                  heading: {
+                    x: (headingRect.left + headingRect.right) / 2,
+                    y: (headingRect.top + headingRect.bottom) / 2,
+                  },
                 };
               })())`),
             ),
@@ -293,8 +320,20 @@ for (const surface of ['page', 'sidebar'] as const) {
               height: number;
             };
             barVisible: boolean;
-            buttonVisible: boolean;
-            buttonDisabled: boolean;
+            controls: {
+              index: number;
+              left: number;
+              top: number;
+              right: number;
+              bottom: number;
+              width: number;
+              height: number;
+              disabled: boolean;
+              insideBar: boolean;
+              insideWrap: boolean;
+              hit: boolean;
+            }[];
+            heading: { x: number; y: number };
           };
           assert.equal(toolbar.ready, true);
           assert.ok(toolbar.scrollTop > 0);
@@ -314,12 +353,70 @@ for (const surface of ['page', 'sidebar'] as const) {
             `Toolbar is clipped horizontally: ${JSON.stringify(toolbar)}`,
           );
           assert.equal(toolbar.barVisible, true, 'Toolbar is not hit-testable after scrolling');
-          assert.equal(
-            toolbar.buttonVisible,
-            true,
-            'Toolbar button is not clickable after scrolling',
+          assert.ok(toolbar.controls.length >= 10);
+          const tail = toolbar.controls[toolbar.controls.length - 1]!;
+          const rightmost = toolbar.controls.reduce((best, control) =>
+            control.right > best.right ? control : best,
           );
-          assert.equal(toolbar.buttonDisabled, false);
+          for (const control of [tail, rightmost])
+            assert.equal(
+              control.hit &&
+                control.insideBar &&
+                control.insideWrap &&
+                control.width > 0 &&
+                control.height > 0,
+              true,
+              `Toolbar control ${control.index} is clipped or not clickable: ${JSON.stringify(control)}`,
+            );
+          for (const control of toolbar.controls)
+            assert.equal(
+              control.insideBar &&
+                control.insideWrap &&
+                control.hit &&
+                control.width > 0 &&
+                control.height > 0,
+              true,
+              `Toolbar control ${control.index} is clipped or not clickable: ${JSON.stringify(control)}`,
+            );
+          assert.equal(tail.disabled, false);
+
+          await page.click(toolbar.heading);
+          await until(
+            async () =>
+              Boolean(
+                await page.evaluate(
+                  `Boolean([...document.querySelectorAll('.top-bar-heading-dropdown .top-bar-heading-option')].find((option) => option.textContent.trim() === 'Heading 2'))`,
+                ),
+              ),
+            'A real pointer click did not open the heading menu',
+          );
+          const headingOption = JSON.parse(
+            String(
+              await page.evaluate(`JSON.stringify((() => {
+                const option = [...document.querySelectorAll('.top-bar-heading-dropdown .top-bar-heading-option')]
+                  .find((item) => item.textContent.trim() === 'Heading 2');
+                const rect = option.getBoundingClientRect();
+                const point = document.elementFromPoint(
+                  (rect.left + rect.right) / 2,
+                  (rect.top + rect.bottom) / 2,
+                );
+                return {
+                  x: (rect.left + rect.right) / 2,
+                  y: (rect.top + rect.bottom) / 2,
+                  visible: Boolean(point && (option === point || option.contains(point))),
+                };
+              })())`),
+            ),
+          ) as { x: number; y: number; visible: boolean };
+          assert.equal(headingOption.visible, true, 'Heading menu option is not clickable');
+          await page.click(headingOption);
+          await until(
+            async () =>
+              String(
+                await page.evaluate(`document.querySelector('.ProseMirror h2')?.textContent ?? ''`),
+              ).includes('Long document'),
+            'A real pointer click on the toolbar did not change the editor heading',
+          );
           assert.deepEqual(
             JSON.parse(String(await page.evaluate('JSON.stringify(window.__errors)'))),
             [],

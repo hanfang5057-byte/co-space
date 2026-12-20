@@ -56,6 +56,7 @@ export interface BrowserPage {
   evaluate(expression: string): Promise<unknown>;
   setViewport(width: number, height: number): Promise<void>;
   wheel(options: { x: number; y: number; deltaY: number }): Promise<void>;
+  click(options: { x: number; y: number }): Promise<void>;
 }
 
 export async function withBrowserPage(
@@ -188,6 +189,22 @@ export async function withBrowserPage(
           y,
           deltaX: 0,
           deltaY,
+        });
+      },
+      async click({ x, y }) {
+        await command('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x,
+          y,
+          button: 'left',
+          clickCount: 1,
+        });
+        await command('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x,
+          y,
+          button: 'left',
+          clickCount: 1,
         });
       },
       async screenshot(width, height) {
