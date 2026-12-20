@@ -1,4 +1,4 @@
-name: "Release: Companion"
+name: 'Release: Companion'
 
 on:
   push:
@@ -72,11 +72,18 @@ jobs:
             --product companion --version "$VERSION" --tag "$TAG" --commit "$GITHUB_SHA"
           node -e 'const m=require(process.argv[1]);for(const a of m.assets)console.log(a.name)' \
             "$candidate/release-candidate.json" > "$RUNNER_TEMP/companion-assets.txt"
+          pids=()
           while IFS= read -r asset; do
             node scripts/verify-release-provenance.mts "$candidate/$asset" \
               "$GITHUB_REPOSITORY" .github/workflows/build-companion.yml \
-              refs/heads/main "$GITHUB_SHA"
+              refs/heads/main "$GITHUB_SHA" &
+            pids+=("$!")
           done < "$RUNNER_TEMP/companion-assets.txt"
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
       - name: Publish the existing draft Release without changing its assets
         shell: bash
         env:

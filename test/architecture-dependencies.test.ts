@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createDependencyCheck } from '../scripts/lib/architecture-dependencies.mts';
+import { verifyAdapterBoundaries } from '../scripts/verify-adapter-boundaries.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
-const checker = path.join(root, 'scripts/verify-adapter-boundaries.mts');
 const core = 'packages/review-core/src';
 const ui = 'packages/review-ui/src';
 const valid = "export type { ReviewKernel } from '../index.ts';";
@@ -62,28 +59,8 @@ test('dependency rules check each import independently against the workspace pol
   }
 });
 
-test('the architecture command checks source dependencies before TypeScript erases them', (t) => {
-  const workspace = mkdtempSync(path.join(tmpdir(), 'cospace-boundaries-'));
-  t.after(() => rmSync(workspace, { recursive: true, force: true }));
-  for (const entry of ['package.json', 'tsconfig.json', 'packages', 'adapters', 'apps']) {
-    cpSync(path.join(root, entry), path.join(workspace, entry), {
-      recursive: true,
-      filter: (source) =>
-        !['node_modules', 'dist', 'target', 'desktop'].includes(path.basename(source)),
-    });
-  }
-  symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'junction');
-
-  const verify = (status: number) => {
-    const run = spawnSync(process.execPath, [checker, '--root', workspace], { encoding: 'utf8' });
-    assert.ifError(run.error);
-    assert.equal(run.status, status, run.stdout + run.stderr);
-    return run.stderr.trim().split(/\r?\n/u);
-  };
-
-  writeFileSync(path.join(workspace, core, 'architecture-valid.mts'), valid);
-  verify(0);
-
+test('the architecture command checks source dependencies before TypeScript erases them', async () => {
+  const overlay = new Map<string, string>([[`${core}/architecture-valid.mts`, valid]]);
   const probes = [
     ...imports,
     {
@@ -92,11 +69,11 @@ test('the architecture command checks source dependencies before TypeScript eras
       reason: /crosses its host-neutral package boundary/u,
     },
   ];
-  for (const { file, source } of probes) writeFileSync(path.join(workspace, file), source);
-  const diagnostics = verify(1);
-  assert.equal(diagnostics.length, probes.length, diagnostics.join('\n'));
+  for (const { file, source } of probes) overlay.set(file, source);
+  const { violations } = await verifyAdapterBoundaries(root, overlay);
+  assert.equal(violations.length, probes.length, violations.join('\n'));
   for (const { file, reason } of probes) {
-    const diagnostic = diagnostics.find((line) => line.startsWith(file + ' '));
+    const diagnostic = violations.find((line) => line.startsWith(file + ' '));
     assert.ok(diagnostic, `Missing violation for ${file}`);
     assert.match(diagnostic, reason);
   }

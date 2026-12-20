@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import ts from 'typescript';
 import { moduleDependencies } from './architecture-dependencies.mts';
-import { createTypeScriptSourceProgram } from './typescript-source-program.mts';
+import {
+  createTypeScriptSourceProgram,
+  hostGlobalCompilerOptions,
+} from './typescript-source-program.mts';
 
 export interface DocumentSessionSource {
   file: string;
@@ -86,9 +89,16 @@ export function hostGlobalAccessViolations(
   file: string,
   source: string,
   root: string = workspaceRoot,
+  providedProgram?: ts.Program,
 ): string[] {
   const normalizedFile = file.split(path.sep).join('/');
-  const program = createTypeScriptSourceProgram([{ file: normalizedFile, source }], root);
+  const program =
+    providedProgram ??
+    createTypeScriptSourceProgram(
+      [{ file: normalizedFile, source }],
+      root,
+      hostGlobalCompilerOptions,
+    );
   const checker = program.getTypeChecker();
   const sourceFile = program.getSourceFile(path.resolve(root, normalizedFile));
   if (!sourceFile) throw new Error(`Unable to resolve source file for architecture check: ${file}`);
@@ -207,12 +217,23 @@ function hasExportedFunction(source: string, file: string, name: string): boolea
 export function assertDocumentSessionArchitecture(
   files: readonly DocumentSessionSource[],
   root: string = workspaceRoot,
+  providedProgram?: ts.Program,
 ): void {
   const byFile = new Map(files.map(({ file, source }) => [file, source]));
   const controller = byFile.get(CONTROLLER_FILE);
   assert.ok(controller, `missing document session controller: ${CONTROLLER_FILE}`);
   const state = byFile.get(STATE_FILE);
   assert.ok(state, `missing document session state module: ${STATE_FILE}`);
+  const program =
+    providedProgram ??
+    createTypeScriptSourceProgram(
+      [
+        { file: CONTROLLER_FILE, source: controller },
+        { file: STATE_FILE, source: state },
+      ],
+      root,
+      hostGlobalCompilerOptions,
+    );
 
   for (const file of [CONTROLLER_FILE, STATE_FILE]) {
     const source = byFile.get(file)!;
@@ -225,7 +246,7 @@ export function assertDocumentSessionArchitecture(
         `${file} imports forbidden dependency ${dependency.specifier} (${normalized})`,
       );
     }
-    const globals = hostGlobalAccessViolations(file, source, root);
+    const globals = hostGlobalAccessViolations(file, source, root, program);
     assert.deepEqual(globals, [], `${file} must not access host globals: ${globals.join(', ')}`);
   }
 

@@ -17,7 +17,7 @@ function npmView(
   { allowMissing = false }: { allowMissing?: boolean } = {},
 ): string {
   try {
-    return execFileSync('npm', ['view', target, field], {
+    return execFileSync('npm', ['view', target, field, '--prefer-online'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
@@ -77,13 +77,14 @@ function prepare() {
   emit({ publish: 'true', tag });
 }
 
-function verify() {
+async function verify() {
   const name = required('NPM_PACKAGE');
   const version = required('NPM_VERSION');
   const tag = required('NPM_TAG');
   const target = `${name}@${version}`;
-  const attempts = 80;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+  const deadline = Date.now() + 20 * 60_000;
+  let delay = 2_000;
+  for (let attempt = 1; Date.now() < deadline; attempt += 1) {
     const published = npmView(target, 'version', { allowMissing: true });
     const tagged =
       published === version ? npmView(name, `dist-tags.${tag}`, { allowMissing: true }) : '';
@@ -100,9 +101,12 @@ function verify() {
       return;
     }
     console.log(
-      `Waiting for ${target} and its ${tag} tag to appear in the npm registry (attempt ${attempt} of ${attempts}).`,
+      `Waiting for ${target} and its ${tag} tag to appear in the npm registry (attempt ${attempt}).`,
     );
-    if (attempt < attempts) execFileSync('sleep', ['15']);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(delay, remaining)));
+    delay = Math.min(5_000, Math.round(delay * 1.5));
   }
   throw new Error(
     `${target} was not visible with the expected ${tag} tag after 20 minutes. Check the publish job and npm package settings, resolve the issue, then rerun this workflow.`,
@@ -111,7 +115,7 @@ function verify() {
 
 try {
   if (command === 'prepare') prepare();
-  else if (command === 'verify') verify();
+  else if (command === 'verify') await verify();
   else throw new Error('usage: node scripts/npm-release.mts <prepare|verify>');
 } catch (error: unknown) {
   console.error(`npm-release: ${error instanceof Error ? error.message : 'unexpected failure'}`);

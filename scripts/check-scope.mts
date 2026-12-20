@@ -1,5 +1,5 @@
 import { releaseAcceptance } from './lib/release-acceptance.mts';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -78,6 +78,58 @@ const requiredModules: Partial<Record<string, readonly string[]>> = {
 
 const clientBundleTests = new Set(['test/client-bundle', 'test/host', 'test/dsh-seams']);
 const rustCompanionTests = new Set(['test/mcp-conformance', 'test/mcp-audit-remediation']);
+const coverageExcludedTests = new Set([
+  'test/architecture-cli',
+  'test/architecture-dependencies',
+  'test/domain-architecture',
+  'test/document-session-architecture',
+  'test/review-api-architecture',
+  'test/typed-service-architecture',
+]);
+/**
+ * Tests that do not execute the branch-floored packages. They run in their own
+ * parallel CI job so the coverage job only pays for tests that contribute to
+ * the measured floors. Changing this list requires checking the coverage totals.
+ */
+const otherTests = new Set([
+  'test/acceptance',
+  'test/brand-market',
+  'test/browser-bridge-access',
+  'test/browser-bridge-protocol',
+  'test/browser-diagnostics-surface',
+  'test/browser-extension-dev-host',
+  'test/browser-extension-dev-watch',
+  'test/browser-extension-icons',
+  'test/browser-extension-messages',
+  'test/browser-popup',
+  'test/build-version',
+  'test/check-copy',
+  'test/check-coverage',
+  'test/check-pr-scope',
+  'test/check-scope',
+  'test/check-workspace',
+  'test/dependency-overrides',
+  'test/dev-dsh',
+  'test/dev-skill',
+  'test/document-session-react',
+  'test/dsh-floor',
+  'test/extension-change-channel',
+  'test/extension-e2e-report',
+  'test/home-documents',
+  'test/install-skill-update',
+  'test/locale-keys',
+  'test/locales',
+  'test/markdown-editor-refresh',
+  'test/npm-prefer-online',
+  'test/popup-model',
+  'test/release-install',
+  'test/release-manifest',
+  'test/semver-order',
+  'test/site-companion-downloads',
+  'test/site-stable-install',
+  'test/space-review-document-switch',
+  'test/theme-contract',
+]);
 const manifest = 'apps/cospace-companion/Cargo.toml';
 const normalize = (file: string) => file.split(path.sep).join('/');
 const command = (kind: 'case' | 'scope', args: string[]) => {
@@ -155,10 +207,15 @@ async function checkNode(
         .filter((file) => runtimeCoverage.hasRuntimeCode(readFileSync(file, 'utf8')))
         .sort()
     : [];
+  const configuredConcurrency = process.env.COSPACE_TEST_CONCURRENCY;
+  const parsedConcurrency =
+    configuredConcurrency && /^[1-9]\d*$/u.test(configuredConcurrency)
+      ? Number(configuredConcurrency)
+      : undefined;
   const suite = run({
     files,
     testNamePatterns: pattern,
-    concurrency: true,
+    concurrency: parsedConcurrency && parsedConcurrency <= 32 ? parsedConcurrency : true,
     coverage: measureCoverage,
     coverageIncludeGlobs: sources,
   });
@@ -310,13 +367,73 @@ function checkCompanion(name?: string, target?: string): number {
 /** Module names accepted by the focused test runner. */
 export const scopeNames = [...Object.keys(scopes), 'companion'];
 
+const testBase = (file: string): string => file.replace(/\.test\.[^.]+$/u, '');
+const isCoverageExcluded = (file: string): boolean => coverageExcludedTests.has(testBase(file));
+const isOtherTest = (file: string): boolean => otherTests.has(testBase(file));
+
+function runSuiteChild(suite: 'architecture' | 'other'): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [path.resolve(import.meta.dirname, 'check-scope.mts'), 'scope', 'node'],
+      {
+        env: { ...process.env, COSPACE_CHECK_SUITE: suite },
+        stdio: 'inherit',
+      },
+    );
+    child.once('error', (error) => {
+      console.error(error.message);
+      resolve(1);
+    });
+    child.once('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+  });
+}
+
+async function runNodeChecks(files: string[], options: NodeChecks): Promise<number> {
+  const suite = process.env.COSPACE_CHECK_SUITE;
+  if (suite === 'architecture' || suite === 'other') {
+    const selected = files.filter(suite === 'architecture' ? isCoverageExcluded : isOtherTest);
+    if (!selected.length)
+      throw new Error(
+        suite === 'architecture'
+          ? 'No architecture test files matched.'
+          : 'No other test files matched.',
+      );
+    return checkNode(selected, {
+      ...options,
+      measureCoverage: false,
+      requireAll: false,
+      requiredModules: [],
+    });
+  }
+  if (options.measureCoverage && suite === 'coverage') {
+    const coverageFiles = files.filter((file) => !isCoverageExcluded(file) && !isOtherTest(file));
+    if (!coverageFiles.length) throw new Error('No coverage test files matched.');
+    return checkNode(coverageFiles, options);
+  }
+  if (!options.measureCoverage) return checkNode(files, options);
+  const coverageFiles = files.filter((file) => !isCoverageExcluded(file) && !isOtherTest(file));
+  const architectureFiles = files.filter(isCoverageExcluded);
+  const otherFiles = files.filter(isOtherTest);
+  if (!architectureFiles.length && !otherFiles.length) return checkNode(files, options);
+  if (!coverageFiles.length) {
+    return checkNode(files, { ...options, measureCoverage: false });
+  }
+  const statuses = await Promise.all([
+    checkNode(coverageFiles, options),
+    architectureFiles.length ? runSuiteChild('architecture') : Promise.resolve(0),
+    otherFiles.length ? runSuiteChild('other') : Promise.resolve(0),
+  ]);
+  return statuses.every((status) => status === 0) ? 0 : 1;
+}
+
 if (import.meta.main) {
   const [mode, selected, name, ...extra] = process.argv.slice(2);
   try {
     if (mode === 'release' && selected && name && !extra.length) {
       process.exitCode = releaseAcceptance(selected, name);
     } else if (mode === 'coverage' && selected === undefined) {
-      process.exitCode = await checkNode(
+      process.exitCode = await runNodeChecks(
         globSync(scopes.node ?? [])
           .map(normalize)
           .sort(),
@@ -333,11 +450,18 @@ if (import.meta.main) {
       Object.hasOwn(scopes, selected)
     ) {
       const files = [...new Set(globSync(scopes[selected] ?? []).map(normalize))].sort();
-      process.exitCode = await checkNode(files, {
-        measureCoverage: selected === 'node' && process.env.COSPACE_CHECK_COVERAGE === '1',
+      const measureCoverage =
+        selected === 'node' &&
+        process.env.COSPACE_CHECK_COVERAGE === '1' &&
+        process.env.COSPACE_CHECK_SUITE !== 'architecture' &&
+        process.env.COSPACE_CHECK_SUITE !== 'other';
+      const options: NodeChecks = {
+        measureCoverage,
         requireAll: selected !== 'node' && requiredModules[selected] !== undefined,
         requiredModules: requiredModules[selected],
-      });
+      };
+      process.exitCode =
+        selected === 'node' ? await runNodeChecks(files, options) : await checkNode(files, options);
       if (process.exitCode !== 0) reportReproduction('scope', [selected]);
     } else if (mode === 'case' && selected && extra.length === 0 && name !== '') {
       if (selected === 'companion') {

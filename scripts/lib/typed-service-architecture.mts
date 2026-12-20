@@ -43,8 +43,9 @@ function isInLibrary(node: ts.Node, library: string): boolean {
 export function assertTypedServiceArchitecture(
   files: readonly TypedServiceSource[],
   root: string = path.resolve(import.meta.dirname, '../..'),
+  providedProgram?: ts.Program,
 ): void {
-  const program = createTypeScriptSourceProgram(files, root);
+  const program = providedProgram ?? createTypeScriptSourceProgram(files, root);
   const checker = program.getTypeChecker();
   const violations: string[] = [];
 

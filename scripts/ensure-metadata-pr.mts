@@ -107,12 +107,13 @@ const findPullRequests = () =>
   );
 
 const waitForPullRequest = async () => {
-  for (let attempt = 0; attempt < 12; attempt += 1) {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
     const pullRequests = findPullRequests();
     if (pullRequests.length) return pullRequests;
-    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    if (Date.now() >= deadline) return [];
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
-  return [];
 };
 
 let pullRequests = findPullRequests();
@@ -162,6 +163,7 @@ execFileSync(
   { stdio: 'inherit' },
 );
 const deadline = Date.now() + timeoutMinutes * 60_000;
+let delay = 2_000;
 while (Date.now() < deadline) {
   const state = JSON.parse(
     execFileSync(
@@ -192,6 +194,9 @@ while (Date.now() < deadline) {
   }
   if (state.state === 'CLOSED')
     throw new Error(`Metadata pull request was closed without merging: ${state.url}`);
-  await new Promise((resolve) => setTimeout(resolve, 15_000));
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) break;
+  await new Promise((resolve) => setTimeout(resolve, Math.min(delay, remaining)));
+  delay = Math.min(5_000, Math.round(delay * 1.5));
 }
 throw new Error(`Timed out waiting for required checks and automatic merge: ${pullRequest.url}`);

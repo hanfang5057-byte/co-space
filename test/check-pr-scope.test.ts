@@ -48,20 +48,34 @@ test('PR paths distinguish packaged extension checks from browser development', 
 
 test('the extension round trip is selected without duplicating workspace test scopes', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const workspace = /^  workspace:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(workflow)?.[1];
-  assert.ok(workspace);
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const extension = job('extension-round-trip');
+  const tests = job('tests');
+  const architecture = job('architecture');
+  assert.ok(extension);
+  assert.ok(tests);
+  assert.ok(architecture);
   assert.match(workflow, /name: Verify workspace \(ubuntu-latest, Node 24\)/u);
   assert.doesNotMatch(
-    workspace,
+    workflow,
     /outputs\.(?:migration|sending)|check:scope -- (?:migration|sending)/u,
   );
-  assert.doesNotMatch(workspace, /Generated files must match their sources/u);
-  assert.match(
-    workspace,
-    /outputs\.extension == 'true'\s+uses: \.\/\.github\/actions\/companion-round-trip/u,
-  );
-  assert.match(workspace, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
-  assert.match(workspace, /npm run check\s+env:\s+COSPACE_CHECK_COVERAGE: '1'/u);
+  assert.doesNotMatch(workflow, /Generated files must match their sources/u);
+  assert.match(extension, /needs\.scope\.outputs\.extension == 'true'/u);
+  assert.match(extension, /uses: \.\/\.github\/actions\/companion-round-trip/u);
+  assert.match(extension, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
+  assert.match(tests, /node scripts\/check-workspace\.mts --stage coverage/u);
+  assert.match(architecture, /node scripts\/check-workspace\.mts --stage architecture/u);
+});
+
+test('the protected workspace gate requires the Windows cross-check result', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const verify = /^  verify:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(workflow)?.[1];
+  assert.ok(verify);
+  assert.match(verify, /^\s+- companion-windows$/mu);
+  assert.match(verify, /COMPANION_WINDOWS: \$\{\{ needs\.companion-windows\.result \}\}/u);
+  assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"/u);
 });
 
 test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {

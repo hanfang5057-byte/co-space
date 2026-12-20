@@ -1,4 +1,4 @@
-name: "Prepare: Browser extension candidate"
+name: 'Prepare: Browser extension candidate'
 
 # Builds and accepts the extension once, then stores the final ZIP in a draft
 # Release. Creating a protected extension-v* tag approves that candidate, but a
@@ -77,9 +77,24 @@ jobs:
     if: needs.preflight.outputs.exists != 'true'
     uses: ./.github/workflows/e2e-companion.yml
 
+  verify:
+    name: Verify the workspace and release marker
+    needs: preflight
+    if: needs.preflight.outputs.exists != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run check:browser-extension-version
+
   candidate:
     name: Store the verified extension candidate
-    needs: [preflight, acceptance]
+    needs: [preflight, acceptance, verify]
     if: needs.preflight.outputs.exists != 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -93,8 +108,6 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci
-      - run: npm run check
-      - run: npm run check:browser-extension-version
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
           name: accepted-extension
