@@ -54,6 +54,9 @@ export async function until<T>(
 export interface BrowserPage {
   screenshot(width: number, height: number): Promise<Buffer>;
   evaluate(expression: string): Promise<unknown>;
+  setViewport(width: number, height: number): Promise<void>;
+  wheel(options: { x: number; y: number; deltaY: number }): Promise<void>;
+  click(options: { x: number; y: number }): Promise<void>;
 }
 
 export async function withBrowserPage(
@@ -75,15 +78,25 @@ export async function withBrowserPage(
       loader: { '.svg': 'dataurl', '.png': 'dataurl', '.css': 'css' },
       logLevel: 'silent',
     });
+    const css = existsSync(path.join(dir, 'app.css'))
+      ? '<link rel="stylesheet" href="/app.css">'
+      : '';
     await writeFile(
       path.join(dir, 'index.html'),
-      '<div id="root"></div><script>window.__errors=[];window.addEventListener("error",(event)=>window.__errors.push(String(event.error && event.error.stack || event.message)));window.addEventListener("unhandledrejection",(event)=>window.__errors.push(String(event.reason && event.reason.stack || event.reason)));</script><script src="app.js"></script>',
+      `<div id="root"></div>${css}<script>window.__errors=[];window.addEventListener("error",(event)=>window.__errors.push(String(event.error && event.error.stack || event.message)));window.addEventListener("unhandledrejection",(event)=>window.__errors.push(String(event.reason && event.reason.stack || event.reason)));</script><script src="app.js"></script>`,
     );
     const server = createServer(async (request, response) => {
       try {
         const name = decodeURIComponent(request.url === '/' ? '/index.html' : (request.url ?? '/'));
         const body = await readFile(path.join(dir, name));
-        response.setHeader('content-type', name.endsWith('.js') ? 'text/javascript' : 'text/html');
+        response.setHeader(
+          'content-type',
+          name.endsWith('.js')
+            ? 'text/javascript'
+            : name.endsWith('.css')
+              ? 'text/css'
+              : 'text/html',
+        );
         response.end(body);
       } catch {
         response.statusCode = 404;
@@ -161,6 +174,39 @@ export async function withBrowserPage(
     await run({
       evaluate: (expression) =>
         command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }),
+      async setViewport(width, height) {
+        await command('Emulation.setDeviceMetricsOverride', {
+          width,
+          height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+      },
+      async wheel({ x, y, deltaY }) {
+        await command('Input.dispatchMouseEvent', {
+          type: 'mouseWheel',
+          x,
+          y,
+          deltaX: 0,
+          deltaY,
+        });
+      },
+      async click({ x, y }) {
+        await command('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x,
+          y,
+          button: 'left',
+          clickCount: 1,
+        });
+        await command('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x,
+          y,
+          button: 'left',
+          clickCount: 1,
+        });
+      },
       async screenshot(width, height) {
         await command('Emulation.setDeviceMetricsOverride', {
           width,
