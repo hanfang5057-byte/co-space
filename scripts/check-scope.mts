@@ -79,11 +79,56 @@ const requiredModules: Partial<Record<string, readonly string[]>> = {
 const clientBundleTests = new Set(['test/client-bundle', 'test/host', 'test/dsh-seams']);
 const rustCompanionTests = new Set(['test/mcp-conformance', 'test/mcp-audit-remediation']);
 const coverageExcludedTests = new Set([
+  'test/architecture-cli',
   'test/architecture-dependencies',
   'test/domain-architecture',
   'test/document-session-architecture',
   'test/review-api-architecture',
   'test/typed-service-architecture',
+]);
+/**
+ * Tests that do not execute the branch-floored packages. They run in their own
+ * parallel CI job so the coverage job only pays for tests that contribute to
+ * the measured floors. Changing this list requires checking the coverage totals.
+ */
+const otherTests = new Set([
+  'test/acceptance',
+  'test/brand-market',
+  'test/browser-bridge-access',
+  'test/browser-bridge-protocol',
+  'test/browser-diagnostics-surface',
+  'test/browser-extension-dev-host',
+  'test/browser-extension-dev-watch',
+  'test/browser-extension-icons',
+  'test/browser-extension-messages',
+  'test/browser-popup',
+  'test/build-version',
+  'test/check-copy',
+  'test/check-coverage',
+  'test/check-pr-scope',
+  'test/check-scope',
+  'test/check-workspace',
+  'test/dependency-overrides',
+  'test/dev-dsh',
+  'test/dev-skill',
+  'test/document-session-react',
+  'test/dsh-floor',
+  'test/extension-change-channel',
+  'test/extension-e2e-report',
+  'test/home-documents',
+  'test/install-skill-update',
+  'test/locale-keys',
+  'test/locales',
+  'test/markdown-editor-refresh',
+  'test/npm-prefer-online',
+  'test/popup-model',
+  'test/release-install',
+  'test/release-manifest',
+  'test/semver-order',
+  'test/site-companion-downloads',
+  'test/site-stable-install',
+  'test/space-review-document-switch',
+  'test/theme-contract',
 ]);
 const manifest = 'apps/cospace-companion/Cargo.toml';
 const normalize = (file: string) => file.split(path.sep).join('/');
@@ -162,10 +207,15 @@ async function checkNode(
         .filter((file) => runtimeCoverage.hasRuntimeCode(readFileSync(file, 'utf8')))
         .sort()
     : [];
+  const configuredConcurrency = process.env.COSPACE_TEST_CONCURRENCY;
+  const parsedConcurrency =
+    configuredConcurrency && /^[1-9]\d*$/u.test(configuredConcurrency)
+      ? Number(configuredConcurrency)
+      : undefined;
   const suite = run({
     files,
     testNamePatterns: pattern,
-    concurrency: true,
+    concurrency: parsedConcurrency && parsedConcurrency <= 32 ? parsedConcurrency : true,
     coverage: measureCoverage,
     coverageIncludeGlobs: sources,
   });
@@ -319,14 +369,15 @@ export const scopeNames = [...Object.keys(scopes), 'companion'];
 
 const testBase = (file: string): string => file.replace(/\.test\.[^.]+$/u, '');
 const isCoverageExcluded = (file: string): boolean => coverageExcludedTests.has(testBase(file));
+const isOtherTest = (file: string): boolean => otherTests.has(testBase(file));
 
-function runArchitectureSuite(): Promise<number> {
+function runSuiteChild(suite: 'architecture' | 'other'): Promise<number> {
   return new Promise((resolve) => {
     const child = spawn(
       process.execPath,
       [path.resolve(import.meta.dirname, 'check-scope.mts'), 'scope', 'node'],
       {
-        env: { ...process.env, COSPACE_CHECK_SUITE: 'architecture' },
+        env: { ...process.env, COSPACE_CHECK_SUITE: suite },
         stdio: 'inherit',
       },
     );
@@ -339,33 +390,41 @@ function runArchitectureSuite(): Promise<number> {
 }
 
 async function runNodeChecks(files: string[], options: NodeChecks): Promise<number> {
-  const architectureSuite = process.env.COSPACE_CHECK_SUITE === 'architecture';
-  if (architectureSuite) {
-    const architectureFiles = files.filter(isCoverageExcluded);
-    if (!architectureFiles.length) throw new Error('No architecture test files matched.');
-    return checkNode(architectureFiles, {
+  const suite = process.env.COSPACE_CHECK_SUITE;
+  if (suite === 'architecture' || suite === 'other') {
+    const selected = files.filter(suite === 'architecture' ? isCoverageExcluded : isOtherTest);
+    if (!selected.length)
+      throw new Error(
+        suite === 'architecture'
+          ? 'No architecture test files matched.'
+          : 'No other test files matched.',
+      );
+    return checkNode(selected, {
       ...options,
       measureCoverage: false,
       requireAll: false,
       requiredModules: [],
     });
   }
-  if (options.measureCoverage && process.env.COSPACE_CHECK_SUITE === 'coverage') {
-    const coverageFiles = files.filter((file) => !isCoverageExcluded(file));
+  if (options.measureCoverage && suite === 'coverage') {
+    const coverageFiles = files.filter((file) => !isCoverageExcluded(file) && !isOtherTest(file));
     if (!coverageFiles.length) throw new Error('No coverage test files matched.');
     return checkNode(coverageFiles, options);
   }
   if (!options.measureCoverage) return checkNode(files, options);
-  const coverageFiles = files.filter((file) => !isCoverageExcluded(file));
+  const coverageFiles = files.filter((file) => !isCoverageExcluded(file) && !isOtherTest(file));
   const architectureFiles = files.filter(isCoverageExcluded);
-  if (!architectureFiles.length) return checkNode(files, options);
-  if (!coverageFiles.length)
-    return checkNode(architectureFiles, { ...options, measureCoverage: false });
-  const [coverageStatus, architectureStatus] = await Promise.all([
+  const otherFiles = files.filter(isOtherTest);
+  if (!architectureFiles.length && !otherFiles.length) return checkNode(files, options);
+  if (!coverageFiles.length) {
+    return checkNode(files, { ...options, measureCoverage: false });
+  }
+  const statuses = await Promise.all([
     checkNode(coverageFiles, options),
-    runArchitectureSuite(),
+    architectureFiles.length ? runSuiteChild('architecture') : Promise.resolve(0),
+    otherFiles.length ? runSuiteChild('other') : Promise.resolve(0),
   ]);
-  return coverageStatus === 0 && architectureStatus === 0 ? 0 : 1;
+  return statuses.every((status) => status === 0) ? 0 : 1;
 }
 
 if (import.meta.main) {
@@ -394,7 +453,8 @@ if (import.meta.main) {
       const measureCoverage =
         selected === 'node' &&
         process.env.COSPACE_CHECK_COVERAGE === '1' &&
-        process.env.COSPACE_CHECK_SUITE !== 'architecture';
+        process.env.COSPACE_CHECK_SUITE !== 'architecture' &&
+        process.env.COSPACE_CHECK_SUITE !== 'other';
       const options: NodeChecks = {
         measureCoverage,
         requireAll: selected !== 'node' && requiredModules[selected] !== undefined,
