@@ -317,10 +317,16 @@ test(
     await writeFile(config, initial);
     await writeFile(host, 'managed');
     await writeFile(skill, 'edited');
+    const longMacTemp = '/var/folders/aa/bbbbbbbbbbbbbbbbbbbb/T';
     const run = (...args: string[]) =>
       spawnSync(process.execPath, [script, ...args], {
         encoding: 'utf8',
-        env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') },
+        env: {
+          ...process.env,
+          HOME: home,
+          XDG_CONFIG_HOME: path.join(home, '.config'),
+          TMPDIR: longMacTemp,
+        },
       });
     assert.notEqual(run().status, 0);
     await symlink(process.execPath, binary);
@@ -330,6 +336,11 @@ test(
       assert.equal(result.status, 0, result.stderr);
       const dir = result.stdout.trim();
       assert.equal(dir, extensionDevHomePath(home));
+      assert.ok(dir.startsWith('/tmp/cospace-dev-'));
+      assert.ok(
+        Buffer.byteLength(path.join(dir, '.cospace-browser-bridge/dev/bridge.sock')) < 104,
+        'development IPC socket path must fit the Unix socket limit',
+      );
       if (devHome) assert.equal(dir, devHome);
       else {
         devHome = dir;
@@ -365,8 +376,18 @@ test(
 
     const session = await startExtensionDevSession(home);
     t.after(() => stopExtensionDevSession(session));
-    await writeActiveExtensionDevHome(home, devHome);
     t.after(() => clearActiveExtensionDevHome(home));
+    // A fresh session lease alone is not ready: the Host registration and its
+    // matching ready record must both exist.
+    assert.notEqual(run('--workbuddy').status, 0);
+    assert.equal(await readFile(config, 'utf8'), initial);
+    await writeActiveExtensionDevHome(home, session, devHome);
+    // A ready record from the previous session cannot authorize a restart.
+    const restartedSession = await startExtensionDevSession(home);
+    t.after(() => stopExtensionDevSession(restartedSession));
+    assert.notEqual(run('--workbuddy').status, 0);
+    assert.equal(await readFile(config, 'utf8'), initial);
+    await writeActiveExtensionDevHome(home, restartedSession, devHome);
     assert.equal(run('--workbuddy').status, 0);
     const configured = JSON.parse(await readFile(config, 'utf8')) as {
       mcpServers?: Record<string, { command?: unknown }>;

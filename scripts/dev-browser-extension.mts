@@ -2,10 +2,10 @@ import { spawn } from 'node:child_process';
 import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, open, readFile, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
 import {
   clearActiveExtensionDevHome,
+  extensionDevTempDirectory,
   refreshExtensionDevSession,
   startExtensionDevSession,
   stopExtensionDevSession,
@@ -134,8 +134,9 @@ async function check() {
 
 async function watchAndBuild() {
   const lockId = createHash('sha256').update(root).digest('hex').slice(0, 16);
-  const lockPath = path.join(os.tmpdir(), `cospace-browser-extension-dev-${lockId}.lock`);
-  await mkdir(os.tmpdir(), { recursive: true });
+  const tempDirectory = extensionDevTempDirectory();
+  const lockPath = path.join(tempDirectory, `cospace-browser-extension-dev-${lockId}.lock`);
+  await mkdir(tempDirectory, { recursive: true });
   let lock: Awaited<ReturnType<typeof open>> | undefined;
   try {
     lock = await open(lockPath, 'wx', 0o600);
@@ -156,6 +157,7 @@ async function watchAndBuild() {
   }
   await lock.writeFile(`${process.pid}\n`);
   await lock.close();
+  await clearActiveExtensionDevHome(root).catch(() => {});
 
   const session = await startExtensionDevSession(root, process.pid);
   const heartbeat = setInterval(() => {
@@ -175,8 +177,8 @@ async function watchAndBuild() {
     ) as unknown;
     const extensionId = extensionIdFromManifest(manifest);
     watchHome = home;
-    await writeActiveExtensionDevHome(root, home);
     const registered = await registerDebugHostInBrowserProfiles(home, extensionId);
+    await writeActiveExtensionDevHome(root, session, home);
     console.log(
       `[dev:browser-extension] debug Host ${DEBUG_NATIVE_HOST_NAME} registered in ${registered.length} browser profile(s); release Host registrations are untouched.`,
     );

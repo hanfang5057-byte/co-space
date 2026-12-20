@@ -1,31 +1,26 @@
-import { createHash } from 'node:crypto';
-import {
-  access,
-  chmod,
-  lstat,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { access, chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 /** Environment variable that points a development Host/MCP at its session lease. */
 export const DEV_SESSION_ENV = 'COSPACE_DEV_SESSION';
 
+/** Short, stable temporary root so Unix socket paths stay under the OS limit. */
+export function extensionDevTempDirectory(): string {
+  return process.platform === 'win32' ? os.tmpdir() : '/tmp';
+}
+
 /** Heartbeat file shared by the watcher and every launcher it prepares for this checkout. */
 export function extensionDevSessionPath(root: string): string {
   const id = createHash('sha256').update(root).digest('hex').slice(0, 16);
-  return path.join(os.tmpdir(), `cospace-browser-extension-dev-${id}.session.json`);
+  return path.join(extensionDevTempDirectory(), `cospace-browser-extension-dev-${id}.session.json`);
 }
 
 /** Stable private HOME reused across watcher restarts for one checkout. */
 export function extensionDevHomePath(root: string): string {
   const id = createHash('sha256').update(root).digest('hex').slice(0, 16);
-  return path.join(os.tmpdir(), `cospace-dev-${id}`);
+  return path.join(extensionDevTempDirectory(), `cospace-dev-${id}`);
 }
 
 /** Create or validate the private development HOME before launching from it. */
@@ -53,10 +48,15 @@ export function extensionDevActiveHomePath(root: string): string {
 export interface ExtensionDevSession {
   path: string;
   ownerPid: number;
+  sessionId: string;
 }
 
-async function writeHeartbeat(sessionPath: string, ownerPid: number): Promise<void> {
-  const body = JSON.stringify({ schema: 1, ownerPid, heartbeatAt: Date.now() });
+async function writeHeartbeat(
+  sessionPath: string,
+  ownerPid: number,
+  sessionId: string,
+): Promise<void> {
+  const body = JSON.stringify({ schema: 1, ownerPid, sessionId, heartbeatAt: Date.now() });
   const temp = `${sessionPath}.${process.pid}.tmp`;
   await writeFile(temp, body, { mode: 0o600 });
   await rename(temp, sessionPath);
@@ -66,15 +66,16 @@ async function writeHeartbeat(sessionPath: string, ownerPid: number): Promise<vo
 export async function startExtensionDevSession(
   root: string,
   ownerPid = process.pid,
+  sessionId = randomUUID(),
 ): Promise<ExtensionDevSession> {
   const sessionPath = extensionDevSessionPath(root);
-  await writeHeartbeat(sessionPath, ownerPid);
-  return { path: sessionPath, ownerPid };
+  await writeHeartbeat(sessionPath, ownerPid, sessionId);
+  return { path: sessionPath, ownerPid, sessionId };
 }
 
 /** Keep the lease alive while the watcher is running. */
 export async function refreshExtensionDevSession(session: ExtensionDevSession): Promise<void> {
-  await writeHeartbeat(session.path, session.ownerPid);
+  await writeHeartbeat(session.path, session.ownerPid, session.sessionId);
 }
 
 /** Invalidate every debug Host/MCP launched from this checkout. */
@@ -82,11 +83,21 @@ export async function stopExtensionDevSession(session: ExtensionDevSession): Pro
   await rm(session.path, { force: true });
 }
 
-/** Publish the active development HOME so `--workbuddy` can reuse the same socket. */
-export async function writeActiveExtensionDevHome(root: string, home: string): Promise<void> {
+/** Publish the active development HOME bound to the current watcher session. */
+export async function writeActiveExtensionDevHome(
+  root: string,
+  session: ExtensionDevSession,
+  home: string,
+): Promise<void> {
   const target = extensionDevActiveHomePath(root);
   const temp = `${target}.${process.pid}.tmp`;
-  await writeFile(temp, `${home}\n`, { mode: 0o600 });
+  const body = JSON.stringify({
+    schema: 1,
+    sessionId: session.sessionId,
+    ownerPid: session.ownerPid,
+    home,
+  });
+  await writeFile(temp, `${body}\n`, { mode: 0o600 });
   await rename(temp, target);
 }
 
@@ -96,13 +107,48 @@ export async function clearActiveExtensionDevHome(root: string): Promise<void> {
 
 export async function readActiveExtensionDevHome(root: string): Promise<string | undefined> {
   try {
-    const session = await stat(extensionDevSessionPath(root));
-    if (Date.now() - session.mtimeMs > 10_000) return undefined;
-    const home = (await readFile(extensionDevActiveHomePath(root), 'utf8')).trim();
-    if (!path.isAbsolute(home)) return undefined;
-    await access(path.join(home, 'companion'));
-    return home;
+    const session: unknown = JSON.parse(await readFile(extensionDevSessionPath(root), 'utf8'));
+    if (!isRecord(session)) return undefined;
+    const { ownerPid, sessionId, heartbeatAt } = session;
+    if (
+      session.schema !== 1 ||
+      typeof ownerPid !== 'number' ||
+      !Number.isInteger(ownerPid) ||
+      ownerPid <= 0 ||
+      typeof sessionId !== 'string' ||
+      sessionId.length === 0 ||
+      typeof heartbeatAt !== 'number' ||
+      !Number.isFinite(heartbeatAt) ||
+      Math.abs(Date.now() - heartbeatAt) > 10_000 ||
+      !ownerAlive(ownerPid)
+    )
+      return undefined;
+    const ready: unknown = JSON.parse(await readFile(extensionDevActiveHomePath(root), 'utf8'));
+    if (
+      !isRecord(ready) ||
+      ready.schema !== 1 ||
+      ready.sessionId !== sessionId ||
+      ready.ownerPid !== ownerPid ||
+      typeof ready.home !== 'string' ||
+      !path.isAbsolute(ready.home)
+    )
+      return undefined;
+    await access(path.join(ready.home, 'companion'));
+    return ready.home;
   } catch {
     return undefined;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownerAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: unknown) {
+    return error instanceof Error && 'code' in error && error.code === 'EPERM';
   }
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import {
   extensionDevActiveHomePath,
   extensionDevSessionPath,
+  extensionDevTempDirectory,
 } from '../scripts/lib/browser-extension-dev-session.mts';
 
 const WATCHED_DIRECTORIES = [
@@ -39,6 +40,19 @@ async function waitForFile(
   throw new Error(`Timed out waiting for ${file}\n${diagnostics()}`);
 }
 
+async function waitForOutput(
+  read: () => string,
+  expected: string,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (read().includes(expected)) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`Timed out waiting for output: ${expected}\n${read()}`);
+}
+
 test(
   'watcher cleans up and exits after one SIGTERM during the first build',
   { skip: process.platform === 'win32', timeout: 30_000 },
@@ -66,7 +80,10 @@ await new Promise((resolve) => setTimeout(resolve, 500));
 `,
     );
     const id = createHash('sha256').update(root).digest('hex').slice(0, 16);
-    const lockPath = path.join(os.tmpdir(), `cospace-browser-extension-dev-${id}.lock`);
+    const lockPath = path.join(
+      extensionDevTempDirectory(),
+      `cospace-browser-extension-dev-${id}.lock`,
+    );
     const sessionPath = extensionDevSessionPath(root);
     const activeHomePath = extensionDevActiveHomePath(root);
 
@@ -76,7 +93,11 @@ await new Promise((resolve) => setTimeout(resolve, 500));
       [path.join(root, 'scripts/dev-browser-extension.mts'), 'watch'],
       {
         cwd: root,
-        env: { ...process.env, COSPACE_WATCH_BUILD_STARTED: started },
+        env: {
+          ...process.env,
+          COSPACE_WATCH_BUILD_STARTED: started,
+          TMPDIR: '/var/folders/aa/bbbbbbbbbbbbbbbbbbbb/T',
+        },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -105,5 +126,125 @@ await new Promise((resolve) => setTimeout(resolve, 500));
     await assert.rejects(readFile(lockPath, 'utf8'));
     await assert.rejects(readFile(sessionPath, 'utf8'));
     await assert.rejects(readFile(activeHomePath, 'utf8'));
+  },
+);
+
+test(
+  'watcher publishes readiness only after Host registration succeeds',
+  { skip: process.platform === 'win32', timeout: 30_000 },
+  async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-ready-'));
+    const userHome = await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-home-'));
+    const devHome = path.join(
+      extensionDevTempDirectory(),
+      `cospace-dev-${createHash('sha256').update(root).digest('hex').slice(0, 16)}`,
+    );
+    t.after(() => rm(root, { recursive: true, force: true }));
+    t.after(() => rm(userHome, { recursive: true, force: true }));
+    t.after(() => rm(devHome, { recursive: true, force: true }));
+    for (const directory of WATCHED_DIRECTORIES)
+      await mkdir(path.join(root, directory), { recursive: true });
+    await rm(path.join(root, 'packages/agent-contract'), { recursive: true, force: true });
+    await symlink(
+      path.resolve('packages/agent-contract'),
+      path.join(root, 'packages/agent-contract'),
+    );
+    await symlink(path.resolve('apps/agent-co-space'), path.join(root, 'apps/agent-co-space'));
+    await mkdir(path.join(root, 'scripts/lib'), { recursive: true });
+    await mkdir(path.join(root, 'apps/browser-extension/scripts'), { recursive: true });
+    for (const script of ['dev-browser-extension.mts', 'configure-workbuddy-browser-mcp.mts'])
+      await copyFile(`scripts/${script}`, path.join(root, 'scripts', script));
+    for (const helper of ['browser-extension-dev-session.mts', 'browser-extension-dev-host.mts'])
+      await copyFile(`scripts/lib/${helper}`, path.join(root, 'scripts/lib', helper));
+    await copyFile(
+      'apps/browser-extension/manifest.json',
+      path.join(root, 'apps/browser-extension/manifest.json'),
+    );
+    await mkdir(path.join(root, 'apps/cospace-companion/target/release'), { recursive: true });
+    await symlink(
+      process.execPath,
+      path.join(root, 'apps/cospace-companion/target/release/cospace-companion'),
+    );
+    await writeFile(
+      path.join(root, 'package.json'),
+      JSON.stringify({
+        name: 'watch-fixture',
+        private: true,
+        scripts: { 'build:companion': 'node -e "process.exit(0)"' },
+      }),
+    );
+
+    const started = path.join(root, 'build-started');
+    const release = path.join(root, 'build-release');
+    await writeFile(
+      path.join(root, 'apps/browser-extension/scripts/build.mts'),
+      `import { access, writeFile } from 'node:fs/promises';
+await writeFile(process.env.COSPACE_WATCH_BUILD_STARTED, 'started');
+for (;;) {
+  try {
+    await access(process.env.COSPACE_WATCH_BUILD_RELEASE);
+    break;
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+`,
+    );
+
+    const config = path.join(userHome, '.workbuddy/mcp.json');
+    const initial = '{"mcpServers":{"cospace":{"args":["custom"]}}}';
+    await mkdir(path.dirname(config), { recursive: true });
+    await writeFile(config, initial);
+    const browserRoot = path.join(userHome, '.config/google-chrome');
+    await mkdir(browserRoot, { recursive: true });
+    // A file where the registration directory belongs makes Host registration fail.
+    await writeFile(path.join(browserRoot, 'NativeMessagingHosts'), 'blocked');
+
+    const env = {
+      ...process.env,
+      HOME: userHome,
+      XDG_CONFIG_HOME: path.join(userHome, '.config'),
+      TMPDIR: '/var/folders/aa/bbbbbbbbbbbbbbbbbbbb/T',
+      COSPACE_WATCH_BUILD_STARTED: started,
+      COSPACE_WATCH_BUILD_RELEASE: release,
+    };
+    let output = '';
+    const child = spawn(
+      process.execPath,
+      [path.join(root, 'scripts/dev-browser-extension.mts'), 'watch'],
+      { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => (output += chunk));
+    child.stderr?.on('data', (chunk: string) => (output += chunk));
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    });
+    const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+      child.once('exit', (code, signal) => resolve({ code, signal })),
+    );
+    const runWorkbuddy = () =>
+      spawnSync(
+        process.execPath,
+        [path.join(root, 'scripts/configure-workbuddy-browser-mcp.mts'), '--workbuddy'],
+        { encoding: 'utf8', env },
+      );
+    const activeHomePath = extensionDevActiveHomePath(root);
+
+    await waitForFile(started, 5_000, () => output);
+    // First build is still running: no ready record, personal config unchanged.
+    assert.notEqual(runWorkbuddy().status, 0);
+    assert.equal(await readFile(config, 'utf8'), initial);
+
+    await writeFile(release, 'go');
+    await waitForOutput(() => output, 'waiting for another change', 10_000);
+    await assert.rejects(readFile(activeHomePath, 'utf8'));
+    // Host registration failed: readiness stays unpublished and config untouched.
+    assert.notEqual(runWorkbuddy().status, 0);
+    assert.equal(await readFile(config, 'utf8'), initial);
+
+    child.kill('SIGTERM');
+    assert.deepEqual(await exit, { code: 0, signal: null }, output);
   },
 );
