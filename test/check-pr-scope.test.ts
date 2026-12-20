@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { prChecks } from '../scripts/check-pr-scope.mts';
 
 test('PR paths select only the relevant native checks', () => {
-  const none = { extension: false, browserDev: false, installer: false };
+  const none = { extension: false, browserDev: false, installer: false, windowsUninstall: false };
   const extension = { ...none, extension: true };
   assert.deepEqual(prChecks(['README.md', 'apps/site/Site.tsx']), none);
   assert.deepEqual(prChecks(['packages/storage-sqlite/src/migrations/index.ts']), none);
@@ -19,7 +19,7 @@ test('PR paths select only the relevant native checks', () => {
   ])
     assert.deepEqual(
       prChecks([path]),
-      { extension: true, browserDev: true, installer: true },
+      { extension: true, browserDev: true, installer: true, windowsUninstall: true },
       path,
     );
   for (const path of [
@@ -42,7 +42,20 @@ test('PR paths select only the relevant native checks', () => {
   ])
     assert.deepEqual(prChecks([path]), extension, path);
   for (const path of [
-    'install/install.ps1',
+    'apps/cospace-companion/src/install.rs',
+    'apps/cospace-companion/tests/windows_uninstall.rs',
+  ])
+    assert.deepEqual(prChecks([path]), { ...extension, windowsUninstall: true }, path);
+  assert.deepEqual(prChecks(['test/windows-uninstall.test.ts']), {
+    ...none,
+    windowsUninstall: true,
+  });
+  assert.deepEqual(prChecks(['install/install.ps1']), {
+    ...extension,
+    installer: true,
+    windowsUninstall: true,
+  });
+  for (const path of [
     'install/install.sh',
     'packages/agent-contract/src/index.ts',
     'packages/skill-install/src/index.ts',
@@ -146,7 +159,20 @@ test('optional native jobs stay gated by scope and are checked by the protected 
   assert.match(verify, /REQUIRED_BROWSER_DEV: \$\{\{ needs\.scope\.outputs\.browserDev \}\}/u);
   assert.match(verify, /REQUIRED_INSTALLER: \$\{\{ needs\.scope\.outputs\.installer \}\}/u);
   assert.match(verify, /"\$REQUIRED_INSTALLER:\$INSTALLER_MACOS"/u);
-  assert.match(verify, /"\$REQUIRED_INSTALLER:\$INSTALLER_WINDOWS"/u);
+  assert.match(verify, /"\$REQUIRED_INSTALLER_WINDOWS:\$INSTALLER_WINDOWS"/u);
+  const required =
+    "needs.scope.outputs.installer == 'true' || needs.scope.outputs.windowsUninstall == 'true'";
+  assert.ok(installerWindows.includes('if: ' + required));
+  assert.ok(verify.includes('REQUIRED_INSTALLER_WINDOWS: ${{ ' + required + ' }}'));
+  assert.match(installerWindows, /steps: \*installer-steps/u);
+  assert.match(
+    installerMacos,
+    /check:case -- apps\/cospace-companion\/tests\/windows_uninstall.rs windows_uninstall_/u,
+  );
+  assert.match(
+    installerMacos,
+    /check:case -- test\/windows-uninstall.test.ts "PowerShell uninstall/u,
+  );
 });
 
 test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {
