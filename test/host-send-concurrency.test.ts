@@ -32,6 +32,12 @@ async function fixture(kernel: ReviewKernel): Promise<Fixture> {
   return { docId: document.id, commentId: comment.id };
 }
 
+async function revision(kernel: ReviewKernel, docId: string) {
+  const document = await kernel.readDocument(docId);
+  assert.ok(document && typeof document.revision === 'number');
+  return document.revision;
+}
+
 function withFileStorage() {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-send-race-'));
   const databasePath = path.join(directory, 'review.sqlite');
@@ -165,18 +171,40 @@ test('the transaction, not a pre-read, decides who may prompt', async () => {
         sessionId: 'session',
         operationId: 'send-outcome',
       };
-      const [first, second] = await Promise.all([
-        kernel.prepareSend(input),
-        kernel.prepareSend(input),
-      ]);
-      assert.equal(first.replay, false, `${backend} first prepare must be eligible`);
-      assert.equal(second.replay, true, `${backend} replay must be detected in the transaction`);
+      const before = await revision(kernel, docId);
+      const results = await Promise.all([kernel.prepareSend(input), kernel.prepareSend(input)]);
+      // Promise.all preserves input order, but either transaction can commit first.
+      assert.deepEqual(
+        results.map(({ replay }) => replay).sort(),
+        [false, true],
+        `${backend} must grant exactly one caller permission to prompt`,
+      );
       assert.equal((await kernel.prepareSend(input)).replay, true);
+      assert.equal(await revision(kernel, docId), before + 1);
     } finally {
       if (storage instanceof SqliteReviewStorage) storage.close();
       rmSync(directory, { recursive: true, force: true });
     }
   }
+});
+
+test('a prepare overtaken after its pre-read replays the winning transaction', async (t) => {
+  const storage = new IndexedDbReviewStorage({ indexedDB: new IDBFactory() });
+  const kernel = new ReviewKernel(storage);
+  const { docId, commentId } = await fixture(kernel);
+  const input = { docId, commentIds: [commentId], sessionId: 'session', operationId: 'overtaken' };
+  const before = await revision(kernel, docId);
+  const delayed = new ReviewKernel(storage);
+  const read = delayed.findSend.bind(delayed);
+  t.mock.method(delayed, 'findSend', async (id: string) => {
+    const snapshot = await read(id);
+    assert.ok(!snapshot);
+    assert.equal((await kernel.prepareSend(input)).replay, false);
+    return snapshot;
+  });
+
+  assert.equal((await delayed.prepareSend(input)).replay, true);
+  assert.equal(await revision(kernel, docId), before + 1);
 });
 
 test('an unknown send can be retried explicitly with a new operation ID', async () => {

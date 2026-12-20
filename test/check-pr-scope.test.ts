@@ -3,47 +3,57 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { prChecks } from '../scripts/check-pr-scope.mts';
 
-test('PR paths distinguish packaged extension checks from browser development', () => {
-  assert.deepEqual(prChecks(['README.md', 'apps/site/Site.tsx']), {
-    extension: false,
-    browserDev: false,
-  });
-  assert.deepEqual(prChecks(['packages/storage-sqlite/src/migrations/index.ts']), {
-    extension: false,
-    browserDev: false,
-  });
-  assert.deepEqual(prChecks(['packages/host-api/src/index.ts']), {
-    extension: true,
-    browserDev: false,
-  });
+test('PR paths select only the relevant native checks', () => {
+  const none = { extension: false, browserDev: false, installer: false };
+  const extension = { ...none, extension: true };
+  assert.deepEqual(prChecks(['README.md', 'apps/site/Site.tsx']), none);
+  assert.deepEqual(prChecks(['packages/storage-sqlite/src/migrations/index.ts']), none);
   assert.deepEqual(
     prChecks(['test/profile-backup.test.ts', 'apps/cospace-companion/src/host.rs']),
-    { extension: true, browserDev: false },
+    extension,
   );
   for (const path of [
     'scripts/check-pr-scope.mts',
     'scripts/check-scope.mts',
     '.github/workflows/ci.yml',
+  ])
+    assert.deepEqual(
+      prChecks([path]),
+      { extension: true, browserDev: true, installer: true },
+      path,
+    );
+  for (const path of [
     'test/browser-extension-dev-watch.test.ts',
     'apps/browser-extension/manifest.json',
-  ]) {
-    assert.deepEqual(prChecks([path]), { extension: true, browserDev: true }, path);
-  }
+  ])
+    assert.deepEqual(prChecks([path]), { ...extension, browserDev: true }, path);
   for (const path of [
     'scripts/dev-browser-extension.mts',
     'scripts/configure-workbuddy-browser-mcp.mts',
     'scripts/lib/browser-extension-dev-session.mts',
     'test/dev-skill.test.ts',
-  ]) {
-    assert.deepEqual(prChecks([path]), { extension: false, browserDev: true }, path);
-  }
+  ])
+    assert.deepEqual(prChecks([path]), { ...none, browserDev: true }, path);
   for (const path of [
+    'packages/host-api/src/index.ts',
     'packages/review-core/src/kernel.ts',
     'package-lock.json',
     'scripts/lib/cdp-page.mts',
-  ]) {
-    assert.deepEqual(prChecks([path]), { extension: true, browserDev: false }, path);
-  }
+  ])
+    assert.deepEqual(prChecks([path]), extension, path);
+  for (const path of [
+    'install/install.ps1',
+    'install/install.sh',
+    'packages/agent-contract/src/index.ts',
+    'packages/skill-install/src/index.ts',
+  ])
+    assert.deepEqual(prChecks([path]), { ...extension, installer: true }, path);
+  for (const path of [
+    'test/install-concurrency.test.ts',
+    'test/install-skill-update.test.ts',
+    'test/release-install.test.ts',
+  ])
+    assert.deepEqual(prChecks([path]), { ...none, installer: true }, path);
 });
 
 test('the extension round trip is selected without duplicating workspace test scopes', () => {
@@ -52,21 +62,24 @@ test('the extension round trip is selected without duplicating workspace test sc
     new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
   const extension = job('extension-round-trip');
   const tests = job('tests');
-  const architecture = job('architecture');
+  const architectureCore = job('architecture-core');
+  const architectureApi = job('architecture-api');
   assert.ok(extension);
   assert.ok(tests);
-  assert.ok(architecture);
+  assert.ok(architectureCore);
+  assert.ok(architectureApi);
   assert.match(workflow, /name: Verify workspace \(ubuntu-latest, Node 24\)/u);
   assert.doesNotMatch(
     workflow,
     /outputs\.(?:migration|sending)|check:scope -- (?:migration|sending)/u,
   );
   assert.doesNotMatch(workflow, /Generated files must match their sources/u);
-  assert.match(extension, /needs\.scope\.outputs\.extension == 'true'/u);
+  assert.match(extension, /steps\.scope\.outputs\.extension == 'true'/u);
   assert.match(extension, /uses: \.\/\.github\/actions\/companion-round-trip/u);
   assert.match(extension, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
   assert.match(tests, /node scripts\/check-workspace\.mts --stage coverage/u);
-  assert.match(architecture, /node scripts\/check-workspace\.mts --stage architecture/u);
+  assert.match(architectureCore, /node scripts\/check-workspace\.mts --stage architecture-core/u);
+  assert.match(architectureApi, /node scripts\/check-workspace\.mts --stage architecture-api/u);
 });
 
 test('the protected workspace gate requires the Windows cross-check result', () => {
@@ -74,8 +87,61 @@ test('the protected workspace gate requires the Windows cross-check result', () 
   const verify = /^  verify:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(workflow)?.[1];
   assert.ok(verify);
   assert.match(verify, /^\s+- companion-windows$/mu);
+  assert.match(verify, /^\s+- companion-test$/mu);
   assert.match(verify, /COMPANION_WINDOWS: \$\{\{ needs\.companion-windows\.result \}\}/u);
-  assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"/u);
+  assert.match(verify, /COMPANION_TEST: \$\{\{ needs\.companion-test\.result \}\}/u);
+  assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"[^\n]*"\$COMPANION_TEST"/u);
+});
+
+test('the extension gate distinguishes skipped, verified, and malformed selection', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const scope = job('scope');
+  const extension = job('extension-round-trip');
+  const verify = job('verify');
+  assert.ok(scope);
+  assert.ok(extension);
+  assert.ok(verify);
+  assert.match(scope, /did not report a valid \$key selection/u);
+  assert.match(
+    extension,
+    /outputs:\s*\n\s+verified: \$\{\{ steps\.acceptance\.outputs\.archive \}\}/u,
+  );
+  assert.match(extension, /did not report a valid extension selection/u);
+  assert.match(extension, /id: acceptance/u);
+  assert.match(extension, /Confirm extension acceptance artifact/u);
+  assert.match(verify, /SCOPE: \$\{\{ needs\.scope\.result \}\}/u);
+  assert.match(
+    verify,
+    /EXTENSION_VERIFIED: \$\{\{ needs\.extension-round-trip\.outputs\.verified \}\}/u,
+  );
+  assert.match(verify, /REQUIRED_EXTENSION: \$\{\{ needs\.scope\.outputs\.extension \}\}/u);
+  assert.match(verify, /true:success\)/u);
+  assert.match(verify, /false:success\)/u);
+  assert.match(verify, /grep -Eq '\^\[a-f0-9\]\{64\}\$'/u);
+  assert.match(verify, /test -z "\$EXTENSION_VERIFIED"/u);
+});
+
+test('optional native jobs stay gated by scope and are checked by the protected gate', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const browserDev = job('browser-dev');
+  const installerMacos = job('installer-macos');
+  const installerWindows = job('installer-windows');
+  const verify = job('verify');
+  assert.ok(browserDev);
+  assert.ok(installerMacos);
+  assert.ok(installerWindows);
+  assert.ok(verify);
+  assert.match(browserDev, /needs: scope[\s\S]*needs\.scope\.outputs\.browserDev == 'true'/u);
+  assert.match(installerMacos, /needs: scope[\s\S]*needs\.scope\.outputs\.installer == 'true'/u);
+  assert.match(installerWindows, /needs: scope[\s\S]*needs\.scope\.outputs\.installer == 'true'/u);
+  assert.match(verify, /REQUIRED_BROWSER_DEV: \$\{\{ needs\.scope\.outputs\.browserDev \}\}/u);
+  assert.match(verify, /REQUIRED_INSTALLER: \$\{\{ needs\.scope\.outputs\.installer \}\}/u);
+  assert.match(verify, /"\$REQUIRED_INSTALLER:\$INSTALLER_MACOS"/u);
+  assert.match(verify, /"\$REQUIRED_INSTALLER:\$INSTALLER_WINDOWS"/u);
 });
 
 test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {

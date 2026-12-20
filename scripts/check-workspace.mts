@@ -72,15 +72,24 @@ function runTask(task: Task): Promise<TaskResult> {
   });
 }
 
+const stages = [
+  'static',
+  'static-types',
+  'static-checks',
+  'coverage',
+  'architecture',
+  'architecture-core',
+  'architecture-api',
+  'other',
+  'other-browser',
+  'other-popup',
+  'other-tooling-a',
+  'other-tooling-b',
+];
 const stageIndex = process.argv.indexOf('--stage');
 const stage = stageIndex >= 0 ? process.argv[stageIndex + 1] : undefined;
-if (
-  stage !== undefined &&
-  !['static', 'static-types', 'static-checks', 'coverage', 'architecture', 'other'].includes(stage)
-) {
-  console.error(
-    'Usage: node scripts/check-workspace.mts [--stage static|static-types|static-checks|coverage|architecture|other]',
-  );
+if (stage !== undefined && !stages.includes(stage)) {
+  console.error(`Usage: node scripts/check-workspace.mts [--stage ${stages.join('|')}]`);
   process.exit(2);
 }
 
@@ -154,7 +163,9 @@ if (stage === 'static' || stage === 'static-types' || stage === 'static-checks')
   if (results.some((result) => result.code !== 0)) process.exitCode = 1;
 } else {
   const needsCompanionBuild =
-    stage !== 'architecture' && stage !== 'other' && !process.env.COSPACE_COMPANION_BIN;
+    !stage?.startsWith('architecture') &&
+    !stage?.startsWith('other') &&
+    !process.env.COSPACE_COMPANION_BIN;
   const companionBuild = needsCompanionBuild
     ? runTask({
         name: 'companion:build',
@@ -167,7 +178,7 @@ if (stage === 'static' || stage === 'static-types' || stage === 'static-checks')
   if (stage === 'coverage') {
     testEnv.COSPACE_CHECK_COVERAGE = '1';
     testEnv.COSPACE_CHECK_SUITE = 'coverage';
-  } else if (stage === 'architecture' || stage === 'other') {
+  } else if (stage?.startsWith('architecture') || stage?.startsWith('other')) {
     testEnv.COSPACE_CHECK_SUITE = stage;
     delete testEnv.COSPACE_CHECK_COVERAGE;
   }

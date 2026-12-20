@@ -5,20 +5,19 @@ interface CheckPaths {
   prefixes: readonly string[];
 }
 
-/**
- * Pull requests only add checks that the full workspace gate does not cover.
- * The packaged extension + Rust Companion round trip is a real external
- * process exercise; ordinary workspace tests already run in `npm run check`.
- */
+// Changes to selection or execution must exercise all conditional jobs.
+const checkInputs = [
+  '.github/workflows/ci.yml',
+  'scripts/check-pr-scope.mts',
+  'scripts/check-scope.mts',
+];
 const extension: CheckPaths = {
   files: [
     'package.json',
     'package-lock.json',
     'tsconfig.json',
-    '.github/workflows/ci.yml',
-    'scripts/check-pr-scope.mts',
+    ...checkInputs,
     'scripts/lib/cdp-page.mts',
-    'scripts/check-scope.mts',
     'scripts/lib/release-acceptance.mts',
     '.github/workflows/build-companion.yml',
     '.github/workflows/e2e-companion.yml',
@@ -67,11 +66,14 @@ const extension: CheckPaths = {
   ],
 };
 
+const installer: CheckPaths = {
+  files: [...checkInputs, 'test/release-install.test.ts'],
+  prefixes: ['install/', 'test/install-', 'packages/agent-contract/', 'packages/skill-install/'],
+};
+
 const browserDev: CheckPaths = {
   files: [
-    '.github/workflows/ci.yml',
-    'scripts/check-pr-scope.mts',
-    'scripts/check-scope.mts',
+    ...checkInputs,
     'scripts/dev-browser-extension.mts',
     'scripts/configure-workbuddy-browser-mcp.mts',
     'test/dev-skill.test.ts',
@@ -90,7 +92,11 @@ function matches(files: readonly string[], paths: CheckPaths): boolean {
 
 /** Select the checks a pull request needs in addition to the full workspace gate. */
 export function prChecks(files: readonly string[]) {
-  return { extension: matches(files, extension), browserDev: matches(files, browserDev) };
+  return {
+    extension: matches(files, extension),
+    browserDev: matches(files, browserDev),
+    installer: matches(files, installer),
+  };
 }
 
 if (import.meta.main) {

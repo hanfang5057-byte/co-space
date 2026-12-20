@@ -50,6 +50,7 @@ jobs:
     outputs:
       extension: ${{ steps.pr-checks.outputs.extension }}
       browserDev: ${{ steps.pr-checks.outputs.browserDev }}
+      installer: ${{ steps.pr-checks.outputs.installer }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -64,11 +65,20 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_SHA: ${{ github.sha }}
-        run: node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA" >> "$GITHUB_OUTPUT"
+        run: |
+          output="$(node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA")"
+          printf '%s\n' "$output"
+          for key in extension browserDev installer; do
+            value="$(printf '%s\n' "$output" | awk -F= -v key="$key" '$1 == key { print $2 }')"
+            case "$value" in
+              true|false) ;;
+              *) echo "::error::check-pr-scope did not report a valid $key selection"; exit 1 ;;
+            esac
+          done
+          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
 
   static-checks:
     name: Static checks
-    needs: scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -91,7 +101,6 @@ jobs:
 
   static-types:
     name: TypeScript and lint checks
-    needs: scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -106,7 +115,6 @@ jobs:
 
   tests:
     name: Coverage tests
-    needs: scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -122,11 +130,10 @@ jobs:
           key-suffix: workspace-tests
       - run: node scripts/check-workspace.mts --stage coverage
         env:
-          COSPACE_TEST_CONCURRENCY: '4'
+          COSPACE_TEST_CONCURRENCY: '6'
 
-  other-tests:
-    name: Other workspace tests
-    needs: scope
+  other-browser:
+    name: Other workspace tests (browser)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -137,13 +144,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: node scripts/check-workspace.mts --stage other
+      - run: node scripts/check-workspace.mts --stage other-browser
         env:
           COSPACE_TEST_CONCURRENCY: '4'
 
-  architecture:
-    name: Architecture tests
-    needs: scope
+  other-popup:
+    name: Other workspace tests (popup)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -154,13 +160,76 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: node scripts/check-workspace.mts --stage architecture
+      - run: node scripts/check-workspace.mts --stage other-popup
+        env:
+          COSPACE_TEST_CONCURRENCY: '4'
+
+  other-tooling-a:
+    name: Other workspace tests (tooling A)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-workspace.mts --stage other-tooling-a
+        env:
+          COSPACE_TEST_CONCURRENCY: '4'
+
+  other-tooling-b:
+    name: Other workspace tests (tooling B)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-workspace.mts --stage other-tooling-b
+        env:
+          COSPACE_TEST_CONCURRENCY: '4'
+
+  architecture-core:
+    name: Architecture tests (core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-workspace.mts --stage architecture-core
+        env:
+          COSPACE_TEST_CONCURRENCY: '4'
+
+  architecture-api:
+    name: Architecture tests (API)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-workspace.mts --stage architecture-api
         env:
           COSPACE_TEST_CONCURRENCY: '4'
 
   builds:
     name: Workspace builds and release surfaces
-    needs: scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -211,8 +280,8 @@ jobs:
 
   extension-round-trip:
     name: Verify extension with Rust Companion
-    needs: scope
-    if: needs.scope.outputs.extension == 'true'
+    outputs:
+      verified: ${{ steps.acceptance.outputs.archive }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -223,19 +292,54 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
-      - run: npm run build:browser-extension
-      - name: Verify the packaged extension archive
+      - name: Select pull request checks
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: |
+          output="$(node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA")"
+          extension="$(printf '%s\n' "$output" | awk -F= '$1 == "extension" { print $2 }')"
+          case "$extension" in
+            true|false) ;;
+            *) echo "::error::check-pr-scope did not report a valid extension selection"; exit 1 ;;
+          esac
+          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/cargo-cache
+        if: steps.scope.outputs.extension == 'true'
+        with:
+          key-suffix: companion-round-trip
+      - name: Build extension and Companion in parallel
+        if: steps.scope.outputs.extension == 'true'
         shell: bash
         run: |
+          cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml &
+          cargo_pid=$!
+          trap 'kill "$cargo_pid" 2>/dev/null || true' ERR
+          npm ci
+          npm run build:browser-extension
           package_dir="$RUNNER_TEMP/extension-package"
           rm -rf "$package_dir"
           mkdir -p "$package_dir"
           unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
           node scripts/verify-extension-package.mts "$package_dir" --store
+          if ! wait "$cargo_pid"; then
+            echo "::error::Companion build failed"
+            exit 1
+          fi
       - uses: ./.github/actions/companion-round-trip
+        id: acceptance
+        if: steps.scope.outputs.extension == 'true'
+        with:
+          prebuilt: 'true'
         env:
           COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
+      - name: Confirm extension acceptance artifact
+        if: steps.scope.outputs.extension == 'true'
+        env:
+          VERIFIED: ${{ steps.acceptance.outputs.archive }}
+        run: printf '%s' "$VERIFIED" | grep -Eq '^[a-f0-9]{64}$'
 
   browser-dev:
     needs: scope
@@ -252,6 +356,29 @@ jobs:
       - run: npm ci
       - run: npm run check:scope -- browser-dev
 
+  installer-macos:
+    needs: scope
+    if: needs.scope.outputs.installer == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps: &installer-steps
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Run installer regressions with PowerShell available
+        shell: pwsh
+        run: npm run check:scope -- installer
+
+  installer-windows:
+    needs: scope
+    if: needs.scope.outputs.installer == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps: *installer-steps
+
   # Keep the existing protected check present even when optional checks are not selected.
   verify:
     name: Verify workspace (ubuntu-latest, Node 24)
@@ -260,12 +387,19 @@ jobs:
       - static-checks
       - static-types
       - tests
-      - other-tests
-      - architecture
+      - other-browser
+      - other-popup
+      - other-tooling-a
+      - other-tooling-b
+      - architecture-core
+      - architecture-api
       - builds
       - extension-round-trip
       - browser-dev
+      - installer-macos
+      - installer-windows
       - companion-windows
+      - companion-test
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -274,32 +408,67 @@ jobs:
           STATIC_CHECKS: ${{ needs.static-checks.result }}
           STATIC_TYPES: ${{ needs.static-types.result }}
           TESTS: ${{ needs.tests.result }}
-          OTHER_TESTS: ${{ needs.other-tests.result }}
-          ARCHITECTURE: ${{ needs.architecture.result }}
+          OTHER_BROWSER: ${{ needs.other-browser.result }}
+          OTHER_POPUP: ${{ needs.other-popup.result }}
+          OTHER_TOOLING_A: ${{ needs.other-tooling-a.result }}
+          OTHER_TOOLING_B: ${{ needs.other-tooling-b.result }}
+          ARCHITECTURE_CORE: ${{ needs.architecture-core.result }}
+          ARCHITECTURE_API: ${{ needs.architecture-api.result }}
           BUILDS: ${{ needs.builds.result }}
           COMPANION_WINDOWS: ${{ needs.companion-windows.result }}
-          REQUIRED_EXTENSION: ${{ needs.scope.outputs.extension }}
+          COMPANION_TEST: ${{ needs.companion-test.result }}
+          SCOPE: ${{ needs.scope.result }}
           EXTENSION: ${{ needs.extension-round-trip.result }}
-          REQUIRED_BROWSER_DEV: ${{ needs.scope.outputs.browserDev }}
+          EXTENSION_VERIFIED: ${{ needs.extension-round-trip.outputs.verified }}
+          REQUIRED_EXTENSION: ${{ needs.scope.outputs.extension }}
           BROWSER_DEV: ${{ needs.browser-dev.result }}
+          REQUIRED_BROWSER_DEV: ${{ needs.scope.outputs.browserDev }}
+          REQUIRED_INSTALLER: ${{ needs.scope.outputs.installer }}
+          INSTALLER_MACOS: ${{ needs.installer-macos.result }}
+          INSTALLER_WINDOWS: ${{ needs.installer-windows.result }}
         run: |
-          for result in "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_TESTS" "$ARCHITECTURE" "$BUILDS" "$COMPANION_WINDOWS"; do
+          for result in "$SCOPE" "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_BROWSER" "$OTHER_POPUP" "$OTHER_TOOLING_A" "$OTHER_TOOLING_B" "$ARCHITECTURE_CORE" "$ARCHITECTURE_API" "$BUILDS" "$COMPANION_WINDOWS" "$COMPANION_TEST" "$EXTENSION"; do
             test "$result" = success
           done
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             case "$REQUIRED_EXTENSION:$EXTENSION" in
-              true:success|false:skipped) ;;
-              *) exit 1 ;;
+              true:success)
+                printf '%s' "$EXTENSION_VERIFIED" | grep -Eq '^[a-f0-9]{64}$' || {
+                  echo "::error::Extension acceptance was required but no verified artifact was reported."
+                  exit 1
+                }
+                ;;
+              false:success)
+                test -z "$EXTENSION_VERIFIED" || {
+                  echo "::error::Extension acceptance ran even though scope did not select it."
+                  exit 1
+                }
+                ;;
+              *)
+                echo "::error::Unexpected extension result: $REQUIRED_EXTENSION:$EXTENSION"
+                exit 1
+                ;;
             esac
-            case "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" in
-              true:success|false:skipped) ;;
-              *) exit 1 ;;
-            esac
+            for pair in "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" \
+                        "$REQUIRED_INSTALLER:$INSTALLER_MACOS" "$REQUIRED_INSTALLER:$INSTALLER_WINDOWS"; do
+              case "$pair" in
+                true:success|false:skipped) ;;
+                *) echo "Unexpected check result: $pair"; exit 1 ;;
+              esac
+            done
+          else
+            test -z "$EXTENSION_VERIFIED" || {
+              echo "::error::Extension acceptance ran outside a pull request."
+              exit 1
+            }
           fi
 
   companion:
     name: Verify Rust Companion (ubuntu-latest)
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: apps/cospace-companion/target-lint
+      COSPACE_COMPANION_PART: lint
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
@@ -307,13 +476,31 @@ jobs:
           node-version: 24
       - uses: ./.github/actions/cargo-cache
         with:
-          key-suffix: companion
+          key-suffix: companion-lint
+          target-dir: apps/cospace-companion/target-lint
       # GitHub's Ubuntu image ships rustup with the stable toolchain, so this job
       # needs no third-party action. The crate's MSRV is documented in Cargo.toml;
       # building on stable keeps the lint surface current.
       - run: rustup component add rustfmt clippy
       # Replays the recorded MCP contract against the Rust binary, including the
       # error envelopes and the embedded catalog; no Node build is required.
+      - run: npm run check:scope -- companion
+
+  companion-test:
+    name: Verify Rust Companion tests
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: apps/cospace-companion/target-test
+      COSPACE_COMPANION_PART: test
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - uses: ./.github/actions/cargo-cache
+        with:
+          key-suffix: companion-test
+          target-dir: apps/cospace-companion/target-test
       - run: npm run check:scope -- companion
 
   companion-windows:

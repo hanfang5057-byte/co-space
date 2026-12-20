@@ -1,5 +1,10 @@
 name: Verify extension with Rust Companion
 description: Use the built extension to verify Native Messaging and the MCP review flow
+inputs:
+  prebuilt:
+    description: Companion binary was already built by the caller job
+    required: false
+    default: 'false'
 outputs:
   archive:
     description: SHA-256 of the extension ZIP after successful acceptance
@@ -7,7 +12,8 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+    - if: inputs.prebuilt != 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: |
           ~/.cargo/registry
@@ -18,18 +24,24 @@ runs:
           ${{ runner.os }}-cargo-companion-round-trip-
     - name: Build Companion and install Chrome for Testing
       shell: bash
+      env:
+        PREBUILT: ${{ inputs.prebuilt }}
       run: |
-        cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml &
-        cargo_pid=$!
+        if [ "$PREBUILT" != "true" ]; then
+          cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml &
+          cargo_pid=$!
+        fi
         npx --yes @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/browsers"
         chrome="$(find "$RUNNER_TEMP/browsers" -type f -name chrome -path '*chrome-linux64*' -print -quit)"
         if [ ! -x "$chrome" ]; then
           echo "::error::Chrome for Testing was not installed"
-          kill "$cargo_pid" 2>/dev/null || true
-          wait "$cargo_pid" 2>/dev/null || true
+          if [ -n "${cargo_pid:-}" ]; then
+            kill "$cargo_pid" 2>/dev/null || true
+            wait "$cargo_pid" 2>/dev/null || true
+          fi
           exit 1
         fi
-        if ! wait "$cargo_pid"; then
+        if [ -n "${cargo_pid:-}" ] && ! wait "$cargo_pid"; then
           echo "::error::Companion build failed"
           exit 1
         fi
