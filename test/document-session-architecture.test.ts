@@ -18,17 +18,19 @@ import type { ReviewDocument } from '../packages/adapter-contract/src/index.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 
+let cachedSources: Promise<Array<{ file: string; source: string }>> | undefined;
 async function sessionSources() {
-  return [
-    {
+  cachedSources ??= Promise.all([
+    readFile(path.join(root, DOCUMENT_SESSION_CONTROLLER_FILE), 'utf8').then((source) => ({
       file: DOCUMENT_SESSION_CONTROLLER_FILE,
-      source: await readFile(path.join(root, DOCUMENT_SESSION_CONTROLLER_FILE), 'utf8'),
-    },
-    {
+      source,
+    })),
+    readFile(path.join(root, DOCUMENT_SESSION_STATE_FILE), 'utf8').then((source) => ({
       file: DOCUMENT_SESSION_STATE_FILE,
-      source: await readFile(path.join(root, DOCUMENT_SESSION_STATE_FILE), 'utf8'),
-    },
-  ];
+      source,
+    })),
+  ]);
+  return cachedSources;
 }
 
 test('the real controller and state modules pass the dependency and host-independence gate', async () => {

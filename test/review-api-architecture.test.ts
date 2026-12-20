@@ -26,19 +26,19 @@ async function sources(directory: string): Promise<ReviewApiSource[]> {
   return found;
 }
 
+let cachedSources: Promise<ReviewApiSource[]> | undefined;
 async function workspaceSources(): Promise<ReviewApiSource[]> {
-  return (
-    await Promise.all(
-      [
-        'packages/adapter-contract/src',
-        'packages/host-api/src',
-        'packages/review-ui/src',
-        'packages/transport-http',
-        'apps/browser-extension',
-        'adapters/dsh',
-      ].map(sources),
-    )
-  ).flat();
+  cachedSources ??= Promise.all(
+    [
+      'packages/adapter-contract/src',
+      'packages/host-api/src',
+      'packages/review-ui/src',
+      'packages/transport-http',
+      'apps/browser-extension',
+      'adapters/dsh',
+    ].map(sources),
+  ).then((groups) => groups.flat());
+  return cachedSources;
 }
 
 function changed(

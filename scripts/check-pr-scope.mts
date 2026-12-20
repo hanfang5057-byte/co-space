@@ -38,6 +38,7 @@ const extension: CheckPaths = {
     'scripts/verify-extension-package.mts',
   ],
   prefixes: [
+    '.github/actions/cargo-cache/',
     '.github/actions/companion-round-trip/',
     'apps/browser-extension/',
     'apps/cospace-companion/',

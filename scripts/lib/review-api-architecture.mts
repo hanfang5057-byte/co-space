@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import ts from 'typescript';
 import { REVIEW_API_METHODS } from '../../packages/adapter-contract/src/index.ts';
 import { assertReviewApiKernelAccess, type ReviewApiSource } from './review-api-kernel-access.mts';
 
@@ -21,6 +22,7 @@ const containsDoubleCast = (source: string): boolean =>
 export function assertReviewApiArchitecture(
   files: readonly ReviewApiSource[],
   root: string = path.resolve(import.meta.dirname, '../..'),
+  providedProgram?: ts.Program,
 ): void {
   const byFile = new Map(files.map(({ file, source }) => [file, source]));
   const sourceOf = (file: string): string => {
@@ -163,5 +165,5 @@ export function assertReviewApiArchitecture(
     );
   }
 
-  assertReviewApiKernelAccess(files, root);
+  assertReviewApiKernelAccess(files, root, providedProgram);
 }

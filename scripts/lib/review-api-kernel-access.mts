@@ -76,8 +76,12 @@ function isInsideHandlerRegistry(node: ts.Node): boolean {
  * destructuring, string-literal computed access, and differently named kernel
  * methods are all governed without a method-name regex list.
  */
-export function assertReviewApiKernelAccess(files: readonly ReviewApiSource[], root: string): void {
-  const program = createTypeScriptSourceProgram(files, root);
+export function assertReviewApiKernelAccess(
+  files: readonly ReviewApiSource[],
+  root: string,
+  providedProgram?: ts.Program,
+): void {
+  const program = providedProgram ?? createTypeScriptSourceProgram(files, root);
   const checker = program.getTypeChecker();
   const violations: string[] = [];
 
