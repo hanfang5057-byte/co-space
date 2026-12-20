@@ -129,7 +129,6 @@ function Get-InstallFileState {
   }
   return [pscustomobject]@{
     Length = $item.Length
-    CreationTimeUtcTicks = $item.CreationTimeUtc.Ticks
     LastWriteTimeUtcTicks = $item.LastWriteTimeUtc.Ticks
     Sha256 = (Get-FileHash -LiteralPath $LiteralPath -Algorithm SHA256).Hash.ToLowerInvariant()
   }
@@ -146,7 +145,6 @@ function Test-InstallFileState {
   }
   return (
     $current.Length -eq $Expected.Length -and
-    $current.CreationTimeUtcTicks -eq $Expected.CreationTimeUtcTicks -and
     $current.LastWriteTimeUtcTicks -eq $Expected.LastWriteTimeUtcTicks -and
     $current.Sha256 -eq $Expected.Sha256
   )
@@ -181,7 +179,9 @@ function Restore-InstallChanges {
       }
     }
     catch {
-      $residual += $change.Path
+      $message = $_.Exception.Message
+      $residual += "$($change.Path): $message"
+      [Console]::Error.WriteLine("CoSpace install rollback error for $($change.Path): $message")
     }
   }
   return [pscustomobject]@{ Residual = @($residual); Conflict = $conflict }
@@ -242,22 +242,23 @@ try {
         }
       }
       Copy-Item -LiteralPath $candidate -Destination $next
+      # Stamp the staged file, not the destination: ReplaceFile keeps the
+      # replacement file's last write time, so ownership never depends on a
+      # post-commit read of a path another process may already have changed.
+      $stamp = [DateTime]::UtcNow
+      if ($null -ne $previousWrite -and $stamp -le $previousWrite) {
+        $stamp = $previousWrite.AddTicks(1)
+      }
+      [IO.File]::SetLastWriteTimeUtc($next, $stamp)
+      $storedStamp = (Get-Item -LiteralPath $next -Force).LastWriteTimeUtc
+      if ($null -ne $previousWrite -and $storedStamp -eq $previousWrite) {
+        [IO.File]::SetLastWriteTimeUtc($next, $storedStamp.AddSeconds(1))
+      }
+      $state = Get-InstallFileState -LiteralPath $next
       if (Test-Path -LiteralPath $destination) {
         [IO.File]::Replace($next, $destination, $backup)
       } else {
         [IO.File]::Move($next, $destination)
-      }
-      try {
-        $stamp = [DateTime]::UtcNow
-        if ($null -ne $previousWrite -and $stamp -le $previousWrite) {
-          $stamp = $previousWrite.AddTicks(1)
-        }
-        [IO.File]::SetLastWriteTimeUtc($destination, $stamp)
-        $state = Get-InstallFileState -LiteralPath $destination
-      }
-      catch {
-        $changes = @(@{ Path = $destination; Backup = $backup; State = $null }) + $changes
-        throw
       }
       $changes = @(@{ Path = $destination; Backup = $backup; State = $state }) + $changes
     }

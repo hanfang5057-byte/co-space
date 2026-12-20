@@ -45,7 +45,7 @@ src=\${url#file://}
 cp "$src" "$out"
 `;
 
-type BinaryMode = 'ok' | 'pause-fail' | 'pause-once-fail';
+type BinaryMode = 'ok' | 'fail' | 'pause-fail' | 'pause-once-fail';
 
 function fakeBinaryScript(version: string, mode: BinaryMode): string {
   const register = `if [ -n "$COSPACE_TEST_REGISTRATION" ]; then
@@ -53,6 +53,7 @@ function fakeBinaryScript(version: string, mode: BinaryMode): string {
 fi
 exit 0`;
   if (mode === 'ok') return `#!/bin/sh\n${register}\n`;
+  if (mode === 'fail') return '#!/bin/sh\nexit 1\n';
   const pause = `if [ -n "$COSPACE_TEST_SYNC" ]; then
   printf '%s\\n' '${version}' > "$COSPACE_TEST_SYNC/ready-${version}"
   wait_count=0
@@ -82,6 +83,7 @@ interface Sandbox {
   installRoot: string;
   entry: string;
   skillDir: string;
+  extraEnv: Record<string, string>;
 }
 
 /** Build a local download site with the requested Companion versions. */
@@ -141,6 +143,7 @@ async function createSandbox(versions: Record<string, BinaryMode>): Promise<Sand
     installRoot,
     entry: path.join(installRoot, 'bin/cospace-companion'),
     skillDir: path.join(home, '.workbuddy/skills/cospace-review'),
+    extraEnv: {},
   };
 }
 
@@ -155,6 +158,7 @@ function installerEnv(sandbox: Sandbox): NodeJS.ProcessEnv {
     TMPDIR: sandbox.tmp,
     COSPACE_TEST_SYNC: sandbox.sync,
     COSPACE_TEST_REGISTRATION: sandbox.registration,
+    ...sandbox.extraEnv,
   };
 }
 
@@ -520,24 +524,184 @@ test(
   },
 );
 
-test('a lock left by a dead or malformed installer does not block a retry', { skip }, async () => {
-  for (const lockContent of [`${deadProcessId()}:0\n`, 'not-a-pid\n']) {
-    const sandbox = await createSandbox({ '1.0.1': 'ok' });
+test(
+  'a stale or empty installer lock is reclaimed, while an unsafe lock is preserved',
+  { skip },
+  async () => {
+    const deadSandbox = await createSandbox({ '1.0.1': 'ok' });
     try {
-      await mkdir(sandbox.installRoot, { recursive: true });
-      await writeFile(path.join(sandbox.installRoot, '.install.lock'), lockContent);
-      const result = runInstall(sandbox, '1.0.1');
+      const lockDir = path.join(deadSandbox.installRoot, '.install.lock');
+      await mkdir(lockDir, { recursive: true });
+      await writeFile(path.join(lockDir, `owner.${deadProcessId()}.0`), 'owner\n');
+      const result = runInstall(deadSandbox, '1.0.1');
       assert.equal(result.status, 0, result.stderr);
       assert.equal(
-        await entryTarget(sandbox),
-        path.join(sandbox.installRoot, 'versions/1.0.1/cospace-companion'),
+        await entryTarget(deadSandbox),
+        path.join(deadSandbox.installRoot, 'versions/1.0.1/cospace-companion'),
       );
-      assert.equal(await exists(path.join(sandbox.installRoot, '.install.lock')), false);
+      assert.equal(await exists(lockDir), false);
+    } finally {
+      await rm(deadSandbox.root, { recursive: true, force: true });
+    }
+
+    const emptySandbox = await createSandbox({ '1.0.1': 'ok' });
+    try {
+      const lockDir = path.join(emptySandbox.installRoot, '.install.lock');
+      await mkdir(lockDir, { recursive: true });
+      const result = runInstall(emptySandbox, '1.0.1');
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(await exists(lockDir), false);
+    } finally {
+      await rm(emptySandbox.root, { recursive: true, force: true });
+    }
+
+    const unsafeSandbox = await createSandbox({ '1.0.1': 'ok' });
+    try {
+      const lockDir = path.join(unsafeSandbox.installRoot, '.install.lock');
+      await mkdir(lockDir, { recursive: true });
+      await writeFile(path.join(lockDir, 'unexpected-entry'), 'foreign\n');
+      const result = runInstall(unsafeSandbox, '1.0.1');
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /unsafe installation lock/);
+      assert.equal(await exists(path.join(lockDir, 'unexpected-entry')), true);
+      assert.equal(await exists(unsafeSandbox.entry), false);
+    } finally {
+      await rm(unsafeSandbox.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'concurrent reclaimers of one stale lock let at most one installer enter',
+  { skip },
+  async () => {
+    const sandbox = await createSandbox({ '1.0.0': 'pause-fail' });
+    const target100 = path.join(sandbox.installRoot, 'versions/1.0.0/cospace-companion');
+    const lockDir = path.join(sandbox.installRoot, '.install.lock');
+    const runs: PausedInstall[] = [];
+    try {
+      await mkdir(lockDir, { recursive: true });
+      await writeFile(path.join(lockDir, `owner.${deadProcessId()}.0`), 'owner\n');
+      const exited = new Set<number>();
+      for (let index = 0; index < 4; index += 1) {
+        const run = startPausedInstall(sandbox, '1.0.0');
+        runs.push(run);
+        void run.result.then(() => exited.add(index));
+      }
+      await waitForFile(path.join(sandbox.sync, 'ready-1.0.0'), 20_000);
+      const deadline = Date.now() + 20_000;
+      while (exited.size < 3) {
+        if (Date.now() > deadline) {
+          throw new Error(
+            `Only ${exited.size} competing installers exited; the lock did not exclude them.`,
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(exited.size, 3);
+      const winnerIndex = runs.findIndex((_, index) => !exited.has(index));
+      assert.ok(winnerIndex >= 0);
+      assert.equal(await entryTarget(sandbox), target100);
+      assert.equal((await lstat(lockDir)).isDirectory(), true);
+      const entries = await readdir(lockDir);
+      assert.equal(entries.length, 1);
+      assert.match(entries[0]!, /^owner\.\d+\.[0-9A-Za-z]+$/u);
+
+      const winner = await releasePausedInstall(sandbox, '1.0.0', runs[winnerIndex]!);
+      assert.notEqual(winner.status, 0);
+      assert.match(winner.stderr, /Binary and entry rolled back/);
+      const results = await Promise.all(runs.map((run) => run.result));
+      assert.equal(
+        results.filter((result) => /Binary and entry rolled back/.test(result.stderr)).length,
+        1,
+      );
+      for (const result of results) {
+        assert.notEqual(result.status, 0);
+        if (!/Binary and entry rolled back/.test(result.stderr)) {
+          assert.match(
+            result.stderr,
+            /another CoSpace installation is already running|installation lock changed while acquiring it|could not acquire the installation lock/,
+          );
+        }
+        assert.doesNotMatch(result.stderr, /changed outside this installation/);
+      }
+      assert.equal(await entryTarget(sandbox), null);
+      assert.equal(await exists(target100), false);
+      assert.equal(await exists(lockDir), false);
+    } finally {
+      for (const run of runs) {
+        await stopPausedInstall(sandbox, '1.0.0', run);
+      }
+      await rm(sandbox.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'external writes at the commit boundary are not adopted as transaction output',
+  { skip },
+  async () => {
+    const sandbox = await createSandbox({ '1.0.0': 'fail' });
+    const target090 = path.join(sandbox.installRoot, 'versions/0.9.0/cospace-companion');
+    const target100 = path.join(sandbox.installRoot, 'versions/1.0.0/cospace-companion');
+    const externalTarget = path.join(sandbox.installRoot, 'versions/9.9.9/external');
+    const boundaryBytes = path.join(sandbox.root, 'boundary-bytes');
+    const realMv = spawnSync('sh', ['-c', 'command -v mv'], { encoding: 'utf8' }).stdout.trim();
+    try {
+      assert.ok(realMv, 'the boundary test needs mv');
+      await externalInstall(sandbox, '0.9.0', 'old-0.9.0-bytes\n', '0.9.0');
+      await mkdir(path.dirname(externalTarget), { recursive: true });
+      await writeFile(externalTarget, 'external-target\n');
+      await writeFile(boundaryBytes, fakeBinaryScript('1.0.0', 'fail'));
+      sandbox.extraEnv.COSPACE_TEST_BOUNDARY_BYTES = boundaryBytes;
+      sandbox.extraEnv.COSPACE_TEST_BOUNDARY_ENTRY_TARGET = externalTarget;
+
+      const shimMv = `#!/bin/sh
+REAL_MV="${realMv}"
+dest=
+for arg in "$@"; do dest=$arg; done
+is_target=no
+is_entry=no
+case "$dest" in
+  */versions/*/cospace-companion) is_target=yes ;;
+  */bin/cospace-companion) is_entry=yes ;;
+esac
+"$REAL_MV" "$@" || exit $?
+if [ "$is_target" = yes ] && [ ! -f "$COSPACE_TEST_SYNC/boundary-target" ]; then
+  : > "$COSPACE_TEST_SYNC/boundary-target"
+  cp "$COSPACE_TEST_BOUNDARY_BYTES" "$dest.boundary.tmp" || exit 1
+  "$REAL_MV" -f "$dest.boundary.tmp" "$dest" || exit 1
+fi
+if [ "$is_entry" = yes ] && [ ! -f "$COSPACE_TEST_SYNC/boundary-entry" ]; then
+  : > "$COSPACE_TEST_SYNC/boundary-entry"
+  ln -s "$COSPACE_TEST_BOUNDARY_ENTRY_TARGET" "$dest.boundary.tmp" || exit 1
+  "$REAL_MV" -f "$dest.boundary.tmp" "$dest" || exit 1
+fi
+exit 0
+`;
+      const shimPath = path.join(sandbox.root, 'shim/mv');
+      await writeFile(shimPath, shimMv);
+      await chmod(shimPath, 0o755);
+
+      const failed = runInstall(sandbox, '1.0.0');
+      assert.notEqual(failed.status, 0);
+      assert.equal((failed.stderr.match(/changed outside this installation/g) ?? []).length, 2);
+      assert.match(failed.stderr, /recovery backups:/);
+      assert.match(failed.stderr, /Skill not run/);
+      assert.equal(await exists(path.join(sandbox.sync, 'boundary-target')), true);
+      assert.equal(await exists(path.join(sandbox.sync, 'boundary-entry')), true);
+      assert.equal(await readFile(target100, 'utf8'), fakeBinaryScript('1.0.0', 'fail'));
+      assert.equal(await entryTarget(sandbox), externalTarget);
+      assert.equal(await readFile(sandbox.registration, 'utf8'), '0.9.0\n');
+      assert.equal(await skillInstalled(sandbox), false);
+      const kept = await journals(sandbox);
+      assert.equal(kept.length, 1);
+      assert.equal(await readlink(path.join(kept[0]!, 'entry')), target090);
     } finally {
       await rm(sandbox.root, { recursive: true, force: true });
     }
-  }
-});
+  },
+);
 
 const powershellConcurrencyHarness = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -566,7 +730,9 @@ $external = Join-Path $work 'external.exe'
 $state = Get-InstallFileState -LiteralPath $target
 [IO.File]::WriteAllText($backup, 'old-bytes')
 $rollback = Restore-InstallChanges -Changes @(@{ Path = $target; Backup = $backup; State = $state })
-if ($rollback.Conflict -or @($rollback.Residual).Count) { throw 'A clean change did not roll back.' }
+if ($rollback.Conflict -or @($rollback.Residual).Count) {
+  throw "A clean change did not roll back: conflict=$($rollback.Conflict); residual=$($rollback.Residual -join '; ')"
+}
 if ([IO.File]::ReadAllText($target) -ne 'old-bytes') { throw 'The previous file was not restored.' }
 
 $deleteTarget = Join-Path $work 'delete.exe'
@@ -574,19 +740,41 @@ $missingBackup = Join-Path $work 'missing-backup.exe'
 [IO.File]::WriteAllText($deleteTarget, 'fresh-bytes')
 $state = Get-InstallFileState -LiteralPath $deleteTarget
 $rollback = Restore-InstallChanges -Changes @(@{ Path = $deleteTarget; Backup = $missingBackup; State = $state })
-if ($rollback.Conflict -or @($rollback.Residual).Count) { throw 'A fresh file did not roll back.' }
+if ($rollback.Conflict -or @($rollback.Residual).Count) {
+  throw "A fresh file did not roll back: conflict=$($rollback.Conflict); residual=$($rollback.Residual -join '; ')"
+}
 if (Test-Path -LiteralPath $deleteTarget) { throw 'The fresh file was not removed.' }
 
 [IO.File]::WriteAllText($target, 'installed-bytes')
 $state = Get-InstallFileState -LiteralPath $target
 [IO.File]::WriteAllText($backup, 'old-bytes')
 [IO.File]::WriteAllText($external, 'installed-bytes')
+[IO.File]::SetLastWriteTimeUtc($external, [DateTime]::FromFileTimeUtc($state.LastWriteTimeUtcTicks).AddSeconds(5))
 [IO.File]::Delete($target)
 [IO.File]::Move($external, $target)
-$rollback = Restore-InstallChanges -Changes @(@{ Path = $target; Backup = $backup; State = $state })
-if (-not $rollback.Conflict -or @($rollback.Residual).Count) { throw 'An external replacement was not reported as a conflict.' }
-if ([IO.File]::ReadAllText($target) -ne 'installed-bytes') { throw 'The external file was overwritten.' }
-if ([IO.File]::ReadAllText($backup) -ne 'old-bytes') { throw 'The recovery backup was lost.' }
+
+$entry = Join-Path $work 'entry.exe'
+$entryBackup = Join-Path $work 'entry-backup.exe'
+$entryExternal = Join-Path $work 'entry-external.exe'
+[IO.File]::WriteAllText($entry, 'installed-bytes')
+$entryState = Get-InstallFileState -LiteralPath $entry
+[IO.File]::WriteAllText($entryBackup, 'old-entry')
+[IO.File]::WriteAllText($entryExternal, 'installed-bytes')
+[IO.File]::SetLastWriteTimeUtc($entryExternal, [DateTime]::FromFileTimeUtc($entryState.LastWriteTimeUtcTicks).AddSeconds(5))
+[IO.File]::Delete($entry)
+[IO.File]::Move($entryExternal, $entry)
+
+$rollback = Restore-InstallChanges -Changes @(
+  @{ Path = $target; Backup = $backup; State = $state },
+  @{ Path = $entry; Backup = $entryBackup; State = $entryState }
+)
+if (-not $rollback.Conflict -or @($rollback.Residual).Count) {
+  throw "External replacements were not reported as conflicts: conflict=$($rollback.Conflict); residual=$($rollback.Residual -join '; ')"
+}
+if ([IO.File]::ReadAllText($target) -ne 'installed-bytes') { throw 'The external target file was overwritten.' }
+if ([IO.File]::ReadAllText($entry) -ne 'installed-bytes') { throw 'The external entry file was overwritten.' }
+if ([IO.File]::ReadAllText($backup) -ne 'old-bytes') { throw 'The target recovery backup was lost.' }
+if ([IO.File]::ReadAllText($entryBackup) -ne 'old-entry') { throw 'The entry recovery backup was lost.' }
 Write-Output 'POWERSHELL_CONCURRENCY_OK'
 `;
 

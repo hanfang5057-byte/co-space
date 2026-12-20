@@ -158,64 +158,93 @@ path_identity() {
 release_install_lock() {
   if [ "${LOCK_HELD:-no}" = yes ]; then
     LOCK_HELD=no
-    if [ -f "$LOCK_FILE" ] && [ ! -L "$LOCK_FILE" ]; then
-      LOCK_CURRENT=$(cat "$LOCK_FILE" 2>/dev/null || true)
-      if [ "$LOCK_CURRENT" = "$LOCK_TOKEN" ]; then
-        rm -f "$LOCK_FILE" || true
-      fi
+    if [ -d "$LOCK_DIR" ] && [ ! -L "$LOCK_DIR" ]; then
+      rm -f "$LOCK_DIR/$LOCK_ENTRY" 2>/dev/null || true
+      rmdir "$LOCK_DIR" 2>/dev/null || true
     fi
   fi
 }
 
-# Serialize installers on one installation root. A lock left by a dead process
-# is reclaimed atomically so a crash cannot block future installs forever.
+# Serialize installers on one installation root. The lock is a directory whose
+# owner file name carries the owning pid. Stale cleanup removes only that exact
+# owner file and then rmdirs an empty directory, so a concurrent reclaimer can
+# never move or delete a valid lock that replaced the stale one.
 acquire_install_lock() {
-  LOCK_FILE="$INSTALL_ROOT/.install.lock"
-  LOCK_TOKEN="$$:$(date +%s)"
+  LOCK_DIR="$INSTALL_ROOT/.install.lock"
+  LOCK_NONCE_FILE=$(mktemp "${TMPDIR:-/tmp}/cospace-lock.XXXXXX") ||
+    fail 'could not create an installation lock token'
+  LOCK_NONCE=${LOCK_NONCE_FILE##*.}
+  rm -f "$LOCK_NONCE_FILE"
+  LOCK_ENTRY="owner.$$.$LOCK_NONCE"
   LOCK_HELD=no
   LOCK_ATTEMPT=0
-  while [ "$LOCK_ATTEMPT" -lt 4 ]; do
+  while [ "$LOCK_ATTEMPT" -lt 8 ]; do
     LOCK_ATTEMPT=$((LOCK_ATTEMPT + 1))
-    LOCK_TEMP="$INSTALL_ROOT/.install.lock.$$.$LOCK_ATTEMPT"
-    rm -f "$LOCK_TEMP"
-    if (umask 077; printf '%s\n' "$LOCK_TOKEN" > "$LOCK_TEMP") 2>/dev/null; then
-      if ln "$LOCK_TEMP" "$LOCK_FILE" 2>/dev/null; then
-        rm -f "$LOCK_TEMP"
-        LOCK_HELD=yes
-        return 0
+    if [ -L "$LOCK_DIR" ] || { [ -e "$LOCK_DIR" ] && [ ! -d "$LOCK_DIR" ]; }; then
+      fail "unsafe installation lock at $LOCK_DIR; inspect and remove it before retrying"
+    fi
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      LOCK_CREATED_ID=$(path_identity "$LOCK_DIR") || {
+        fail "installation lock changed while acquiring it; rerun this installer"
+      }
+      if (umask 077; printf '%s\n' "$LOCK_ENTRY" > "$LOCK_DIR/$LOCK_ENTRY") 2>/dev/null; then
+        LOCK_CURRENT_ID=$(path_identity "$LOCK_DIR" || true)
+        LOCK_CURRENT_ENTRY=$(ls -A "$LOCK_DIR" 2>/dev/null || true)
+        if [ "$LOCK_CURRENT_ID" = "$LOCK_CREATED_ID" ] && [ "$LOCK_CURRENT_ENTRY" = "$LOCK_ENTRY" ]; then
+          LOCK_HELD=yes
+          return 0
+        fi
       fi
-      rm -f "$LOCK_TEMP"
+      rm -f "$LOCK_DIR/$LOCK_ENTRY" 2>/dev/null || true
+      rmdir "$LOCK_DIR" 2>/dev/null || true
+      fail "installation lock changed while acquiring it; rerun this installer"
     fi
-    if [ -L "$LOCK_FILE" ] || { [ -e "$LOCK_FILE" ] && [ ! -f "$LOCK_FILE" ]; }; then
-      fail "unsafe installation lock at $LOCK_FILE; inspect and remove it before retrying"
+    if [ ! -d "$LOCK_DIR" ] || [ -L "$LOCK_DIR" ]; then
+      continue
     fi
-    if [ -f "$LOCK_FILE" ]; then
-      LOCK_OWNER=$(cat "$LOCK_FILE" 2>/dev/null || true)
-      LOCK_OWNER_PID=${LOCK_OWNER%%:*}
-      case "$LOCK_OWNER_PID" in
-        ''|*[!0-9]*) LOCK_OWNER_PID= ;;
+    LOCK_ENTRIES=$(ls -A "$LOCK_DIR" 2>/dev/null) || continue
+    if [ -z "$LOCK_ENTRIES" ]; then
+      # An interrupted mkdir leaves an empty directory; give a live owner a
+      # moment to record its entry before removing it atomically.
+      sleep 1
+      rmdir "$LOCK_DIR" 2>/dev/null || true
+      continue
+    fi
+    LOCK_LIVE=no
+    LOCK_STALE_ENTRIES=
+    LOCK_UNSAFE=no
+    for LOCK_NAME in $LOCK_ENTRIES; do
+      case "$LOCK_NAME" in
+        owner.*.*) ;;
+        *) LOCK_UNSAFE=yes; break ;;
       esac
-      if [ -n "$LOCK_OWNER_PID" ] && kill -0 "$LOCK_OWNER_PID" 2>/dev/null; then
-        fail "another CoSpace installation is already running (pid $LOCK_OWNER_PID); wait for it to finish and rerun this installer"
+      LOCK_REST=${LOCK_NAME#owner.}
+      LOCK_PID=${LOCK_REST%%.*}
+      LOCK_NONCE=${LOCK_REST#*.}
+      case "$LOCK_PID" in
+        ''|*[!0-9]*) LOCK_UNSAFE=yes; break ;;
+      esac
+      case "$LOCK_NONCE" in
+        ''|*[!0-9A-Za-z]*) LOCK_UNSAFE=yes; break ;;
+      esac
+      if kill -0 "$LOCK_PID" 2>/dev/null; then
+        LOCK_LIVE=yes
+      else
+        LOCK_STALE_ENTRIES="$LOCK_STALE_ENTRIES $LOCK_NAME"
       fi
-      LOCK_STALE="$INSTALL_ROOT/.install.lock.stale.$$.$LOCK_ATTEMPT"
-      rm -f "$LOCK_STALE"
-      if mv -f "$LOCK_FILE" "$LOCK_STALE" 2>/dev/null; then
-        LOCK_MOVED=$(cat "$LOCK_STALE" 2>/dev/null || true)
-        if [ "$LOCK_MOVED" = "$LOCK_OWNER" ]; then
-          rm -f "$LOCK_STALE"
-          continue
-        fi
-        if ln "$LOCK_STALE" "$LOCK_FILE" 2>/dev/null; then
-          rm -f "$LOCK_STALE"
-        else
-          rm -f "$LOCK_STALE"
-        fi
-        fail 'another CoSpace installation started while checking the lock; wait for it to finish and rerun this installer'
-      fi
+    done
+    if [ "$LOCK_UNSAFE" = yes ]; then
+      fail "unsafe installation lock at $LOCK_DIR; inspect and remove it before retrying"
     fi
+    if [ "$LOCK_LIVE" = yes ]; then
+      fail "another CoSpace installation is already running; wait for it to finish and rerun this installer"
+    fi
+    for LOCK_NAME in $LOCK_STALE_ENTRIES; do
+      rm -f "$LOCK_DIR/$LOCK_NAME" 2>/dev/null || true
+    done
+    rmdir "$LOCK_DIR" 2>/dev/null || true
   done
-  fail "could not acquire the installation lock at $LOCK_FILE; remove it if no other installer is running and rerun"
+  fail "could not acquire the installation lock at $LOCK_DIR; remove it if no other installer is running and rerun"
 }
 
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -335,7 +364,8 @@ entry_still_owned() {
   [ -L "$BIN_LINK" ] || return 1
   [ -n "$ENTRY_ID" ] || return 1
   CURRENT_ENTRY_ID=$(path_identity "$BIN_LINK") || return 1
-  [ "$CURRENT_ENTRY_ID" = "$ENTRY_ID" ]
+  [ "$CURRENT_ENTRY_ID" = "$ENTRY_ID" ] || return 1
+  [ "$(readlink "$BIN_LINK")" = "$ENTRY_TARGET" ]
 }
 rollback_install() {
   status=$?
@@ -376,6 +406,7 @@ changed_entry=no
 TARGET_ID=
 TARGET_SHA=
 ENTRY_ID=
+ENTRY_TARGET=
 trap rollback_install EXIT
 trap 'exit 1' HUP INT TERM
 if [ -L "$BIN_LINK" ]; then
@@ -390,15 +421,14 @@ if [ -e "$TARGET_BIN" ]; then
 fi
 TARGET_SHA=$(sha256_of "$STAGED") || fail 'could not calculate the staged binary checksum'
 cp -p "$STAGED" "$JOURNAL/new"
+TARGET_ID=$(path_identity "$JOURNAL/new") || fail 'could not record the staged binary identity'
 ln -s "$TARGET_BIN" "$JOURNAL/link"
+ENTRY_TARGET="$TARGET_BIN"
+ENTRY_ID=$(path_identity "$JOURNAL/link") || fail 'could not record the staged entry identity'
 mv -f "$JOURNAL/new" "$TARGET_BIN"
 changed_target=yes
-TARGET_ID=$(path_identity "$TARGET_BIN" || true)
-[ -n "$TARGET_ID" ] || fail 'could not verify the installed binary'
 mv -f "$JOURNAL/link" "$BIN_LINK"
 changed_entry=yes
-ENTRY_ID=$(path_identity "$BIN_LINK" || true)
-[ -n "$ENTRY_ID" ] || fail 'could not verify the installed entry'
 
 set -- install-host
 if [ -n "$BROWSERS" ]; then
