@@ -45,23 +45,189 @@ interface ChangeSet {
 const DB_NAME = 'cospace-review-prototype';
 const DB_VERSION = 4;
 
+interface OpenWaiter {
+  resolve(db: IDBDatabase): void;
+  reject(error: unknown): void;
+  timeoutMs: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface PendingOpen {
+  readonly factory: IDBFactory;
+  readonly request: IDBOpenDBRequest;
+  blocked: boolean;
+  upgrading: boolean;
+  settled: boolean;
+  readonly waiters: Set<OpenWaiter>;
+}
+
+const pendingOpens = new WeakMap<IDBFactory, PendingOpen>();
+
+function blockedUpgradeError(): Error {
+  return Object.assign(
+    new Error(
+      'Another tab or connection is blocking the CoSpace profile upgrade. Close it and retry.',
+    ),
+    {
+      code: 'CONFLICT',
+      faultDomain: 'core',
+      details: { reason: 'upgrade_blocked' },
+    },
+  );
+}
+
+function upgradeTimeoutError(): Error {
+  return Object.assign(
+    new Error('The CoSpace profile upgrade did not start in time. Close other tabs and retry.'),
+    {
+      code: 'CONFLICT',
+      faultDomain: 'core',
+      details: { reason: 'upgrade_timeout' },
+    },
+  );
+}
+
+function armOpenWaiter(state: PendingOpen, waiter: OpenWaiter): void {
+  if (state.settled || state.upgrading || waiter.timer !== undefined) return;
+  waiter.timer = setTimeout(() => {
+    waiter.timer = undefined;
+    if (state.settled || state.upgrading) return;
+    state.waiters.delete(waiter);
+    waiter.reject(state.blocked ? blockedUpgradeError() : upgradeTimeoutError());
+  }, waiter.timeoutMs);
+}
+
+function openDedicatedConnection(factory: IDBFactory): Promise<IDBDatabase> {
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    const request = factory.open(DB_NAME, DB_VERSION);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
+  });
+}
+
+function finishPendingOpen(state: PendingOpen, error?: unknown): void {
+  if (pendingOpens.get(state.factory) === state) pendingOpens.delete(state.factory);
+  const waiters = [...state.waiters];
+  state.waiters.clear();
+  for (const waiter of waiters) {
+    if (waiter.timer !== undefined) {
+      clearTimeout(waiter.timer);
+      waiter.timer = undefined;
+    }
+  }
+  if (error !== undefined) {
+    for (const waiter of waiters) waiter.reject(error);
+    return;
+  }
+  const coordinator = state.request.result;
+  if (waiters.length === 0) {
+    coordinator.close();
+    return;
+  }
+  coordinator.onversionchange = () => coordinator.close();
+  const [first, ...remaining] = waiters;
+  first?.resolve(coordinator);
+  for (const waiter of remaining)
+    void openDedicatedConnection(state.factory).then(waiter.resolve, waiter.reject);
+}
+
+function startPendingOpen(factory: IDBFactory): PendingOpen {
+  const request = factory.open(DB_NAME, DB_VERSION);
+  const state: PendingOpen = {
+    factory,
+    request,
+    blocked: false,
+    upgrading: false,
+    settled: false,
+    waiters: new Set(),
+  };
+  request.onupgradeneeded = () => {
+    state.upgrading = true;
+    state.blocked = false;
+    // Once the upgrade transaction starts, stop judging old connections: the
+    // remaining time belongs to the migration itself.
+    for (const waiter of state.waiters) {
+      if (waiter.timer !== undefined) {
+        clearTimeout(waiter.timer);
+        waiter.timer = undefined;
+      }
+    }
+    const value = request.result;
+    if (!value.objectStoreNames.contains('documents'))
+      value.createObjectStore('documents', { keyPath: 'id' });
+    if (!value.objectStoreNames.contains('operations'))
+      value.createObjectStore('operations', { keyPath: 'id' });
+    if (!value.objectStoreNames.contains('folders'))
+      value.createObjectStore('folders', { keyPath: 'id' });
+    if (!value.objectStoreNames.contains('meta'))
+      value.createObjectStore('meta', { keyPath: 'key' });
+    // Version 3: locate a document's retained operations when it is deleted.
+    // Rows written before the property existed are simply absent from it.
+    const operations = request.transaction?.objectStore('operations');
+    if (operations && !operations.indexNames.contains('documentId'))
+      operations.createIndex('documentId', 'documentId', { unique: false });
+    // Version 4: directory commands read placements instead of every body.
+    // Existing rows are projected here, once, under the upgrade transaction.
+    if (!value.objectStoreNames.contains('placements')) {
+      const placements = value.createObjectStore('placements', { keyPath: 'id' });
+      const documents = request.transaction?.objectStore('documents');
+      const cursor = documents?.openCursor();
+      if (cursor)
+        cursor.onsuccess = () => {
+          const row = cursor.result;
+          if (!row) return;
+          const placement = placementOfRow(row.value);
+          if (placement) placements.put(placement);
+          row.continue();
+        };
+    }
+  };
+  request.onblocked = () => {
+    if (state.settled || state.upgrading) return;
+    state.blocked = true;
+  };
+  request.onsuccess = () => {
+    if (state.settled) return;
+    state.settled = true;
+    finishPendingOpen(state);
+  };
+  request.onerror = () => {
+    if (state.settled) return;
+    state.settled = true;
+    finishPendingOpen(state, request.error ?? new Error('IndexedDB open failed'));
+  };
+  pendingOpens.set(factory, state);
+  return state;
+}
+
 export class IndexedDbReviewStorage implements ReviewStorage {
   indexedDB: IDBFactory;
   onCommit: (change: ChangeSet) => void;
   /** Ceiling for one profile backup; injectable so tests stay small. */
   backupByteLimit: number;
+  /** How long an upgrade may wait for another connection before failing. */
+  openTimeoutMs: number;
   constructor({
     indexedDB = globalThis.indexedDB,
     onCommit = () => {},
     backupByteLimit = MAX_BACKUP_BYTES,
+    openTimeoutMs = 2000,
   }: {
     indexedDB?: IDBFactory;
     onCommit?: (change: ChangeSet) => void;
     backupByteLimit?: number;
+    openTimeoutMs?: number;
   } = {}) {
     if (!indexedDB) throw new TypeError('IndexedDB is unavailable');
+    if (!Number.isSafeInteger(openTimeoutMs) || openTimeoutMs < 0)
+      throw new TypeError('openTimeoutMs must be a non-negative integer');
     this.indexedDB = indexedDB;
     this.backupByteLimit = backupByteLimit;
+    this.openTimeoutMs = openTimeoutMs;
     this.onCommit = (change) => {
       try {
         onCommit(change);
@@ -69,44 +235,14 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     };
   }
   async #open(): Promise<IDBDatabase> {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = this.indexedDB.open(DB_NAME, DB_VERSION);
-      request.onupgradeneeded = () => {
-        const value = request.result;
-        if (!value.objectStoreNames.contains('documents'))
-          value.createObjectStore('documents', { keyPath: 'id' });
-        if (!value.objectStoreNames.contains('operations'))
-          value.createObjectStore('operations', { keyPath: 'id' });
-        if (!value.objectStoreNames.contains('folders'))
-          value.createObjectStore('folders', { keyPath: 'id' });
-        if (!value.objectStoreNames.contains('meta'))
-          value.createObjectStore('meta', { keyPath: 'key' });
-        // Version 3: locate a document's retained operations when it is deleted.
-        // Rows written before the property existed are simply absent from it.
-        const operations = request.transaction?.objectStore('operations');
-        if (operations && !operations.indexNames.contains('documentId'))
-          operations.createIndex('documentId', 'documentId', { unique: false });
-        // Version 4: directory commands read placements instead of every body.
-        // Existing rows are projected here, once, under the upgrade transaction.
-        if (!value.objectStoreNames.contains('placements')) {
-          const placements = value.createObjectStore('placements', { keyPath: 'id' });
-          const documents = request.transaction?.objectStore('documents');
-          const cursor = documents?.openCursor();
-          if (cursor)
-            cursor.onsuccess = () => {
-              const row = cursor.result;
-              if (!row) return;
-              const placement = placementOfRow(row.value);
-              if (placement) placements.put(placement);
-              row.continue();
-            };
-        }
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+    let state = pendingOpens.get(this.indexedDB);
+    if (!state || state.settled) state = startPendingOpen(this.indexedDB);
+    const pending = state;
+    return await new Promise<IDBDatabase>((resolve, reject) => {
+      const waiter: OpenWaiter = { resolve, reject, timeoutMs: this.openTimeoutMs };
+      pending.waiters.add(waiter);
+      armOpenWaiter(pending, waiter);
     });
-    db.onversionchange = () => db.close();
-    return db;
   }
   async readDocument(id: string) {
     const db = await this.#open();
