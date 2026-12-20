@@ -130,7 +130,7 @@ jobs:
           key-suffix: workspace-tests
       - run: node scripts/check-workspace.mts --stage coverage
         env:
-          COSPACE_TEST_CONCURRENCY: '6'
+          COSPACE_TEST_CONCURRENCY: '4'
 
   other-browser:
     name: Other workspace tests (browser)
@@ -307,9 +307,12 @@ jobs:
           esac
           printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/cargo-cache
-        if: steps.scope.outputs.extension == 'true'
+        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
         with:
           key-suffix: companion-round-trip
+      - name: Warm Companion build cache on main
+        if: github.event_name != 'pull_request'
+        run: cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml
       - name: Build extension and Companion in parallel
         if: steps.scope.outputs.extension == 'true'
         shell: bash

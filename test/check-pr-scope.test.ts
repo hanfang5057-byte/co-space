@@ -111,6 +111,11 @@ test('the extension gate distinguishes skipped, verified, and malformed selectio
   assert.match(extension, /did not report a valid extension selection/u);
   assert.match(extension, /id: acceptance/u);
   assert.match(extension, /Confirm extension acceptance artifact/u);
+  assert.match(
+    extension,
+    /if: github\.event_name != 'pull_request' \|\| steps\.scope\.outputs\.extension == 'true'/u,
+  );
+  assert.match(extension, /Warm Companion build cache on main/u);
   assert.match(verify, /SCOPE: \$\{\{ needs\.scope\.result \}\}/u);
   assert.match(
     verify,
