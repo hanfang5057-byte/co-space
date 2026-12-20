@@ -1,8 +1,125 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { evaluatePage, focusPage, openTab } from '../scripts/lib/cdp-page.mts';
 import { renderStableSite, validateStableSite } from '../scripts/site-install-policy.mts';
+import { verifySiteDownloads } from '../scripts/verify-site-install-command.mts';
 import { SURFACES } from '../scripts/sync-install-commands.mts';
+import { chromeBinary, until } from './support/browser.ts';
+
+const root = path.resolve(import.meta.dirname, '..');
+const siteChrome = process.env.COSPACE_E2E_CHROME || chromeBinary;
+let builtSite:
+  Promise<{ directory: string; version: string; html: Record<'zh' | 'en', string> }> | undefined;
+
+function ensureBuiltSite() {
+  builtSite ??= (async () => {
+    const directory = path.join(root, 'apps/site/dist');
+    if (process.env.COSPACE_SITE_BUILT !== '1') {
+      const build = spawnSync(process.execPath, ['scripts/build-site.mts', '--offline'], {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      assert.equal(build.status, 0, build.stderr || build.stdout);
+    }
+    if (!existsSync(path.join(directory, 'index.html')))
+      throw new Error('Built site output is missing; run npm run build:site first');
+    const html = {
+      zh: await readFile(path.join(directory, 'index.html'), 'utf8'),
+      en: await readFile(path.join(directory, 'en/index.html'), 'utf8'),
+    };
+    const version = validateStableSite(html.zh);
+    assert.equal(validateStableSite(html.en), version);
+    return { directory, version, html };
+  })();
+  return builtSite;
+}
+
+async function withStaticSite<T>(run: (base: string) => Promise<T>): Promise<T> {
+  const directory = path.join(root, 'apps/site/dist');
+  const server = createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      let relative = decodeURIComponent(url.pathname).replace(/^\/+/u, '');
+      if (relative === '' || relative.endsWith('/')) relative += 'index.html';
+      const target = path.resolve(directory, relative);
+      if (!target.startsWith(path.resolve(directory) + path.sep)) throw new Error('outside');
+      const data = await readFile(target);
+      const extension = path.extname(target);
+      response.setHeader(
+        'content-type',
+        extension === '.html'
+          ? 'text/html; charset=utf-8'
+          : extension === '.js'
+            ? 'text/javascript; charset=utf-8'
+            : extension === '.css'
+              ? 'text/css; charset=utf-8'
+              : extension === '.svg'
+                ? 'image/svg+xml'
+                : 'application/octet-stream',
+      );
+      response.end(data);
+    } catch {
+      response.statusCode = 404;
+      response.end('not found');
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    return await run(base);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+async function grantClipboardRead(port: number, origin: string): Promise<() => void> {
+  const version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as {
+    webSocketDebuggerUrl?: unknown;
+  };
+  if (
+    typeof version.webSocketDebuggerUrl !== 'string' ||
+    !version.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:')
+  )
+    throw new Error('The browser debugger endpoint is unavailable');
+  const socket = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => resolve(), { once: true });
+    socket.addEventListener('error', reject, { once: true });
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const handle = (event: MessageEvent) => {
+        const message = JSON.parse(event.data) as { id?: unknown; error?: unknown };
+        if (message.id !== 1) return;
+        socket.removeEventListener('message', handle);
+        if (message.error) reject(new Error('Could not grant clipboard permission'));
+        else resolve();
+      };
+      socket.addEventListener('message', handle);
+      socket.send(
+        JSON.stringify({
+          id: 1,
+          method: 'Browser.grantPermissions',
+          params: { origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] },
+        }),
+      );
+    });
+  } catch (error) {
+    socket.close();
+    throw error;
+  }
+  return () => socket.close();
+}
 
 test('Pages pins the stable DSH plugin version', async () => {
   const source = await readFile('apps/site/Site.tsx', 'utf8');
@@ -20,11 +137,11 @@ test('Pages rejects prerelease and floating DSH versions', () => {
 
 test('the build resolves the published version by default', async () => {
   const build = await readFile('scripts/build-site.mts', 'utf8');
-  assert.match(build, /async function resolveDshVersion/);
-  assert.match(build, /npmLatest\('dsh-plugin-space'\)/);
+  assert.match(build, /async function resolveDshVersion/u);
+  assert.match(build, /npmLatest\('dsh-plugin-space'\)/u);
   // The old flow only consulted npm when `--registry-latest` was passed, which
   // let a plain deploy publish the stale checked-in literal.
-  assert.doesNotMatch(build, /useRegistryLatest/);
+  assert.doesNotMatch(build, /useRegistryLatest/u);
 });
 
 test('the site publishes paired Chinese and English pages', async () => {
@@ -32,11 +149,225 @@ test('the site publishes paired Chinese and English pages', async () => {
     readFile('apps/site/index.html', 'utf8'),
     readFile('apps/site/en.html', 'utf8'),
   ]);
-  assert.match(zh, /<html lang="zh-CN">/);
-  assert.match(en, /<html lang="en">/);
-  assert.match(zh, /hreflang="en" href="https:\/\/cospace\.hakov\.cn\/en\/"/);
-  assert.match(en, /hreflang="zh-CN" href="https:\/\/cospace\.hakov\.cn\/"/);
-  assert.match(zh, /extension-workbench-zh\.png/);
-  assert.match(en, /extension-workbench-en\.png/);
-  assert.doesNotMatch(`${zh}${en}`, /preview-desktop/);
+  assert.match(zh, /<html lang="zh-CN">/u);
+  assert.match(en, /<html lang="en">/u);
+  assert.match(zh, /hreflang="en" href="https:\/\/cospace\.hakov\.cn\/en\/"/u);
+  assert.match(en, /hreflang="zh-CN" href="https:\/\/cospace\.hakov\.cn\/"/u);
+  assert.match(zh, /extension-workbench-zh\.png/u);
+  assert.match(en, /extension-workbench-en\.png/u);
+  assert.doesNotMatch(`${zh}${en}`, /preview-desktop/u);
 });
+
+test('built pages reject missing packages and broken download links', async () => {
+  const { directory, html } = await ensureBuiltSite();
+  for (const page of [html.zh, html.en]) {
+    const verified = await verifySiteDownloads(page, directory);
+    assert.ok(verified.files.length >= 5);
+    assert.ok(verified.manifestUrl?.startsWith('https://cospace.hakov.cn/'));
+  }
+  assert.deepEqual(await verifySiteDownloads('<p>pending publication</p>', directory), {
+    files: [],
+  });
+  const missing = html.zh.replace(
+    /(<a\b[^>]*\bdownload[^>]*\bhref=")([^"]+)"/u,
+    (_, prefix: string, href: string) => `${prefix}${href.replace(/[^/]+$/u, 'missing.tar.gz')}"`,
+  );
+  await assert.rejects(verifySiteDownloads(missing, directory), /missing or empty/u);
+  const foreign = html.zh.replace(
+    /(<a\b[^>]*\bdownload[^>]*\bhref=")([^"]+)"/u,
+    (_, prefix: string, href: string) =>
+      `${prefix}${href.replace('https://cospace.hakov.cn', 'https://evil.example')}"`,
+  );
+  await assert.rejects(verifySiteDownloads(foreign, directory), /unexpected origin/u);
+  const withoutManifest = html.zh.replace(/<pre>[\s\S]*?<\/pre>/u, '<pre></pre>');
+  await assert.rejects(
+    verifySiteDownloads(withoutManifest, directory),
+    /without a version manifest/u,
+  );
+});
+
+test(
+  'built site copies bilingual commands and downloads real assets in Chromium',
+  {
+    skip: siteChrome
+      ? false
+      : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the built site',
+    timeout: 120_000,
+  },
+  async (t) => {
+    if (!siteChrome) throw new Error('A Chromium executable is unavailable');
+    const { directory, version } = await ensureBuiltSite();
+    await withStaticSite(async (base) => {
+      const profile = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-browser-'));
+      const chrome = spawn(
+        siteChrome,
+        [
+          '--headless=new',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--use-mock-keychain',
+          '--password-store=basic',
+          '--no-sandbox',
+          '--disable-gpu',
+          '--disable-dev-shm-usage',
+          '--remote-debugging-port=0',
+          `--user-data-dir=${profile}`,
+          'about:blank',
+        ],
+        { stdio: 'ignore' },
+      );
+      const cleanup: Array<() => void> = [
+        () => {
+          chrome.kill('SIGKILL');
+        },
+      ];
+      t.after(async () => {
+        for (const release of cleanup) release();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      });
+      const port = await until(
+        async () =>
+          (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0],
+        'Chrome did not start',
+        400,
+      );
+      cleanup.push(await grantClipboardRead(Number(port), base));
+      const expectedCommand = `dsh plugin add dsh-plugin-space@${version}`;
+      for (const language of ['zh', 'en'] as const) {
+        const pageUrl = language === 'zh' ? `${base}/` : `${base}/en/`;
+        const debuggerUrl = await openTab(Number(port), pageUrl);
+        const releaseFocus = await focusPage(debuggerUrl);
+        const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
+        try {
+          await until(
+            async () =>
+              (await evaluate(
+                'String(document.readyState === "complete" && Boolean(document.querySelector(".command .copy")))',
+              )) === 'true',
+            'built site did not hydrate',
+          );
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const labels =
+            language === 'zh'
+              ? { copy: '复制', copied: '已复制', failed: '请手动复制' }
+              : { copy: 'Copy', copied: 'Copied', failed: 'Copy manually' };
+          const commandText = await evaluate(
+            'document.querySelector(".command code").textContent.replace(/\\s+/g," ").trim()',
+          );
+          assert.equal(commandText, expectedCommand);
+          assert.notEqual(commandText.slice(1), expectedCommand);
+          assert.equal(
+            await evaluate('document.querySelector(".command .copy").textContent'),
+            labels.copy,
+          );
+          await evaluate('document.querySelector(".command .copy").click(); "clicked"');
+          const copied = await until(async () => {
+            const text = await evaluate('navigator.clipboard.readText()');
+            return text === expectedCommand ? text : undefined;
+          }, `${language} command copy did not match the released version`);
+          assert.equal(copied, expectedCommand);
+          assert.equal(
+            await evaluate('document.querySelector(".command .copy").textContent'),
+            labels.copied,
+          );
+
+          const manifestHref = await evaluate('document.querySelector(".version a")?.href ?? ""');
+          assert.match(
+            manifestHref,
+            /^https:\/\/cospace\.hakov\.cn\/downloads\/browser-companion\/[^/]+\/manifest\.json$/u,
+          );
+          const instruction = await evaluate('document.querySelector(".guide pre").textContent');
+          assert.ok(
+            instruction.includes(manifestHref),
+            `${language} instruction misses the domain`,
+          );
+          const manifestPath = path.join(
+            directory,
+            decodeURIComponent(new URL(manifestHref).pathname),
+          );
+          const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+            assets: { os: string; arch: string; file: string }[];
+          };
+          const labelsByOs: Record<string, string> = {
+            darwin: 'macOS',
+            linux: 'Linux',
+            windows: 'Windows',
+          };
+          for (const asset of manifest.assets)
+            assert.ok(
+              instruction.includes(
+                `- ${labelsByOs[asset.os] ?? asset.os} ${asset.arch}: ${asset.file}`,
+              ),
+              `${language} instruction misses ${asset.file}`,
+            );
+
+          await evaluate(`
+            window.__originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+            Object.defineProperty(navigator.clipboard, 'writeText', {
+              configurable: true,
+              value: () => Promise.reject(new Error('clipboard denied')),
+            });
+            "stubbed"
+          `);
+          await evaluate('document.querySelector(".guide .copy").click(); "clicked"');
+          await until(
+            async () =>
+              (await evaluate('document.querySelector(".guide .copy").textContent')) ===
+              labels.failed,
+            `${language} clipboard denial did not show a retryable failure`,
+          );
+          assert.equal(
+            await evaluate('String(document.querySelector(".guide .copy").disabled)'),
+            'false',
+          );
+          await evaluate(`
+            Object.defineProperty(navigator.clipboard, 'writeText', {
+              configurable: true,
+              value: window.__originalWriteText,
+            });
+            "restored"
+          `);
+          await evaluate('document.querySelector(".guide .copy").click(); "clicked"');
+          await until(
+            async () =>
+              (await evaluate('document.querySelector(".guide .copy").textContent')) ===
+              labels.copied,
+            `${language} retry after clipboard denial did not succeed`,
+          );
+          assert.equal(await evaluate('navigator.clipboard.readText()'), instruction);
+
+          const links = JSON.parse(
+            await evaluate(`
+              JSON.stringify([...document.querySelectorAll('a[download]')].map((anchor) => ({
+                href: anchor.href,
+                text: anchor.textContent ?? '',
+                extension: anchor.classList.contains('download-btn'),
+              })))
+            `),
+          ) as { href: string; text: string; extension: boolean }[];
+          assert.ok(links.length >= manifest.assets.length);
+          if (process.env.COSPACE_SITE_BUILT === '1')
+            assert.ok(
+              links.some((link) => link.extension),
+              'built release site misses extension download',
+            );
+          for (const link of links) {
+            const url = new URL(link.href);
+            assert.equal(url.origin, 'https://cospace.hakov.cn');
+            const response = await fetch(`${base}${url.pathname}`);
+            assert.equal(response.status, 200, link.href);
+            const bytes = Buffer.from(await response.arrayBuffer());
+            assert.ok(bytes.length > 0, link.href);
+            const digest = createHash('sha256').update(bytes).digest('hex');
+            const displayed = /sha256\s+([0-9a-f]{12})/u.exec(link.text)?.[1];
+            if (displayed) assert.equal(digest.slice(0, 12), displayed, link.href);
+            assert.deepEqual(bytes, await readFile(path.join(directory, url.pathname)), link.href);
+          }
+        } finally {
+          releaseFocus();
+        }
+      }
+    });
+  },
+);

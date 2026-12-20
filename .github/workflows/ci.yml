@@ -285,6 +285,10 @@ jobs:
       - run: npm run check:companion-contract
       - run: npm run build:site -- --registry-latest
       - run: node scripts/verify-site-install-command.mts --built --wait-for-registry
+      - name: Verify built site copy and downloads in Chromium
+        run: npm run check:case -- test/site-stable-install.test.ts
+        env:
+          COSPACE_SITE_BUILT: '1'
 
   extension-round-trip:
     name: Verify extension with Rust Companion
