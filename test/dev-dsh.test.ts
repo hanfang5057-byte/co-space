@@ -375,37 +375,41 @@ test(
 );
 
 test(
-  'DSH snapshot build inputs reject workspace or dependency paths outside the snapshot',
+  'DSH snapshot build inputs validate the metafiles from the actual build',
   { skip: !['linux', 'darwin'].includes(process.platform) },
   async (t) => {
     const { verifySnapshotBuildInputs } = await import('../scripts/dsh-acceptance.mts');
     const base = await mkdtemp(path.join(os.tmpdir(), 'cospace-dsh-inputs-'));
     t.after(() => rm(base, { recursive: true, force: true }));
     const build = path.join(base, 'build');
+    const metafiles = path.join(base, 'metafiles');
     const outside = path.join(base, 'outside/tool');
     await mkdir(path.join(build, 'adapters/dsh/client'), { recursive: true });
+    await mkdir(path.join(build, 'node_modules'), { recursive: true });
+    await mkdir(metafiles, { recursive: true });
     await mkdir(outside, { recursive: true });
     await writeFile(path.join(build, 'adapters/dsh/index.ts'), 'export const server = 1;\n');
     await writeFile(
       path.join(build, 'adapters/dsh/client/index.tsx'),
       'export const client = 1;\n',
     );
-    await verifySnapshotBuildInputs(build, 'a'.repeat(40));
-    await writeFile(
-      path.join(outside, 'package.json'),
-      JSON.stringify({ name: 'outside-tool', type: 'module', main: 'index.js' }),
-    );
+    const clientMeta = { inputs: { 'adapters/dsh/client/index.tsx': {} } };
+    const serverMeta = { inputs: { 'adapters/dsh/index.ts': {} } };
+    await writeFile(path.join(metafiles, 'client.json'), JSON.stringify(clientMeta));
+    await writeFile(path.join(metafiles, 'server.json'), JSON.stringify(serverMeta));
+    assert.doesNotThrow(() => verifySnapshotBuildInputs(build, metafiles));
+
     await writeFile(path.join(outside, 'index.js'), 'export const outside = 1;\n');
-    await mkdir(path.join(build, 'node_modules'), { recursive: true });
     await symlink(outside, path.join(build, 'node_modules/outside-tool'), 'dir');
     await writeFile(
-      path.join(build, 'adapters/dsh/index.ts'),
-      "import { outside } from 'outside-tool'; export const server = outside;\n",
+      path.join(metafiles, 'server.json'),
+      JSON.stringify({
+        inputs: { ...serverMeta.inputs, 'node_modules/outside-tool/index.js': {} },
+      }),
     );
-    await assert.rejects(
-      () => verifySnapshotBuildInputs(build, 'a'.repeat(40)),
-      /snapshot_inputs_unsafe/,
-    );
+    assert.throws(() => verifySnapshotBuildInputs(build, metafiles), /snapshot_inputs_unsafe/);
+    await writeFile(path.join(metafiles, 'server.json'), '{}');
+    assert.throws(() => verifySnapshotBuildInputs(build, metafiles), /snapshot_inputs_unsafe/);
   },
 );
 

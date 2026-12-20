@@ -139,11 +139,18 @@ export function verifySnapshotModules(build: string): void {
   }
 }
 
-/** Build the client and server from the snapshot and require every esbuild input to stay inside it. */
-export async function verifySnapshotBuildInputs(build: string, sha: string): Promise<void> {
+/** Check the metafiles emitted by the snapshot's own build so host-loaded bytes match. */
+export function verifySnapshotBuildInputs(build: string, metafileDirectory: string): void {
   const realBuild = realpathSync(build);
-  const check = (metafile: { inputs?: Record<string, unknown> } | undefined) => {
-    const inputs = Object.keys(metafile?.inputs ?? {});
+  for (const name of ['client.json', 'server.json']) {
+    let metafile: unknown;
+    try {
+      metafile = JSON.parse(readFileSync(path.join(metafileDirectory, name), 'utf8'));
+    } catch {
+      throw new Error('snapshot_inputs_unsafe');
+    }
+    if (!record(metafile) || !record(metafile.inputs)) throw new Error('snapshot_inputs_unsafe');
+    const inputs = Object.keys(metafile.inputs);
     if (!inputs.length) throw new Error('snapshot_inputs_unsafe');
     for (const input of inputs) {
       const candidate = path.isAbsolute(input) ? input : path.resolve(build, input);
@@ -155,48 +162,6 @@ export async function verifySnapshotBuildInputs(build: string, sha: string): Pro
       }
       if (!isWithin(realBuild, resolved)) throw new Error('snapshot_inputs_unsafe');
     }
-  };
-  try {
-    const { build: bundle } = await import('esbuild');
-    const client = await bundle({
-      absWorkingDir: build,
-      entryPoints: [path.join(build, 'adapters/dsh/client/index.tsx')],
-      outfile: path.join(build, 'adapters/dsh/client.js'),
-      write: false,
-      bundle: true,
-      format: 'cjs',
-      platform: 'browser',
-      target: 'es2020',
-      jsx: 'automatic',
-      minify: true,
-      metafile: true,
-      loader: { '.svg': 'dataurl', '.png': 'dataurl' },
-      external: ['react', 'react-dom', 'react/jsx-runtime'],
-      define: {
-        __COSPACE_BUILD_VERSION__: JSON.stringify(sha),
-        __COSPACE_DEBUG_BUILD__: 'false',
-      },
-      logLevel: 'silent',
-    });
-    check(client.metafile);
-    const server = await bundle({
-      absWorkingDir: build,
-      entryPoints: [path.join(build, 'adapters/dsh/index.ts')],
-      outdir: path.join(build, 'adapters/dsh/dist-check'),
-      write: false,
-      bundle: true,
-      format: 'esm',
-      platform: 'node',
-      target: 'node24',
-      packages: 'bundle',
-      external: ['zod', '@deepseek-ai/schemastery'],
-      metafile: true,
-      logLevel: 'silent',
-    });
-    check(server.metafile);
-  } catch (error) {
-    if (error instanceof Error && error.message === 'snapshot_inputs_unsafe') throw error;
-    throw new Error('snapshot_inputs_unsafe');
   }
 }
 
@@ -221,15 +186,20 @@ async function prepare(
   checked('tar', ['-xf', archive], build, env, 90000, 'snapshot_export_failed');
   installSnapshotDependencies(build, env, parentEnvironment);
   verifySnapshotModules(build);
-  await verifySnapshotBuildInputs(build, sha);
+  const metafiles = path.join(dir, 'metafiles');
   checked(
     'npm',
     ['run', 'verify:dsh-package'],
     build,
-    { ...env, COSPACE_BUILD_VERSION: sha },
+    {
+      ...env,
+      COSPACE_BUILD_VERSION: sha,
+      COSPACE_BUILD_METAFILE_DIR: metafiles,
+    },
     180000,
     'package_build_failed',
   );
+  verifySnapshotBuildInputs(build, metafiles);
   const dist = path.join(build, 'adapters/dsh/dist');
   checked(
     process.execPath,
