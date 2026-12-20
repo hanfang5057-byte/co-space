@@ -36,7 +36,8 @@ blocked。stop 停止匹配的临时浏览器并保留同一目录供再次 star
 同一运行 ID 的写操作由 SQLite 互斥，重复启动返回 run_busy。锁文件留在用户私有临时目录供重试使用。
 cleanup 只回收匹配的浏览器和目录，正常退出超时后会再次核对唯一进程标识并强制结束该临时浏览器。遇到 host_busy 等待退出后再试。
 report 是场景验收报告，必须先有通过校验的 `scenario.json`：缺少报告返回 blocked
-`scenario_missing`，不会把浏览器探活当作验收。JSON 包含平台、场景、作用域、断言和脱敏证据索引；
+`scenario_missing`，不会把浏览器探活当作验收。JSON 中的 `scenario` 保留已校验的场景标签
+（如 `mcp`、`mcp+offline` 或 `all`），`scope` 为 `scenario`，并包含平台、断言和脱敏证据索引；
 清理前将 lifecycle.json 与报告一起保存。场景脚本在私有目录写入经过校验的 scenario.json 后，
 report 一并包含其中的步骤断言、状态和证据摘要，并校验所选场景的必跑断言、重复项、状态一致性
 与摘要是否被篡改；状态为 failed 或 blocked 时 report 同样以非零退出。

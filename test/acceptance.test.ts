@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -94,30 +94,38 @@ server.listen(0,'127.0.0.1',()=>fs.writeFileSync(dir+'/DevToolsActivePort',serve
     assert.equal(scenario.status, 'failed');
     assert.equal(scenario.reason, 'scenario_failed');
     assert.equal(scenario.scope, 'scenario');
+    assert.equal(scenario.scenario, 'mcp');
     assert.deepEqual(scenario.assertions[0], {
       name: 'mcp.create_document',
       status: 'failed',
     });
     assert.ok(scenario.evidence.some((entry: { name: string }) => entry.name === 'scenario.json'));
     assert.ok(scenario.evidence.some((entry: { name: string }) => entry.name === 'assertion-1'));
-    const passedAssertions: E2EAssertion[] = (requiredAssertions('mcp') ?? []).map((name) => ({
-      name,
-      status: 'passed',
-    }));
-    const passedReport = buildScenarioReport(
-      'mcp',
-      'passed',
-      'assertions_passed',
-      passedAssertions,
-    );
-    writeFileSync(scenarioPath, JSON.stringify(passedReport));
-    const passed = call('report', 'b');
-    assert.equal(passed.status, 'passed');
-    assert.equal(passed.reason, 'scenario_passed');
-    assert.equal(passed.scope, 'scenario');
-    assert.equal(passed.sha, sha);
-    assert.equal(JSON.stringify(passed).includes(root), false);
-    assert.match(passed.evidence[0].sha256, /^[0-9a-f]{64}$/);
+    let passedReport: ReturnType<typeof buildScenarioReport> | undefined;
+    for (const label of ['mcp', 'mcp+offline', 'all']) {
+      const passedAssertions: E2EAssertion[] = (requiredAssertions(label) ?? []).map((name) => ({
+        name,
+        status: 'passed',
+      }));
+      passedReport = buildScenarioReport(label, 'passed', 'assertions_passed', passedAssertions);
+      writeFileSync(scenarioPath, JSON.stringify(passedReport));
+      const passed = call('report', 'b');
+      assert.equal(passed.status, 'passed', label);
+      assert.equal(passed.reason, 'scenario_passed', label);
+      assert.equal(passed.scope, 'scenario', label);
+      assert.equal(passed.scenario, label, label);
+      assert.equal(passed.sha, sha, label);
+      assert.equal(JSON.stringify(passed).includes(root), false, label);
+      const lifecycleRaw = readFileSync(path.join(b.directory, 'lifecycle.json'), 'utf8');
+      assert.equal(JSON.parse(lifecycleRaw).scenario, label, label);
+      assert.equal(
+        passed.evidence[0].sha256,
+        createHash('sha256').update(lifecycleRaw).digest('hex'),
+        label,
+      );
+      assert.match(passed.evidence[0].sha256, /^[0-9a-f]{64}$/);
+    }
+    assert.ok(passedReport);
     writeFileSync(
       scenarioPath,
       JSON.stringify({

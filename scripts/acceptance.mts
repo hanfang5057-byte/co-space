@@ -67,7 +67,9 @@ const scenario =
       ? 'exploration'
       : action === 'dsh' || action === 'cleanup-dsh'
         ? 'dsh-restart'
-        : 'chromium-lifecycle';
+        : action === 'report'
+          ? 'scenario-report'
+          : 'chromium-lifecycle';
 
 function result(
   status: 'passed' | 'failed' | 'blocked' | 'not_applicable',
@@ -141,7 +143,12 @@ function reportResult(port?: number) {
   }
   const assertion = { name: reason, status };
   const assertions = [...report.assertions, assertion];
-  const evidence = JSON.stringify({ ...identity, scenario, assertions });
+  const evidence = JSON.stringify({
+    ...identity,
+    scenario: report.scenario,
+    scope: 'scenario',
+    assertions,
+  });
   const temp = file(randomUUID());
   writeFileSync(temp, evidence, { flag: 'wx', mode: 0o600 });
   renameSync(temp, file('lifecycle.json'));
@@ -155,7 +162,7 @@ function reportResult(port?: number) {
       ...identity,
       platform: process.platform,
       arch: process.arch,
-      scenario,
+      scenario: report.scenario,
       scope: 'scenario',
       status,
       reason,
