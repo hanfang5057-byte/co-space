@@ -7,6 +7,52 @@ export type E2EScenario = (typeof E2E_SCENARIOS)[number];
 export type E2EStatus = 'passed' | 'failed' | 'blocked';
 export type E2EAssertionStatus = 'passed' | 'failed';
 
+const ENVIRONMENT_ASSERTIONS = ['environment.register_host', 'environment.initialize_mcp'] as const;
+
+/** Assertions that every selected scenario performs before it can be accepted. */
+export const SCENARIO_ASSERTIONS: Readonly<Record<E2EScenario, readonly string[]>> = {
+  mcp: ['mcp.create_document', 'mcp.preview_guard', 'mcp.standalone_render'],
+  popup: [
+    'popup.create_document',
+    'popup.open',
+    'popup.list_document',
+    'popup.doctor',
+    'popup.bridge_version',
+    'popup.click_document',
+    'popup.open_review',
+    'popup.render_review',
+  ],
+  sidebar: [
+    'sidebar.create_document',
+    'sidebar.standalone_render',
+    'sidebar.extension_review',
+    'sidebar.open_editor',
+    'sidebar.scope',
+    'sidebar.edit_sync',
+    'sidebar.preferences',
+    'sidebar.reload_and_export',
+    'sidebar.version_conflict',
+    'sidebar.comments',
+  ],
+  suggestions: [
+    'suggestions.create_document',
+    'suggestions.standalone_render',
+    'suggestions.open_editor',
+    'suggestions.comments',
+    'suggestions.preview_snapshot',
+    'suggestions.accept',
+  ],
+  offline: [
+    'offline.create_document',
+    'offline.stop',
+    'offline.doctor_host_offline',
+    'offline.preview_closed',
+    'offline.extension_offline',
+    'offline.reconnect',
+    'offline.doctor_reconnected',
+  ],
+};
+
 export interface E2EAssertion {
   name: string;
   status: E2EAssertionStatus;
@@ -81,6 +127,29 @@ export function scenarioLabel(selected: readonly E2EScenario[]) {
   return selected.join('+');
 }
 
+function parseScenarioLabel(label: string): E2EScenario[] | null {
+  if (label === 'all') return [...E2E_SCENARIOS];
+  const requested = label.split('+');
+  if (
+    requested.length === 0 ||
+    new Set(requested).size !== requested.length ||
+    requested.some((name) => !(E2E_SCENARIOS as readonly string[]).includes(name))
+  )
+    return null;
+  const selected = E2E_SCENARIOS.filter((name) => requested.includes(name));
+  return scenarioLabel(selected) === label ? selected : null;
+}
+
+/** Assertions required for a canonical scenario label, or null for an invalid label. */
+export function requiredAssertions(label: string): readonly string[] | null {
+  const selected = parseScenarioLabel(label);
+  if (!selected) return null;
+  return [
+    ...ENVIRONMENT_ASSERTIONS,
+    ...selected.flatMap((scenario) => SCENARIO_ASSERTIONS[scenario]),
+  ];
+}
+
 /** Digest each assertion without retaining document content, URLs or browser logs. */
 export function assertionEvidence(
   scenario: string,
@@ -109,7 +178,7 @@ export function buildScenarioReport(
       throw new Error('Invalid scenario assertion');
     return { name: assertion.name, status: assertion.status };
   });
-  return {
+  const report: E2EScenarioReport = {
     version: 1,
     scenario,
     status,
@@ -117,6 +186,8 @@ export function buildScenarioReport(
     assertions: checked,
     evidence: assertionEvidence(scenario, checked),
   };
+  if (!validateScenarioReport(report)) throw new Error('Invalid scenario report');
+  return report;
 }
 
 /** Validate a persisted scenario report at the acceptance boundary. */
@@ -136,7 +207,10 @@ export function validateScenarioReport(value: unknown): E2EScenarioReport | null
     row.evidence.length > 200
   )
     return null;
+  const required = requiredAssertions(row.scenario);
+  if (!required) return null;
   const assertions: E2EAssertion[] = [];
+  const names = new Set<string>();
   for (const item of row.assertions) {
     const assertion = record(item);
     if (
@@ -144,9 +218,11 @@ export function validateScenarioReport(value: unknown): E2EScenarioReport | null
       typeof assertion.name !== 'string' ||
       !assertionPattern.test(assertion.name) ||
       typeof assertion.status !== 'string' ||
-      !['passed', 'failed'].includes(assertion.status)
+      !['passed', 'failed'].includes(assertion.status) ||
+      names.has(assertion.name)
     )
       return null;
+    names.add(assertion.name);
     assertions.push({ name: assertion.name, status: assertion.status as E2EAssertionStatus });
   }
   const evidence: E2EEvidence[] = [];
@@ -161,6 +237,28 @@ export function validateScenarioReport(value: unknown): E2EScenarioReport | null
     )
       return null;
     evidence.push({ name: entry.name, sha256: entry.sha256 });
+  }
+  const expectedEvidence = assertionEvidence(row.scenario, assertions);
+  if (
+    evidence.length !== expectedEvidence.length ||
+    evidence.some(
+      (entry, index) =>
+        entry.name !== expectedEvidence[index]?.name ||
+        entry.sha256 !== expectedEvidence[index]?.sha256,
+    )
+  )
+    return null;
+  const failed = assertions.filter((assertion) => assertion.status === 'failed').length;
+  if (row.status === 'passed') {
+    if (
+      failed !== 0 ||
+      assertions.length !== required.length ||
+      required.some((name) => !names.has(name)) ||
+      assertions.some((assertion) => !required.includes(assertion.name))
+    )
+      return null;
+  } else if (row.status === 'failed') {
+    if (failed === 0) return null;
   }
   return {
     version: 1,

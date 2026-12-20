@@ -55,6 +55,24 @@ test('rejects input that is not SemVer 2.0.0', () => {
   assert.throws(() => parseVersion(''), /not a SemVer/);
 });
 
+test('rejects numeric prerelease leading zeroes and compares large identifiers exactly', () => {
+  assert.throws(() => parseVersion('1.0.0-rc.01'), /leading zeroes/);
+  assert.throws(() => parseVersion('1.0.0-01'), /leading zeroes/);
+  assert.equal(parseVersion('1.0.0-rc.0').prerelease[1], '0');
+  assert.equal(parseVersion('1.0.0-rc.01a').prerelease[1], '01a');
+  assert.equal(parseVersion('1.0.0+build.001').prerelease.length, 0);
+  assert.equal(compareVersions('1.0.0-rc.9007199254740992', '1.0.0-rc.9007199254740993'), -1);
+  assert.equal(compareVersions('1.0.0-rc.9007199254740993', '1.0.0-rc.9007199254740992'), 1);
+  assert.equal(
+    compareVersions('1.0.0-rc.99999999999999999999', '1.0.0-rc.100000000000000000000'),
+    -1,
+  );
+  assert.equal(compareVersions('1.0.0-rc.0001a', '1.0.0-rc.1'), 1);
+  assert.equal(run('1.0.0-rc.01', '1.0.0'), 2);
+  assert.equal(run('1.0.0-rc.9007199254740993', '1.0.0-rc.9007199254740992'), 0);
+  assert.equal(run('1.0.0-rc.9007199254740992', '1.0.0-rc.9007199254740993'), 1);
+});
+
 test('a release build can pin the embedded DSH client version', () => {
   const value = execFileSync(
     process.execPath,
