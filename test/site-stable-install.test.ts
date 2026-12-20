@@ -21,8 +21,13 @@ import { chromeBinary, until } from './support/browser.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const siteChrome = process.env.COSPACE_E2E_CHROME || chromeBinary;
-let builtSite:
-  Promise<{ directory: string; version: string; html: Record<'zh' | 'en', string> }> | undefined;
+interface BuiltSite {
+  directory: string;
+  version: string;
+  html: Record<'zh' | 'en', string>;
+}
+let fixtureSite: Promise<BuiltSite> | undefined;
+let builtSite: Promise<BuiltSite> | undefined;
 
 async function buildFixtureSite(): Promise<string> {
   const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-fixture-'));
@@ -81,21 +86,30 @@ async function buildFixtureSite(): Promise<string> {
   return fixture;
 }
 
+async function readBuiltSite(directory: string): Promise<BuiltSite> {
+  if (!existsSync(path.join(directory, 'index.html')))
+    throw new Error('Built site output is missing; run npm run build:site first');
+  const html = {
+    zh: await readFile(path.join(directory, 'index.html'), 'utf8'),
+    en: await readFile(path.join(directory, 'en/index.html'), 'utf8'),
+  };
+  const version = validateStableSite(html.zh);
+  assert.equal(validateStableSite(html.en), version);
+  return { directory, version, html };
+}
+
+function ensureFixtureSite() {
+  fixtureSite ??= (async () => {
+    const fixture = await buildFixtureSite();
+    return await readBuiltSite(path.join(fixture, 'apps/site/dist'));
+  })();
+  return fixtureSite;
+}
+
 function ensureBuiltSite() {
   builtSite ??= (async () => {
-    const fixture = process.env.COSPACE_SITE_BUILT === '1' ? null : await buildFixtureSite();
-    const directory = fixture
-      ? path.join(fixture, 'apps/site/dist')
-      : path.join(root, 'apps/site/dist');
-    if (!existsSync(path.join(directory, 'index.html')))
-      throw new Error('Built site output is missing; run npm run build:site first');
-    const html = {
-      zh: await readFile(path.join(directory, 'index.html'), 'utf8'),
-      en: await readFile(path.join(directory, 'en/index.html'), 'utf8'),
-    };
-    const version = validateStableSite(html.zh);
-    assert.equal(validateStableSite(html.en), version);
-    return { directory, version, html };
+    if (process.env.COSPACE_SITE_BUILT !== '1') return await ensureFixtureSite();
+    return await readBuiltSite(path.join(root, 'apps/site/dist'));
   })();
   return builtSite;
 }
@@ -245,7 +259,55 @@ test('built pages reject missing packages and broken download links', async () =
     verifySiteDownloads(withoutManifest, directory),
     /without a version manifest/u,
   );
+  const companionWithoutManifest = html.zh
+    .replace(/<pre>[\s\S]*?<\/pre>/gu, '')
+    .replace(/<p class="version">[\s\S]*?<\/p>/u, '')
+    .replace(
+      '</body>',
+      '<a href="https://cospace.hakov.cn/downloads/browser-companion/1.2.3/cospace-companion-linux-x64.tar.gz" download>archive</a></body>',
+    );
+  await assert.rejects(
+    verifySiteDownloads(companionWithoutManifest, directory),
+    /without a version manifest/u,
+  );
 });
+
+async function withSiteBrowser(base: string, run: (port: number) => Promise<void>): Promise<void> {
+  if (!siteChrome) throw new Error('A Chromium executable is unavailable');
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-browser-'));
+  const chrome = spawn(
+    siteChrome,
+    [
+      '--headless=new',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--use-mock-keychain',
+      '--password-store=basic',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profile}`,
+      'about:blank',
+    ],
+    { stdio: 'ignore' },
+  );
+  let releasePermission: (() => void) | undefined;
+  try {
+    const port = await until(
+      async () => (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0],
+      'Chrome did not start',
+      400,
+    );
+    releasePermission = await grantClipboardRead(Number(port), base);
+    await run(Number(port));
+  } finally {
+    releasePermission?.();
+    chrome.kill('SIGKILL');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
 
 test(
   'built site copies bilingual commands and downloads real assets in Chromium',
@@ -255,74 +317,41 @@ test(
       : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the built site',
     timeout: 120_000,
   },
-  async (t) => {
+  async () => {
     if (!siteChrome) throw new Error('A Chromium executable is unavailable');
     const { directory, version } = await ensureBuiltSite();
     await withStaticSite(directory, async (base) => {
-      const profile = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-browser-'));
-      const chrome = spawn(
-        siteChrome,
-        [
-          '--headless=new',
-          '--no-first-run',
-          '--no-default-browser-check',
-          '--use-mock-keychain',
-          '--password-store=basic',
-          '--no-sandbox',
-          '--disable-gpu',
-          '--disable-dev-shm-usage',
-          '--remote-debugging-port=0',
-          `--user-data-dir=${profile}`,
-          'about:blank',
-        ],
-        { stdio: 'ignore' },
-      );
-      const cleanup: Array<() => void> = [
-        () => {
-          chrome.kill('SIGKILL');
-        },
-      ];
-      t.after(async () => {
-        for (const release of cleanup) release();
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      });
-      const port = await until(
-        async () =>
-          (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0],
-        'Chrome did not start',
-        400,
-      );
-      cleanup.push(await grantClipboardRead(Number(port), base));
-      const expectedCommand = `dsh plugin add dsh-plugin-space@${version}`;
-      for (const language of ['zh', 'en'] as const) {
-        const pageUrl = language === 'zh' ? `${base}/` : `${base}/en/`;
-        const debuggerUrl = await openTab(Number(port), pageUrl);
-        const releaseFocus = await focusPage(debuggerUrl);
-        const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
-        try {
-          await until(
-            async () =>
-              (await evaluate(
-                'String(document.readyState === "complete" && Boolean(document.querySelector(".command .copy")))',
-              )) === 'true',
-            'built site did not hydrate',
-          );
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          const labels =
-            language === 'zh'
-              ? { copy: '复制', copied: '已复制', failed: '请手动复制' }
-              : { copy: 'Copy', copied: 'Copied', failed: 'Copy manually' };
-          const commandText = await evaluate(
-            'document.querySelector(".command code").textContent.replace(/\\s+/g," ").trim()',
-          );
-          assert.equal(commandText, expectedCommand);
-          assert.notEqual(commandText.slice(1), expectedCommand);
-          assert.equal(
-            await evaluate('document.querySelector(".command .copy").textContent'),
-            labels.copy,
-          );
-          await evaluate(`
+      await withSiteBrowser(base, async (browserPort) => {
+        const port = String(browserPort);
+        const expectedCommand = `dsh plugin add dsh-plugin-space@${version}`;
+        for (const language of ['zh', 'en'] as const) {
+          const pageUrl = language === 'zh' ? `${base}/` : `${base}/en/`;
+          const debuggerUrl = await openTab(Number(port), pageUrl);
+          const releaseFocus = await focusPage(debuggerUrl);
+          const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
+          try {
+            await until(
+              async () =>
+                (await evaluate(
+                  'String(document.readyState === "complete" && Boolean(document.querySelector(".command .copy")))',
+                )) === 'true',
+              'built site did not hydrate',
+            );
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            const labels =
+              language === 'zh'
+                ? { copy: '复制', copied: '已复制', failed: '请手动复制' }
+                : { copy: 'Copy', copied: 'Copied', failed: 'Copy manually' };
+            const commandText = await evaluate(
+              'document.querySelector(".command code").textContent.replace(/\\s+/g," ").trim()',
+            );
+            assert.equal(commandText, expectedCommand);
+            assert.notEqual(commandText.slice(1), expectedCommand);
+            assert.equal(
+              await evaluate('document.querySelector(".command .copy").textContent'),
+              labels.copy,
+            );
+            await evaluate(`
             window.__originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
             Object.defineProperty(navigator.clipboard, 'writeText', {
               configurable: true,
@@ -330,61 +359,165 @@ test(
             });
             "stubbed"
           `);
-          await evaluate('document.querySelector(".command .copy").click(); "clicked"');
-          await until(
-            async () =>
-              (await evaluate('document.querySelector(".command .copy").textContent')) ===
-              labels.failed,
-            `${language} clipboard denial did not show a retryable failure`,
-          );
-          assert.equal(
-            await evaluate('String(document.querySelector(".command .copy").disabled)'),
-            'false',
-          );
-          await evaluate(`
+            await evaluate('document.querySelector(".command .copy").click(); "clicked"');
+            await until(
+              async () =>
+                (await evaluate('document.querySelector(".command .copy").textContent')) ===
+                labels.failed,
+              `${language} clipboard denial did not show a retryable failure`,
+            );
+            assert.equal(
+              await evaluate('String(document.querySelector(".command .copy").disabled)'),
+              'false',
+            );
+            await evaluate(`
             Object.defineProperty(navigator.clipboard, 'writeText', {
               configurable: true,
               value: window.__originalWriteText,
             });
             "restored"
           `);
-          await evaluate('document.querySelector(".command .copy").click(); "clicked"');
-          const copied = await until(async () => {
-            const text = await evaluate('navigator.clipboard.readText()');
-            return text === expectedCommand ? text : undefined;
-          }, `${language} command copy did not match the released version`);
-          assert.equal(copied, expectedCommand);
-          assert.equal(
-            await evaluate('document.querySelector(".command .copy").textContent'),
-            labels.copied,
-          );
+            await evaluate('document.querySelector(".command .copy").click(); "clicked"');
+            const copied = await until(async () => {
+              const text = await evaluate('navigator.clipboard.readText()');
+              return text === expectedCommand ? text : undefined;
+            }, `${language} command copy did not match the released version`);
+            assert.equal(copied, expectedCommand);
+            assert.equal(
+              await evaluate('document.querySelector(".command .copy").textContent'),
+              labels.copied,
+            );
 
-          const manifestHref = await evaluate('document.querySelector(".version a")?.href ?? ""');
-          const instruction = await evaluate(
-            'document.querySelector(".guide pre")?.textContent ?? ""',
-          );
-          let manifest: { assets: { os: string; arch: string; file: string }[] } | undefined;
-          const hasManifest = Boolean(manifestHref);
-          if (hasManifest) {
-            assert.match(
-              manifestHref,
-              /^https:\/\/cospace\.hakov\.cn\/downloads\/browser-companion\/[^/]+\/manifest\.json$/u,
+            const manifestHref = await evaluate('document.querySelector(".version a")?.href ?? ""');
+            const instruction = await evaluate(
+              'document.querySelector(".guide pre")?.textContent ?? ""',
             );
+            let manifest: { assets: { os: string; arch: string; file: string }[] } | undefined;
+            const hasManifest = Boolean(manifestHref);
+            if (hasManifest) {
+              assert.match(
+                manifestHref,
+                /^https:\/\/cospace\.hakov\.cn\/downloads\/browser-companion\/[^/]+\/manifest\.json$/u,
+              );
+              assert.ok(
+                instruction.includes(manifestHref),
+                `${language} instruction misses the domain`,
+              );
+              const manifestPath = path.join(
+                directory,
+                decodeURIComponent(new URL(manifestHref).pathname),
+              );
+              manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as typeof manifest;
+              const labelsByOs: Record<string, string> = {
+                darwin: 'macOS',
+                linux: 'Linux',
+                windows: 'Windows',
+              };
+              for (const asset of manifest!.assets)
+                assert.ok(
+                  instruction.includes(
+                    `- ${labelsByOs[asset.os] ?? asset.os} ${asset.arch}: ${asset.file}`,
+                  ),
+                  `${language} instruction misses ${asset.file}`,
+                );
+              await evaluate('document.querySelector(".guide .copy").click(); "clicked"');
+              await until(
+                async () =>
+                  (await evaluate('document.querySelector(".guide .copy").textContent')) ===
+                  labels.copied,
+                `${language} instruction copy did not succeed`,
+              );
+              assert.equal(await evaluate('navigator.clipboard.readText()'), instruction);
+            }
+
+            const links = JSON.parse(
+              await evaluate(`
+              JSON.stringify([...document.querySelectorAll('a[download]')].map((anchor) => ({
+                href: anchor.href,
+                text: anchor.textContent ?? '',
+                extension: anchor.classList.contains('download-btn'),
+              })))
+            `),
+            ) as { href: string; text: string; extension: boolean }[];
+            assert.ok(links.length >= (manifest?.assets.length ?? 1));
             assert.ok(
-              instruction.includes(manifestHref),
-              `${language} instruction misses the domain`,
+              links.some((link) => link.extension),
+              'built release site misses extension download',
             );
-            const manifestPath = path.join(
-              directory,
-              decodeURIComponent(new URL(manifestHref).pathname),
+            for (const link of links) {
+              const url = new URL(link.href);
+              assert.equal(url.origin, 'https://cospace.hakov.cn');
+              const response = await fetch(`${base}${url.pathname}`);
+              assert.equal(response.status, 200, link.href);
+              const bytes = Buffer.from(await response.arrayBuffer());
+              assert.ok(bytes.length > 0, link.href);
+              const digest = createHash('sha256').update(bytes).digest('hex');
+              const displayed = /sha256\s+([0-9a-f]{12})/u.exec(link.text)?.[1];
+              if (displayed) assert.equal(digest.slice(0, 12), displayed, link.href);
+              assert.deepEqual(
+                bytes,
+                await readFile(path.join(directory, url.pathname)),
+                link.href,
+              );
+            }
+          } finally {
+            releaseFocus();
+          }
+        }
+      });
+    });
+  },
+);
+
+test(
+  'offline fixture site requires Companion manifest and copies every Agent asset in both languages',
+  {
+    skip: siteChrome
+      ? false
+      : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the fixture site',
+    timeout: 120_000,
+  },
+  async () => {
+    if (!siteChrome) throw new Error('A Chromium executable is unavailable');
+    const { directory } = await ensureFixtureSite();
+    await withStaticSite(directory, async (base) => {
+      await withSiteBrowser(base, async (port) => {
+        for (const language of ['zh', 'en'] as const) {
+          const pageUrl = language === 'zh' ? `${base}/` : `${base}/en/`;
+          const debuggerUrl = await openTab(port, pageUrl);
+          const releaseFocus = await focusPage(debuggerUrl);
+          const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
+          try {
+            await until(
+              async () =>
+                (await evaluate(
+                  'String(document.readyState === "complete" && Boolean(document.querySelector(".guide pre")) && Boolean(document.querySelector(".guide .copy")))',
+                )) === 'true',
+              `${language} fixture Companion instructions did not render`,
             );
-            manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as typeof manifest;
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            const manifestHref = await evaluate('document.querySelector(".version a").href');
+            assert.equal(
+              manifestHref,
+              'https://cospace.hakov.cn/downloads/browser-companion/1.2.3/manifest.json',
+            );
+            const instruction = await evaluate('document.querySelector(".guide pre").textContent');
+            assert.ok(instruction.includes(manifestHref), `${language} instruction misses domain`);
+            const manifest = JSON.parse(
+              await readFile(
+                path.join(directory, decodeURIComponent(new URL(manifestHref).pathname)),
+                'utf8',
+              ),
+            ) as {
+              assets: { os: string; arch: string; file: string; sha256: string }[];
+            };
+            assert.ok(manifest.assets.length >= 5);
             const labelsByOs: Record<string, string> = {
               darwin: 'macOS',
               linux: 'Linux',
               windows: 'Windows',
             };
-            for (const asset of manifest!.assets)
+            for (const asset of manifest.assets)
               assert.ok(
                 instruction.includes(
                   `- ${labelsByOs[asset.os] ?? asset.os} ${asset.arch}: ${asset.file}`,
@@ -392,45 +525,52 @@ test(
                 `${language} instruction misses ${asset.file}`,
               );
             await evaluate('document.querySelector(".guide .copy").click(); "clicked"');
+            const copiedLabel = language === 'zh' ? '已复制' : 'Copied';
             await until(
               async () =>
                 (await evaluate('document.querySelector(".guide .copy").textContent')) ===
-                labels.copied,
-              `${language} instruction copy did not succeed`,
+                copiedLabel,
+              `${language} Agent instruction copy did not succeed`,
             );
             assert.equal(await evaluate('navigator.clipboard.readText()'), instruction);
+            const links = JSON.parse(
+              await evaluate(`
+                JSON.stringify([...document.querySelectorAll('a[download]')].map((anchor) => ({
+                  href: anchor.href,
+                  text: anchor.textContent ?? '',
+                  extension: anchor.classList.contains('download-btn'),
+                })))
+              `),
+            ) as { href: string; text: string; extension: boolean }[];
+            assert.equal(links.filter((link) => link.extension).length, 1);
+            for (const asset of manifest.assets) {
+              const link = links.find((item) =>
+                new URL(item.href).pathname.endsWith(`/${asset.file}`),
+              );
+              assert.ok(link, `${language} page does not link ${asset.file}`);
+              const url = new URL(link.href);
+              assert.equal(url.origin, 'https://cospace.hakov.cn');
+              const response = await fetch(`${base}${url.pathname}`);
+              assert.equal(response.status, 200, link.href);
+              const bytes = Buffer.from(await response.arrayBuffer());
+              const digest = createHash('sha256').update(bytes).digest('hex');
+              assert.equal(digest, asset.sha256, `${language} ${asset.file} checksum`);
+              assert.equal(
+                /sha256\s+([0-9a-f]{12})/u.exec(link.text)?.[1],
+                digest.slice(0, 12),
+                `${language} ${asset.file} displayed checksum`,
+              );
+              assert.deepEqual(
+                bytes,
+                await readFile(path.join(directory, url.pathname)),
+                `${language} ${asset.file} served bytes`,
+              );
+            }
+          } finally {
+            releaseFocus();
           }
-
-          const links = JSON.parse(
-            await evaluate(`
-              JSON.stringify([...document.querySelectorAll('a[download]')].map((anchor) => ({
-                href: anchor.href,
-                text: anchor.textContent ?? '',
-                extension: anchor.classList.contains('download-btn'),
-              })))
-            `),
-          ) as { href: string; text: string; extension: boolean }[];
-          assert.ok(links.length >= (manifest?.assets.length ?? 1));
-          assert.ok(
-            links.some((link) => link.extension),
-            'built release site misses extension download',
-          );
-          for (const link of links) {
-            const url = new URL(link.href);
-            assert.equal(url.origin, 'https://cospace.hakov.cn');
-            const response = await fetch(`${base}${url.pathname}`);
-            assert.equal(response.status, 200, link.href);
-            const bytes = Buffer.from(await response.arrayBuffer());
-            assert.ok(bytes.length > 0, link.href);
-            const digest = createHash('sha256').update(bytes).digest('hex');
-            const displayed = /sha256\s+([0-9a-f]{12})/u.exec(link.text)?.[1];
-            if (displayed) assert.equal(digest.slice(0, 12), displayed, link.href);
-            assert.deepEqual(bytes, await readFile(path.join(directory, url.pathname)), link.href);
-          }
-        } finally {
-          releaseFocus();
         }
-      }
+      });
     });
   },
 );

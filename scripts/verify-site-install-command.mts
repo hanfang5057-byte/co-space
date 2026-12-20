@@ -42,7 +42,14 @@ export async function verifySiteDownloads(
     .filter((href): href is string => typeof href === 'string');
   const instruction = /<pre>([\s\S]*?)<\/pre>/u.exec(html)?.[1] ?? '';
   const manifestUrl = /https?:\/\/[^\s<"']+\/manifest\.json/u.exec(instruction)?.[0];
-  if (!manifestUrl && instruction)
+  const companionDownload = hrefs.some((href) => {
+    try {
+      return new URL(href).pathname.startsWith('/downloads/browser-companion/');
+    } catch {
+      return false;
+    }
+  });
+  if (!manifestUrl && (instruction || companionDownload))
     throw new Error('Built page advertises downloads without a version manifest');
   if (!manifestUrl && hrefs.length === 0) return { files: [] };
   const manifest = manifestUrl ? new URL(manifestUrl) : undefined;
