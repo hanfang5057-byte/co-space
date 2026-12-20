@@ -315,7 +315,7 @@ jobs:
         if: github.event_name != 'pull_request'
         run: cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml
       - name: Build extension and Companion in parallel
-        if: steps.scope.outputs.extension == 'true'
+        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
         shell: bash
         run: |
           cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml &
@@ -334,13 +334,13 @@ jobs:
           fi
       - uses: ./.github/actions/companion-round-trip
         id: acceptance
-        if: steps.scope.outputs.extension == 'true'
+        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
         with:
           prebuilt: 'true'
         env:
           COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
       - name: Confirm extension acceptance artifact
-        if: steps.scope.outputs.extension == 'true'
+        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
         env:
           VERIFIED: ${{ steps.acceptance.outputs.archive }}
         run: printf '%s' "$VERIFIED" | grep -Eq '^[a-f0-9]{64}$'
@@ -474,8 +474,8 @@ jobs:
               esac
             done
           else
-            test -z "$EXTENSION_VERIFIED" || {
-              echo "::error::Extension acceptance ran outside a pull request."
+            printf '%s' "$EXTENSION_VERIFIED" | grep -Eq '^[a-f0-9]{64}$' || {
+              echo "::error::Extension acceptance did not report a verified artifact."
               exit 1
             }
           fi

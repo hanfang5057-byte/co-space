@@ -38,7 +38,10 @@ test('PR paths select only the relevant native checks', () => {
     'packages/host-api/src/index.ts',
     'packages/review-core/src/kernel.ts',
     'package-lock.json',
+    'scripts/acceptance.mts',
+    'scripts/lib/acceptance-page.mts',
     'scripts/lib/cdp-page.mts',
+    'scripts/lib/companion-e2e-report.mts',
   ])
     assert.deepEqual(prChecks([path]), extension, path);
   for (const path of [
@@ -138,7 +141,8 @@ test('the extension gate distinguishes skipped, verified, and malformed selectio
   assert.match(verify, /true:success\)/u);
   assert.match(verify, /false:success\)/u);
   assert.match(verify, /grep -Eq '\^\[a-f0-9\]\{64\}\$'/u);
-  assert.match(verify, /test -z "\$EXTENSION_VERIFIED"/u);
+  assert.match(verify, /Extension acceptance did not report a verified artifact/u);
+  assert.doesNotMatch(verify, /Extension acceptance ran outside a pull request/u);
 });
 
 test('optional native jobs stay gated by scope and are checked by the protected gate', () => {
@@ -181,6 +185,52 @@ test('optional native jobs stay gated by scope and are checked by the protected 
     installerMacos,
     /check:case -- apps\/cospace-companion\/tests\/windows_uninstall.rs windows_uninstall_preserves_acl_denied_registrations_and_retries/u,
   );
+});
+
+test('extension acceptance covers push, pull request, manual prepare and reusable workflows', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const prepare = readFileSync(
+    new URL('../.github/workflows/prepare-browser-extension.yml', import.meta.url),
+    'utf8',
+  );
+  const e2e = readFileSync(
+    new URL('../.github/workflows/e2e-companion.yml', import.meta.url),
+    'utf8',
+  );
+  const publish = readFileSync(
+    new URL('../.github/workflows/publish-browser-extension.yml', import.meta.url),
+    'utf8',
+  );
+  const extension = /^  extension-round-trip:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(ci)?.[1];
+  assert.ok(extension);
+  assert.match(
+    ci,
+    /\non:\n  push:\n    branches:\n      - main\n[\s\S]*?\n  pull_request:\n    branches:\n      - main[\s\S]*?\n  workflow_dispatch:/u,
+  );
+  assert.match(
+    extension,
+    /github\.event_name != 'pull_request' \|\| steps\.scope\.outputs\.extension == 'true'/u,
+  );
+  assert.doesNotMatch(extension, /if: steps\.scope\.outputs\.extension == 'true'/u);
+  assert.match(e2e, /workflow_call:/u);
+  assert.match(e2e, /workflow_dispatch:/u);
+  assert.match(e2e, /accepted-extension/u);
+  assert.doesNotMatch(e2e, /if: github\.event_name == 'workflow_dispatch'/u);
+  assert.match(prepare, /workflow_dispatch:/u);
+  assert.match(prepare, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/u);
+  assert.match(prepare, /ACCEPTED_SHA/u);
+  assert.match(prepare, /sha256sum "\$archive"/u);
+  assert.match(publish, /workflow_dispatch:/u);
+  assert.match(publish, /inputs:\s*\n\s*tag:/u);
+  assert.doesNotMatch(publish, /^  push:/mu);
+  assert.doesNotMatch(publish, /^  pull_request:/mu);
+  assert.match(publish, /environment: chrome-web-store/u);
+  assert.deepEqual(prChecks(['README.md', 'docs/acceptance.md']), {
+    extension: false,
+    browserDev: false,
+    installer: false,
+    windowsUninstall: false,
+  });
 });
 
 test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {

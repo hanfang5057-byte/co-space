@@ -38,7 +38,6 @@ jobs:
         env:
           COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: github.event_name == 'workflow_dispatch'
         with:
           name: accepted-extension
           path: apps/browser-extension/dist/cospace-browser-extension.zip
