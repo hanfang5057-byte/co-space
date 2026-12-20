@@ -7,18 +7,268 @@ on:
     tags:
       - 'dsh-v*'
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: read
+permissions: {}
 
 concurrency:
   group: publish-dsh-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify the DSH candidate on isolated hosts
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Verify the protected tag and release marker
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          parsed="$(node scripts/release-manifest.mts parse-tag "$tag")"
+          product="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).product)" "$parsed")"
+          version="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).version)" "$parsed")"
+          if [ "$product" != "dsh" ]; then
+            echo "::error::$tag is not a DSH release tag."
+            exit 1
+          fi
+          marker="$(node -p "require('./release/npm-version.json').version")"
+          if [ "$marker" != "$version" ]; then
+            echo "::error::release/npm-version.json at $GITHUB_SHA is $marker, not $version."
+            exit 1
+          fi
+          if [ "$(git cat-file -t "refs/tags/$tag")" != "tag" ]; then
+            echo "::error::Release tag $tag must be an annotated tag."
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$tag points to $GITHUB_SHA, which is not reachable from main."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Download the prepared candidate and verify its bytes and provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          candidate="$RUNNER_TEMP/dsh-candidate"
+          rm -rf "$candidate"
+          mkdir -p "$candidate"
+          gh release download "$TAG" --dir "$candidate" --clobber
+          node scripts/release-manifest.mts verify \
+            --manifest "$candidate/release-candidate.json" --assets-dir "$candidate" \
+            --product dsh --version "$VERSION" --tag "$TAG" --commit "$GITHUB_SHA"
+          node -e 'const m=require(process.argv[1]);for(const a of m.assets)console.log(a.name)' \
+            "$candidate/release-candidate.json" > "$RUNNER_TEMP/dsh-assets.txt"
+          while IFS= read -r asset; do
+            node scripts/verify-release-provenance.mts "$candidate/$asset" \
+              "$GITHUB_REPOSITORY" .github/workflows/prepare-dsh.yml \
+              refs/heads/main "$GITHUB_SHA"
+          done < "$RUNNER_TEMP/dsh-assets.txt"
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+        id: candidate
+      - name: Resolve the supported DSH hosts for candidate verification
+        id: hosts
+        shell: bash
+        run: |
+          node --input-type=module -e '
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          import { loadDshHostPolicy } from "./scripts/lib/release-acceptance.mts";
+          const policy = loadDshHostPolicy();
+          const plugin = JSON.parse(fs.readFileSync("adapters/dsh/package.json", "utf8"));
+          assert.equal(plugin.engines.dsh.replace(/^>=/, ""), policy.minimum.version);
+          const lines = [
+            "floor=" + policy.minimum.version,
+            "floor_ref=" + policy.minimum.ref,
+            "floor_sha=" + policy.minimum.sourceSha,
+            "floor_integrity=" + policy.minimum.runtimeIntegrity,
+            "current_version=" + policy.current.version,
+            "current_ref=" + policy.current.ref,
+            "current_sha=" + policy.current.sourceSha,
+            "current_integrity=" + policy.current.runtimeIntegrity,
+            "repository=" + policy.repository,
+          ];
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
+          '
+      - name: Select the minimum supported DSH source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ steps.hosts.outputs.floor_ref }}
+          path: .acceptance-dsh-floor
+          persist-credentials: false
+      - name: Select the current pinned DSH source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ steps.hosts.outputs.current_ref }}
+          path: .acceptance-dsh-current
+          persist-credentials: false
+      - name: Install matching DSH host runtimes and immutable identities
+        id: host-runtimes
+        shell: bash
+        env:
+          MINIMUM_VERSION: ${{ steps.hosts.outputs.floor }}
+          MINIMUM_SHA: ${{ steps.hosts.outputs.floor_sha }}
+          MINIMUM_INTEGRITY: ${{ steps.hosts.outputs.floor_integrity }}
+          CURRENT_VERSION: ${{ steps.hosts.outputs.current_version }}
+          CURRENT_SHA: ${{ steps.hosts.outputs.current_sha }}
+          CURRENT_INTEGRITY: ${{ steps.hosts.outputs.current_integrity }}
+        run: |
+          floor_version="$MINIMUM_VERSION"
+          current_version="$CURRENT_VERSION"
+          floor_sha="$(git -C .acceptance-dsh-floor rev-parse HEAD)"
+          current_sha="$(git -C .acceptance-dsh-current rev-parse HEAD)"
+          floor_checkout_version="$(node -p "require('./.acceptance-dsh-floor/apps/cli/package.json').version")"
+          current_checkout_version="$(node -p "require('./.acceptance-dsh-current/apps/cli/package.json').version")"
+          if [ "$floor_checkout_version" != "$floor_version" ]; then
+            echo "::error::DSH minimum source resolves to host version $floor_checkout_version, expected $floor_version."
+            exit 1
+          fi
+          if [ "$current_checkout_version" != "$current_version" ]; then
+            echo "::error::DSH current source resolves to host version $current_checkout_version, expected $current_version."
+            exit 1
+          fi
+          if [ "$floor_sha" != "$MINIMUM_SHA" ]; then
+            echo "::error::DSH minimum source resolved to $floor_sha, expected $MINIMUM_SHA."
+            exit 1
+          fi
+          if [ "$current_sha" != "$CURRENT_SHA" ]; then
+            echo "::error::DSH current source resolved to $current_sha, expected $CURRENT_SHA."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/dsh-packs" "$RUNNER_TEMP/dsh-host-floor" "$RUNNER_TEMP/dsh-host-current"
+          floor_pack="$(npm pack "@deepseek-ai/dsh@$floor_version" --pack-destination "$RUNNER_TEMP/dsh-packs" --silent | tail -n 1)"
+          current_pack="$(npm pack "@deepseek-ai/dsh@$current_version" --pack-destination "$RUNNER_TEMP/dsh-packs" --silent | tail -n 1)"
+          floor_tarball="$RUNNER_TEMP/dsh-packs/$floor_pack"
+          current_tarball="$RUNNER_TEMP/dsh-packs/$current_pack"
+          test -f "$floor_tarball"
+          test -f "$current_tarball"
+          integrity() {
+            node -e "const fs=require('fs'),crypto=require('crypto');process.stdout.write('sha512-'+crypto.createHash('sha512').update(fs.readFileSync(process.argv[1])).digest('base64'))" "$1"
+          }
+          registry_integrity() {
+            npm view "@deepseek-ai/dsh@$1" dist.integrity --json | node -e "let s='';process.stdin.on('data',c=>s+=c).on('end',()=>process.stdout.write(JSON.parse(s)))"
+          }
+          floor_integrity="$(integrity "$floor_tarball")"
+          current_integrity="$(integrity "$current_tarball")"
+          test "$floor_integrity" = "$MINIMUM_INTEGRITY"
+          test "$current_integrity" = "$CURRENT_INTEGRITY"
+          test "$floor_integrity" = "$(registry_integrity "$floor_version")"
+          test "$current_integrity" = "$(registry_integrity "$current_version")"
+          npm install --prefix "$RUNNER_TEMP/dsh-host-floor" --no-audit --no-fund --no-package-lock "$floor_tarball"
+          npm install --prefix "$RUNNER_TEMP/dsh-host-current" --no-audit --no-fund --no-package-lock "$current_tarball"
+          test "$(node -p "require('$RUNNER_TEMP/dsh-host-floor/node_modules/@deepseek-ai/dsh/package.json').version")" = "$floor_version"
+          test "$(node -p "require('$RUNNER_TEMP/dsh-host-current/node_modules/@deepseek-ai/dsh/package.json').version")" = "$current_version"
+          {
+            echo "floor_version=$floor_version"
+            echo "floor_sha=$floor_sha"
+            echo "floor_tarball=$floor_tarball"
+            echo "floor_integrity=$floor_integrity"
+            echo "current_version=$current_version"
+            echo "current_sha=$current_sha"
+            echo "current_tarball=$current_tarball"
+            echo "current_integrity=$current_integrity"
+            echo "floor_runtime=$RUNNER_TEMP/dsh-host-floor/node_modules/@deepseek-ai/dsh"
+            echo "current_runtime=$RUNNER_TEMP/dsh-host-current/node_modules/@deepseek-ai/dsh"
+          } >> "$GITHUB_OUTPUT"
+      - name: Install candidate runtime dependencies for isolated verification
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/dsh-plugin-deps"
+          spec="$(node -e "const p=require('./adapters/dsh/package.json');process.stdout.write(Object.entries(p.dependencies||{}).map(([n,v])=>n+'@'+v).join(' '))")"
+          read -r -a specs <<< "$spec"
+          npm install --prefix "$RUNNER_TEMP/dsh-plugin-deps" --no-audit --no-fund --no-package-lock "${specs[@]}"
+      - name: Accept the candidate on the minimum supported DSH host
+        id: accept-floor
+        timeout-minutes: 15
+        shell: bash
+        env:
+          COSPACE_DSH_INSTALL: ${{ github.workspace }}/.acceptance-dsh-floor
+          COSPACE_DSH_RUNTIME: ${{ steps.host-runtimes.outputs.floor_runtime }}
+          COSPACE_DSH_RUNTIME_TARBALL: ${{ steps.host-runtimes.outputs.floor_tarball }}
+          COSPACE_DSH_RUNTIME_INTEGRITY: ${{ steps.host-runtimes.outputs.floor_integrity }}
+          COSPACE_DSH_RUNTIME_REQUIRED: '1'
+          COSPACE_DSH_DEPENDENCY_ROOT: ${{ runner.temp }}/dsh-plugin-deps
+          COSPACE_DSH_SHA: ${{ steps.host-runtimes.outputs.floor_sha }}
+          COSPACE_DSH_ROLE: minimum
+          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          COSPACE_RELEASE_COMMIT: ${{ github.sha }}
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+        run: |
+          node scripts/check-scope.mts release dsh "$NPM_TARBALL" > "$RUNNER_TEMP/dsh-floor-report.json"
+          cat "$RUNNER_TEMP/dsh-floor-report.json"
+      - name: Accept the candidate on the current pinned DSH host
+        id: accept-current
+        timeout-minutes: 15
+        shell: bash
+        env:
+          COSPACE_DSH_INSTALL: ${{ github.workspace }}/.acceptance-dsh-current
+          COSPACE_DSH_RUNTIME: ${{ steps.host-runtimes.outputs.current_runtime }}
+          COSPACE_DSH_RUNTIME_TARBALL: ${{ steps.host-runtimes.outputs.current_tarball }}
+          COSPACE_DSH_RUNTIME_INTEGRITY: ${{ steps.host-runtimes.outputs.current_integrity }}
+          COSPACE_DSH_RUNTIME_REQUIRED: '1'
+          COSPACE_DSH_DEPENDENCY_ROOT: ${{ runner.temp }}/dsh-plugin-deps
+          COSPACE_DSH_SHA: ${{ steps.host-runtimes.outputs.current_sha }}
+          COSPACE_DSH_ROLE: current
+          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          COSPACE_RELEASE_COMMIT: ${{ github.sha }}
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+        run: |
+          node scripts/check-scope.mts release dsh "$NPM_TARBALL" > "$RUNNER_TEMP/dsh-current-report.json"
+          cat "$RUNNER_TEMP/dsh-current-report.json"
+      - name: Bind both host acceptances to the exact candidate bytes
+        shell: bash
+        env:
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          COSPACE_RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          COSPACE_RELEASE_COMMIT: ${{ github.sha }}
+          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate }}/release-candidate.json
+          COSPACE_DSH_FLOOR_REPORT: ${{ runner.temp }}/dsh-floor-report.json
+          COSPACE_DSH_CURRENT_REPORT: ${{ runner.temp }}/dsh-current-report.json
+          COSPACE_DSH_EVIDENCE_OUTPUT: ${{ runner.temp }}/dsh-evidence.json
+        run: |
+          node --input-type=module -e "import { writeDshEvidence } from './scripts/lib/release-acceptance.mts'; writeDshEvidence();"
+          test -s "$COSPACE_DSH_EVIDENCE_OUTPUT"
+          cat "$COSPACE_DSH_EVIDENCE_OUTPUT"
+      - name: Verify the bound host evidence against the exact candidate bytes
+        shell: bash
+        env:
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          COSPACE_RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          COSPACE_RELEASE_COMMIT: ${{ github.sha }}
+          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate }}/release-candidate.json
+          COSPACE_DSH_EVIDENCE: ${{ runner.temp }}/dsh-evidence.json
+        run: node --input-type=module -e "import { verifyDshEvidence } from './scripts/lib/release-acceptance.mts'; verifyDshEvidence();"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: dsh-host-evidence
+          path: ${{ runner.temp }}/dsh-evidence.json
+          if-no-files-found: error
+          retention-days: 1
   publish:
     name: Publish the verified DSH candidate
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,6 +340,23 @@ jobs:
           done < "$RUNNER_TEMP/dsh-assets.txt"
           echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
         id: candidate
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: dsh-host-evidence
+          path: ${{ runner.temp }}/dsh-evidence
+      - name: Verify host evidence against the exact candidate bytes
+        shell: bash
+        env:
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          COSPACE_RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          COSPACE_RELEASE_COMMIT: ${{ github.sha }}
+          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate }}/release-candidate.json
+          COSPACE_DSH_EVIDENCE: ${{ runner.temp }}/dsh-evidence/dsh-evidence.json
+        run: |
+          actual="$(sha256sum "$NPM_TARBALL" | cut -d' ' -f1)"
+          node --input-type=module -e "import { verifyDshEvidence } from './scripts/lib/release-acceptance.mts'; verifyDshEvidence();"
+          echo "DSH_ACCEPTED_ARTIFACT_SHA256=$actual" >> "$GITHUB_ENV"
       - name: Install npm with Trusted Publishing support
         run: npm install --global npm@12.2.3
       - name: Check npm registry state for the exact candidate
@@ -108,6 +375,8 @@ jobs:
           DSH_DIST_TAG: ${{ steps.registry.outputs.tag }}
         run: |
           test -s "$NPM_TARBALL"
+          test -n "$DSH_ACCEPTED_ARTIFACT_SHA256"
+          test "$(sha256sum "$NPM_TARBALL" | cut -d' ' -f1)" = "$DSH_ACCEPTED_ARTIFACT_SHA256"
           npm publish "$NPM_TARBALL" --tag "$DSH_DIST_TAG"
       - name: Verify the published npm version and dist-tag
         env:

@@ -17,7 +17,10 @@ import { compareDshVersions } from './support/dsh-version.ts';
  * release checklist for hosts without a local checkout.
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const manifest = JSON.parse(readFileSync(path.join(root, 'adapters/dsh/package.json'), 'utf8'));
+const pluginRoot = process.env.COSPACE_DSH_PLUGIN_DIR
+  ? path.resolve(process.env.COSPACE_DSH_PLUGIN_DIR)
+  : path.join(root, 'adapters/dsh');
+const manifest = JSON.parse(readFileSync(path.join(pluginRoot, 'package.json'), 'utf8'));
 const range = manifest.engines?.dsh ?? '';
 const clientPackages = manifest.dsh?.client?.inject ?? [];
 const appInstall = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli';
@@ -165,7 +168,11 @@ function coveredByClientSources(sourceRoot: string, wanted: readonly string[]): 
  * renames one of these leaves the plugin waiting forever without a type error.
  */
 function clientServices(): string[] {
-  const text = readFileSync(path.join(root, 'adapters/dsh/client/index.tsx'), 'utf8');
+  const packagedSource = path.join(pluginRoot, 'client/index.tsx');
+  const text = readFileSync(
+    existsSync(packagedSource) ? packagedSource : path.join(root, 'adapters/dsh/client/index.tsx'),
+    'utf8',
+  );
   const blocks = [
     /export const inject = \[([^\]]*)\]/.exec(text)?.[1] ?? '',
     ...[...text.matchAll(/ctx\.inject\(\[([^\]]*)\]/g)].map((match) => match[1] ?? ''),
@@ -418,12 +425,18 @@ test('every Client service the plugin injects is still provided', (t) => {
     [],
     'the installed DSH no longer provides these Client services; the plugin would wait forever',
   );
+  const bundle = readFileSync(path.join(pluginRoot, 'client.js'), 'utf8');
+  assert.deepEqual(
+    wanted.filter((name) => !bundle.includes(name)),
+    [],
+    'the packaged Client bundle no longer references every injected service',
+  );
 });
 
 test('the Client bundle registers through the Web module loader', (t) => {
   if (skipWithoutInstall(t)) return;
   if (!install) return;
-  const bundle = readFileSync(path.join(root, 'adapters/dsh/client.js'), 'utf8');
+  const bundle = readFileSync(path.join(pluginRoot, 'client.js'), 'utf8');
   // The wrapper DSH evaluates for a package Client entry: the global loader,
   // the package id, and a factory that receives the module table's `require`.
   assert.match(
