@@ -42,15 +42,15 @@ export async function verifySiteDownloads(
     .filter((href): href is string => typeof href === 'string');
   const instruction = /<pre>([\s\S]*?)<\/pre>/u.exec(html)?.[1] ?? '';
   const manifestUrl = /https?:\/\/[^\s<"']+\/manifest\.json/u.exec(instruction)?.[0];
-  if (!manifestUrl) {
-    if (hrefs.length > 0 || instruction)
-      throw new Error('Built page advertises downloads without a version manifest');
-    return { files: [] };
-  }
-  const manifest = new URL(manifestUrl);
-  if (manifest.protocol !== 'https:' && manifest.protocol !== 'http:')
+  if (!manifestUrl && instruction)
+    throw new Error('Built page advertises downloads without a version manifest');
+  if (!manifestUrl && hrefs.length === 0) return { files: [] };
+  const manifest = manifestUrl ? new URL(manifestUrl) : undefined;
+  if (manifest && manifest.protocol !== 'https:' && manifest.protocol !== 'http:')
     throw new Error('Site manifest URL must use http or https');
-  const origin = manifest.origin;
+  const canonicalHref = /<link\b(?=[^>]*\brel="canonical")[^>]*\bhref="([^"]+)"/u.exec(html)?.[1];
+  const origin = manifest?.origin ?? (canonicalHref ? new URL(canonicalHref).origin : undefined);
+  if (!origin) throw new Error('Built page advertises downloads without a site origin');
   const files = new Set<string>();
   for (const href of hrefs) {
     let url: URL;
@@ -66,28 +66,30 @@ export async function verifySiteDownloads(
     await requireFile(outputDirectory, url);
     files.add(decodePathname(url));
   }
-  const manifestPath = await requireFile(outputDirectory, manifest);
-  const manifestData = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-    assets?: Array<{ os?: unknown; arch?: unknown; file?: unknown }>;
-  };
-  if (!Array.isArray(manifestData.assets) || manifestData.assets.length === 0)
-    throw new Error('Site manifest must list downloadable assets');
-  for (const asset of manifestData.assets) {
-    if (
-      typeof asset.os !== 'string' ||
-      typeof asset.arch !== 'string' ||
-      typeof asset.file !== 'string' ||
-      !asset.file
-    )
-      throw new Error('Site manifest contains an invalid asset');
-    const assetUrl = new URL(asset.file, manifest);
-    if (!files.has(decodePathname(assetUrl)))
-      throw new Error(`Built page does not link manifest asset: ${asset.file}`);
-    const platform = OS_LABELS[asset.os] ?? asset.os;
-    if (!instruction.includes(`- ${platform} ${asset.arch}: ${asset.file}`))
-      throw new Error(`Agent instruction does not match manifest asset: ${asset.file}`);
+  if (manifest) {
+    const manifestPath = await requireFile(outputDirectory, manifest);
+    const manifestData = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+      assets?: Array<{ os?: unknown; arch?: unknown; file?: unknown }>;
+    };
+    if (!Array.isArray(manifestData.assets) || manifestData.assets.length === 0)
+      throw new Error('Site manifest must list downloadable assets');
+    for (const asset of manifestData.assets) {
+      if (
+        typeof asset.os !== 'string' ||
+        typeof asset.arch !== 'string' ||
+        typeof asset.file !== 'string' ||
+        !asset.file
+      )
+        throw new Error('Site manifest contains an invalid asset');
+      const assetUrl = new URL(asset.file, manifest);
+      if (!files.has(decodePathname(assetUrl)))
+        throw new Error(`Built page does not link manifest asset: ${asset.file}`);
+      const platform = OS_LABELS[asset.os] ?? asset.os;
+      if (!instruction.includes(`- ${platform} ${asset.arch}: ${asset.file}`))
+        throw new Error(`Agent instruction does not match manifest asset: ${asset.file}`);
+    }
   }
-  return { manifestUrl, files: [...files].sort() };
+  return { ...(manifestUrl ? { manifestUrl } : {}), files: [...files].sort() };
 }
 
 async function main() {
