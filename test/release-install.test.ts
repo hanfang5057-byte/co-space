@@ -243,6 +243,28 @@ test('main is the single candidate source and a protected product tag publishes 
   assert.equal(existsSync(path.join(root, '.github/workflows/publish-local-server.yml')), false);
 });
 
+test('one-command installers serialize installs and roll back only their own writes', () => {
+  for (const relative of ['install/install.sh', 'install/install.ps1']) {
+    const installer = readFileSync(path.join(root, relative), 'utf8');
+    assert.match(installer, /\.install\.lock/, `${relative} must take an install lock`);
+    assert.match(
+      installer,
+      /installation is already running/i,
+      `${relative} must reject a concurrent installer clearly`,
+    );
+    assert.match(
+      installer,
+      /changed outside this installation/,
+      `${relative} must report external changes during rollback`,
+    );
+    assert.match(
+      installer,
+      /recovery backups:/,
+      `${relative} must preserve recovery material on conflict`,
+    );
+  }
+});
+
 test('one-command installers install the Rust Companion without a Node runtime', () => {
   for (const relative of ['install/install.sh', 'install/install.ps1']) {
     const installer = readFileSync(path.join(root, relative), 'utf8');
