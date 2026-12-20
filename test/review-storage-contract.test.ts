@@ -688,6 +688,28 @@ const realChromiumUpgradeEntry = String.raw`
   import { exportBackupText } from './packages/storage-indexeddb/backup-export.ts';
   import { validateBackup } from './packages/storage-indexeddb/backup.ts';
 
+  if (window.__secondaryOpenRole) {
+    const secondaryStorage = new IndexedDbReviewStorage({openTimeoutMs: 150});
+    window.__secondaryRead = async () => {
+      const started = performance.now();
+      try {
+        const document = await secondaryStorage.readDocument('legacy-doc');
+        return {
+          ok: true,
+          content: document && document.content,
+          elapsed: performance.now() - started,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          code: error && error.code,
+          reason: error && error.details && error.details.reason,
+          elapsed: performance.now() - started,
+        };
+      }
+    };
+  }
+
   const DB_NAME = 'cospace-review-prototype';
   const DATE = '2026-01-01T00:00:00.000Z';
   const legacyDocument = {
@@ -830,6 +852,93 @@ const realChromiumUpgradeEntry = String.raw`
       earlyRetry,
       retryContent: retried && retried.content,
       retryRevision: retried && retried.revision,
+      placements,
+      version,
+    };
+  };
+
+  const createSecondaryContext = async (role) => {
+    const frame = document.createElement('iframe');
+    frame.style.cssText =
+      'position:fixed;left:-20px;top:-20px;width:10px;height:10px;opacity:0;pointer-events:none';
+    frame.srcdoc =
+      '<!doctype html><title>' + role + '</title>' +
+      '<script>window.__secondaryOpenRole=' + JSON.stringify(role) + ';</script>' +
+      '<script src="/app.js"></script>';
+    document.body.append(frame);
+    await new Promise((resolve, reject) => {
+      frame.onload = () => resolve();
+      frame.onerror = () => reject(new Error('secondary frame failed to load'));
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (
+        frame.contentWindow &&
+        typeof frame.contentWindow.__secondaryRead === 'function'
+      )
+        return {frame, read: () => frame.contentWindow.__secondaryRead()};
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('secondary storage context did not load');
+  };
+
+  window.__crossContextUpgradeProbe = async () => {
+    await seedLegacy();
+    const oldConnection = await openLegacyWorker();
+    const firstContext = await createSecondaryContext('first-v4');
+    const secondContext = await createSecondaryContext('second-v4');
+    let first;
+    let second;
+    let retryContent = '';
+    let replay;
+    let mutatorCalled = true;
+    let treeRevision = -1;
+    let placements = -1;
+    let version = -1;
+    try {
+      const firstStarted = performance.now();
+      const firstPromise = firstContext.read().then((result) => ({
+        ...result,
+        measured: performance.now() - firstStarted,
+      }));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const secondStarted = performance.now();
+      const secondPromise = secondContext.read().then((result) => ({
+        ...result,
+        measured: performance.now() - secondStarted,
+      }));
+      [first, second] = await Promise.all([firstPromise, secondPromise]);
+      await oldConnection.close();
+      const retryStorage = new IndexedDbReviewStorage({openTimeoutMs: 1000});
+      const retried = await retryStorage.readDocument('legacy-doc');
+      retryContent = retried && retried.content;
+      mutatorCalled = false;
+      replay = await retryStorage.transactDocument(
+        'legacy-doc',
+        retried && retried.revision,
+        'legacy-op',
+        {operation: 'legacy-write'},
+        () => {
+          mutatorCalled = true;
+          return {mutated: true};
+        },
+      );
+      treeRevision = (await retryStorage.readTree()).treeRevision;
+      const db = await openCurrent();
+      placements = await countStore(db, 'placements');
+      version = db.version;
+      db.close();
+    } finally {
+      await oldConnection.close();
+      firstContext.frame.remove();
+      secondContext.frame.remove();
+    }
+    return {
+      first: {...first, elapsed: first.measured},
+      second: {...second, elapsed: second.measured},
+      retryContent,
+      replay,
+      mutatorCalled,
+      treeRevision,
       placements,
       version,
     };
@@ -980,7 +1089,7 @@ test(
       await until(
         () =>
           page.evaluate(
-            'typeof window.__blockedUpgradeProbe === "function" && typeof window.__nearDeadlineUpgradeProbe === "function" && typeof window.__interruptedUpgradeProbe === "function"',
+            'typeof window.__blockedUpgradeProbe === "function" && typeof window.__crossContextUpgradeProbe === "function" && typeof window.__nearDeadlineUpgradeProbe === "function" && typeof window.__interruptedUpgradeProbe === "function"',
           ),
         'The real IndexedDB probes did not load',
       );
@@ -1015,6 +1124,32 @@ test(
       assert.equal(blocked.retryRevision, 1);
       assert.equal(blocked.placements, 1);
       assert.equal(blocked.version, 4);
+
+      const crossContext = (await page.evaluate('window.__crossContextUpgradeProbe()')) as {
+        first: BlockedAttempt;
+        second: BlockedAttempt;
+        retryContent: string;
+        replay: unknown;
+        mutatorCalled: boolean;
+        treeRevision: number;
+        placements: number;
+        version: number;
+      };
+      assertBoundedBlocked(crossContext.first, 'first context v4 open');
+      assert.equal(crossContext.first.reason, 'upgrade_blocked');
+      assert.equal(crossContext.second.ok, false);
+      assert.equal(crossContext.second.code, 'CONFLICT');
+      assert.equal(crossContext.second.reason, 'upgrade_timeout');
+      assert.ok(
+        crossContext.second.elapsed >= 100 && crossContext.second.elapsed < 1500,
+        `second context duration ${crossContext.second.elapsed}`,
+      );
+      assert.equal(crossContext.retryContent, 'Original body');
+      assert.deepEqual(crossContext.replay, { saved: 'replayed' });
+      assert.equal(crossContext.mutatorCalled, false);
+      assert.equal(crossContext.treeRevision, 5);
+      assert.equal(crossContext.placements, 1);
+      assert.equal(crossContext.version, 4);
 
       const nearDeadline = (await page.evaluate('window.__nearDeadlineUpgradeProbe()')) as {
         result: BlockedAttempt & { content?: string; message?: string };

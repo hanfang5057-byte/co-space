@@ -76,13 +76,24 @@ function blockedUpgradeError(): Error {
   );
 }
 
+function upgradeTimeoutError(): Error {
+  return Object.assign(
+    new Error('The CoSpace profile upgrade did not start in time. Close other tabs and retry.'),
+    {
+      code: 'CONFLICT',
+      faultDomain: 'core',
+      details: { reason: 'upgrade_timeout' },
+    },
+  );
+}
+
 function armOpenWaiter(state: PendingOpen, waiter: OpenWaiter): void {
-  if (state.settled || state.upgrading || !state.blocked || waiter.timer !== undefined) return;
+  if (state.settled || state.upgrading || waiter.timer !== undefined) return;
   waiter.timer = setTimeout(() => {
     waiter.timer = undefined;
     if (state.settled || state.upgrading) return;
     state.waiters.delete(waiter);
-    waiter.reject(blockedUpgradeError());
+    waiter.reject(state.blocked ? blockedUpgradeError() : upgradeTimeoutError());
   }, waiter.timeoutMs);
 }
 
@@ -113,10 +124,14 @@ function finishPendingOpen(state: PendingOpen, error?: unknown): void {
     return;
   }
   const coordinator = state.request.result;
-  try {
+  if (waiters.length === 0) {
     coordinator.close();
-  } catch {}
-  for (const waiter of waiters)
+    return;
+  }
+  coordinator.onversionchange = () => coordinator.close();
+  const [first, ...remaining] = waiters;
+  first?.resolve(coordinator);
+  for (const waiter of remaining)
     void openDedicatedConnection(state.factory).then(waiter.resolve, waiter.reject);
 }
 
@@ -174,7 +189,6 @@ function startPendingOpen(factory: IDBFactory): PendingOpen {
   request.onblocked = () => {
     if (state.settled || state.upgrading) return;
     state.blocked = true;
-    for (const waiter of state.waiters) armOpenWaiter(state, waiter);
   };
   request.onsuccess = () => {
     if (state.settled) return;
@@ -227,7 +241,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     return await new Promise<IDBDatabase>((resolve, reject) => {
       const waiter: OpenWaiter = { resolve, reject, timeoutMs: this.openTimeoutMs };
       pending.waiters.add(waiter);
-      if (pending.blocked) armOpenWaiter(pending, waiter);
+      armOpenWaiter(pending, waiter);
     });
   }
   async readDocument(id: string) {
