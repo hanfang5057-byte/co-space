@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { assess } from '../scripts/lib/release-acceptance.mts';
 import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {
+  assess,
+  validateDshClientBoundaryState,
+  validateDshClientLoad,
+  verifyDshEvidence,
+  writeDshEvidence,
+} from '../scripts/lib/release-acceptance.mts';
+import { createReleaseManifest, sha256File } from '../scripts/release-manifest.mts';
 
 const checker = path.resolve(import.meta.dirname, '../scripts/check-scope.mts');
 
@@ -244,58 +251,490 @@ test('full node scope requires critical migration and sending tests to complete'
   assert.match(missing.output, /Missing required test file: test\/profile-backup\.test\.\*/u);
 });
 
-test('release CLI fails closed for absent hosts, missing files, empty and skipped seams', (t) => {
+test('release CLI rejects plain text, wrong packages and damaged entries without a credential', (t) => {
   const cwd = mkdtempSync(path.join(tmpdir(), 'release-check-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const output = path.join(cwd, 'github-output');
+  writeFileSync(output, '');
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     COSPACE_DSH_INSTALL: cwd,
     COSPACE_E2E_CHROME: path.join(cwd, 'absent'),
+    COSPACE_DSH_SHA: 'a'.repeat(40),
     GITHUB_STEP_SUMMARY: '',
-    GITHUB_OUTPUT: '',
+    GITHUB_OUTPUT: output,
   };
   delete env.NODE_TEST_CONTEXT;
   delete env.COSPACE_CHECK_SUITE;
-  const run = (product: string) =>
-    spawnSync(process.execPath, [checker, 'release', product, 'artifact'], {
+  const run = (product: string, artifact = 'artifact') =>
+    spawnSync(process.execPath, [checker, 'release', product, artifact], {
       cwd,
       env,
       encoding: 'utf8',
     });
   assert.notEqual(run('dsh').status, 0);
   writeFileSync(path.join(cwd, 'artifact'), 'candidate');
-  for (const product of ['dsh', 'extension']) {
-    const check = run(product);
-    assert.equal(check.status, 1);
-    assert.match(check.stdout, /missing_dsh|missing_chromium/);
-  }
-  mkdirSync(path.join(cwd, 'scripts'));
-  mkdirSync(path.join(cwd, 'test'));
-  writeFileSync(path.join(cwd, 'scripts/build-client.mts'), '');
+  const extension = run('extension');
+  assert.equal(extension.status, 1);
+  assert.match(extension.stdout, /missing_chromium/);
   writeFileSync(
     path.join(cwd, 'package.json'),
     '{"type":"module","name":"@deepseek-ai/dsh-root","version":"1.0.0"}',
   );
-  const file = path.join(cwd, 'test/dsh-seams.test.ts');
+  const plain = path.join(cwd, 'not-binary.tgz');
+  writeFileSync(plain, 'not a binary\n');
+  const invalid = run('dsh', plain);
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stdout, /"reason":"invalid_artifact"/);
+  assert.doesNotMatch(invalid.stdout, /"passed":true/);
+  assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m);
+
+  const version = JSON.parse(readFileSync('release/npm-version.json', 'utf8')).version;
+  const pack = (name: string, overrides: Record<string, string> = {}): string => {
+    const staging = mkdtempSync(path.join(tmpdir(), 'release-pack-'));
+    const packageDirectory = path.join(staging, 'package');
+    mkdirSync(packageDirectory);
+    const files: Record<string, string> = {
+      'package.json': JSON.stringify({
+        name: 'dsh-plugin-space',
+        version,
+        type: 'module',
+        engines: { node: '^24.22.3 || >=26.13.1', dsh: '>=0.2.3-alpha.2' },
+        dependencies: {},
+        dsh: { bundle: { patch: './cordis.patch.yml' }, client: { inject: [] } },
+      }),
+      'index.js': 'export const name = "dsh-space";\n',
+      'client.js': 'window.__ModuleLoader__.load({id:"dsh-plugin-space",factory(){return {};}});\n',
+      'cordis.patch.yml': '[]\n',
+      'adapter.json': JSON.stringify({ id: 'dsh', version }),
+      'README.md': `dsh plugin add dsh-plugin-space@${version}\n`,
+      LICENSE: 'MIT\n',
+      ...overrides,
+    };
+    for (const [file, content] of Object.entries(files))
+      writeFileSync(path.join(packageDirectory, file), content);
+    const target = path.join(cwd, name);
+    const tar = spawnSync('tar', ['-czf', target, '-C', staging, 'package'], {
+      encoding: 'utf8',
+    });
+    rmSync(staging, { recursive: true, force: true });
+    if (tar.error || tar.status !== 0) return '';
+    return target;
+  };
+  const probe = spawnSync('tar', ['--version'], { encoding: 'utf8' });
+  if (probe.status === 0) {
+    const wrong = pack('wrong-package.tgz', {
+      'package.json': JSON.stringify({ name: 'not-dsh-plugin-space', version }),
+    });
+    const wrongResult = run('dsh', wrong);
+    assert.notEqual(wrongResult.status, 0);
+    assert.match(wrongResult.stdout, /"reason":"not_target_package"/);
+    const damaged = pack('damaged-entry.tgz', { 'index.js': 'export const name = ;\n' });
+    const damagedResult = run('dsh', damaged);
+    assert.notEqual(damagedResult.status, 0);
+    assert.match(damagedResult.stdout, /"reason":"invalid_package_entry"/);
+    assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m);
+  }
+});
+
+test('DSH release evidence requires all six seams and reports the digest only on success', () => {
   const source = readFileSync('test/dsh-seams.test.ts', 'utf8');
-  const tests = [...source.matchAll(/^test\('([^']+)'/gm)].map(
-    (m) => 'test(' + JSON.stringify(m[1]) + ',()=>{});',
-  );
-  assert.equal(tests.length, 6);
-  const header = "import test from 'node:test';\n";
+  const names = [...source.matchAll(/^test\('([^']+)'/gm)].map((match) => match[1]!);
+  assert.equal(names.length, 6);
+  const hash = 'c'.repeat(64);
+  const tap = [
+    ...names.map((name, index) => `ok ${index + 1} - ${name}`),
+    '1..6',
+    '# tests 6',
+    '# pass 6',
+    '# fail 0',
+    '# cancelled 0',
+    '# skipped 0',
+    '# todo 0',
+  ].join('\n');
+  assert.ok(assess('dsh', tap, 0, hash).passed);
   for (const sample of [
     '',
-    tests.slice(1).join('\n'),
-    tests.join('\n').replace('test(', 'test.skip('),
-    tests.join('\n').replace('test(', 'test.todo('),
+    names
+      .slice(1)
+      .map((name, index) => `ok ${index + 1} - ${name}`)
+      .join('\n'),
+    tap.replace('ok 1 - ', 'not ok 1 - '),
+    tap.replace('# skipped 0', '# skipped 1'),
+    tap.replace('ok 1 - ', '# SKIP 1 - '),
+    tap.replace('# pass 6', '# pass 5'),
   ]) {
-    writeFileSync(file, header + sample);
-    assert.equal(run('dsh').status, 1);
+    assert.ok(!assess('dsh', sample, 0, hash).passed, sample);
   }
-  writeFileSync(file, header + tests.join('\n'));
-  const valid = run('dsh');
-  assert.equal(valid.status, 0, valid.stdout + valid.stderr);
-  assert.match(valid.stdout, /"completed":6/);
+  assert.ok(!assess('dsh', tap, 1, hash).passed);
+});
+
+test('DSH client preflight requires the boot row, declared injections, and exact served bytes', () => {
+  const manifest = {
+    name: 'dsh-plugin-space',
+    version: '0.3.4',
+    dsh: { client: { inject: ['@deepseek-ai/dsh-client-ui'] } },
+  };
+  const clientSource = `window.__ModuleLoader__.load({id:'dsh-plugin-space',factory(require){return {name:'dsh-space-client',inject:['slots','locale'],apply(){}};}});\n`;
+  const graph = {
+    entries: [
+      {
+        id: 'dsh-plugin-space',
+        url: '/plugins/dsh-plugin-space.js',
+        inject: ['@deepseek-ai/dsh-client-ui'],
+      },
+      { id: '@deepseek-ai/dsh-client-ui', url: '/plugins/ui.js', inject: [] },
+    ],
+  };
+  assert.deepEqual(
+    validateDshClientLoad({
+      clientSource,
+      manifest,
+      graph,
+      servedScript: clientSource,
+    }),
+    ['client_boot_graph', 'client_inject_available', 'client_bundle_served'],
+  );
+  assert.throws(
+    () =>
+      validateDshClientLoad({
+        clientSource,
+        manifest,
+        graph: { entries: [] },
+        servedScript: clientSource,
+      }),
+    /client_not_in_boot_graph/,
+  );
+  assert.throws(
+    () =>
+      validateDshClientLoad({
+        clientSource,
+        manifest,
+        graph: {
+          entries: [
+            { id: 'dsh-plugin-space', url: '/plugins/dsh-plugin-space.js', inject: [] },
+            graph.entries[1],
+          ],
+        },
+        servedScript: clientSource,
+      }),
+    /client_inject_mismatch/,
+  );
+  assert.throws(
+    () =>
+      validateDshClientLoad({
+        clientSource,
+        manifest,
+        graph: { entries: [graph.entries[0]] },
+        servedScript: clientSource,
+      }),
+    /client_inject_missing/,
+  );
+  assert.throws(
+    () =>
+      validateDshClientLoad({
+        clientSource,
+        manifest,
+        graph,
+        servedScript: clientSource + '// changed',
+      }),
+    /client_bundle_mismatch/,
+  );
+});
+
+test('DSH client service boundary rejects failed injected modules even when the server is healthy', () => {
+  const state = {
+    requiredInject: ['@deepseek-ai/dsh-client-locale', '@deepseek-ai/dsh-client-ui-renderer'],
+    loadedModules: [
+      'dsh-plugin-space',
+      '@deepseek-ai/dsh-client-locale',
+      '@deepseek-ai/dsh-client-ui-renderer',
+    ],
+    moduleErrors: [] as string[],
+    requiredServices: ['slots', 'locale'],
+    availableServices: ['slots', 'locale'],
+    candidateActive: true,
+    requiredSlots: ['main', 'sidebar.right.pane.tab'],
+    candidateSlots: ['main', 'sidebar.right.pane.tab'],
+    localeNamespace: 'space',
+    localeKey: 'error.genericAction',
+    localeValue: 'Something went wrong',
+  };
+  assert.deepEqual(validateDshClientBoundaryState(state), [
+    'client_bundle_executed',
+    'client_plugin_applied',
+  ]);
+  assert.throws(
+    () =>
+      validateDshClientBoundaryState({
+        ...state,
+        loadedModules: state.loadedModules.filter((id) => id !== '@deepseek-ai/dsh-client-locale'),
+      }),
+    /client_inject_load_failed/,
+  );
+  assert.throws(
+    () =>
+      validateDshClientBoundaryState({
+        ...state,
+        moduleErrors: ['@deepseek-ai/dsh-client-ui-renderer'],
+      }),
+    /client_inject_load_failed/,
+  );
+  assert.throws(
+    () =>
+      validateDshClientBoundaryState({
+        ...state,
+        availableServices: ['slots'],
+      }),
+    /client_plugin_not_active/,
+  );
+  assert.throws(
+    () =>
+      validateDshClientBoundaryState({
+        ...state,
+        candidateSlots: ['main'],
+      }),
+    /client_slots_unavailable/,
+  );
+  assert.throws(
+    () =>
+      validateDshClientBoundaryState({
+        ...state,
+        localeValue: state.localeKey,
+      }),
+    /client_locale_unavailable/,
+  );
+});
+
+test('DSH evidence pins each host role to its trusted version, source, runtime, and candidate bytes', (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'cospace-dsh-evidence-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const policy = JSON.parse(readFileSync('release/dsh-hosts.json', 'utf8')) as {
+    minimum: {
+      version: string;
+      sourceSha: string;
+      runtimeIntegrity: string;
+    };
+    current: { version: string; sourceSha: string; runtimeIntegrity: string };
+  };
+  const artifact = path.join(directory, 'dsh-plugin-space-v0.3.4.tgz');
+  writeFileSync(artifact, 'candidate bytes');
+  const commit = 'a'.repeat(40);
+  const manifest = createReleaseManifest({
+    root: process.cwd(),
+    product: 'dsh',
+    version: '0.3.4',
+    commit,
+    runUrl: 'https://github.com/example/repo/actions/runs/1',
+    files: [artifact],
+    verification: ['checked'],
+  });
+  const manifestPath = path.join(directory, 'release-candidate.json');
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const digest = sha256File(artifact);
+  const checks = [
+    'plugin_create',
+    'plugin_edit',
+    'plugin_read',
+    'plugin_restart',
+    'client_boot_graph',
+    'client_inject_available',
+    'client_bundle_served',
+    'client_bundle_executed',
+    'client_plugin_applied',
+  ];
+  const baseReport = {
+    product: 'dsh',
+    passed: true,
+    packageVersion: '0.3.4',
+    commit,
+    artifactSha256: digest,
+    runtime: 'passed',
+    runtimeChecks: checks,
+    runtimeHostKind: 'npm-tarball',
+  };
+  const floorReportData = {
+    ...baseReport,
+    sourceHostVersion: policy.minimum.version,
+    sourceHostSha: policy.minimum.sourceSha,
+    runtimeHostVersion: policy.minimum.version,
+    runtimeHostIntegrity: policy.minimum.runtimeIntegrity,
+    runtimeHostTreeSha256: 'c'.repeat(64),
+    runtimeHostTarballSha256: 'd'.repeat(64),
+  };
+  const currentReportData = {
+    ...baseReport,
+    sourceHostVersion: policy.current.version,
+    sourceHostSha: policy.current.sourceSha,
+    runtimeHostVersion: policy.current.version,
+    runtimeHostIntegrity: policy.current.runtimeIntegrity,
+    runtimeHostTreeSha256: 'e'.repeat(64),
+    runtimeHostTarballSha256: 'f'.repeat(64),
+  };
+  const floorReport = path.join(directory, 'floor.json');
+  const currentReport = path.join(directory, 'current.json');
+  writeFileSync(floorReport, JSON.stringify(floorReportData));
+  writeFileSync(currentReport, JSON.stringify(currentReportData));
+  const output = path.join(directory, 'evidence.json');
+  const env: NodeJS.ProcessEnv = {
+    NPM_TARBALL: artifact,
+    COSPACE_RELEASE_VERSION: '0.3.4',
+    COSPACE_RELEASE_TAG: 'dsh-v0.3.4',
+    COSPACE_RELEASE_COMMIT: commit,
+    COSPACE_RELEASE_MANIFEST: manifestPath,
+    COSPACE_DSH_FLOOR_REPORT: floorReport,
+    COSPACE_DSH_CURRENT_REPORT: currentReport,
+    COSPACE_DSH_EVIDENCE_OUTPUT: output,
+  };
+  const evidence = writeDshEvidence(env);
+  assert.equal(evidence.hosts.length, 2);
+  assert.equal(evidence.hosts[0]!.role, 'minimum');
+  assert.equal(evidence.hosts[0]!.source.version, policy.minimum.version);
+  assert.equal(evidence.hosts[0]!.source.sha, policy.minimum.sourceSha);
+  assert.equal(evidence.hosts[0]!.runtime.integrity, policy.minimum.runtimeIntegrity);
+  assert.equal(evidence.hosts[1]!.role, 'current');
+  assert.equal(evidence.hosts[1]!.source.version, policy.current.version);
+  assert.equal(evidence.hosts[1]!.source.sha, policy.current.sourceSha);
+  assert.equal(evidence.hosts[1]!.runtime.integrity, policy.current.runtimeIntegrity);
+  const writeReport = (name: string, value: unknown) => {
+    const file = path.join(directory, name);
+    writeFileSync(file, JSON.stringify(value));
+    return file;
+  };
+  assert.throws(
+    () =>
+      writeDshEvidence({
+        ...env,
+        COSPACE_DSH_FLOOR_REPORT: writeReport('same-runtime-as-floor.json', currentReportData),
+      }),
+    /evidence_mismatch/,
+  );
+  assert.throws(
+    () =>
+      writeDshEvidence({
+        ...env,
+        COSPACE_DSH_CURRENT_REPORT: writeReport('wrong-current-source.json', {
+          ...currentReportData,
+          sourceHostSha: '1'.repeat(40),
+        }),
+      }),
+    /evidence_mismatch/,
+  );
+  assert.throws(
+    () =>
+      writeDshEvidence({
+        ...env,
+        COSPACE_DSH_CURRENT_REPORT: writeReport('wrong-current-version.json', {
+          ...currentReportData,
+          runtimeHostVersion: policy.minimum.version,
+        }),
+      }),
+    /evidence_mismatch/,
+  );
+  assert.throws(
+    () =>
+      writeDshEvidence({
+        ...env,
+        COSPACE_DSH_FLOOR_REPORT: writeReport('wrong-runtime-kind.json', {
+          ...floorReportData,
+          runtimeHostKind: 'source',
+        }),
+      }),
+    /evidence_mismatch/,
+  );
+  assert.throws(
+    () =>
+      writeDshEvidence({
+        ...env,
+        COSPACE_DSH_FLOOR_REPORT: writeReport('wrong-integrity.json', {
+          ...floorReportData,
+          runtimeHostIntegrity: policy.current.runtimeIntegrity,
+        }),
+      }),
+    /evidence_mismatch/,
+  );
+  for (const field of [
+    'runtimeHostKind',
+    'runtimeHostIntegrity',
+    'runtimeHostTreeSha256',
+    'runtimeHostTarballSha256',
+  ] as const) {
+    assert.throws(
+      () =>
+        writeDshEvidence({
+          ...env,
+          COSPACE_DSH_CURRENT_REPORT: writeReport(`missing-${field}.json`, {
+            ...currentReportData,
+            [field]: undefined,
+          }),
+        }),
+      /evidence_mismatch/,
+    );
+  }
+  const noClientCheck = writeReport('no-client-check.json', {
+    ...currentReportData,
+    runtimeChecks: checks.filter((name) => !name.startsWith('client_')),
+  });
+  assert.throws(
+    () => writeDshEvidence({ ...env, COSPACE_DSH_CURRENT_REPORT: noClientCheck }),
+    /evidence_mismatch/,
+  );
+  assert.throws(
+    () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output, COSPACE_RELEASE_TAG: '' }),
+    /missing_evidence_input/,
+  );
+  const verified = verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output });
+  assert.equal(verified.candidate.sha256, digest);
+  const rewriteEvidence = (mutate: (value: typeof evidence) => void) => {
+    const copy = JSON.parse(JSON.stringify(evidence)) as typeof evidence;
+    mutate(copy);
+    writeFileSync(output, JSON.stringify(copy));
+  };
+  rewriteEvidence((value) => {
+    value.candidate.sha256 = '9'.repeat(64);
+  });
+  assert.throws(
+    () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
+    /evidence_mismatch/,
+  );
+  rewriteEvidence((value) => {
+    value.hosts = [value.hosts[0]!];
+  });
+  assert.throws(
+    () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
+    /evidence_mismatch/,
+  );
+  rewriteEvidence((value) => {
+    value.hosts = [
+      { ...value.hosts[1]!, role: 'minimum' },
+      { ...value.hosts[0]!, role: 'current' },
+    ];
+  });
+  assert.throws(
+    () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
+    /evidence_mismatch/,
+  );
+  rewriteEvidence((value) => {
+    const host = value.hosts[0]!;
+    host.checks = host.checks.filter((name) => !name.startsWith('client_'));
+  });
+  assert.throws(
+    () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
+    /evidence_mismatch/,
+  );
+  rewriteEvidence((value) => {
+    delete (value.hosts[0]!.runtime as unknown as Record<string, unknown>).tarballSha256;
+  });
+  assert.throws(
+    () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
+    /evidence_mismatch/,
+  );
+  writeFileSync(output, JSON.stringify(evidence));
+  writeFileSync(artifact, 'different bytes');
+  assert.throws(
+    () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
+    /artifact_not_in_candidate|evidence_mismatch/,
+  );
 });
 
 test('product publishers bind required checks to their own artifacts', () => {
@@ -309,12 +748,58 @@ test('product publishers bind required checks to their own artifacts', () => {
     workflow('prepare-dsh'),
     /check-scope\.mts release dsh "\$NPM_TARBALL"[\s\S]+release-manifest\.mts create[\s\S]+release dsh[\s\S]+attest-build-provenance/,
   );
+  const verifyJob = dsh.slice(dsh.indexOf('\n  verify:'), dsh.indexOf('\n  publish:'));
+  const publishJob = dsh.slice(dsh.indexOf('\n  publish:'));
   assert.match(
-    dsh,
-    /release-manifest\.mts verify[\s\S]+verify-release-provenance\.mts[\s\S]+prepare-dsh\.yml[\s\S]+npm publish "\$NPM_TARBALL"/,
+    verifyJob,
+    /permissions:\n\s+actions: read\n\s+attestations: read\n\s+contents: read\n\s+steps:/,
   );
-  assert.doesNotMatch(dsh, /npm run pack:dsh|check-scope\.mts release/);
-  assert.doesNotMatch(dsh, /release extension/);
+  assert.doesNotMatch(verifyJob, /id-token:\s*write|contents:\s*write|npm publish/);
+  assert.match(verifyJob, /check-scope\.mts release dsh "\$NPM_TARBALL"/);
+  assert.match(verifyJob, /COSPACE_DSH_RUNTIME_REQUIRED: '1'/);
+  assert.match(verifyJob, /COSPACE_DSH_RUNTIME_TARBALL[\s\S]+COSPACE_DSH_RUNTIME_INTEGRITY/);
+  assert.match(
+    verifyJob,
+    /npm pack "@deepseek-ai\/dsh@\$floor_version"[\s\S]+npm pack "@deepseek-ai\/dsh@\$current_version"/,
+  );
+  assert.match(
+    verifyJob,
+    /loadDshHostPolicy\(\)[\s\S]+floor_ref=" \+ policy\.minimum\.ref[\s\S]+path: \.acceptance-dsh-floor/,
+  );
+  assert.match(
+    verifyJob,
+    /current_ref=" \+ policy\.current\.ref[\s\S]+path: \.acceptance-dsh-current/,
+  );
+  assert.match(verifyJob, /COSPACE_DSH_ROLE: minimum[\s\S]+COSPACE_DSH_ROLE: current/);
+  assert.match(
+    verifyJob,
+    /floor_integrity" = "\$MINIMUM_INTEGRITY"[\s\S]+current_integrity" = "\$CURRENT_INTEGRITY"/,
+  );
+  assert.match(
+    verifyJob,
+    /writeDshEvidence\(\)[\s\S]+verifyDshEvidence\(\)[\s\S]+upload-artifact[\s\S]+dsh-host-evidence/,
+  );
+  assert.match(publishJob, /needs: verify/);
+  assert.doesNotMatch(
+    publishJob,
+    /COSPACE_DSH_INSTALL|COSPACE_DSH_RUNTIME|check-scope\.mts release dsh|accept-floor|accept-current/,
+  );
+  assert.match(
+    publishJob,
+    /release-manifest\.mts verify[\s\S]+verify-release-provenance\.mts[\s\S]+download-artifact[\s\S]+verifyDshEvidence\(\)[\s\S]+sha256sum "\$NPM_TARBALL"[\s\S]+npm publish "\$NPM_TARBALL"/,
+  );
+  assert.match(publishJob, /DSH_ACCEPTED_ARTIFACT_SHA256[\s\S]+npm publish "\$NPM_TARBALL"/);
+  assert.doesNotMatch(publishJob, /npm run pack:dsh|npm run build:dsh|release extension/);
+  const rehearsal = workflow('dsh-host-rehearsal');
+  assert.match(rehearsal, /permissions:\n\s+contents: read/);
+  assert.match(rehearsal, /id: candidate[\s\S]+npm run pack:dsh/);
+  assert.match(rehearsal, /check-scope\.mts release dsh "\$NPM_TARBALL"/);
+  assert.match(rehearsal, /COSPACE_DSH_ROLE: minimum[\s\S]+COSPACE_DSH_ROLE: current/);
+  assert.match(rehearsal, /writeDshEvidence\(\)[\s\S]+verifyDshEvidence\(\)/);
+  assert.doesNotMatch(
+    rehearsal,
+    /id-token:\s*write|contents:\s*write|npm publish|gh release create/,
+  );
   assert.match(
     workflow('prepare-browser-extension'),
     /needs: \[preflight, acceptance, verify\][\s\S]+accepted-extension[\s\S]+needs.acceptance.outputs.archive[\s\S]+sha256sum[\s\S]+attest-build-provenance/,
