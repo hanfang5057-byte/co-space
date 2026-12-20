@@ -6,8 +6,6 @@ on:
   push:
     tags:
       - 'dsh-v*'
-  workflow_dispatch:
-  workflow_call:
 
 permissions: {}
 
@@ -39,16 +37,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
-            version="$(node -p "require('./release/npm-version.json').version")"
-            if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-              echo "::error::Unsupported rehearsal version $version"
-              exit 1
-            fi
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-            echo "tag=dsh-v$version" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           tag="$GITHUB_REF_NAME"
           parsed="$(node scripts/release-manifest.mts parse-tag "$tag")"
           product="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).product)" "$parsed")"
@@ -74,7 +62,6 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Download the prepared candidate and verify its bytes and provenance
-        if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,33 +84,6 @@ jobs:
           done < "$RUNNER_TEMP/dsh-assets.txt"
           echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
         id: candidate
-      - name: Prepare a rehearsal candidate from this commit
-        if: github.event_name != 'push'
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          npm ci
-          npm run pack:dsh
-          candidate="$RUNNER_TEMP/dsh-candidate"
-          rm -rf "$candidate"
-          mkdir -p "$candidate"
-          asset="dsh-plugin-space-v$VERSION.tgz"
-          cp "artifacts/npm-packages/dsh-plugin-space-$VERSION.tgz" "$candidate/$asset"
-          (cd "$candidate" && sha256sum "$asset" > "$asset.sha256")
-          args=()
-          for file in "$candidate"/*; do args+=(--asset "$file"); done
-          node scripts/release-manifest.mts create \
-            --product dsh --version "$VERSION" --commit "$GITHUB_SHA" \
-            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --output "$candidate/release-candidate.json" \
-            --check "workflow_dispatch rehearsal" \
-            "${args[@]}"
-          node scripts/release-manifest.mts verify \
-            --manifest "$candidate/release-candidate.json" --assets-dir "$candidate" \
-            --product dsh --version "$VERSION" --tag "dsh-v$VERSION" --commit "$GITHUB_SHA"
-          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
-        id: rehearsal-candidate
       - name: Resolve the supported DSH hosts for candidate verification
         id: hosts
         shell: bash
@@ -252,7 +212,7 @@ jobs:
           COSPACE_DSH_ROLE: minimum
           COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
         run: |
           node scripts/check-scope.mts release dsh "$NPM_TARBALL" > "$RUNNER_TEMP/dsh-floor-report.json"
           cat "$RUNNER_TEMP/dsh-floor-report.json"
@@ -271,18 +231,18 @@ jobs:
           COSPACE_DSH_ROLE: current
           COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
         run: |
           node scripts/check-scope.mts release dsh "$NPM_TARBALL" > "$RUNNER_TEMP/dsh-current-report.json"
           cat "$RUNNER_TEMP/dsh-current-report.json"
       - name: Bind both host acceptances to the exact candidate bytes
         shell: bash
         env:
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
           COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           COSPACE_RELEASE_TAG: ${{ steps.version.outputs.tag }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/release-candidate.json
+          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate }}/release-candidate.json
           COSPACE_DSH_FLOOR_REPORT: ${{ runner.temp }}/dsh-floor-report.json
           COSPACE_DSH_CURRENT_REPORT: ${{ runner.temp }}/dsh-current-report.json
           COSPACE_DSH_EVIDENCE_OUTPUT: ${{ runner.temp }}/dsh-evidence.json
@@ -293,11 +253,11 @@ jobs:
       - name: Verify the bound host evidence against the exact candidate bytes
         shell: bash
         env:
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
           COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           COSPACE_RELEASE_TAG: ${{ steps.version.outputs.tag }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/release-candidate.json
+          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate }}/release-candidate.json
           COSPACE_DSH_EVIDENCE: ${{ runner.temp }}/dsh-evidence.json
         run: node --input-type=module -e "import { verifyDshEvidence } from './scripts/lib/release-acceptance.mts'; verifyDshEvidence();"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -308,7 +268,6 @@ jobs:
           retention-days: 1
   publish:
     name: Publish the verified DSH candidate
-    if: github.event_name == 'push'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -359,7 +318,6 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Download the prepared candidate and verify its bytes and provenance
-        if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -389,11 +347,11 @@ jobs:
       - name: Verify host evidence against the exact candidate bytes
         shell: bash
         env:
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
           COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           COSPACE_RELEASE_TAG: ${{ steps.version.outputs.tag }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/release-candidate.json
+          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate }}/release-candidate.json
           COSPACE_DSH_EVIDENCE: ${{ runner.temp }}/dsh-evidence/dsh-evidence.json
         run: |
           actual="$(sha256sum "$NPM_TARBALL" | cut -d' ' -f1)"
@@ -407,13 +365,13 @@ jobs:
         env:
           NPM_PACKAGE: dsh-plugin-space
           NPM_VERSION: ${{ steps.version.outputs.version }}
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
         run: node scripts/npm-release.mts prepare
       - name: Publish the exact candidate with Trusted Publishing
         if: steps.registry.outputs.publish == 'true'
         shell: bash
         env:
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate || steps.rehearsal-candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
           DSH_DIST_TAG: ${{ steps.registry.outputs.tag }}
         run: |
           test -s "$NPM_TARBALL"
