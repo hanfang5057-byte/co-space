@@ -50,6 +50,10 @@ test('PR paths select only the relevant native checks', () => {
     ...none,
     windowsUninstall: true,
   });
+  assert.deepEqual(prChecks(['test/windows-release-install.test.ts']), {
+    ...none,
+    windowsUninstall: true,
+  });
   assert.deepEqual(prChecks(['install/install.ps1']), {
     ...extension,
     installer: true,
@@ -172,6 +176,10 @@ test('optional native jobs stay gated by scope and are checked by the protected 
   assert.match(
     installerMacos,
     /check:case -- test\/windows-uninstall.test.ts "PowerShell uninstall/u,
+  );
+  assert.match(
+    installerMacos,
+    /check:case -- test\/windows-release-install.test.ts "PowerShell installer accepts valid archives/u,
   );
   assert.match(
     installerMacos,

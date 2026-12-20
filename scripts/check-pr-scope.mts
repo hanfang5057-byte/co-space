@@ -102,6 +102,7 @@ export function prChecks(files: readonly string[]) {
         'apps/cospace-companion/src/install.rs',
         'apps/cospace-companion/tests/windows_uninstall.rs',
         'install/install.ps1',
+        'test/windows-release-install.test.ts',
         'test/windows-uninstall.test.ts',
       ].includes(file),
     ),
