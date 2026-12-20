@@ -37,17 +37,23 @@ test('a closed Agent reads as configured, not as never configured', () => {
 test('the manage page only calls a genuinely fresh state first-run', () => {
   const fresh = {
     bridge: 'offline' as const,
+    development: false,
+    failure: 'HOST_NOT_FOUND',
     phase: 'unconfigured' as const,
     hostVersion: null,
     hasUpdateStatus: false,
     hasSessions: false,
-    hasLastSession: false,
+    history: 'absent' as const,
   };
   assert.equal(setupView(fresh), 'first-run');
-  assert.equal(setupView({ ...fresh, bridge: 'checking' }), 'first-run');
+  assert.equal(setupView({ ...fresh, bridge: 'checking' }), 'unknown');
+  assert.equal(setupView({ ...fresh, development: true }), 'unknown');
+  for (const failure of [undefined, 'HOST_FORBIDDEN', 'HOST_START_FAILED', 'HOST_UNAVAILABLE'])
+    assert.equal(setupView({ ...fresh, failure }), 'unknown');
   assert.equal(setupView({ ...fresh, bridge: 'online' }), 'normal');
   assert.equal(setupView({ ...fresh, bridge: 'attention' }), 'unknown');
-  assert.equal(setupView({ ...fresh, hasLastSession: true }), 'unknown');
+  for (const history of ['present', 'unknown'] as const)
+    assert.equal(setupView({ ...fresh, history }), 'unknown');
   assert.equal(setupView({ ...fresh, hasSessions: true }), 'unknown');
   assert.equal(setupView({ ...fresh, hostVersion: '0.3.7' }), 'unknown');
   assert.equal(setupView({ ...fresh, hasUpdateStatus: true }), 'unknown');
