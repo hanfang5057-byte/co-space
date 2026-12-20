@@ -10,6 +10,7 @@ import {
 } from '../apps/agent-co-space/native-host-config.ts';
 import {
   DEBUG_NATIVE_HOST_MANIFEST,
+  browserHostLocations,
   extensionIdFromManifest,
   registerDebugHostInBrowserProfiles,
   unregisterDebugHostInBrowserProfiles,
@@ -20,6 +21,20 @@ test('debug builds select a separate Native Messaging host name', () => {
   assert.equal(nativeHostNameFor(true), DEBUG_NATIVE_HOST_NAME);
   assert.notEqual(DEBUG_NATIVE_HOST_NAME, NATIVE_HOST_NAME);
   assert.equal(DEBUG_NATIVE_HOST_MANIFEST, `${DEBUG_NATIVE_HOST_NAME}.json`);
+});
+
+test("browser host locations follow each platform's profile layout", () => {
+  assert.deepEqual(browserHostLocations('darwin', {}, '/Users/example')[0], {
+    root: '/Users/example/Library/Application Support/Google/Chrome',
+    directory: '/Users/example/Library/Application Support/Google/Chrome/NativeMessagingHosts',
+  });
+  assert.deepEqual(
+    browserHostLocations('linux', { XDG_CONFIG_HOME: '/home/example/.config' }, '/home/example')[0],
+    {
+      root: '/home/example/.config/google-chrome',
+      directory: '/home/example/.config/google-chrome/NativeMessagingHosts',
+    },
+  );
 });
 
 test('debug host registration leaves the release registration untouched', async () => {

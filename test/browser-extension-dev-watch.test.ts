@@ -10,6 +10,7 @@ import {
   extensionDevSessionPath,
   extensionDevTempDirectory,
 } from '../scripts/lib/browser-extension-dev-session.mts';
+import { browserHostLocations } from '../scripts/lib/browser-extension-dev-host.mts';
 
 const WATCHED_DIRECTORIES = [
   'packages/review-ui/src',
@@ -195,12 +196,13 @@ for (;;) {
     const initial = '{"mcpServers":{"cospace":{"args":["custom"]}}}';
     await mkdir(path.dirname(config), { recursive: true });
     await writeFile(config, initial);
-    const browserRoot = path.join(
+    const [chromeProfile] = browserHostLocations(
+      process.platform,
+      { XDG_CONFIG_HOME: path.join(userHome, '.config') },
       userHome,
-      process.platform === 'darwin'
-        ? 'Library/Application Support/Google/Chrome'
-        : '.config/google-chrome',
     );
+    if (!chromeProfile) throw new Error('Missing Chrome profile location');
+    const browserRoot = chromeProfile.root;
     await mkdir(browserRoot, { recursive: true });
     // A file where the registration directory belongs makes Host registration fail.
     await writeFile(path.join(browserRoot, 'NativeMessagingHosts'), 'blocked');
