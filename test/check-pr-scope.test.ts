@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { prChecks } from '../scripts/check-pr-scope.mts';
+import { verifyAcceptedExtension } from '../scripts/verify-accepted-extension.mts';
 
 test('PR paths select only the relevant native checks', () => {
   const none = { extension: false, browserDev: false, installer: false, windowsUninstall: false };
@@ -38,7 +42,10 @@ test('PR paths select only the relevant native checks', () => {
     'packages/host-api/src/index.ts',
     'packages/review-core/src/kernel.ts',
     'package-lock.json',
+    'scripts/acceptance.mts',
+    'scripts/lib/acceptance-page.mts',
     'scripts/lib/cdp-page.mts',
+    'scripts/lib/companion-e2e-report.mts',
   ])
     assert.deepEqual(prChecks([path]), extension, path);
   for (const path of [
@@ -91,9 +98,19 @@ test('the extension round trip is selected without duplicating workspace test sc
     /outputs\.(?:migration|sending)|check:scope -- (?:migration|sending)/u,
   );
   assert.doesNotMatch(workflow, /Generated files must match their sources/u);
-  assert.match(extension, /steps\.scope\.outputs\.extension == 'true'/u);
-  assert.match(extension, /uses: \.\/\.github\/actions\/companion-round-trip/u);
-  assert.match(extension, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
+  assert.match(
+    extension,
+    /needs: scope[\s\S]*github\.event_name != 'pull_request' \|\| needs\.scope\.outputs\.extension == 'true'/u,
+  );
+  assert.match(extension, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/u);
+  const e2e = readFileSync(
+    new URL('../.github/workflows/e2e-companion.yml', import.meta.url),
+    'utf8',
+  );
+  assert.match(e2e, /uses: \.\/\.github\/actions\/companion-round-trip/u);
+  assert.match(e2e, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
+  assert.match(e2e, /Build extension and Companion in parallel/u);
+  assert.match(e2e, /prebuilt: 'true'/u);
   assert.match(tests, /node scripts\/check-workspace\.mts --stage coverage/u);
   assert.match(architectureCore, /node scripts\/check-workspace\.mts --stage architecture-core/u);
   assert.match(architectureApi, /node scripts\/check-workspace\.mts --stage architecture-api/u);
@@ -123,26 +140,22 @@ test('the extension gate distinguishes skipped, verified, and malformed selectio
   assert.match(scope, /did not report a valid \$key selection/u);
   assert.match(
     extension,
-    /outputs:\s*\n\s+verified: \$\{\{ steps\.acceptance\.outputs\.archive \}\}/u,
+    /needs: scope[\s\S]*if: github\.event_name != 'pull_request' \|\| needs\.scope\.outputs\.extension == 'true'/u,
   );
-  assert.match(extension, /did not report a valid extension selection/u);
-  assert.match(extension, /id: acceptance/u);
-  assert.match(extension, /Confirm extension acceptance artifact/u);
-  assert.match(
-    extension,
-    /if: github\.event_name != 'pull_request' \|\| steps\.scope\.outputs\.extension == 'true'/u,
-  );
-  assert.match(extension, /Warm Companion build cache on main/u);
+  assert.match(extension, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/u);
+  assert.doesNotMatch(workflow, /Warm Companion build cache on main/u);
   assert.match(verify, /SCOPE: \$\{\{ needs\.scope\.result \}\}/u);
   assert.match(
     verify,
-    /EXTENSION_VERIFIED: \$\{\{ needs\.extension-round-trip\.outputs\.verified \}\}/u,
+    /EXTENSION_VERIFIED: \$\{\{ needs\.extension-round-trip\.outputs\.archive \}\}/u,
   );
   assert.match(verify, /REQUIRED_EXTENSION: \$\{\{ needs\.scope\.outputs\.extension \}\}/u);
   assert.match(verify, /true:success\)/u);
-  assert.match(verify, /false:success\)/u);
+  assert.match(verify, /false:skipped\)/u);
   assert.match(verify, /grep -Eq '\^\[a-f0-9\]\{64\}\$'/u);
-  assert.match(verify, /test -z "\$EXTENSION_VERIFIED"/u);
+  assert.match(verify, /Extension acceptance did not report a verified artifact/u);
+  assert.match(verify, /actions\/download-artifact@/u);
+  assert.match(verify, /verify-accepted-extension\.mts/u);
 });
 
 test('optional native jobs stay gated by scope and are checked by the protected gate', () => {
@@ -189,6 +202,85 @@ test('optional native jobs stay gated by scope and are checked by the protected 
     installerMacos,
     /check:case -- apps\/cospace-companion\/tests\/windows_uninstall.rs windows_uninstall_preserves_acl_denied_registrations_and_retries/u,
   );
+});
+
+test('extension acceptance covers push, pull request, manual prepare and reusable workflows', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const prepare = readFileSync(
+    new URL('../.github/workflows/prepare-browser-extension.yml', import.meta.url),
+    'utf8',
+  );
+  const e2e = readFileSync(
+    new URL('../.github/workflows/e2e-companion.yml', import.meta.url),
+    'utf8',
+  );
+  const publish = readFileSync(
+    new URL('../.github/workflows/publish-browser-extension.yml', import.meta.url),
+    'utf8',
+  );
+  const extension = /^  extension-round-trip:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(ci)?.[1];
+  assert.ok(extension);
+  assert.match(
+    ci,
+    /\non:\n  push:\n    branches:\n      - main\n[\s\S]*?\n  pull_request:\n    branches:\n      - main[\s\S]*?\n  workflow_dispatch:/u,
+  );
+  assert.match(
+    extension,
+    /github\.event_name != 'pull_request' \|\| needs\.scope\.outputs\.extension == 'true'/u,
+  );
+  assert.match(extension, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/u);
+  assert.doesNotMatch(ci, /Warm Companion build cache on main/u);
+  assert.match(e2e, /workflow_call:/u);
+  assert.match(e2e, /workflow_dispatch:/u);
+  assert.match(e2e, /accepted-extension/u);
+  assert.doesNotMatch(e2e, /if: github\.event_name == 'workflow_dispatch'/u);
+  assert.match(e2e, /Build extension and Companion in parallel/u);
+  assert.match(e2e, /cargo-cache/u);
+  assert.match(e2e, /prebuilt: 'true'/u);
+  assert.match(e2e, /permissions:\n  contents: read/u);
+  assert.doesNotMatch(e2e, /CWS_|publish-chrome-web-store|contents: write/u);
+  const verify = /^  verify:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(ci)?.[1];
+  assert.ok(verify);
+  assert.match(verify, /actions\/download-artifact@[\s\S]*name: accepted-extension/u);
+  assert.match(verify, /verify-accepted-extension\.mts "\$artifact" "\$EXTENSION_VERIFIED"/u);
+  assert.doesNotMatch(ci, /CWS_|publish-chrome-web-store/u);
+  assert.match(prepare, /workflow_dispatch:/u);
+  assert.match(prepare, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/u);
+  assert.match(prepare, /ACCEPTED_SHA/u);
+  assert.match(prepare, /sha256sum "\$archive"/u);
+  assert.match(publish, /workflow_dispatch:/u);
+  assert.match(publish, /inputs:\s*\n\s*tag:/u);
+  assert.doesNotMatch(publish, /^  push:/mu);
+  assert.doesNotMatch(publish, /^  pull_request:/mu);
+  assert.match(publish, /environment: chrome-web-store/u);
+  assert.deepEqual(prChecks(['README.md', 'docs/acceptance.md']), {
+    extension: false,
+    browserDev: false,
+    installer: false,
+    windowsUninstall: false,
+  });
+});
+
+test('accepted extension verification rejects missing, empty, different and malformed artifacts', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-extension-artifact-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const archive = path.join(directory, 'cospace-browser-extension.zip');
+  const bytes = Buffer.from('accepted-extension-bytes');
+  writeFileSync(archive, bytes);
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  assert.equal(verifyAcceptedExtension(archive, digest), digest);
+  assert.throws(
+    () => verifyAcceptedExtension(path.join(directory, 'missing.zip'), digest),
+    /missing/,
+  );
+  const empty = path.join(directory, 'empty.zip');
+  writeFileSync(empty, '');
+  assert.throws(() => verifyAcceptedExtension(empty, digest), /empty/);
+  assert.throws(
+    () => verifyAcceptedExtension(archive, 'f'.repeat(64)),
+    /does not match acceptance digest/,
+  );
+  assert.throws(() => verifyAcceptedExtension(archive, 'not-a-digest'), /malformed/);
 });
 
 test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {
