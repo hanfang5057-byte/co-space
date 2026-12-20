@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertReviewApiMethod, createReviewApi } from '../packages/adapter-contract/src/index.ts';
 import { createDocumentChangeSync } from '../packages/review-ui/src/document-change-sync.ts';
 import { api, subscribeDocumentChanges } from '../packages/transport-http/client.ts';
-import { COSPACE_API_PATH, COSPACE_EVENTS_PATH } from '../packages/transport-http/http-handler.ts';
+import {
+  COSPACE_API_PATH,
+  COSPACE_EVENTS_PATH,
+  createHttpHandler,
+  type HttpRequest,
+  type HttpResponse,
+} from '../packages/transport-http/http-handler.ts';
+import { createTestHostApi } from './support/node-host-api.ts';
 
 async function waitFor(check: () => boolean, message: string): Promise<void> {
   const deadline = Date.now() + 4_000;
@@ -139,3 +149,133 @@ test(
     }
   },
 );
+
+test('loopback HTTP response loss retries one committed create and rejects a different payload', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-http-replay-'));
+  const host = createTestHostApi({ home, prompt: async () => ({ accepted: true }) });
+  let dropNext = false;
+  const server = createServer(async (request, response) => {
+    if (request.method === 'POST' && request.url === COSPACE_API_PATH) {
+      const capture = { status: 200, headers: {} as Record<string, string>, body: '' };
+      const proxy = {
+        setHeader(key: string, value: string) {
+          capture.headers[key] = value;
+        },
+        writeHead(status: number, headers: Record<string, string> = {}) {
+          capture.status = status;
+          Object.assign(capture.headers, headers);
+        },
+        end(body = '') {
+          capture.body = body;
+          if (dropNext) {
+            dropNext = false;
+            response.socket?.destroy();
+            return;
+          }
+          response.writeHead(capture.status, capture.headers);
+          response.end(capture.body);
+        },
+      };
+      await createHttpHandler(host)(request as unknown as HttpRequest, proxy as HttpResponse);
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, options) =>
+    originalFetch(new URL(String(input), `http://127.0.0.1:${address.port}`), options);
+  try {
+    const create = { content: '# Committed before response loss', operationId: 'http-drop-create' };
+    dropNext = true;
+    await assert.rejects(api('createDocument', create), { code: 'REQUEST_FAILED' });
+    const replay = (await api('createDocument', create)) as { id: string };
+    const documents = (await host.dispatch('listDocuments')) as { id: string }[];
+    assert.deepEqual(
+      documents.map((document) => document.id),
+      [replay.id],
+    );
+    await assert.rejects(api('createDocument', { ...create, content: '# Different payload' }), {
+      code: 'OPERATION_ID_CONFLICT',
+    });
+    assert.equal(((await host.dispatch('listDocuments')) as unknown[]).length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    host.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('HTTP timeout, cancellation and invalid responses end within bounds without leaking response text', async () => {
+  let mode: 'hang' | 'invalid' | 'plain-error' = 'hang';
+  const server = createServer((request, response) => {
+    if (request.url !== COSPACE_API_PATH) {
+      response.writeHead(404).end();
+      return;
+    }
+    request.resume();
+    if (mode === 'hang') return;
+    if (mode === 'invalid') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end('SECRET_INVALID_RESPONSE');
+      return;
+    }
+    response.writeHead(500, { 'content-type': 'text/plain' });
+    response.end('SECRET_PLAIN_RESPONSE');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, options) =>
+    originalFetch(new URL(String(input), `http://127.0.0.1:${address.port}`), options);
+  try {
+    mode = 'hang';
+    const timeoutStarted = Date.now();
+    await assert.rejects(
+      api('getTreeSnapshot', {}, { signal: AbortSignal.timeout(120) }),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, 'REQUEST_FAILED');
+        assert.doesNotMatch(error.message, /SECRET/u);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - timeoutStarted < 2_000, 'HTTP timeout was not bounded');
+
+    const controller = new AbortController();
+    const cancelStarted = Date.now();
+    const pending = api('getTreeSnapshot', {}, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 30);
+    await assert.rejects(pending, (error: Error & { code?: string }) => {
+      assert.equal(error.code, 'REQUEST_FAILED');
+      assert.doesNotMatch(error.message, /SECRET/u);
+      return true;
+    });
+    assert.ok(Date.now() - cancelStarted < 2_000, 'HTTP cancellation was not bounded');
+
+    for (const nextMode of ['invalid', 'plain-error'] as const) {
+      mode = nextMode;
+      const started = Date.now();
+      await assert.rejects(api('getTreeSnapshot', {}), (error: Error & { code?: string }) => {
+        assert.equal(error.code, 'REQUEST_FAILED');
+        assert.doesNotMatch(error.message, /SECRET/u);
+        return true;
+      });
+      assert.ok(Date.now() - started < 2_000, `${nextMode} response did not fail promptly`);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
