@@ -111,7 +111,7 @@ body:
       label: Acceptance criteria and verification
       description: One checkable outcome per bullet, plus the command or host check that proves the fix.
       placeholder: |
-        - [ ] Reproduce the bug and confirm the corrected behavior.
+        - [ ] Reproduce the bug through the affected entry point. What observation distinguishes the fix from a false success?
         - [ ] Run npm run check.
     validations:
       required: false

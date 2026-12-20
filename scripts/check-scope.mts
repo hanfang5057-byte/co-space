@@ -61,6 +61,7 @@ const scopes: Record<string, string[]> = {
     ),
   ],
   site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
+  installer: [rootTests('{install-*,release-install}')],
   tooling: [
     rootTests(
       '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,typed-service-*}',
@@ -73,6 +74,7 @@ const requiredModules: Partial<Record<string, readonly string[]>> = {
   node: [...migrationTests, ...sendingTests],
   migration: migrationTests,
   sending: sendingTests,
+  installer: ['install-skill-update', 'release-install'],
   'browser-dev': browserDevTests,
 };
 
@@ -146,16 +148,29 @@ function reportReproduction(kind: 'case' | 'scope', args: string[]): void {
   console.error(`Reproduce: ${command(kind, args)}`);
 }
 
+function installerSkipReason() {
+  if (process.platform === 'win32') return 'install.sh targets macOS and Linux';
+  // A missing tool is optional only for local Unix development.
+  return process.env.CI === 'true' ? undefined : 'PowerShell is not installed';
+}
+
 interface NodeChecks {
   name?: string;
   measureCoverage?: boolean;
   requireAll?: boolean;
+  platformSkip?: string;
   requiredModules?: readonly string[];
 }
 
 async function checkNode(
   files: string[],
-  { name, measureCoverage = false, requireAll = false, requiredModules = [] }: NodeChecks = {},
+  {
+    name,
+    measureCoverage = false,
+    requireAll = false,
+    platformSkip,
+    requiredModules = [],
+  }: NodeChecks = {},
 ): Promise<number> {
   const firstFile = files[0] ?? '';
   if (!firstFile) throw new Error('No test files matched the selected module.');
@@ -227,6 +242,7 @@ async function checkNode(
   let matched = false;
   let success = false;
   let incomplete = 0;
+  let outOfPlatform = 0;
 
   async function* report(): AsyncGenerator<TestEvent> {
     for await (const event of suite) {
@@ -241,7 +257,9 @@ async function checkNode(
             nestingByFile.set(file, parents);
           }
         } else if (event.type === 'test:pass') {
-          if (event.data.skip || event.data.todo) {
+          if (platformSkip && event.data.skip === platformSkip && !event.data.todo) {
+            outOfPlatform++;
+          } else if (event.data.skip || event.data.todo) {
             incompleteByFile.set(file, (incompleteByFile.get(file) ?? 0) + 1);
           } else if (!fileEvent) {
             const fullName = [...parents.slice(0, data.nesting), data.name].join(' ');
@@ -283,6 +301,7 @@ async function checkNode(
   }
   await pipeline(report(), spec(), process.stdout, { end: false });
   for (const args of failures) reportReproduction('case', args);
+  incomplete -= outOfPlatform;
   if (requireAll && incomplete > 0) {
     console.error(`Required module has ${incomplete} skipped or TODO tests.`);
     return 1;
@@ -458,6 +477,7 @@ if (import.meta.main) {
       const options: NodeChecks = {
         measureCoverage,
         requireAll: selected !== 'node' && requiredModules[selected] !== undefined,
+        platformSkip: selected === 'installer' ? installerSkipReason() : undefined,
         requiredModules: requiredModules[selected],
       };
       process.exitCode =

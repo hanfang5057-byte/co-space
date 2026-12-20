@@ -60,7 +60,7 @@ body:
     id: acceptance
     attributes:
       label: Acceptance criteria and verification
-      description: Describe the product entry point, the expected result and the commands or host checks that prove it.
+      description: Describe the entry point, expected result and how to verify it. For critical behavior, include a case the check must reject.
     validations:
       required: true
   - type: input

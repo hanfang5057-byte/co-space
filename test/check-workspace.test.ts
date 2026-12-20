@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -14,6 +15,53 @@ import test from 'node:test';
 import { eslintInvocation } from '../scripts/lib/workspace-lint.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
+
+test('installer scope requires each discovered file to run its native cases', (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'cospace-installer-scope-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(path.join(cwd, 'test'));
+  const run = (ci = true) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, CI: String(ci) };
+    delete env.NODE_TEST_CONTEXT;
+    return spawnSync(
+      process.execPath,
+      [path.join(root, 'scripts/check-scope.mts'), 'scope', 'installer'],
+      {
+        cwd,
+        env,
+        encoding: 'utf8',
+      },
+    );
+  };
+  const passing = "test('native', () => {});";
+  const other =
+    process.platform === 'win32'
+      ? 'install.sh targets macOS and Linux'
+      : 'PowerShell is not installed';
+  const write = (name: string, body: string) =>
+    writeFileSync(
+      path.join(cwd, 'test', name + '.test.mjs'),
+      "import test from 'node:test';" + body,
+    );
+  write('install-skill-update', passing);
+  write('release-install', passing);
+  const skipped = `test('other', {skip: '${other}'}, () => {});`;
+  write('install-extra', skipped);
+  assert.equal(run().status, 1);
+  write('install-extra', passing + skipped);
+  const ok = run(false);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  if (process.platform === 'win32') assert.equal(run().status, 0);
+  write(
+    'install-extra',
+    passing + "test('PowerShell', {skip: 'PowerShell is not installed'}, () => {});",
+  );
+  const missing = run();
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /1 skipped or TODO/u);
+  write('install-extra', passing + "test.skip('missing native tool', () => {});");
+  assert.equal(run().status, 1);
+});
 
 test('the workspace lint invocation does not cache cross-file type results', () => {
   const invocation = eslintInvocation(root);
