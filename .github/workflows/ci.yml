@@ -60,14 +60,21 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Select high-risk checks for this pull request
+      - name: Select high-risk checks for this candidate
         id: pr-checks
-        if: github.event_name == 'pull_request'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          MERGE_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CANDIDATE_SHA: ${{ github.sha }}
         run: |
-          output="$(node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA")"
+          if [ "$EVENT_NAME" = pull_request ]; then
+            output="$(node scripts/check-pr-scope.mts "$PULL_REQUEST_BASE" "$CANDIDATE_SHA")"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            output="$(node scripts/check-pr-scope.mts "$PUSH_BEFORE" "$CANDIDATE_SHA")"
+          else
+            output="$(node scripts/check-pr-scope.mts --all)"
+          fi
           printf '%s\n' "$output"
           for key in extension browserDev installer windowsUninstall; do
             value="$(printf '%s\n' "$output" | awk -F= -v key="$key" '$1 == key { print $2 }')"
@@ -423,13 +430,6 @@ jobs:
                 exit 1
                 ;;
             esac
-            for pair in "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" \
-                        "$REQUIRED_INSTALLER:$INSTALLER_MACOS" "$REQUIRED_INSTALLER_WINDOWS:$INSTALLER_WINDOWS"; do
-              case "$pair" in
-                true:success|false:skipped) ;;
-                *) echo "Unexpected check result: $pair"; exit 1 ;;
-              esac
-            done
           else
             test "$EXTENSION" = success
             printf '%s' "$EXTENSION_VERIFIED" | grep -Eq '^[a-f0-9]{64}$' || {
@@ -437,6 +437,13 @@ jobs:
               exit 1
             }
           fi
+          for pair in "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" \
+                      "$REQUIRED_INSTALLER:$INSTALLER_MACOS" "$REQUIRED_INSTALLER_WINDOWS:$INSTALLER_WINDOWS"; do
+            case "$pair" in
+              true:success|false:skipped) ;;
+              *) echo "Unexpected check result: $pair"; exit 1 ;;
+            esac
+          done
           if [ "$EXTENSION" = success ]; then
             artifact="$(find "$EXTENSION_ARTIFACT_DIR" -type f -name cospace-browser-extension.zip -print -quit 2>/dev/null || true)"
             if [ -z "$artifact" ]; then
