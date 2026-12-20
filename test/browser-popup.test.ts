@@ -1,6 +1,6 @@
 import { unzipSync } from 'fflate';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { realpath, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -422,564 +422,572 @@ async function compareConflict(page: BrowserPage, language: string) {
   if (process.env.COSPACE_POPUP_STRICT === '1') assert.equal(delta.changed, 0, folder);
 }
 
-for (const language of ['en', 'zh'] as const)
-  test(
-    'popup with simulated host and clipboard / ' + language,
-    { skip: chromeBinary ? false : 'Chrome unavailable' },
-    async () => {
-      await withBrowserPage(await entry(language), async (page) => {
-        const run = page.evaluate;
-        const status = (key: string) =>
-          run(
-            'document.querySelector(".companion-version-status span")?.textContent===window.copyFor(' +
-              JSON.stringify(key) +
-              ')',
+describe('browser popup', { concurrency: 4 }, () => {
+  for (const language of ['en', 'zh'] as const)
+    test(
+      'popup with simulated host and clipboard / ' + language,
+      { skip: chromeBinary ? false : 'Chrome unavailable' },
+      async () => {
+        await withBrowserPage(await entry(language), async (page) => {
+          const run = page.evaluate;
+          const status = (key: string) =>
+            run(
+              'document.querySelector(".companion-version-status span")?.textContent===window.copyFor(' +
+                JSON.stringify(key) +
+                ')',
+            );
+          const wait = (expr: string) => until(() => run(expr), expr, 80);
+          await wait('!!document.querySelector(".conflict-retry")');
+          await expectView(
+            page,
+            ['.conflict-page', '.conflict-retry'],
+            ['.settings-screen', '.recent-section'],
           );
-        const wait = (expr: string) => until(() => run(expr), expr, 80);
-        await wait('!!document.querySelector(".conflict-retry")');
-        await expectView(
-          page,
-          ['.conflict-page', '.conflict-retry'],
-          ['.settings-screen', '.recent-section'],
-        );
-        await compareConflict(page, language);
-        assert.equal(
+          await compareConflict(page, language);
+          assert.equal(
+            await run(
+              'document.querySelector("#conflict-title").textContent===window.copyFor("popup.conflict.title")',
+            ),
+            true,
+          );
+          await run('change("none")');
+          await wait('!!document.querySelector(".status-dot.is-success")');
+          await run('document.querySelector(".status-pill").click()');
+          await wait('document.querySelectorAll(".agent-copy").length===2');
+          await expectView(
+            page,
+            ['.settings-screen', '.agent-copy'],
+            [
+              '.recent-section',
+              '.conflict-page',
+              '.agent-prompt',
+              '.settings-prompt-title',
+              '.settings-prompt-description',
+            ],
+          );
+          await run('document.querySelector(".agent-copy").click()');
+          await wait('!!window.copied');
+          await run('change("unknown")');
+          await wait('!!document.querySelector(".agent-note")');
+          assert.equal(
+            await run(
+              'document.querySelector(".agent-note").textContent===window.copyFor("popup.agent.unavailable")',
+            ),
+            true,
+          );
+          await expectView(page, ['.agent-note'], ['.settings-summary', '.agent-copy']);
+          await run('change("offline")');
+          await wait('!document.querySelector(".companion-version-status").hidden');
+          assert.equal(await status('popup.bridge.unreachable'), true);
+          await expectView(
+            page,
+            ['.companion-version-status'],
+            ['.agent-prompt', '.settings-prompt-title', '.settings-prompt-description'],
+          );
+          await run('change("partial")');
+          await wait('document.querySelectorAll(".agent-copy").length===1');
+          await expectView(
+            page,
+            ['.settings-summary', '.agent-copy'],
+            [
+              '.agent-note',
+              '.companion-version-status:not([hidden])',
+              '.agent-prompt',
+              '.settings-prompt-title',
+              '.settings-prompt-description',
+            ],
+          );
+          await run('change("all")');
+          await wait('!document.querySelector(".agent-copy")');
+          const clean = () =>
+            expectView(
+              page,
+              ['.settings-summary'],
+              ['.agent-copy', '.agent-prompt', '.settings-prompt-title'],
+            );
+          await clean();
           await run(
-            'document.querySelector("#conflict-title").textContent===window.copyFor("popup.conflict.title")',
-          ),
-          true,
-        );
-        await run('change("none")');
-        await wait('!!document.querySelector(".status-dot.is-success")');
-        await run('document.querySelector(".status-pill").click()');
-        await wait('document.querySelectorAll(".agent-copy").length===2');
-        await expectView(
-          page,
-          ['.settings-screen', '.agent-copy'],
-          [
-            '.recent-section',
-            '.conflict-page',
-            '.agent-prompt',
-            '.settings-prompt-title',
-            '.settings-prompt-description',
-          ],
-        );
-        await run('document.querySelector(".agent-copy").click()');
-        await wait('!!window.copied');
-        await run('change("unknown")');
-        await wait('!!document.querySelector(".agent-note")');
-        assert.equal(
-          await run(
-            'document.querySelector(".agent-note").textContent===window.copyFor("popup.agent.unavailable")',
-          ),
-          true,
-        );
-        await expectView(page, ['.agent-note'], ['.settings-summary', '.agent-copy']);
-        await run('change("offline")');
-        await wait('!document.querySelector(".companion-version-status").hidden');
-        assert.equal(await status('popup.bridge.unreachable'), true);
-        await expectView(
-          page,
-          ['.companion-version-status'],
-          ['.agent-prompt', '.settings-prompt-title', '.settings-prompt-description'],
-        );
-        await run('change("partial")');
-        await wait('document.querySelectorAll(".agent-copy").length===1');
-        await expectView(
-          page,
-          ['.settings-summary', '.agent-copy'],
-          [
-            '.agent-note',
-            '.companion-version-status:not([hidden])',
-            '.agent-prompt',
-            '.settings-prompt-title',
-            '.settings-prompt-description',
-          ],
-        );
-        await run('change("all")');
-        await wait('!document.querySelector(".agent-copy")');
-        const clean = () =>
-          expectView(
+            'document.querySelector(".settings-screen").appendChild(document.createElement("textarea")).className="agent-prompt"',
+          );
+          await assert.rejects(clean, /unexpected .agent-prompt/);
+          await run('document.querySelector(".agent-prompt").remove();change("failed")');
+          await wait('!!document.querySelector(".settings-prompt-title")');
+          await expectView(
+            page,
+            ['.copy-prompt-button', '.companion-version-status'],
+            ['.agent-prompt'],
+          );
+          assert.equal(await status('popup.update.failed'), true);
+          await run('change("idle")');
+          await wait(
+            '!document.querySelector(".agent-copy") && !!document.querySelector(".settings-summary")',
+          );
+          await expectView(
             page,
             ['.settings-summary'],
-            ['.agent-copy', '.agent-prompt', '.settings-prompt-title'],
+            [
+              '.agent-copy',
+              '.agent-prompt',
+              '.settings-prompt-title',
+              '.settings-prompt-description',
+              '.companion-version-status:not([hidden])',
+            ],
           );
-        await clean();
-        await run(
-          'document.querySelector(".settings-screen").appendChild(document.createElement("textarea")).className="agent-prompt"',
-        );
-        await assert.rejects(clean, /unexpected .agent-prompt/);
-        await run('document.querySelector(".agent-prompt").remove();change("failed")');
-        await wait('!!document.querySelector(".settings-prompt-title")');
-        await expectView(
-          page,
-          ['.copy-prompt-button', '.companion-version-status'],
-          ['.agent-prompt'],
-        );
-        assert.equal(await status('popup.update.failed'), true);
-        await run('change("idle")');
-        await wait(
-          '!document.querySelector(".agent-copy") && !!document.querySelector(".settings-summary")',
-        );
-        await expectView(
-          page,
-          ['.settings-summary'],
-          [
-            '.agent-copy',
-            '.agent-prompt',
-            '.settings-prompt-title',
-            '.settings-prompt-description',
-            '.companion-version-status:not([hidden])',
-          ],
-        );
-        if (process.env.COSPACE_POPUP_REPRO === '1') {
-          await writeFile(
-            'artifacts/popup/' + language + '/idle.png',
-            await page.screenshot(360, 600),
+          if (process.env.COSPACE_POPUP_REPRO === '1') {
+            await writeFile(
+              'artifacts/popup/' + language + '/idle.png',
+              await page.screenshot(360, 600),
+            );
+          }
+          await run('change("restart")');
+          await until(() => status('popup.update.restart'), 'restart message', 80);
+          if (process.env.COSPACE_POPUP_REPRO === '1') {
+            await writeFile(
+              'artifacts/popup/' + language + '/restart.png',
+              await page.screenshot(360, 600),
+            );
+          }
+          await expectView(
+            page,
+            ['.companion-version-status'],
+            ['.agent-note', '.agent-prompt', '.settings-prompt-title'],
           );
-        }
-        await run('change("restart")');
-        await until(() => status('popup.update.restart'), 'restart message', 80);
-        if (process.env.COSPACE_POPUP_REPRO === '1') {
-          await writeFile(
-            'artifacts/popup/' + language + '/restart.png',
-            await page.screenshot(360, 600),
-          );
-        }
-        await expectView(
-          page,
-          ['.companion-version-status'],
-          ['.agent-note', '.agent-prompt', '.settings-prompt-title'],
-        );
-      });
-    },
-  );
+        });
+      },
+    );
 
-for (const language of ['en', 'zh'] as const)
-  test(
-    'popup keeps update instructions when compatibility needs attention / ' + language,
-    { skip: chromeBinary ? false : 'Chrome unavailable' },
-    async () => {
-      await withBrowserPage(await entry(language, 'incompatible'), async (page) => {
-        const run = page.evaluate;
-        const wait = (expr: string) => until(() => run(expr), expr, 80);
-        await wait('!!document.querySelector(".status-pill")');
-        await run('document.querySelector(".status-pill").click()');
-        await wait('!document.querySelector(".companion-version-status").hidden');
-        assert.equal(
-          await run(
-            'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.status.incompatible")',
-          ),
-          true,
-        );
-        await expectView(
-          page,
-          ['.settings-prompt-title', '.settings-prompt-description', '.copy-prompt-button'],
-          ['.agent-prompt', '.settings-first-run'],
-        );
-        if (process.env.COSPACE_POPUP_REPRO === '1') {
-          await writeFile(
-            'artifacts/popup/' + language + '/incompatible.png',
-            await page.screenshot(360, 600),
-          );
-        }
-        await run('document.querySelector(".copy-prompt-button").click()');
-        await wait('!!window.copied');
-        const copied = await run('window.copied');
-        if (typeof copied !== 'string') throw new Error('expected copied update prompt');
-        assert.equal(
-          copied,
-          await expectedPrompt(language, 'update'),
-          'the update prompt must be copied in full',
-        );
-        assertPromptContract(language, 'update', copied);
-
-        await run('window.broadcastPingFailures = true; change("incompatible")');
-        await run('new Promise((resolve) => setTimeout(resolve, 20))');
-        assert.equal(
-          await run('!!document.querySelector(".settings-prompt-title")'),
-          true,
-          'a disconnect broadcast from the probe itself must not hide the update prompt',
-        );
-        assert.equal(
-          await run(
-            'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.status.incompatible")',
-          ),
-          true,
-        );
-        await run('window.broadcastPingFailures = false');
-      });
-    },
-  );
-
-for (const language of ['en', 'zh'] as const) {
-  test(
-    'development popup diagnoses missing registration without installer / ' + language,
-    { skip: chromeBinary ? false : 'Chrome unavailable' },
-    async () => {
-      await withBrowserPage(await entry(language, 'fresh', true), async (page) => {
-        const run = page.evaluate;
-        await until(() => run('!!document.querySelector(".status-pill")'), 'popup');
-        await run('document.querySelector(".status-pill").click()');
-        await until(
-          () => run('document.body.innerText.includes("dev:browser-extension")'),
-          'development guidance',
-        );
-        assert.equal(await run('document.body.innerText.includes(chrome.runtime.id)'), true);
-        await expectView(
-          page,
-          ['.companion-version-status button'],
-          ['.settings-first-run', '.copy-prompt-button', '.agent-other'],
-        );
-        await run('change("partial")');
-        await until(
-          () => run('!!document.querySelector(".settings-list .status-chip.tone-success")'),
-          'connected',
-        );
-        await expectView(
-          page,
-          ['.settings-summary'],
-          ['.agent-copy', '.agent-other', '.copy-prompt-button'],
-        );
-      });
-    },
-  );
-  for (const storageMode of ['failed', 'invalid'])
+  for (const language of ['en', 'zh'] as const)
     test(
-      'missing Host with ' + storageMode + ' history keeps registration diagnostics / ' + language,
+      'popup keeps update instructions when compatibility needs attention / ' + language,
+      { skip: chromeBinary ? false : 'Chrome unavailable' },
+      async () => {
+        await withBrowserPage(await entry(language, 'incompatible'), async (page) => {
+          const run = page.evaluate;
+          const wait = (expr: string) => until(() => run(expr), expr, 80);
+          await wait('!!document.querySelector(".status-pill")');
+          await run('document.querySelector(".status-pill").click()');
+          await wait('!document.querySelector(".companion-version-status").hidden');
+          assert.equal(
+            await run(
+              'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.status.incompatible")',
+            ),
+            true,
+          );
+          await expectView(
+            page,
+            ['.settings-prompt-title', '.settings-prompt-description', '.copy-prompt-button'],
+            ['.agent-prompt', '.settings-first-run'],
+          );
+          if (process.env.COSPACE_POPUP_REPRO === '1') {
+            await writeFile(
+              'artifacts/popup/' + language + '/incompatible.png',
+              await page.screenshot(360, 600),
+            );
+          }
+          await run('document.querySelector(".copy-prompt-button").click()');
+          await wait('!!window.copied');
+          const copied = await run('window.copied');
+          if (typeof copied !== 'string') throw new Error('expected copied update prompt');
+          assert.equal(
+            copied,
+            await expectedPrompt(language, 'update'),
+            'the update prompt must be copied in full',
+          );
+          assertPromptContract(language, 'update', copied);
+
+          await run('window.broadcastPingFailures = true; change("incompatible")');
+          await run('new Promise((resolve) => setTimeout(resolve, 20))');
+          assert.equal(
+            await run('!!document.querySelector(".settings-prompt-title")'),
+            true,
+            'a disconnect broadcast from the probe itself must not hide the update prompt',
+          );
+          assert.equal(
+            await run(
+              'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.status.incompatible")',
+            ),
+            true,
+          );
+          await run('window.broadcastPingFailures = false');
+        });
+      },
+    );
+
+  for (const language of ['en', 'zh'] as const) {
+    test(
+      'development popup diagnoses missing registration without installer / ' + language,
+      { skip: chromeBinary ? false : 'Chrome unavailable' },
+      async () => {
+        await withBrowserPage(await entry(language, 'fresh', true), async (page) => {
+          const run = page.evaluate;
+          await until(() => run('!!document.querySelector(".status-pill")'), 'popup');
+          await run('document.querySelector(".status-pill").click()');
+          await until(
+            () => run('document.body.innerText.includes("dev:browser-extension")'),
+            'development guidance',
+          );
+          assert.equal(await run('document.body.innerText.includes(chrome.runtime.id)'), true);
+          await expectView(
+            page,
+            ['.companion-version-status button'],
+            ['.settings-first-run', '.copy-prompt-button', '.agent-other'],
+          );
+          await run('change("partial")');
+          await until(
+            () => run('!!document.querySelector(".settings-list .status-chip.tone-success")'),
+            'connected',
+          );
+          await expectView(
+            page,
+            ['.settings-summary'],
+            ['.agent-copy', '.agent-other', '.copy-prompt-button'],
+          );
+        });
+      },
+    );
+    for (const storageMode of ['failed', 'invalid'])
+      test(
+        'missing Host with ' +
+          storageMode +
+          ' history keeps registration diagnostics / ' +
+          language,
+        { skip: chromeBinary ? false : 'Chrome unavailable' },
+        async () => {
+          await withBrowserPage(await entry(language, 'pending'), async (page) => {
+            const run = page.evaluate;
+            await until(() => run('!!window.finishProbe'), 'pending probe');
+            await run(
+              `window.storageMode="${storageMode}";document.querySelector(".status-pill").click();finishProbe("HOST_NOT_FOUND")`,
+            );
+            await until(
+              () =>
+                run(
+                  'document.body.innerText.includes(window.copyFor("popup.bridge.registrationMissing"))',
+                ),
+              'missing registration',
+            );
+            await expectView(
+              page,
+              ['.companion-version-status button'],
+              ['.settings-first-run', '.copy-prompt-button', '.agent-copy', '.agent-other'],
+            );
+            await run(
+              'window.storageMode="empty";window.failure="HOST_NOT_FOUND";document.querySelector(".companion-version-status button").click()',
+            );
+            await until(
+              () => run('!!document.querySelector(".settings-first-run .copy-prompt-button")'),
+              'confirmed empty history allows installation',
+            );
+          });
+        },
+      );
+    test(
+      'pending and failed probes only offer safe retry / ' + language,
       { skip: chromeBinary ? false : 'Chrome unavailable' },
       async () => {
         await withBrowserPage(await entry(language, 'pending'), async (page) => {
           const run = page.evaluate;
           await until(() => run('!!window.finishProbe'), 'pending probe');
-          await run(
-            `window.storageMode="${storageMode}";document.querySelector(".status-pill").click();finishProbe("HOST_NOT_FOUND")`,
-          );
+          await run('document.querySelector(".status-pill").click()');
           await until(
-            () =>
-              run(
-                'document.body.innerText.includes(window.copyFor("popup.bridge.registrationMissing"))',
-              ),
-            'missing registration',
+            () => run('!!document.querySelector(".companion-version-status")'),
+            'checking',
           );
           await expectView(
             page,
-            ['.companion-version-status button'],
-            ['.settings-first-run', '.copy-prompt-button', '.agent-copy', '.agent-other'],
+            ['.settings-section'],
+            ['.settings-first-run', '.companion-version-status button'],
           );
-          await run(
-            'window.storageMode="empty";window.failure="HOST_NOT_FOUND";document.querySelector(".companion-version-status button").click()',
-          );
+          await run('finishProbe("HOST_FORBIDDEN")');
           await until(
-            () => run('!!document.querySelector(".settings-first-run .copy-prompt-button")'),
-            'confirmed empty history allows installation',
+            () => run('document.body.innerText.includes(chrome.runtime.id)'),
+            'registration guidance',
+          );
+          for (const [code, key] of [
+            ['HOST_START_FAILED', 'startFailed'],
+            ['HOST_EXITED', 'exited'],
+            ['UNKNOWN', 'unreachable'],
+            ['HOST_NOT_FOUND', 'registrationMissing'],
+          ]) {
+            await run(
+              `window.remembered=true;window.failure="${code}";document.querySelector(".companion-version-status button").click()`,
+            );
+            await until(
+              () => run(`document.body.innerText.includes(window.copyFor("popup.bridge.${key}"))`),
+              'diagnosis ' + key,
+            );
+            assert.equal(
+              await run(
+                '!!document.querySelector(".settings-first-run,.copy-prompt-button,.agent-other:enabled,.agent-copy:enabled")',
+              ),
+              false,
+            );
+          }
+        });
+      },
+    );
+  }
+
+  for (const language of ['en', 'zh'] as const)
+    test(
+      'popup refuses to offer update instructions for a build environment mismatch / ' + language,
+      { skip: chromeBinary ? false : 'Chrome unavailable' },
+      async () => {
+        await withBrowserPage(await entry(language, 'environment'), async (page) => {
+          const run = page.evaluate;
+          const wait = (expr: string) => until(() => run(expr), expr, 80);
+          await wait('!!document.querySelector(".status-pill")');
+          await run('document.querySelector(".status-pill").click()');
+          await wait(
+            'document.querySelector(".settings-copy span")?.textContent===window.copyFor("popup.bridge.environmentMismatch")',
+          );
+          assert.equal(
+            await run('document.querySelector(".companion-version-status").hidden'),
+            true,
+            'the update-status box must stay hidden for a build environment mismatch',
+          );
+          await expectView(
+            page,
+            ['.settings-screen', '.settings-copy'],
+            [
+              '.settings-prompt-title',
+              '.settings-prompt-description',
+              '.copy-prompt-button',
+              '.companion-version-status:not([hidden])',
+            ],
           );
         });
       },
     );
-  test(
-    'pending and failed probes only offer safe retry / ' + language,
-    { skip: chromeBinary ? false : 'Chrome unavailable' },
-    async () => {
-      await withBrowserPage(await entry(language, 'pending'), async (page) => {
-        const run = page.evaluate;
-        await until(() => run('!!window.finishProbe'), 'pending probe');
-        await run('document.querySelector(".status-pill").click()');
-        await until(() => run('!!document.querySelector(".companion-version-status")'), 'checking');
-        await expectView(
-          page,
-          ['.settings-section'],
-          ['.settings-first-run', '.companion-version-status button'],
-        );
-        await run('finishProbe("HOST_FORBIDDEN")');
-        await until(
-          () => run('document.body.innerText.includes(chrome.runtime.id)'),
-          'registration guidance',
-        );
-        for (const [code, key] of [
-          ['HOST_START_FAILED', 'startFailed'],
-          ['HOST_EXITED', 'exited'],
-          ['UNKNOWN', 'unreachable'],
-          ['HOST_NOT_FOUND', 'registrationMissing'],
-        ]) {
-          await run(
-            `window.remembered=true;window.failure="${code}";document.querySelector(".companion-version-status button").click()`,
+
+  for (const language of ['en', 'zh'] as const)
+    test(
+      'popup first-run install prompt and reconnect / ' + language,
+      { skip: chromeBinary ? false : 'Chrome unavailable' },
+      async () => {
+        await withBrowserPage(await entry(language, 'fresh'), async (page) => {
+          const run = page.evaluate;
+          const wait = (expr: string) => until(() => run(expr), expr, 80);
+          await wait('!!document.querySelector(".status-pill")');
+          await run('document.querySelector(".status-pill").click()');
+          await wait('!!document.querySelector(".settings-first-run")');
+          await expectView(
+            page,
+            ['.settings-first-run', '.copy-prompt-button', '.first-run-title'],
+            [
+              '.settings-section',
+              '.agent-prompt',
+              '.agent-copy',
+              '.agent-other',
+              '.settings-prompt-title',
+              '.companion-version-status',
+            ],
           );
-          await until(
-            () => run(`document.body.innerText.includes(window.copyFor("popup.bridge.${key}"))`),
-            'diagnosis ' + key,
+
+          await run('document.querySelector(".copy-prompt-button").click()');
+          await wait('!!window.copied');
+          const copied = await run('window.copied');
+          if (typeof copied !== 'string') throw new Error('expected copied install prompt');
+          assert.equal(
+            copied,
+            await expectedPrompt(language, 'install'),
+            'the install prompt must be copied in full',
+          );
+          assertPromptContract(language, 'install', copied);
+          assert.equal(
+            await run(
+              'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.promptCopied")',
+            ),
+            true,
+          );
+
+          await run(`
+          window.copied = undefined;
+          window.setCopyFailure(true);
+          window.__originalExec = document.execCommand;
+          document.execCommand = () => false;
+        `);
+          await run('document.querySelector(".copy-prompt-button").click()');
+          await wait(
+            'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.failed")',
+          );
+          assert.equal(await run('window.copied === undefined'), true);
+
+          await run(`
+          window.setCopyFailure(false);
+          document.execCommand = window.__originalExec;
+        `);
+          await run('document.querySelector(".copy-prompt-button").click()');
+          await wait('!!window.copied');
+          await wait(
+            'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.promptCopied")',
+          );
+
+          await run('change("none")');
+          await wait(
+            '!document.querySelector(".settings-first-run") && !!document.querySelector(".settings-section")',
+          );
+          await expectView(page, ['.settings-section', '.agent-copy'], ['.settings-first-run']);
+        });
+      },
+    );
+
+  for (const language of ['en', 'zh'] as const)
+    test(
+      'popup copy feedback follows the actual result and isolates buttons / ' + language,
+      { skip: chromeBinary ? false : 'Chrome unavailable' },
+      async () => {
+        await withBrowserPage(await entry(language, 'none'), async (page) => {
+          const run = page.evaluate;
+          const wait = (expr: string) => until(() => run(expr), expr, 80);
+          await wait('!!document.querySelector(".status-pill")');
+          await run('document.querySelector(".status-pill").click()');
+          await wait('document.querySelectorAll(".agent-copy").length===2');
+
+          await run(`
+          window.copied = undefined;
+          window.setCopyFailure(true);
+          window.__originalExec = document.execCommand;
+          document.execCommand = () => false;
+        `);
+          await run('document.querySelectorAll(".agent-copy")[0].click()');
+          await wait(
+            'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.copy.failed")',
+          );
+          assert.equal(await run('window.copied === undefined'), true);
+          assert.equal(
+            await run(
+              'document.querySelectorAll(".agent-copy")[1].textContent===window.copyFor("popup.agent.copy")',
+            ),
+            true,
+          );
+
+          await run(`
+          window.setCopyFailure(false);
+          document.execCommand = window.__originalExec;
+        `);
+          await run('document.querySelectorAll(".agent-copy")[1].click()');
+          await wait('!!window.copied');
+          await wait(
+            'document.querySelectorAll(".agent-copy")[1].textContent===window.copyFor("popup.agent.copied")',
           );
           assert.equal(
             await run(
-              '!!document.querySelector(".settings-first-run,.copy-prompt-button,.agent-other:enabled,.agent-copy:enabled")',
+              'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.copy.failed")',
             ),
-            false,
+            true,
           );
-        }
-      });
-    },
-  );
-}
 
-for (const language of ['en', 'zh'] as const)
-  test(
-    'popup refuses to offer update instructions for a build environment mismatch / ' + language,
-    { skip: chromeBinary ? false : 'Chrome unavailable' },
-    async () => {
-      await withBrowserPage(await entry(language, 'environment'), async (page) => {
-        const run = page.evaluate;
-        const wait = (expr: string) => until(() => run(expr), expr, 80);
-        await wait('!!document.querySelector(".status-pill")');
-        await run('document.querySelector(".status-pill").click()');
-        await wait(
-          'document.querySelector(".settings-copy span")?.textContent===window.copyFor("popup.bridge.environmentMismatch")',
-        );
-        assert.equal(
-          await run('document.querySelector(".companion-version-status").hidden'),
-          true,
-          'the update-status box must stay hidden for a build environment mismatch',
-        );
-        await expectView(
-          page,
-          ['.settings-screen', '.settings-copy'],
-          [
-            '.settings-prompt-title',
-            '.settings-prompt-description',
-            '.copy-prompt-button',
-            '.companion-version-status:not([hidden])',
-          ],
-        );
-      });
-    },
-  );
+          await run('window.copied = undefined');
+          await run('document.querySelectorAll(".agent-copy")[0].click()');
+          await wait('!!window.copied');
+          const agentText = await run('window.copied');
+          if (typeof agentText !== 'string') throw new Error('expected copied configure prompt');
+          assert.equal(
+            agentText,
+            await expectedPrompt(language, 'configure', 'codex'),
+            'an online connector must copy the configure prompt for a labelled Agent',
+          );
+          assertPromptContract(language, 'configure', agentText, 'codex');
+          assert.equal(agentText.includes('install.sh'), false);
 
-for (const language of ['en', 'zh'] as const)
-  test(
-    'popup first-run install prompt and reconnect / ' + language,
-    { skip: chromeBinary ? false : 'Chrome unavailable' },
-    async () => {
-      await withBrowserPage(await entry(language, 'fresh'), async (page) => {
-        const run = page.evaluate;
-        const wait = (expr: string) => until(() => run(expr), expr, 80);
-        await wait('!!document.querySelector(".status-pill")');
-        await run('document.querySelector(".status-pill").click()');
-        await wait('!!document.querySelector(".settings-first-run")');
-        await expectView(
-          page,
-          ['.settings-first-run', '.copy-prompt-button', '.first-run-title'],
-          [
-            '.settings-section',
-            '.agent-prompt',
-            '.agent-copy',
-            '.agent-other',
-            '.settings-prompt-title',
-            '.companion-version-status',
-          ],
-        );
+          await run('window.copied = undefined; document.querySelector(".agent-other").click()');
+          await wait('!!window.copied');
+          const genericText = await run('window.copied');
+          if (typeof genericText !== 'string') throw new Error('expected copied generic prompt');
+          assert.equal(
+            genericText,
+            await expectedPrompt(language, 'configure'),
+            'the generic online prompt must keep the Agent placeholder',
+          );
+          assertPromptContract(language, 'configure', genericText);
+          assert.equal(genericText.includes('install.sh'), false);
+          assert.equal(genericText.includes('--agent other'), false);
 
-        await run('document.querySelector(".copy-prompt-button").click()');
-        await wait('!!window.copied');
-        const copied = await run('window.copied');
-        if (typeof copied !== 'string') throw new Error('expected copied install prompt');
-        assert.equal(
-          copied,
-          await expectedPrompt(language, 'install'),
-          'the install prompt must be copied in full',
-        );
-        assertPromptContract(language, 'install', copied);
-        assert.equal(
+          const start = Number(await run('window.copyCalls.length'));
           await run(
-            'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.promptCopied")',
-          ),
-          true,
-        );
-
-        await run(`
-          window.copied = undefined;
-          window.setCopyFailure(true);
-          window.__originalExec = document.execCommand;
-          document.execCommand = () => false;
-        `);
-        await run('document.querySelector(".copy-prompt-button").click()');
-        await wait(
-          'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.failed")',
-        );
-        assert.equal(await run('window.copied === undefined'), true);
-
-        await run(`
-          window.setCopyFailure(false);
-          document.execCommand = window.__originalExec;
-        `);
-        await run('document.querySelector(".copy-prompt-button").click()');
-        await wait('!!window.copied');
-        await wait(
-          'document.querySelector(".action-status").textContent===window.copyFor("popup.copy.promptCopied")',
-        );
-
-        await run('change("none")');
-        await wait(
-          '!document.querySelector(".settings-first-run") && !!document.querySelector(".settings-section")',
-        );
-        await expectView(page, ['.settings-section', '.agent-copy'], ['.settings-first-run']);
-      });
-    },
-  );
-
-for (const language of ['en', 'zh'] as const)
-  test(
-    'popup copy feedback follows the actual result and isolates buttons / ' + language,
-    { skip: chromeBinary ? false : 'Chrome unavailable' },
-    async () => {
-      await withBrowserPage(await entry(language, 'none'), async (page) => {
-        const run = page.evaluate;
-        const wait = (expr: string) => until(() => run(expr), expr, 80);
-        await wait('!!document.querySelector(".status-pill")');
-        await run('document.querySelector(".status-pill").click()');
-        await wait('document.querySelectorAll(".agent-copy").length===2');
-
-        await run(`
-          window.copied = undefined;
-          window.setCopyFailure(true);
-          window.__originalExec = document.execCommand;
-          document.execCommand = () => false;
-        `);
-        await run('document.querySelectorAll(".agent-copy")[0].click()');
-        await wait(
-          'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.copy.failed")',
-        );
-        assert.equal(await run('window.copied === undefined'), true);
-        assert.equal(
-          await run(
-            'document.querySelectorAll(".agent-copy")[1].textContent===window.copyFor("popup.agent.copy")',
-          ),
-          true,
-        );
-
-        await run(`
-          window.setCopyFailure(false);
-          document.execCommand = window.__originalExec;
-        `);
-        await run('document.querySelectorAll(".agent-copy")[1].click()');
-        await wait('!!window.copied');
-        await wait(
-          'document.querySelectorAll(".agent-copy")[1].textContent===window.copyFor("popup.agent.copied")',
-        );
-        assert.equal(
-          await run(
-            'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.copy.failed")',
-          ),
-          true,
-        );
-
-        await run('window.copied = undefined');
-        await run('document.querySelectorAll(".agent-copy")[0].click()');
-        await wait('!!window.copied');
-        const agentText = await run('window.copied');
-        if (typeof agentText !== 'string') throw new Error('expected copied configure prompt');
-        assert.equal(
-          agentText,
-          await expectedPrompt(language, 'configure', 'codex'),
-          'an online connector must copy the configure prompt for a labelled Agent',
-        );
-        assertPromptContract(language, 'configure', agentText, 'codex');
-        assert.equal(agentText.includes('install.sh'), false);
-
-        await run('window.copied = undefined; document.querySelector(".agent-other").click()');
-        await wait('!!window.copied');
-        const genericText = await run('window.copied');
-        if (typeof genericText !== 'string') throw new Error('expected copied generic prompt');
-        assert.equal(
-          genericText,
-          await expectedPrompt(language, 'configure'),
-          'the generic online prompt must keep the Agent placeholder',
-        );
-        assertPromptContract(language, 'configure', genericText);
-        assert.equal(genericText.includes('install.sh'), false);
-        assert.equal(genericText.includes('--agent other'), false);
-
-        const start = Number(await run('window.copyCalls.length'));
-        await run(
-          'window.delayCopies = true; window.setCopyFailure(false); window.copied = undefined;',
-        );
-        await run('document.querySelectorAll(".agent-copy")[0].click()');
-        await run('document.querySelectorAll(".agent-copy")[0].click()');
-        await wait(`window.copyCalls.length === ${start + 2}`);
-        await run(`window.resolveCopy(${start + 1})`);
-        await wait(
-          'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.agent.copied")',
-        );
-        await run(
-          `window.setCopyFailure(true); window.resolveCopy(${start}); new Promise((resolve) => setTimeout(resolve, 0))`,
-        );
-        assert.equal(
-          await run(
+            'window.delayCopies = true; window.setCopyFailure(false); window.copied = undefined;',
+          );
+          await run('document.querySelectorAll(".agent-copy")[0].click()');
+          await run('document.querySelectorAll(".agent-copy")[0].click()');
+          await wait(`window.copyCalls.length === ${start + 2}`);
+          await run(`window.resolveCopy(${start + 1})`);
+          await wait(
             'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.agent.copied")',
-          ),
-          true,
-          'a late result from an older click must not overwrite the newer outcome',
-        );
-        await run('window.delayCopies = false; window.setCopyFailure(false);');
-      });
-    },
-  );
-
-for (const language of ['en', 'zh'] as const)
-  test(
-    'popup reconnect drops stale sessions and keeps the summary aligned / ' + language,
-    { skip: chromeBinary ? false : 'Chrome unavailable' },
-    async () => {
-      await withBrowserPage(await entry(language, 'none'), async (page) => {
-        const run = page.evaluate;
-        const wait = (expr: string) => until(() => run(expr), expr, 80);
-        await wait('!!document.querySelector(".status-pill")');
-        await run('document.querySelector(".status-pill").click()');
-        await wait('document.querySelectorAll(".agent-copy").length===2');
-
-        await run('change("offline")');
-        await wait('!document.querySelector(".companion-version-status").hidden');
-        assert.equal(
+          );
           await run(
-            'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.unreachable")',
-          ),
-          true,
-        );
-        await expectView(page, ['.settings-section', '.agent-copy'], ['.agent-prompt']);
+            `window.setCopyFailure(true); window.resolveCopy(${start}); new Promise((resolve) => setTimeout(resolve, 0))`,
+          );
+          assert.equal(
+            await run(
+              'document.querySelectorAll(".agent-copy")[0].textContent===window.copyFor("popup.agent.copied")',
+            ),
+            true,
+            'a late result from an older click must not overwrite the newer outcome',
+          );
+          await run('window.delayCopies = false; window.setCopyFailure(false);');
+        });
+      },
+    );
 
-        await run('window.deferSessions = true; change("mismatch")');
-        await wait('window.pendingSessions.length > 0');
-        await run('change("offline")');
-        await run('window.resolveSessions(); window.deferSessions = false');
-        await run('new Promise((resolve) => setTimeout(resolve, 20))');
-        assert.equal(
-          await run(
-            'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.unreachable")',
-          ),
-          true,
-          'a delayed session response must not revive an offline connection',
-        );
-        assert.equal(await run('document.querySelectorAll(".agent-copy").length'), 2);
+  for (const language of ['en', 'zh'] as const)
+    test(
+      'popup reconnect drops stale sessions and keeps the summary aligned / ' + language,
+      { skip: chromeBinary ? false : 'Chrome unavailable' },
+      async () => {
+        await withBrowserPage(await entry(language, 'none'), async (page) => {
+          const run = page.evaluate;
+          const wait = (expr: string) => until(() => run(expr), expr, 80);
+          await wait('!!document.querySelector(".status-pill")');
+          await run('document.querySelector(".status-pill").click()');
+          await wait('document.querySelectorAll(".agent-copy").length===2');
 
-        await run('window.broadcastPings = true; change("mismatch")');
-        await wait('!!document.querySelector(".settings-list .status-chip.tone-success")');
-        await wait('document.querySelectorAll(".agent-copy").length===1');
-        const expected = await run(
-          'window.copyFor("popup.agent.summary").replace("{total}","2").replace("{unconfigured}","1")',
-        );
-        assert.equal(
-          await run('document.querySelector(".settings-summary").textContent'),
-          expected,
-        );
-        assert.equal(
-          await run(
-            'document.querySelectorAll(".settings-list")[1].querySelectorAll(".status-chip").length',
-          ),
-          1,
-          'the online session wins the row while the remaining Agent is unconfigured',
-        );
-        await run('window.broadcastPings = false');
-      });
-    },
-  );
+          await run('change("offline")');
+          await wait('!document.querySelector(".companion-version-status").hidden');
+          assert.equal(
+            await run(
+              'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.unreachable")',
+            ),
+            true,
+          );
+          await expectView(page, ['.settings-section', '.agent-copy'], ['.agent-prompt']);
+
+          await run('window.deferSessions = true; change("mismatch")');
+          await wait('window.pendingSessions.length > 0');
+          await run('change("offline")');
+          await run('window.resolveSessions(); window.deferSessions = false');
+          await run('new Promise((resolve) => setTimeout(resolve, 20))');
+          assert.equal(
+            await run(
+              'document.querySelector(".companion-version-status span").textContent===window.copyFor("popup.bridge.unreachable")',
+            ),
+            true,
+            'a delayed session response must not revive an offline connection',
+          );
+          assert.equal(await run('document.querySelectorAll(".agent-copy").length'), 2);
+
+          await run('window.broadcastPings = true; change("mismatch")');
+          await wait('!!document.querySelector(".settings-list .status-chip.tone-success")');
+          await wait('document.querySelectorAll(".agent-copy").length===1');
+          const expected = await run(
+            'window.copyFor("popup.agent.summary").replace("{total}","2").replace("{unconfigured}","1")',
+          );
+          assert.equal(
+            await run('document.querySelector(".settings-summary").textContent'),
+            expected,
+          );
+          assert.equal(
+            await run(
+              'document.querySelectorAll(".settings-list")[1].querySelectorAll(".status-chip").length',
+            ),
+            1,
+            'the online session wins the row while the remaining Agent is unconfigured',
+          );
+          await run('window.broadcastPings = false');
+        });
+      },
+    );
+});
 
 /** CI supplies the same verified directory that the Companion round trip loads. */
 async function packagedExtension(profile: string): Promise<string> {

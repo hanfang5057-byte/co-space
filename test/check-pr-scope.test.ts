@@ -62,21 +62,24 @@ test('the extension round trip is selected without duplicating workspace test sc
     new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
   const extension = job('extension-round-trip');
   const tests = job('tests');
-  const architecture = job('architecture');
+  const architectureCore = job('architecture-core');
+  const architectureApi = job('architecture-api');
   assert.ok(extension);
   assert.ok(tests);
-  assert.ok(architecture);
+  assert.ok(architectureCore);
+  assert.ok(architectureApi);
   assert.match(workflow, /name: Verify workspace \(ubuntu-latest, Node 24\)/u);
   assert.doesNotMatch(
     workflow,
     /outputs\.(?:migration|sending)|check:scope -- (?:migration|sending)/u,
   );
   assert.doesNotMatch(workflow, /Generated files must match their sources/u);
-  assert.match(extension, /needs\.scope\.outputs\.extension == 'true'/u);
+  assert.match(extension, /steps\.scope\.outputs\.extension == 'true'/u);
   assert.match(extension, /uses: \.\/\.github\/actions\/companion-round-trip/u);
   assert.match(extension, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
   assert.match(tests, /node scripts\/check-workspace\.mts --stage coverage/u);
-  assert.match(architecture, /node scripts\/check-workspace\.mts --stage architecture/u);
+  assert.match(architectureCore, /node scripts\/check-workspace\.mts --stage architecture-core/u);
+  assert.match(architectureApi, /node scripts\/check-workspace\.mts --stage architecture-api/u);
 });
 
 test('the protected workspace gate requires the Windows cross-check result', () => {
@@ -86,6 +89,57 @@ test('the protected workspace gate requires the Windows cross-check result', () 
   assert.match(verify, /^\s+- companion-windows$/mu);
   assert.match(verify, /COMPANION_WINDOWS: \$\{\{ needs\.companion-windows\.result \}\}/u);
   assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"/u);
+});
+
+test('the extension gate distinguishes skipped, verified, and malformed selection', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const scope = job('scope');
+  const extension = job('extension-round-trip');
+  const verify = job('verify');
+  assert.ok(scope);
+  assert.ok(extension);
+  assert.ok(verify);
+  assert.match(scope, /did not report a valid \$key selection/u);
+  assert.match(
+    extension,
+    /outputs:\s*\n\s+verified: \$\{\{ steps\.acceptance\.outputs\.archive \}\}/u,
+  );
+  assert.match(extension, /did not report a valid extension selection/u);
+  assert.match(extension, /id: acceptance/u);
+  assert.match(extension, /Confirm extension acceptance artifact/u);
+  assert.match(verify, /SCOPE: \$\{\{ needs\.scope\.result \}\}/u);
+  assert.match(
+    verify,
+    /EXTENSION_VERIFIED: \$\{\{ needs\.extension-round-trip\.outputs\.verified \}\}/u,
+  );
+  assert.match(verify, /REQUIRED_EXTENSION: \$\{\{ needs\.scope\.outputs\.extension \}\}/u);
+  assert.match(verify, /true:success\)/u);
+  assert.match(verify, /false:success\)/u);
+  assert.match(verify, /grep -Eq '\^\[a-f0-9\]\{64\}\$'/u);
+  assert.match(verify, /test -z "\$EXTENSION_VERIFIED"/u);
+});
+
+test('optional native jobs stay gated by scope and are checked by the protected gate', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const browserDev = job('browser-dev');
+  const installerMacos = job('installer-macos');
+  const installerWindows = job('installer-windows');
+  const verify = job('verify');
+  assert.ok(browserDev);
+  assert.ok(installerMacos);
+  assert.ok(installerWindows);
+  assert.ok(verify);
+  assert.match(browserDev, /needs: scope[\s\S]*needs\.scope\.outputs\.browserDev == 'true'/u);
+  assert.match(installerMacos, /needs: scope[\s\S]*needs\.scope\.outputs\.installer == 'true'/u);
+  assert.match(installerWindows, /needs: scope[\s\S]*needs\.scope\.outputs\.installer == 'true'/u);
+  assert.match(verify, /REQUIRED_BROWSER_DEV: \$\{\{ needs\.scope\.outputs\.browserDev \}\}/u);
+  assert.match(verify, /REQUIRED_INSTALLER: \$\{\{ needs\.scope\.outputs\.installer \}\}/u);
+  assert.match(verify, /"\$REQUIRED_INSTALLER:\$INSTALLER_MACOS"/u);
+  assert.match(verify, /"\$REQUIRED_INSTALLER:\$INSTALLER_WINDOWS"/u);
 });
 
 test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {
