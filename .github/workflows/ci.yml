@@ -148,6 +148,22 @@ jobs:
         env:
           COSPACE_TEST_CONCURRENCY: '4'
 
+  other-popup:
+    name: Other workspace tests (popup)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-workspace.mts --stage other-popup
+        env:
+          COSPACE_TEST_CONCURRENCY: '4'
+
   other-tooling-a:
     name: Other workspace tests (tooling A)
     runs-on: ubuntu-latest
@@ -290,22 +306,36 @@ jobs:
             *) echo "::error::check-pr-scope did not report a valid extension selection"; exit 1 ;;
           esac
           printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
-      - run: npm ci
-        if: steps.scope.outputs.extension == 'true'
-      - run: npm run build:browser-extension
-        if: steps.scope.outputs.extension == 'true'
-      - name: Verify the packaged extension archive
+      - uses: ./.github/actions/cargo-cache
+        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
+        with:
+          key-suffix: companion-round-trip
+      - name: Warm Companion build cache on main
+        if: github.event_name != 'pull_request'
+        run: cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml
+      - name: Build extension and Companion in parallel
         if: steps.scope.outputs.extension == 'true'
         shell: bash
         run: |
+          cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml &
+          cargo_pid=$!
+          trap 'kill "$cargo_pid" 2>/dev/null || true' ERR
+          npm ci
+          npm run build:browser-extension
           package_dir="$RUNNER_TEMP/extension-package"
           rm -rf "$package_dir"
           mkdir -p "$package_dir"
           unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
           node scripts/verify-extension-package.mts "$package_dir" --store
+          if ! wait "$cargo_pid"; then
+            echo "::error::Companion build failed"
+            exit 1
+          fi
       - uses: ./.github/actions/companion-round-trip
         id: acceptance
         if: steps.scope.outputs.extension == 'true'
+        with:
+          prebuilt: 'true'
         env:
           COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
       - name: Confirm extension acceptance artifact
@@ -361,6 +391,7 @@ jobs:
       - static-types
       - tests
       - other-browser
+      - other-popup
       - other-tooling-a
       - other-tooling-b
       - architecture-core
@@ -371,6 +402,7 @@ jobs:
       - installer-macos
       - installer-windows
       - companion-windows
+      - companion-test
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -380,12 +412,14 @@ jobs:
           STATIC_TYPES: ${{ needs.static-types.result }}
           TESTS: ${{ needs.tests.result }}
           OTHER_BROWSER: ${{ needs.other-browser.result }}
+          OTHER_POPUP: ${{ needs.other-popup.result }}
           OTHER_TOOLING_A: ${{ needs.other-tooling-a.result }}
           OTHER_TOOLING_B: ${{ needs.other-tooling-b.result }}
           ARCHITECTURE_CORE: ${{ needs.architecture-core.result }}
           ARCHITECTURE_API: ${{ needs.architecture-api.result }}
           BUILDS: ${{ needs.builds.result }}
           COMPANION_WINDOWS: ${{ needs.companion-windows.result }}
+          COMPANION_TEST: ${{ needs.companion-test.result }}
           SCOPE: ${{ needs.scope.result }}
           EXTENSION: ${{ needs.extension-round-trip.result }}
           EXTENSION_VERIFIED: ${{ needs.extension-round-trip.outputs.verified }}
@@ -396,7 +430,7 @@ jobs:
           INSTALLER_MACOS: ${{ needs.installer-macos.result }}
           INSTALLER_WINDOWS: ${{ needs.installer-windows.result }}
         run: |
-          for result in "$SCOPE" "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_BROWSER" "$OTHER_TOOLING_A" "$OTHER_TOOLING_B" "$ARCHITECTURE_CORE" "$ARCHITECTURE_API" "$BUILDS" "$COMPANION_WINDOWS" "$EXTENSION"; do
+          for result in "$SCOPE" "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_BROWSER" "$OTHER_POPUP" "$OTHER_TOOLING_A" "$OTHER_TOOLING_B" "$ARCHITECTURE_CORE" "$ARCHITECTURE_API" "$BUILDS" "$COMPANION_WINDOWS" "$COMPANION_TEST" "$EXTENSION"; do
             test "$result" = success
           done
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -435,6 +469,9 @@ jobs:
   companion:
     name: Verify Rust Companion (ubuntu-latest)
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: apps/cospace-companion/target-lint
+      COSPACE_COMPANION_PART: lint
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
@@ -442,13 +479,31 @@ jobs:
           node-version: 24
       - uses: ./.github/actions/cargo-cache
         with:
-          key-suffix: companion
+          key-suffix: companion-lint
+          target-dir: apps/cospace-companion/target-lint
       # GitHub's Ubuntu image ships rustup with the stable toolchain, so this job
       # needs no third-party action. The crate's MSRV is documented in Cargo.toml;
       # building on stable keeps the lint surface current.
       - run: rustup component add rustfmt clippy
       # Replays the recorded MCP contract against the Rust binary, including the
       # error envelopes and the embedded catalog; no Node build is required.
+      - run: npm run check:scope -- companion
+
+  companion-test:
+    name: Verify Rust Companion tests
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: apps/cospace-companion/target-test
+      COSPACE_COMPANION_PART: test
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+      - uses: ./.github/actions/cargo-cache
+        with:
+          key-suffix: companion-test
+          target-dir: apps/cospace-companion/target-test
       - run: npm run check:scope -- companion
 
   companion-windows:

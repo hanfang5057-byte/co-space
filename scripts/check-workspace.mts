@@ -82,6 +82,7 @@ const stages = [
   'architecture-api',
   'other',
   'other-browser',
+  'other-popup',
   'other-tooling-a',
   'other-tooling-b',
 ];

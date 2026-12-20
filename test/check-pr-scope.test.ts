@@ -87,8 +87,10 @@ test('the protected workspace gate requires the Windows cross-check result', () 
   const verify = /^  verify:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(workflow)?.[1];
   assert.ok(verify);
   assert.match(verify, /^\s+- companion-windows$/mu);
+  assert.match(verify, /^\s+- companion-test$/mu);
   assert.match(verify, /COMPANION_WINDOWS: \$\{\{ needs\.companion-windows\.result \}\}/u);
-  assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"/u);
+  assert.match(verify, /COMPANION_TEST: \$\{\{ needs\.companion-test\.result \}\}/u);
+  assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"[^\n]*"\$COMPANION_TEST"/u);
 });
 
 test('the extension gate distinguishes skipped, verified, and malformed selection', () => {
@@ -109,6 +111,11 @@ test('the extension gate distinguishes skipped, verified, and malformed selectio
   assert.match(extension, /did not report a valid extension selection/u);
   assert.match(extension, /id: acceptance/u);
   assert.match(extension, /Confirm extension acceptance artifact/u);
+  assert.match(
+    extension,
+    /if: github\.event_name != 'pull_request' \|\| steps\.scope\.outputs\.extension == 'true'/u,
+  );
+  assert.match(extension, /Warm Companion build cache on main/u);
   assert.match(verify, /SCOPE: \$\{\{ needs\.scope\.result \}\}/u);
   assert.match(
     verify,
