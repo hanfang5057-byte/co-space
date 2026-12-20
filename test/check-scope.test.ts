@@ -42,6 +42,40 @@ esac
   },
 );
 
+test(
+  'Companion scope can run lint and test parts separately',
+  {
+    skip: process.platform === 'win32',
+  },
+  (t) => {
+    const cwd = mkdtempSync(path.join(tmpdir(), 'cospace-cargo-part-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeFileSync(
+      path.join(cwd, 'cargo'),
+      `#!/bin/sh
+echo "$@"
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    const execute = (part: 'lint' | 'test') =>
+      spawnSync(process.execPath, [checker, 'scope', 'companion'], {
+        cwd,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: cwd, COSPACE_COMPANION_PART: part },
+      });
+    const lint = execute('lint');
+    assert.equal(lint.status, 0, lint.stdout + lint.stderr);
+    assert.match(lint.stdout, /^fmt .*--check/mu);
+    assert.match(lint.stdout, /^clippy /mu);
+    assert.doesNotMatch(lint.stdout, /^test /mu);
+    const unit = execute('test');
+    assert.equal(unit.status, 0, unit.stdout + unit.stderr);
+    assert.match(unit.stdout, /^test --locked /mu);
+    assert.doesNotMatch(unit.stdout, /^fmt |^clippy /mu);
+  },
+);
+
 test('module failures print a command that selects the same nested case', (t) => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'cospace-check-scope-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));

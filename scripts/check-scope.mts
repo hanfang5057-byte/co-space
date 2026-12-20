@@ -105,7 +105,6 @@ const browserTests = new Set([
   'test/browser-extension-dev-watch',
   'test/browser-extension-icons',
   'test/browser-extension-messages',
-  'test/browser-popup',
   'test/comment-range',
   'test/document-session-react',
   'test/extension-change-channel',
@@ -115,6 +114,8 @@ const browserTests = new Set([
   'test/popup-model',
   'test/space-review-document-switch',
 ]);
+
+const popupTests = new Set(['test/browser-popup']);
 
 const toolingATests = new Set([
   'test/acceptance',
@@ -174,13 +175,14 @@ const toolingBTests = new Set([
   'test/theme-contract',
 ]);
 
-const otherTests = new Set([...browserTests, ...toolingATests, ...toolingBTests]);
+const otherTests = new Set([...browserTests, ...popupTests, ...toolingATests, ...toolingBTests]);
 const nonCoverageSuites: Readonly<Record<string, ReadonlySet<string>>> = {
   architecture: coverageExcludedTests,
   'architecture-core': architectureCoreTests,
   'architecture-api': architectureApiTests,
   other: otherTests,
   'other-browser': browserTests,
+  'other-popup': popupTests,
   'other-tooling-a': toolingATests,
   'other-tooling-b': toolingBTests,
 };
@@ -395,17 +397,25 @@ async function checkNode(
 }
 
 function checkCompanionScope(): number {
-  for (const args of [
-    ['fmt', '--check', '--manifest-path', manifest],
-    ['clippy', '--locked', '--manifest-path', manifest, '--all-targets', '--', '-D', 'warnings'],
-  ]) {
-    const result = spawnSync('cargo', args, { stdio: 'inherit' });
-    if (result.error) console.error(result.error.message);
-    if (result.status !== 0) {
-      reportReproduction('scope', ['companion']);
-      return result.status ?? 1;
+  const part = process.env.COSPACE_COMPANION_PART;
+  if (part !== undefined && part !== 'lint' && part !== 'test') {
+    console.error('COSPACE_COMPANION_PART must be lint or test when set.');
+    return 2;
+  }
+  if (part !== 'test') {
+    for (const args of [
+      ['fmt', '--check', '--manifest-path', manifest],
+      ['clippy', '--locked', '--manifest-path', manifest, '--all-targets', '--', '-D', 'warnings'],
+    ]) {
+      const result = spawnSync('cargo', args, { stdio: 'inherit' });
+      if (result.error) console.error(result.error.message);
+      if (result.status !== 0) {
+        reportReproduction('scope', ['companion']);
+        return result.status ?? 1;
+      }
     }
   }
+  if (part === 'lint') return 0;
   return checkCompanion();
 }
 

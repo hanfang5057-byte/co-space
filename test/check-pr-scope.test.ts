@@ -87,8 +87,10 @@ test('the protected workspace gate requires the Windows cross-check result', () 
   const verify = /^  verify:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(workflow)?.[1];
   assert.ok(verify);
   assert.match(verify, /^\s+- companion-windows$/mu);
+  assert.match(verify, /^\s+- companion-test$/mu);
   assert.match(verify, /COMPANION_WINDOWS: \$\{\{ needs\.companion-windows\.result \}\}/u);
-  assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"/u);
+  assert.match(verify, /COMPANION_TEST: \$\{\{ needs\.companion-test\.result \}\}/u);
+  assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"[^\n]*"\$COMPANION_TEST"/u);
 });
 
 test('the extension gate distinguishes skipped, verified, and malformed selection', () => {
