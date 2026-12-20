@@ -322,6 +322,7 @@ export async function api(
   const requestArgs = reviewMethod ? validateReviewApiArgs(reviewMethod, args) : args;
   const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
   let response;
+  let text: string;
   try {
     response = await fetch(COSPACE_API_PATH, {
       method: 'POST',
@@ -332,6 +333,7 @@ export async function api(
       body: JSON.stringify({ method, args: requestArgs }),
       ...(options.signal ? { signal: options.signal } : {}),
     });
+    text = await response.text();
   } catch (error) {
     if (!options.signal?.aborted)
       browserDiagnostic('request.failure', {
@@ -344,16 +346,14 @@ export async function api(
         outcome: 'failure',
         durationMs: Math.round(performance.now() - started),
       });
-    if (error && typeof error === 'object') {
-      try {
-        Object.assign(error, { requestId, code: 'REQUEST_FAILED' });
-      } catch {}
-    }
-    throw error;
+    throw Object.assign(new Error('Request failed'), {
+      code: 'REQUEST_FAILED',
+      requestId,
+      cause: error,
+    });
   }
   // Host admission answers a rejected request with plain text, not the API's
   // JSON envelope; parse once so the caller still receives an explicit code.
-  const text = await response.text();
   let body: unknown = null;
   try {
     body = text ? JSON.parse(text) : null;
@@ -365,7 +365,7 @@ export async function api(
   if (!response.ok || responseError) {
     const error = responseError ?? {
       code: rejectionCode(response.status),
-      message: text || `HTTP ${response.status}`,
+      message: `HTTP ${response.status}`,
     };
     // This transport only ever talks to the CoSpace host route, whose method
     // table ships with the plugin. "Unknown method" therefore means the host
