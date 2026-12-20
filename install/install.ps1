@@ -105,6 +105,78 @@ function Get-File([string]$Url, [string]$Destination) {
   }
 }
 
+function Open-InstallLock {
+  param([string]$InstallRoot)
+  New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
+  $lockPath = Join-Path $InstallRoot '.install.lock'
+  try {
+    return [IO.File]::Open(
+      $lockPath,
+      [IO.FileMode]::OpenOrCreate,
+      [IO.FileAccess]::ReadWrite,
+      [IO.FileShare]::None)
+  }
+  catch {
+    throw 'Another CoSpace installation is already running; wait for it to finish and rerun this installer.'
+  }
+}
+
+function Get-InstallFileState {
+  param([string]$LiteralPath)
+  $item = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+  if ($item.PSIsContainer -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+    throw 'The installed file is not a regular file.'
+  }
+  return [pscustomobject]@{
+    Length = $item.Length
+    CreationTimeUtcTicks = $item.CreationTimeUtc.Ticks
+    LastWriteTimeUtcTicks = $item.LastWriteTimeUtc.Ticks
+    Sha256 = (Get-FileHash -LiteralPath $LiteralPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  }
+}
+
+function Test-InstallFileState {
+  param([string]$LiteralPath, $Expected)
+  if ($null -eq $Expected) { return $false }
+  try {
+    $current = Get-InstallFileState -LiteralPath $LiteralPath
+  }
+  catch {
+    return $false
+  }
+  return (
+    $current.Length -eq $Expected.Length -and
+    $current.CreationTimeUtcTicks -eq $Expected.CreationTimeUtcTicks -and
+    $current.LastWriteTimeUtcTicks -eq $Expected.LastWriteTimeUtcTicks -and
+    $current.Sha256 -eq $Expected.Sha256
+  )
+}
+
+function Restore-InstallChanges {
+  param([object[]]$Changes)
+  $residual = @()
+  $conflict = $false
+  foreach ($change in $Changes) {
+    try {
+      if (-not (Test-InstallFileState -LiteralPath $change.Path -Expected $change.State)) {
+        $conflict = $true
+        [Console]::Error.WriteLine("CoSpace install conflict: $($change.Path) was changed outside this installation; it was left unchanged.")
+        continue
+      }
+      if (Test-Path -LiteralPath $change.Backup -PathType Leaf) {
+        [IO.File]::Replace($change.Backup, $change.Path, $null)
+      }
+      else {
+        [IO.File]::Delete($change.Path)
+      }
+    }
+    catch {
+      $residual += $change.Path
+    }
+  }
+  return [pscustomobject]@{ Residual = @($residual); Conflict = $conflict }
+}
+
 $versionValue = $Version
 if (-not $versionValue) {
   $latestFile = Join-Path ([IO.Path]::GetTempPath()) ('cospace-latest-' + [Guid]::NewGuid().ToString('N'))
@@ -120,6 +192,7 @@ $archive = 'cospace-companion-windows-x64.zip'
 $versionRoot = Join-Path $installRoot "versions/$versionValue"
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('cospace-install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp | Out-Null
+$lockStream = $null
 try {
   $zip = Join-Path $temp $archive
   $checksumFile = Join-Path $temp "$archive.sha256"
@@ -137,24 +210,46 @@ try {
   if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
     throw 'The archive did not contain cospace-companion.exe.'
   }
+  $lockStream = Open-InstallLock -InstallRoot $installRoot
   New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
   $targetBin = Join-Path $versionRoot 'cospace-companion.exe'
   New-Item -ItemType Directory -Path (Split-Path $binPath) -Force | Out-Null
   $journal = Join-Path $installRoot ('.install-' + [Guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $journal | Out-Null
   $changes = @()
-  $residual = @()
+  $keepJournal = $false
   try {
     foreach ($destination in @($targetBin, $binPath)) {
       $next = Join-Path $journal 'next.exe'
       $backup = Join-Path $journal ("previous-" + $changes.Count)
+      $previousWrite = $null
+      if (Test-Path -LiteralPath $destination) {
+        try {
+          $previousWrite = (Get-Item -LiteralPath $destination -Force).LastWriteTimeUtc
+        }
+        catch {
+          $previousWrite = $null
+        }
+      }
       Copy-Item -LiteralPath $candidate -Destination $next
       if (Test-Path -LiteralPath $destination) {
         [IO.File]::Replace($next, $destination, $backup)
       } else {
         [IO.File]::Move($next, $destination)
       }
-      $changes = @(@{ Path = $destination; Backup = $backup }) + $changes
+      try {
+        $stamp = [DateTime]::UtcNow
+        if ($null -ne $previousWrite -and $stamp -le $previousWrite) {
+          $stamp = $previousWrite.AddTicks(1)
+        }
+        [IO.File]::SetLastWriteTimeUtc($destination, $stamp)
+        $state = Get-InstallFileState -LiteralPath $destination
+      }
+      catch {
+        $changes = @(@{ Path = $destination; Backup = $backup; State = $null }) + $changes
+        throw
+      }
+      $changes = @(@{ Path = $destination; Backup = $backup; State = $state }) + $changes
     }
     $hostArgs = @('install-host')
     if ($Browser) { $hostArgs += @('--browser', $Browser) }
@@ -165,21 +260,24 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Browser registration failed.' }
   } catch {
     $failure = $_
-    foreach ($change in $changes) {
-      try {
-        if (Test-Path -LiteralPath $change.Backup) {
-          [IO.File]::Replace($change.Backup, $change.Path, $null)
-        } else {
-          [IO.File]::Delete($change.Path)
-        }
-      } catch { $residual += $change.Path }
+    $rollback = Restore-InstallChanges -Changes $changes
+    if (@($rollback.Residual).Count) {
+      $keepJournal = $true
+      throw "Rollback incomplete: $($rollback.Residual -join ', '); backups: $journal; browser registration was not completed; Skill not run"
     }
-    if ($residual.Count) { throw "Rollback incomplete: $residual; backups: $journal; browser registration was not completed; Skill not run" }
+    if ($rollback.Conflict) {
+      $keepJournal = $true
+      throw "$failure Rollback kept external changes; recovery backups: $journal; browser registration was not completed; Skill not run"
+    }
     throw "$failure Binary and entry rolled back; browser registration was not completed; Skill not run"
   } finally {
-    if (-not $residual.Count) { Remove-Item -LiteralPath $journal -Recurse -Force -ErrorAction SilentlyContinue }
+    if (-not $keepJournal) { Remove-Item -LiteralPath $journal -Recurse -Force -ErrorAction SilentlyContinue }
   }
 } finally {
+  if ($lockStream) {
+    $lockStream.Dispose()
+    $lockStream = $null
+  }
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
 

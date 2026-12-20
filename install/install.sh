@@ -133,6 +133,91 @@ fetch() {
   try_fetch "$1" "$2" || fail "could not download $1"
 }
 
+# Print a stable identity for a path without following a symbolic link.
+path_identity() {
+  if command -v stat >/dev/null 2>&1; then
+    if PATH_ID=$(stat -c '%d:%i' "$1" 2>/dev/null); then
+      printf '%s\n' "$PATH_ID"
+      return 0
+    fi
+    if PATH_ID=$(stat -f '%d:%i' "$1" 2>/dev/null); then
+      printf '%s\n' "$PATH_ID"
+      return 0
+    fi
+  fi
+  if command -v ls >/dev/null 2>&1; then
+    PATH_ID=$(LC_ALL=C ls -di "$1" 2>/dev/null | awk 'NR == 1 { print $1 }')
+    if [ -n "$PATH_ID" ]; then
+      printf 'inode:%s\n' "$PATH_ID"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+release_install_lock() {
+  if [ "${LOCK_HELD:-no}" = yes ]; then
+    LOCK_HELD=no
+    if [ -f "$LOCK_FILE" ] && [ ! -L "$LOCK_FILE" ]; then
+      LOCK_CURRENT=$(cat "$LOCK_FILE" 2>/dev/null || true)
+      if [ "$LOCK_CURRENT" = "$LOCK_TOKEN" ]; then
+        rm -f "$LOCK_FILE" || true
+      fi
+    fi
+  fi
+}
+
+# Serialize installers on one installation root. A lock left by a dead process
+# is reclaimed atomically so a crash cannot block future installs forever.
+acquire_install_lock() {
+  LOCK_FILE="$INSTALL_ROOT/.install.lock"
+  LOCK_TOKEN="$$:$(date +%s)"
+  LOCK_HELD=no
+  LOCK_ATTEMPT=0
+  while [ "$LOCK_ATTEMPT" -lt 4 ]; do
+    LOCK_ATTEMPT=$((LOCK_ATTEMPT + 1))
+    LOCK_TEMP="$INSTALL_ROOT/.install.lock.$$.$LOCK_ATTEMPT"
+    rm -f "$LOCK_TEMP"
+    if (umask 077; printf '%s\n' "$LOCK_TOKEN" > "$LOCK_TEMP") 2>/dev/null; then
+      if ln "$LOCK_TEMP" "$LOCK_FILE" 2>/dev/null; then
+        rm -f "$LOCK_TEMP"
+        LOCK_HELD=yes
+        return 0
+      fi
+      rm -f "$LOCK_TEMP"
+    fi
+    if [ -L "$LOCK_FILE" ] || { [ -e "$LOCK_FILE" ] && [ ! -f "$LOCK_FILE" ]; }; then
+      fail "unsafe installation lock at $LOCK_FILE; inspect and remove it before retrying"
+    fi
+    if [ -f "$LOCK_FILE" ]; then
+      LOCK_OWNER=$(cat "$LOCK_FILE" 2>/dev/null || true)
+      LOCK_OWNER_PID=${LOCK_OWNER%%:*}
+      case "$LOCK_OWNER_PID" in
+        ''|*[!0-9]*) LOCK_OWNER_PID= ;;
+      esac
+      if [ -n "$LOCK_OWNER_PID" ] && kill -0 "$LOCK_OWNER_PID" 2>/dev/null; then
+        fail "another CoSpace installation is already running (pid $LOCK_OWNER_PID); wait for it to finish and rerun this installer"
+      fi
+      LOCK_STALE="$INSTALL_ROOT/.install.lock.stale.$$.$LOCK_ATTEMPT"
+      rm -f "$LOCK_STALE"
+      if mv -f "$LOCK_FILE" "$LOCK_STALE" 2>/dev/null; then
+        LOCK_MOVED=$(cat "$LOCK_STALE" 2>/dev/null || true)
+        if [ "$LOCK_MOVED" = "$LOCK_OWNER" ]; then
+          rm -f "$LOCK_STALE"
+          continue
+        fi
+        if ln "$LOCK_STALE" "$LOCK_FILE" 2>/dev/null; then
+          rm -f "$LOCK_STALE"
+        else
+          rm -f "$LOCK_STALE"
+        fi
+        fail 'another CoSpace installation started while checking the lock; wait for it to finish and rerun this installer'
+      fi
+    fi
+  done
+  fail "could not acquire the installation lock at $LOCK_FILE; remove it if no other installer is running and rerun"
+}
+
 if [ "$(uname -s)" = "Darwin" ]; then
   INSTALL_ROOT="$HOME/.cospace-companion"
 else
@@ -204,7 +289,8 @@ ARCHIVE="cospace-companion-$PLATFORM.tar.gz"
 VERSION_ROOT="$INSTALL_ROOT/versions/$VERSION"
 TARGET_BIN="$VERSION_ROOT/cospace-companion"
 TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cospace-install.XXXXXX")
-trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
+trap 'rm -rf "$TEMP_DIR"' EXIT
+trap 'exit 1' HUP INT TERM
 
 fetch "$DOWNLOAD_BASE/$VERSION/$ARCHIVE" "$TEMP_DIR/$ARCHIVE"
 fetch "$DOWNLOAD_BASE/$VERSION/$ARCHIVE.sha256" "$TEMP_DIR/$ARCHIVE.sha256"
@@ -222,6 +308,9 @@ tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/stage"
 STAGED="$TEMP_DIR/stage/cospace-companion"
 [ -f "$STAGED" ] && [ ! -L "$STAGED" ] || fail 'the archive did not contain cospace-companion'
 chmod 755 "$STAGED"
+mkdir -p "$INSTALL_ROOT" || fail "could not create $INSTALL_ROOT"
+acquire_install_lock
+trap 'rm -rf "$TEMP_DIR"; release_install_lock' EXIT
 mkdir -p "$VERSION_ROOT" "$INSTALL_ROOT/bin"
 [ ! -L "$TARGET_BIN" ] && [ ! -d "$TARGET_BIN" ] && [ ! -d "$BIN_LINK" ] ||
   fail 'unsafe installation destination; Skill not run'
@@ -234,28 +323,59 @@ restore_entry() {
     rm -f "$2"
   fi
 }
+target_still_owned() {
+  [ -f "$TARGET_BIN" ] && [ ! -L "$TARGET_BIN" ] || return 1
+  [ -n "$TARGET_ID" ] || return 1
+  CURRENT_TARGET_ID=$(path_identity "$TARGET_BIN") || return 1
+  [ "$CURRENT_TARGET_ID" = "$TARGET_ID" ] || return 1
+  CURRENT_TARGET_SHA=$(sha256_of "$TARGET_BIN") || return 1
+  [ "$CURRENT_TARGET_SHA" = "$TARGET_SHA" ]
+}
+entry_still_owned() {
+  [ -L "$BIN_LINK" ] || return 1
+  [ -n "$ENTRY_ID" ] || return 1
+  CURRENT_ENTRY_ID=$(path_identity "$BIN_LINK") || return 1
+  [ "$CURRENT_ENTRY_ID" = "$ENTRY_ID" ]
+}
 rollback_install() {
   status=$?
   trap - EXIT HUP INT TERM
   set +e
   residual=
+  conflict=no
   if [ "$changed_target" = yes ]; then
-    restore_entry target "$TARGET_BIN" || residual="$TARGET_BIN"
+    if target_still_owned; then
+      restore_entry target "$TARGET_BIN" || residual="$TARGET_BIN"
+    else
+      conflict=yes
+      echo "CoSpace install conflict: $TARGET_BIN was changed outside this installation; it was left unchanged." >&2
+    fi
   fi
   if [ "$changed_entry" = yes ]; then
-    restore_entry entry "$BIN_LINK" || residual="$residual $BIN_LINK"
+    if entry_still_owned; then
+      restore_entry entry "$BIN_LINK" || residual="$residual $BIN_LINK"
+    else
+      conflict=yes
+      echo "CoSpace install conflict: $BIN_LINK was changed outside this installation; it was left unchanged." >&2
+    fi
   fi
   if [ -n "$residual" ]; then
     echo "Rollback incomplete: $residual; backups: $JOURNAL; browser registration was not completed; Skill not run" >&2
+  elif [ "$conflict" = yes ]; then
+    echo "Rollback kept external changes; recovery backups: $JOURNAL; browser registration was not completed; Skill not run" >&2
   else
     echo "Binary and entry rolled back; browser registration was not completed; Skill not run" >&2
     rm -rf "$JOURNAL"
   fi
   rm -rf "$TEMP_DIR"
+  release_install_lock
   exit "$status"
 }
 changed_target=no
 changed_entry=no
+TARGET_ID=
+TARGET_SHA=
+ENTRY_ID=
 trap rollback_install EXIT
 trap 'exit 1' HUP INT TERM
 if [ -L "$BIN_LINK" ]; then
@@ -268,12 +388,17 @@ if [ -e "$TARGET_BIN" ]; then
   [ -f "$TARGET_BIN" ] || fail 'invalid version entry'
   cp -p "$TARGET_BIN" "$JOURNAL/target"
 fi
+TARGET_SHA=$(sha256_of "$STAGED") || fail 'could not calculate the staged binary checksum'
 cp -p "$STAGED" "$JOURNAL/new"
 ln -s "$TARGET_BIN" "$JOURNAL/link"
 mv -f "$JOURNAL/new" "$TARGET_BIN"
 changed_target=yes
+TARGET_ID=$(path_identity "$TARGET_BIN" || true)
+[ -n "$TARGET_ID" ] || fail 'could not verify the installed binary'
 mv -f "$JOURNAL/link" "$BIN_LINK"
 changed_entry=yes
+ENTRY_ID=$(path_identity "$BIN_LINK" || true)
+[ -n "$ENTRY_ID" ] || fail 'could not verify the installed entry'
 
 set -- install-host
 if [ -n "$BROWSERS" ]; then
@@ -287,8 +412,15 @@ for EXTENSION_ID in $EXTENSION_IDS; do
 done
 echo
 "$BIN_LINK" "$@" || fail 'browser registration failed'
-trap 'rm -rf "$TEMP_DIR"' EXIT
-trap - HUP INT TERM
+cleanup_after_install() {
+  status=$?
+  trap - EXIT HUP INT TERM
+  rm -rf "$TEMP_DIR"
+  release_install_lock
+  exit "$status"
+}
+trap cleanup_after_install EXIT
+trap 'exit 1' HUP INT TERM
 rm -rf "$JOURNAL"
 
 # Return success when a path under $HOME contains a symbolic link or the wrong type.
