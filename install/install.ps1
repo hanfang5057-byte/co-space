@@ -379,9 +379,10 @@ try {
     $staged.Count -ne 1 -or
     $staged[0].PSIsContainer -or
     $staged[0].Name -cne 'cospace-companion.exe' -or
+    $staged[0].Length -le 0 -or
     $staged[0].Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)
   ) {
-    throw 'The archive did not contain only a regular cospace-companion.exe file.'
+    throw 'The archive did not contain only a non-empty regular cospace-companion.exe file.'
   }
   $candidate = $staged[0].FullName
   $lockStream = Open-InstallLock -InstallRoot $installRoot

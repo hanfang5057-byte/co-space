@@ -350,6 +350,7 @@ STAGE_ENTRIES=$(ls -A "$TEMP_DIR/stage" 2>/dev/null) || fail 'could not inspect 
   fail 'the archive must contain only cospace-companion at its root'
 STAGED="$TEMP_DIR/stage/cospace-companion"
 [ -f "$STAGED" ] && [ ! -L "$STAGED" ] || fail 'the archive did not contain a regular cospace-companion file'
+[ -s "$STAGED" ] || fail 'the staged Companion is empty'
 chmod 755 "$STAGED" || fail 'could not make the staged Companion executable'
 [ -x "$STAGED" ] || fail 'the staged Companion is not executable'
 mkdir -p "$INSTALL_ROOT" || fail "could not create $INSTALL_ROOT"
