@@ -265,6 +265,7 @@ jobs:
       - builds
       - extension-round-trip
       - browser-dev
+      - companion-windows
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -276,12 +277,13 @@ jobs:
           OTHER_TESTS: ${{ needs.other-tests.result }}
           ARCHITECTURE: ${{ needs.architecture.result }}
           BUILDS: ${{ needs.builds.result }}
+          COMPANION_WINDOWS: ${{ needs.companion-windows.result }}
           REQUIRED_EXTENSION: ${{ needs.scope.outputs.extension }}
           EXTENSION: ${{ needs.extension-round-trip.result }}
           REQUIRED_BROWSER_DEV: ${{ needs.scope.outputs.browserDev }}
           BROWSER_DEV: ${{ needs.browser-dev.result }}
         run: |
-          for result in "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_TESTS" "$ARCHITECTURE" "$BUILDS"; do
+          for result in "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_TESTS" "$ARCHITECTURE" "$BUILDS" "$COMPANION_WINDOWS"; do
             test "$result" = success
           done
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
