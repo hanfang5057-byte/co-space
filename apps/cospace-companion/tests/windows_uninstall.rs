@@ -212,14 +212,16 @@ fn windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manife
     assert!(repeated.clean());
 }
 
-fn powershell_script(script: &str) -> Result<(), String> {
+fn powershell_script(script: &str) -> Result<String, String> {
     let mut errors = Vec::new();
     for program in ["pwsh", "powershell.exe"] {
         match Command::new(program)
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .output()
         {
-            Ok(output) if output.status.success() => return Ok(()),
+            Ok(output) if output.status.success() => {
+                return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+            }
             Ok(output) => errors.push(format!(
                 "{program}: {}",
                 String::from_utf8_lossy(&output.stderr)
@@ -230,40 +232,68 @@ fn powershell_script(script: &str) -> Result<(), String> {
     Err(errors.join("; "))
 }
 
-fn clear_acl_denies_script(key: &str) -> String {
-    let path = format!("HKCU:\\{key}").replace('\'', "''");
+fn open_acl_powershell_prefix(key: &str) -> String {
+    let path = key.replace('\'', "''");
     format!(
-        "$p='{path}'; $acl=Get-Acl -Path $p; \
-         $rules=$acl.GetAccessRules($true,$true,[System.Security.AccessControl.RegistryAccessRule]); \
-         foreach($r in $rules){{ if($r.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny){{ [void]$acl.RemoveAccessRule($r) }} }}; \
-         Set-Acl -Path $p -AclObject $acl"
+        "$rights=[System.Security.AccessControl.RegistryRights]::ReadPermissions -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions; \
+         $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('{path}', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights); \
+         if ($null -eq $key) {{ throw 'test registry key not found' }}; \
+         $acl=$key.GetAccessControl();"
     )
+}
+
+fn restore_acl(key: &str, original_acl: &str) -> Result<(), String> {
+    let encoded = original_acl.replace('\'', "''");
+    let script = format!(
+        "{} $restored=New-Object System.Security.AccessControl.RegistrySecurity; \
+         $restored.SetSecurityDescriptorBinaryForm([Convert]::FromBase64String('{encoded}')); \
+         $key.SetAccessControl($restored); $key.Close()",
+        open_acl_powershell_prefix(key)
+    );
+    powershell_script(&script).map(|_| ())
 }
 
 struct DenyAcl {
     key: String,
+    original_acl: Option<String>,
 }
 
 impl DenyAcl {
     fn new(key: &str, right: &str) -> Self {
-        let path = format!("HKCU:\\{key}").replace('\'', "''");
         let script = format!(
-            "$p='{path}'; $id=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
-             $rights=[System.Security.AccessControl.RegistryRights]::{right}; \
-             $acl=Get-Acl -Path $p; \
-             $rule=New-Object System.Security.AccessControl.RegistryAccessRule($id,$rights,[System.Security.AccessControl.AccessControlType]::Deny); \
-             $acl.AddAccessRule($rule); Set-Acl -Path $p -AclObject $acl"
+            "{} $original=[Convert]::ToBase64String($acl.GetSecurityDescriptorBinaryForm()); \
+             $id=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+             $ruleRight=[System.Security.AccessControl.RegistryRights]::{right}; \
+             $rule=New-Object System.Security.AccessControl.RegistryAccessRule($id,$ruleRight,[System.Security.AccessControl.AccessControlType]::Deny); \
+             $acl.AddAccessRule($rule); $key.SetAccessControl($acl); $key.Close(); \
+             [Console]::Out.Write($original)",
+            open_acl_powershell_prefix(key)
         );
-        powershell_script(&script).expect("apply deny ACL");
+        let original_acl = powershell_script(&script).expect("apply deny ACL");
+        assert!(
+            !original_acl.trim().is_empty(),
+            "original ACL was not recorded"
+        );
         Self {
             key: key.to_string(),
+            original_acl: Some(original_acl.trim().to_string()),
         }
+    }
+
+    fn restore(mut self) {
+        let original_acl = self
+            .original_acl
+            .take()
+            .expect("original ACL must be present once");
+        restore_acl(&self.key, &original_acl).expect("restore original ACL");
     }
 }
 
 impl Drop for DenyAcl {
     fn drop(&mut self) {
-        let _ = powershell_script(&clear_acl_denies_script(&self.key));
+        if let Some(original_acl) = self.original_acl.take() {
+            let _ = restore_acl(&self.key, &original_acl);
+        }
     }
 }
 
@@ -375,11 +405,24 @@ fn windows_uninstall_preserves_acl_denied_registrations_and_retries() {
         .is_some_and(|detail| detail.contains("cannot read")));
     assert!(!report.clean());
     assert!(manifest.exists(), "manifest must remain after denied read");
-    drop(deny_read);
+    deny_read.restore();
+    let restored = CURRENT_USER
+        .open(&chrome)
+        .expect("read access must be restored");
+    assert_eq!(
+        restored.get_string("").expect("restored default value"),
+        manifest_value
+    );
+    drop(restored);
 
     let retry = uninstall_with_registry_root(&BROWSERS[0..1], &executable, &fixture.root)
         .expect("retry after restoring read access");
-    assert_eq!(retry.entries[0].state, UninstallState::Removed);
+    assert_eq!(
+        retry.entries[0].state,
+        UninstallState::Removed,
+        "{:?}",
+        retry.entries[0]
+    );
     assert!(retry.complete());
     assert!(!manifest.exists());
 
@@ -407,7 +450,12 @@ fn windows_uninstall_preserves_acl_denied_registrations_and_retries() {
 
     let retry = uninstall_with_registry_root(&BROWSERS[0..1], &executable, &fixture.root)
         .expect("retry after restoring delete access");
-    assert_eq!(retry.entries[0].state, UninstallState::Removed);
+    assert_eq!(
+        retry.entries[0].state,
+        UninstallState::Removed,
+        "{:?}",
+        retry.entries[0]
+    );
     assert!(retry.complete());
     assert!(!manifest.exists());
 }
