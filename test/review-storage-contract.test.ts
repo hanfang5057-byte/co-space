@@ -13,6 +13,7 @@ import {
 import type { ReviewStorage, ReviewTree } from '../packages/review-core/index.ts';
 import { createHarness, seedUnreadableDocument, withBackends } from './support/storage.ts';
 import type { StorageHarness } from './support/storage.ts';
+import { chromeBinary, until, withBrowserPage } from './support/browser.ts';
 
 interface StorageChange {
   documentsChanged?: { id: string; revision: number | null; deleted?: boolean }[];
@@ -171,7 +172,7 @@ async function verifyStoragePort(
   );
 }
 
-for (const name of ['SQLite', 'IndexedDB']) {
+for (const name of ['SQLite', 'fake-indexeddb'] as const) {
   test(`${name} implements the shared ReviewKernel storage contract`, async () => {
     let storage: SqliteReviewStorage | IndexedDbReviewStorage;
     let directory: string | undefined;
@@ -681,3 +682,294 @@ withBackends('an undefined transaction result replays as null', async (harness) 
   );
   assert.equal(replay, null);
 });
+
+const realChromiumUpgradeEntry = String.raw`
+  import { IndexedDbReviewStorage } from './packages/storage-indexeddb/index.ts';
+  import { exportBackupText } from './packages/storage-indexeddb/backup-export.ts';
+  import { validateBackup } from './packages/storage-indexeddb/backup.ts';
+
+  const DB_NAME = 'cospace-review-prototype';
+  const DATE = '2026-01-01T00:00:00.000Z';
+  const legacyDocument = {
+    id: 'legacy-doc', title: 'Legacy', body: 'Original body', version: 0, revision: 1,
+    suggestions: [], comments: [], parentId: null, sortOrder: 0,
+    createdAt: DATE, updatedAt: DATE,
+  };
+  const legacyOperation = {
+    id: 'legacy-op',
+    fingerprint: JSON.stringify({operation: 'legacy-write'}),
+    documentId: 'legacy-doc',
+    result: {saved: 'replayed'},
+  };
+  const openAt = (factory, version) =>
+    new Promise((resolve, reject) => {
+      const request = factory.open(DB_NAME, version);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('documents'))
+          db.createObjectStore('documents', {keyPath: 'id'});
+        if (!db.objectStoreNames.contains('operations')) {
+          const operations = db.createObjectStore('operations', {keyPath: 'id'});
+          operations.createIndex('documentId', 'documentId', {unique: false});
+        }
+        if (!db.objectStoreNames.contains('folders'))
+          db.createObjectStore('folders', {keyPath: 'id'});
+        if (!db.objectStoreNames.contains('meta'))
+          db.createObjectStore('meta', {keyPath: 'key'});
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  const openCurrent = () =>
+    new Promise((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  const seedLegacy = async () => {
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(DB_NAME);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('delete blocked'));
+    });
+    const db = await openAt(indexedDB, 3);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(['documents', 'operations', 'meta'], 'readwrite');
+      tx.objectStore('documents').put(structuredClone(legacyDocument));
+      tx.objectStore('operations').put(structuredClone(legacyOperation));
+      tx.objectStore('meta').put({key: 'treeRevision', value: 5});
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  };
+  const countStore = (db, name) =>
+    new Promise((resolve, reject) => {
+      const request = db.transaction(name).objectStore(name).count();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+
+  window.__blockedUpgradeProbe = async () => {
+    await seedLegacy();
+    const workerSource =
+      'self.conn = null;' +
+      'self.onmessage = function (event) {' +
+      '  if (event.data === "close") {' +
+      '    if (self.conn) self.conn.close();' +
+      '    self.postMessage("closed");' +
+      '    return;' +
+      '  }' +
+      '  var request = indexedDB.open("' + DB_NAME + '", 3);' +
+      '  request.onsuccess = function () {' +
+      '    self.conn = request.result;' +
+      '    self.conn.onversionchange = function () { self.postMessage("versionchange"); };' +
+      '    self.postMessage("open");' +
+      '  };' +
+      '  request.onerror = function () { self.postMessage("error"); };' +
+      '};';
+    const url = URL.createObjectURL(new Blob([workerSource], {type: 'text/javascript'}));
+    const worker = new Worker(url);
+    await new Promise((resolve, reject) => {
+      worker.onmessage = (event) => {
+        if (event.data === 'open') resolve();
+        else if (event.data === 'error') reject(new Error('old worker connection failed'));
+      };
+      worker.postMessage('open');
+    });
+    const storage = new IndexedDbReviewStorage({openTimeoutMs: 150});
+    const started = performance.now();
+    let blocked;
+    try {
+      await storage.readDocument('legacy-doc');
+      blocked = {ok: true, elapsed: performance.now() - started};
+    } catch (error) {
+      blocked = {
+        ok: false,
+        code: error && error.code,
+        reason: error && error.details && error.details.reason,
+        elapsed: performance.now() - started,
+      };
+    }
+    await new Promise((resolve) => {
+      worker.onmessage = (event) => {
+        if (event.data === 'closed') resolve();
+      };
+      worker.postMessage('close');
+    });
+    worker.terminate();
+    URL.revokeObjectURL(url);
+    const retried = await storage.readDocument('legacy-doc');
+    const db = await openCurrent();
+    const placements = await countStore(db, 'placements');
+    const version = db.version;
+    db.close();
+    return {
+      blocked,
+      retryContent: retried && retried.content,
+      retryRevision: retried && retried.revision,
+      placements,
+      version,
+    };
+  };
+
+  window.__interruptedUpgradeProbe = async () => {
+    await seedLegacy();
+    const storage = new IndexedDbReviewStorage({openTimeoutMs: 500});
+    const originalPut = IDBObjectStore.prototype.put;
+    let injected = false;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === 'placements' && !injected) {
+        injected = true;
+        throw new Error('injected upgrade interruption');
+      }
+      return originalPut.call(this, value, key);
+    };
+    let failure;
+    try {
+      await storage.readDocument('legacy-doc');
+      failure = {ok: true};
+    } catch (error) {
+      failure = {
+        ok: false,
+        message: String(error && error.message ? error.message : error),
+      };
+    } finally {
+      IDBObjectStore.prototype.put = originalPut;
+    }
+
+    const raw = await openCurrent();
+    const versionAfterFailure = raw.version;
+    const storesAfterFailure = [...raw.objectStoreNames].sort();
+    let backupDocuments = -1;
+    let backupPreserved = -1;
+    let backupBody = '';
+    try {
+      const backup = await exportBackupText(raw, 32 * 1024 * 1024);
+      const parsed = JSON.parse(backup);
+      const validated = validateBackup(parsed, 3);
+      backupDocuments = validated.stores.documents.length;
+      backupPreserved = validated.preserved;
+      backupBody = validated.stores.documents[0]?.body ?? '';
+    } catch (error) {
+      backupBody = 'backup failed: ' + String(error && error.message ? error.message : error);
+    } finally {
+      raw.close();
+    }
+
+    const retried = new IndexedDbReviewStorage({openTimeoutMs: 500});
+    const documentAfter = await retried.readDocument('legacy-doc');
+    let mutatorCalled = false;
+    const replay = await retried.transactDocument(
+      'legacy-doc',
+      documentAfter && documentAfter.revision,
+      'legacy-op',
+      {operation: 'legacy-write'},
+      () => {
+        mutatorCalled = true;
+        return {mutated: true};
+      },
+    );
+    const tree = await retried.readTree();
+    const final = await openCurrent();
+    const counts = {
+      documents: await countStore(final, 'documents'),
+      operations: await countStore(final, 'operations'),
+      placements: await countStore(final, 'placements'),
+    };
+    const finalVersion = final.version;
+    final.close();
+
+    const reopened = new IndexedDbReviewStorage({openTimeoutMs: 500});
+    const reread = await reopened.readDocument('legacy-doc');
+    const reopenedTree = await reopened.readTree();
+    return {
+      failure,
+      versionAfterFailure,
+      storesAfterFailure,
+      backupDocuments,
+      backupPreserved,
+      backupBody,
+      documentContent: documentAfter && documentAfter.content,
+      replay,
+      mutatorCalled,
+      treeRevision: tree.treeRevision,
+      counts,
+      finalVersion,
+      rereadContent: reread && reread.content,
+      rereadTreeRevision: reopenedTree.treeRevision,
+    };
+  };
+`;
+
+test(
+  'real Chromium IndexedDB reports blocked upgrades with a bounded retry and recovers interrupted upgrades',
+  {
+    skip: chromeBinary ? false : 'Chrome unavailable',
+    timeout: 120_000,
+  },
+  async () => {
+    await withBrowserPage(realChromiumUpgradeEntry, async (page) => {
+      await until(
+        () =>
+          page.evaluate(
+            'typeof window.__blockedUpgradeProbe === "function" && typeof window.__interruptedUpgradeProbe === "function"',
+          ),
+        'The real IndexedDB probes did not load',
+      );
+      const blocked = (await page.evaluate('window.__blockedUpgradeProbe()')) as {
+        blocked: { ok: boolean; code?: string; reason?: string; elapsed: number };
+        retryContent: string;
+        retryRevision: number;
+        placements: number;
+        version: number;
+      };
+      assert.equal(blocked.blocked.ok, false);
+      assert.equal(blocked.blocked.code, 'CONFLICT');
+      assert.equal(blocked.blocked.reason, 'upgrade_blocked');
+      assert.ok(blocked.blocked.elapsed >= 100, `blocked duration ${blocked.blocked.elapsed}`);
+      assert.ok(blocked.blocked.elapsed < 2000, `blocked duration ${blocked.blocked.elapsed}`);
+      assert.equal(blocked.retryContent, 'Original body');
+      assert.equal(blocked.retryRevision, 1);
+      assert.equal(blocked.placements, 1);
+      assert.equal(blocked.version, 4);
+
+      const interrupted = (await page.evaluate('window.__interruptedUpgradeProbe()')) as {
+        failure: { ok: boolean; message?: string };
+        versionAfterFailure: number;
+        storesAfterFailure: string[];
+        backupDocuments: number;
+        backupPreserved: number;
+        backupBody: string;
+        documentContent: string;
+        replay: unknown;
+        mutatorCalled: boolean;
+        treeRevision: number;
+        counts: { documents: number; operations: number; placements: number };
+        finalVersion: number;
+        rereadContent: string;
+        rereadTreeRevision: number;
+      };
+      assert.equal(interrupted.failure.ok, false);
+      assert.equal(interrupted.versionAfterFailure, 3);
+      assert.deepEqual(interrupted.storesAfterFailure, [
+        'documents',
+        'folders',
+        'meta',
+        'operations',
+      ]);
+      assert.equal(interrupted.backupDocuments, 1);
+      assert.equal(interrupted.backupPreserved, 0);
+      assert.equal(interrupted.backupBody, 'Original body');
+      assert.equal(interrupted.documentContent, 'Original body');
+      assert.deepEqual(interrupted.replay, { saved: 'replayed' });
+      assert.equal(interrupted.mutatorCalled, false);
+      assert.equal(interrupted.treeRevision, 5);
+      assert.deepEqual(interrupted.counts, { documents: 1, operations: 1, placements: 1 });
+      assert.equal(interrupted.finalVersion, 4);
+      assert.equal(interrupted.rereadContent, 'Original body');
+      assert.equal(interrupted.rereadTreeRevision, 5);
+    });
+  },
+);

@@ -50,18 +50,25 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   onCommit: (change: ChangeSet) => void;
   /** Ceiling for one profile backup; injectable so tests stay small. */
   backupByteLimit: number;
+  /** How long an upgrade may wait for another connection before failing. */
+  openTimeoutMs: number;
   constructor({
     indexedDB = globalThis.indexedDB,
     onCommit = () => {},
     backupByteLimit = MAX_BACKUP_BYTES,
+    openTimeoutMs = 2000,
   }: {
     indexedDB?: IDBFactory;
     onCommit?: (change: ChangeSet) => void;
     backupByteLimit?: number;
+    openTimeoutMs?: number;
   } = {}) {
     if (!indexedDB) throw new TypeError('IndexedDB is unavailable');
+    if (!Number.isSafeInteger(openTimeoutMs) || openTimeoutMs < 0)
+      throw new TypeError('openTimeoutMs must be a non-negative integer');
     this.indexedDB = indexedDB;
     this.backupByteLimit = backupByteLimit;
+    this.openTimeoutMs = openTimeoutMs;
     this.onCommit = (change) => {
       try {
         onCommit(change);
@@ -70,6 +77,20 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   }
   async #open(): Promise<IDBDatabase> {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      let settled = false;
+      let blockedTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearBlockedTimer = () => {
+        if (blockedTimer !== undefined) {
+          clearTimeout(blockedTimer);
+          blockedTimer = undefined;
+        }
+      };
+      const rejectOnce = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearBlockedTimer();
+        reject(error);
+      };
       const request = this.indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
         const value = request.result;
@@ -102,8 +123,33 @@ export class IndexedDbReviewStorage implements ReviewStorage {
             };
         }
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onblocked = () => {
+        if (settled || blockedTimer !== undefined) return;
+        blockedTimer = setTimeout(() => {
+          rejectOnce(
+            Object.assign(
+              new Error(
+                'Another tab or connection is blocking the CoSpace profile upgrade. Close it and retry.',
+              ),
+              {
+                code: 'CONFLICT',
+                faultDomain: 'core',
+                details: { reason: 'upgrade_blocked' },
+              },
+            ),
+          );
+        }, this.openTimeoutMs);
+      };
+      request.onsuccess = () => {
+        clearBlockedTimer();
+        if (settled) {
+          request.result.close();
+          return;
+        }
+        settled = true;
+        resolve(request.result);
+      };
+      request.onerror = () => rejectOnce(request.error);
     });
     db.onversionchange = () => db.close();
     return db;
