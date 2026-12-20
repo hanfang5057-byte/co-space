@@ -67,7 +67,7 @@ jobs:
           MERGE_SHA: ${{ github.sha }}
         run: node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA" >> "$GITHUB_OUTPUT"
 
-  static:
+  static-checks:
     name: Static checks
     needs: scope
     runs-on: ubuntu-latest
@@ -88,7 +88,22 @@ jobs:
           key: ${{ runner.os }}-workspace-format-cache-node24-${{ hashFiles('package-lock.json', '.prettierrc.json') }}
           restore-keys: |
             ${{ runner.os }}-workspace-format-cache-node24-
-      - run: node scripts/check-workspace.mts --stage static
+      - run: node scripts/check-workspace.mts --stage static-checks
+
+  static-types:
+    name: TypeScript and lint checks
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-workspace.mts --stage static-types
 
   tests:
     name: Coverage tests
@@ -107,6 +122,25 @@ jobs:
         with:
           key-suffix: workspace-tests
       - run: node scripts/check-workspace.mts --stage coverage
+        env:
+          COSPACE_TEST_CONCURRENCY: '4'
+
+  other-tests:
+    name: Other workspace tests
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/check-workspace.mts --stage other
+        env:
+          COSPACE_TEST_CONCURRENCY: '4'
 
   architecture:
     name: Architecture tests
@@ -122,6 +156,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node scripts/check-workspace.mts --stage architecture
+        env:
+          COSPACE_TEST_CONCURRENCY: '4'
 
   builds:
     name: Workspace builds and release surfaces
@@ -245,23 +281,29 @@ jobs:
     name: Verify workspace (ubuntu-latest, Node 24)
     needs:
       - scope
-      - static
+      - static-checks
+      - static-types
       - tests
+      - other-tests
       - architecture
       - builds
       - extension-round-trip
       - browser-dev
       - installer-macos
       - installer-windows
+      - companion-windows
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require workspace success and selected optional results
         env:
-          STATIC: ${{ needs.static.result }}
+          STATIC_CHECKS: ${{ needs.static-checks.result }}
+          STATIC_TYPES: ${{ needs.static-types.result }}
           TESTS: ${{ needs.tests.result }}
+          OTHER_TESTS: ${{ needs.other-tests.result }}
           ARCHITECTURE: ${{ needs.architecture.result }}
           BUILDS: ${{ needs.builds.result }}
+          COMPANION_WINDOWS: ${{ needs.companion-windows.result }}
           REQUIRED_EXTENSION: ${{ needs.scope.outputs.extension }}
           EXTENSION: ${{ needs.extension-round-trip.result }}
           REQUIRED_BROWSER_DEV: ${{ needs.scope.outputs.browserDev }}
@@ -270,7 +312,7 @@ jobs:
           INSTALLER_MACOS: ${{ needs.installer-macos.result }}
           INSTALLER_WINDOWS: ${{ needs.installer-windows.result }}
         run: |
-          for result in "$STATIC" "$TESTS" "$ARCHITECTURE" "$BUILDS"; do
+          for result in "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_TESTS" "$ARCHITECTURE" "$BUILDS" "$COMPANION_WINDOWS"; do
             test "$result" = success
           done
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -298,15 +340,25 @@ jobs:
       # needs no third-party action. The crate's MSRV is documented in Cargo.toml;
       # building on stable keeps the lint surface current.
       - run: rustup component add rustfmt clippy
+      # Replays the recorded MCP contract against the Rust binary, including the
+      # error envelopes and the embedded catalog; no Node build is required.
+      - run: npm run check:scope -- companion
+
+  companion-windows:
+    name: Verify Rust Companion Windows cross-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: ./.github/actions/cargo-cache
+        with:
+          key-suffix: companion-windows
+          target-dir: apps/cospace-companion/target-windows
       - run: rustup target add x86_64-pc-windows-gnu
       # The update client's TLS stack compiles C and Windows assembly, so the
       # GNU cross-check needs a MinGW compiler and NASM on the Linux runner.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 nasm
-      # Replays the recorded MCP contract against the Rust binary, including the
-      # error envelopes and the embedded catalog; no Node build is required.
-      - run: npm run check:scope -- companion
       - name: Check Windows code and tests with the same lint policy
-        run: cargo clippy --locked --manifest-path apps/cospace-companion/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path apps/cospace-companion/Cargo.toml --target x86_64-pc-windows-gnu --target-dir apps/cospace-companion/target-windows --all-targets -- -D warnings
 
   dsh-floor:
     name: DSH on its declared Node floor
