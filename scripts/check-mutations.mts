@@ -167,11 +167,74 @@ interface RunResult {
   readonly executed: boolean;
   readonly skipped: boolean;
   readonly failed: boolean;
+  readonly diagnostic: string;
   readonly output: string;
   readonly timedOut: boolean;
 }
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+export interface ParsedTapCase {
+  readonly executed: boolean;
+  readonly skipped: boolean;
+  readonly failed: boolean;
+  readonly diagnostic: string;
+}
+
+/** Extract the target test's own TAP result and its attached diagnostic block. */
+export function parseTapCase(output: string, caseName: string): ParsedTapCase {
+  const lines = output.split(/\r?\n/u);
+  const linePattern = new RegExp(
+    `^(\\s*)(not ok|ok)\\s+\\d+\\s+-\\s+${escapeRegExp(caseName)}(?:\\s+#\\s*(SKIP|TODO).*)?\\s*$`,
+    'u',
+  );
+  let found: { lineIndex: number; indent: number; status: string; skipped: boolean } | undefined;
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = linePattern.exec(lines[index] ?? '');
+    if (!match) continue;
+    found = {
+      lineIndex: index,
+      indent: match[1]?.length ?? 0,
+      status: match[2] ?? 'ok',
+      skipped: Boolean(match[3]),
+    };
+    break;
+  }
+  if (!found) return { executed: false, skipped: false, failed: false, diagnostic: '' };
+  if (found.skipped) return { executed: true, skipped: true, failed: false, diagnostic: '' };
+  const diagnosticLines: string[] = [];
+  for (let index = found.lineIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? '';
+    if (line.trim() === '') {
+      if (diagnosticLines.length) diagnosticLines.push('');
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+    if (indent <= found.indent) break;
+    diagnosticLines.push(line);
+  }
+  return {
+    executed: true,
+    skipped: false,
+    failed: found.status === 'not ok',
+    diagnostic: diagnosticLines.join('\n'),
+  };
+}
+
+/** Classify one run without letting unrelated failures or log text count as caught. */
+export function classifyMutationRun(
+  sample: MutationSample,
+  run: { status: number | null; output: string; timedOut?: boolean },
+): SampleOutcome {
+  if (run.timedOut) return 'timeout';
+  const parsed = parseTapCase(run.output, sample.caseName);
+  if (!parsed.executed) return 'not_run';
+  if (parsed.skipped) return 'skipped';
+  if (!parsed.failed) return run.status === 0 ? 'survived' : 'unexpected_failure';
+  return new RegExp(sample.expectedPattern, 'u').test(parsed.diagnostic)
+    ? 'caught'
+    : 'unexpected_failure';
+}
 
 function runCase(cwd: string, testFile: string, caseName: string): RunResult {
   const result = spawnSync(
@@ -192,19 +255,14 @@ function runCase(cwd: string, testFile: string, caseName: string): RunResult {
     },
   );
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
-  const line = new RegExp(
-    `^\\s*(not ok|ok)\\s+\\d+\\s+-\\s+${escapeRegExp(caseName)}(?:\\s+#\\s*(SKIP|TODO).*)?$`,
-    'mu',
-  ).exec(output);
-  const skipped = Boolean(line?.[2]);
-  const failed = Boolean(line?.[1] === 'not ok') || result.status !== 0;
+  const parsed = parseTapCase(output, caseName);
   return {
     status: result.status,
-    executed: Boolean(line),
-    skipped,
-    failed,
+    ...parsed,
     output,
-    timedOut: result.error !== undefined && result.error.message.includes('ETIMEDOUT'),
+    timedOut:
+      (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ||
+      result.error?.message.includes('ETIMEDOUT') === true,
   };
 }
 
@@ -262,15 +320,6 @@ function baseline(directory: string, samples: readonly MutationSample[]) {
           }),
     };
   });
-}
-
-function classify(sample: MutationSample, result: RunResult): SampleOutcome {
-  if (result.timedOut) return 'timeout';
-  if (!result.executed) return 'not_run';
-  if (result.skipped) return 'skipped';
-  if (result.status === 0 && !result.failed) return 'survived';
-  if (result.failed && new RegExp(sample.expectedPattern, 'u').test(result.output)) return 'caught';
-  return 'unexpected_failure';
 }
 
 async function main(): Promise<number> {
@@ -356,8 +405,8 @@ async function main(): Promise<number> {
       await writeFile(target, original.replace(sample.find, sample.replace));
       try {
         const result = runCase(directory, sample.testFile, sample.caseName);
-        const outcome = classify(sample, result);
-        const captured = firstPatternLine(result.output, sample.expectedPattern);
+        const outcome = classifyMutationRun(sample, result);
+        const captured = firstPatternLine(result.diagnostic, sample.expectedPattern);
         report.samples.push({
           id: sample.id,
           title: sample.title,
@@ -383,7 +432,9 @@ async function main(): Promise<number> {
                         ? 'behavior assertion was skipped'
                         : outcome === 'timeout'
                           ? 'behavior assertion timed out'
-                          : 'failure did not match the expected assertion',
+                          : result.failed
+                            ? 'target case failed without matching the expected assertion'
+                            : 'target case passed; process failed elsewhere',
               }),
         });
       } finally {
