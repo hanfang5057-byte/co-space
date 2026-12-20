@@ -281,69 +281,9 @@ jobs:
 
   extension-round-trip:
     name: Verify extension with Rust Companion
-    outputs:
-      verified: ${{ steps.acceptance.outputs.archive }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
-        with:
-          node-version: 24
-          cache: npm
-      - name: Select pull request checks
-        id: scope
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          MERGE_SHA: ${{ github.sha }}
-        run: |
-          output="$(node scripts/check-pr-scope.mts "$BASE_SHA" "$MERGE_SHA")"
-          extension="$(printf '%s\n' "$output" | awk -F= '$1 == "extension" { print $2 }')"
-          case "$extension" in
-            true|false) ;;
-            *) echo "::error::check-pr-scope did not report a valid extension selection"; exit 1 ;;
-          esac
-          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/cargo-cache
-        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
-        with:
-          key-suffix: companion-round-trip
-      - name: Warm Companion build cache on main
-        if: github.event_name != 'pull_request'
-        run: cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml
-      - name: Build extension and Companion in parallel
-        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
-        shell: bash
-        run: |
-          cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml &
-          cargo_pid=$!
-          trap 'kill "$cargo_pid" 2>/dev/null || true' ERR
-          npm ci
-          npm run build:browser-extension
-          package_dir="$RUNNER_TEMP/extension-package"
-          rm -rf "$package_dir"
-          mkdir -p "$package_dir"
-          unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
-          node scripts/verify-extension-package.mts "$package_dir" --store
-          if ! wait "$cargo_pid"; then
-            echo "::error::Companion build failed"
-            exit 1
-          fi
-      - uses: ./.github/actions/companion-round-trip
-        id: acceptance
-        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
-        with:
-          prebuilt: 'true'
-        env:
-          COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
-      - name: Confirm extension acceptance artifact
-        if: github.event_name != 'pull_request' || steps.scope.outputs.extension == 'true'
-        env:
-          VERIFIED: ${{ steps.acceptance.outputs.archive }}
-        run: printf '%s' "$VERIFIED" | grep -Eq '^[a-f0-9]{64}$'
+    needs: scope
+    if: github.event_name != 'pull_request' || needs.scope.outputs.extension == 'true'
+    uses: ./.github/workflows/e2e-companion.yml
 
   browser-dev:
     needs: scope
@@ -419,6 +359,19 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Download accepted extension artifact
+        if: needs.extension-round-trip.result == 'success'
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: accepted-extension
+          path: ${{ runner.temp }}/accepted-extension
       - name: Require workspace success and selected optional results
         env:
           STATIC_CHECKS: ${{ needs.static-checks.result }}
@@ -435,7 +388,8 @@ jobs:
           COMPANION_TEST: ${{ needs.companion-test.result }}
           SCOPE: ${{ needs.scope.result }}
           EXTENSION: ${{ needs.extension-round-trip.result }}
-          EXTENSION_VERIFIED: ${{ needs.extension-round-trip.outputs.verified }}
+          EXTENSION_VERIFIED: ${{ needs.extension-round-trip.outputs.archive }}
+          EXTENSION_ARTIFACT_DIR: ${{ runner.temp }}/accepted-extension
           REQUIRED_EXTENSION: ${{ needs.scope.outputs.extension }}
           BROWSER_DEV: ${{ needs.browser-dev.result }}
           REQUIRED_BROWSER_DEV: ${{ needs.scope.outputs.browserDev }}
@@ -444,7 +398,7 @@ jobs:
           REQUIRED_INSTALLER_WINDOWS: ${{ needs.scope.outputs.installer == 'true' || needs.scope.outputs.windowsUninstall == 'true' }}
           INSTALLER_WINDOWS: ${{ needs.installer-windows.result }}
         run: |
-          for result in "$SCOPE" "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_BROWSER" "$OTHER_POPUP" "$OTHER_TOOLING_A" "$OTHER_TOOLING_B" "$ARCHITECTURE_CORE" "$ARCHITECTURE_API" "$BUILDS" "$COMPANION_WINDOWS" "$COMPANION_TEST" "$EXTENSION"; do
+          for result in "$SCOPE" "$STATIC_CHECKS" "$STATIC_TYPES" "$TESTS" "$OTHER_BROWSER" "$OTHER_POPUP" "$OTHER_TOOLING_A" "$OTHER_TOOLING_B" "$ARCHITECTURE_CORE" "$ARCHITECTURE_API" "$BUILDS" "$COMPANION_WINDOWS" "$COMPANION_TEST"; do
             test "$result" = success
           done
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -455,7 +409,7 @@ jobs:
                   exit 1
                 }
                 ;;
-              false:success)
+              false:skipped)
                 test -z "$EXTENSION_VERIFIED" || {
                   echo "::error::Extension acceptance ran even though scope did not select it."
                   exit 1
@@ -474,10 +428,19 @@ jobs:
               esac
             done
           else
+            test "$EXTENSION" = success
             printf '%s' "$EXTENSION_VERIFIED" | grep -Eq '^[a-f0-9]{64}$' || {
               echo "::error::Extension acceptance did not report a verified artifact."
               exit 1
             }
+          fi
+          if [ "$EXTENSION" = success ]; then
+            artifact="$(find "$EXTENSION_ARTIFACT_DIR" -type f -name cospace-browser-extension.zip -print -quit 2>/dev/null || true)"
+            if [ -z "$artifact" ]; then
+              echo "::error::Accepted extension artifact is missing from this run."
+              exit 1
+            fi
+            node scripts/verify-accepted-extension.mts "$artifact" "$EXTENSION_VERIFIED"
           fi
 
   companion:

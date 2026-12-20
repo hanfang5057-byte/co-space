@@ -26,15 +26,29 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: npm run build:browser-extension
-      - name: Verify the packaged extension archive
+      - uses: ./.github/actions/cargo-cache
+        with:
+          key-suffix: companion-round-trip
+      - name: Build extension and Companion in parallel
+        shell: bash
         run: |
+          cargo build --locked --manifest-path apps/cospace-companion/Cargo.toml &
+          cargo_pid=$!
+          trap 'kill "$cargo_pid" 2>/dev/null || true' ERR
+          npm run build:browser-extension
           package_dir="$RUNNER_TEMP/extension-package"
+          rm -rf "$package_dir"
           mkdir -p "$package_dir"
           unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
           node scripts/verify-extension-package.mts "$package_dir" --store
+          if ! wait "$cargo_pid"; then
+            echo "::error::Companion build failed"
+            exit 1
+          fi
       - uses: ./.github/actions/companion-round-trip
         id: acceptance
+        with:
+          prebuilt: 'true'
         env:
           COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
