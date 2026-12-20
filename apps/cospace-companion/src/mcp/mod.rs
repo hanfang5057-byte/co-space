@@ -98,6 +98,21 @@ pub fn normalize_agent_label(raw: &str) -> Option<String> {
 
 /// Run the MCP server until stdin closes.
 pub fn serve(agent: Option<String>) -> i32 {
+    let dev_session = match crate::dev_session::DevSession::start() {
+        Ok(session) => session,
+        Err(_) => {
+            eprintln!("CoSpace: the development session is no longer active.");
+            return 1;
+        }
+    };
+    if let Some(session) = dev_session {
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if !session.active() {
+                std::process::exit(0);
+            }
+        });
+    }
     let bridge = Bridge::new();
     let (identity, wake) = RuntimeIdentity::new(agent);
     start_runtime_heartbeat(bridge.clone(), identity.clone(), wake);

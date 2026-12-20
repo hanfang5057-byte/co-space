@@ -122,6 +122,10 @@ pub(super) fn bridge_ping_response(
     if let Some(error) = &guard.extension_error {
         result.insert("extensionErrorCode".into(), json!(error));
     }
+    result.insert(
+        "buildKind".into(),
+        json!(if guard.debug_host { "debug" } else { "release" }),
+    );
     Ok(Value::Object(result))
 }
 
@@ -174,6 +178,32 @@ pub(super) fn ping_response(
     let payload = payload
         .and_then(as_object)
         .ok_or_else(|| crate::error::ReviewError::new("INVALID_INPUT", "Invalid ping request."))?;
+    let extension_kind = match payload.get("buildKind") {
+        None => "release",
+        Some(Value::String(kind)) if kind == "debug" || kind == "release" => kind.as_str(),
+        Some(_) => {
+            return Err(crate::error::ReviewError::new(
+                "INVALID_INPUT",
+                "Invalid buildKind.",
+            ))
+        }
+    };
+    let host_kind = state
+        .lock()
+        .map(|guard| if guard.debug_host { "debug" } else { "release" })
+        .unwrap_or("release");
+    if extension_kind != host_kind {
+        if let Ok(mut guard) = state.lock() {
+            guard.native_ready = false;
+            guard.extension_version = None;
+            guard.extension_protocol = None;
+            guard.extension_error = Some("ENVIRONMENT_MISMATCH".into());
+        }
+        return Err(crate::error::ReviewError::new(
+            "ENVIRONMENT_MISMATCH",
+            "The extension and Host build types do not match.",
+        ));
+    }
     let protocol = match ping_protocol(payload) {
         Ok(protocol) => protocol,
         Err(error) => {
@@ -220,6 +250,7 @@ pub(super) fn ping_response(
     result.insert("extensionOrigin".into(), json!(origin));
     result.insert("exclusiveAccess".into(), json!(true));
     result.insert("profile".into(), json!(paths::profile_name()));
+    result.insert("buildKind".into(), json!(host_kind));
     if let Some(version) = payload.get("extensionVersion").and_then(Value::as_str) {
         result.insert("extensionVersion".into(), json!(version));
     }

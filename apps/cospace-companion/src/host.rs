@@ -59,6 +59,7 @@ struct Pending {
 /// Shared host state between the browser reader and client connections.
 struct State {
     native_ready: bool,
+    debug_host: bool,
     extension_version: Option<String>,
     extension_protocol: Option<u32>,
     extension_error: Option<String>,
@@ -112,6 +113,13 @@ pub fn serve(extension_origin: &str) -> i32 {
         eprintln!("CoSpace: invalid extension origin.");
         return EXIT_BAD_USAGE;
     }
+    let dev_session = match crate::dev_session::DevSession::start() {
+        Ok(session) => session,
+        Err(_) => {
+            eprintln!("CoSpace: the development session is no longer active.");
+            return EXIT_BAD_USAGE;
+        }
+    };
     let Some(lock_directory) = paths::update_lock_directory() else {
         return EXIT_BAD_USAGE;
     };
@@ -199,6 +207,7 @@ pub fn serve(extension_origin: &str) -> i32 {
     let preview = crate::preview::Preview::start(crate::bridge::Bridge::for_profile(&profile)).ok();
     let state: Shared = Arc::new(Mutex::new(State {
         native_ready: false,
+        debug_host: dev_session.is_some(),
         extension_version: None,
         extension_protocol: None,
         extension_error: None,
@@ -257,6 +266,12 @@ pub fn serve(extension_origin: &str) -> i32 {
             Ok(result) => break result,
             Err(mpsc::RecvTimeoutError::Disconnected) => break EXIT_BAD_USAGE,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if dev_session
+            .as_ref()
+            .is_some_and(|session| !session.active())
+        {
+            break 0;
         }
         let operation = crate::update::read_update_state(&install_root.join("update"))
             .ok()

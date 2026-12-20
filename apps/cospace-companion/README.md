@@ -146,7 +146,15 @@ The extension and host speak versioned JSON lines over a per-user endpoint:
 `[A-Za-z0-9_-]`, defaulting to `default`. The handshake negotiates
 `minSupportedProtocolVersion`–`maxSupportedProtocolVersion`; an incompatible
 range returns `UPDATE_EXTENSION` or `UPDATE_COMPANION` so the popup can say which
-part is old.
+part is old. The handshake also exchanges `buildKind` (`debug` or `release`);
+mismatched builds return `ENVIRONMENT_MISMATCH` instead of connecting.
+
+Development launchers set `COSPACE_DEV_SESSION` to a heartbeat file written and
+removed by `npm run dev:browser-extension`. Host and MCP processes refuse to
+start without a fresh lease, exit when the lease disappears or its owner PID
+changes, and report themselves as debug Hosts for the handshake. The debug
+extension uses the separate Native Messaging host name
+`com.cospace.review_bridge.dev`, which the watcher registers only while it runs.
 
 The extension uses `ping` for the handshake and `status` and `start` for
 updates. It announces preview support with `previewReady` and forwards

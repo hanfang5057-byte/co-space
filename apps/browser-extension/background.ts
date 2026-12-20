@@ -1,6 +1,11 @@
 import { LAST_SESSION_KEY, readSessionHistory } from './session-history.ts';
 import { translateExtension } from './i18n.ts';
-import { compatibleCompanionVersion, hasExclusiveAccess } from './bridge-access.ts';
+import {
+  compatibleBuildEnvironment,
+  compatibleCompanionVersion,
+  hasExclusiveAccess,
+} from './bridge-access.ts';
+import { EXTENSION_BUILD_KIND, EXTENSION_DEBUG_BUILD } from './build-info.ts';
 import { setToolbarStatus } from './toolbar-status.ts';
 import { parseExtensionRequest } from './messages.ts';
 import { parseCompanionUpdateStart, parseCompanionUpdateStatus } from './companion-update.ts';
@@ -9,7 +14,7 @@ import {
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
   BRIDGE_PROTOCOL_VERSION,
   NATIVE_HOST_REQUEST_ID_PATTERN,
-  NATIVE_HOST_NAME,
+  nativeHostNameFor,
 } from '../agent-co-space/native-host-config.ts';
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
 import { agentLabelPattern } from '../../packages/agents/label.generated.ts';
@@ -135,6 +140,7 @@ const bridgeReconnectAlarm = 'cospace-bridge-reconnect';
 let bridgeCheck: Promise<unknown> | null = null;
 let bridgeInUse = false;
 let bridgeVerified = false;
+let environmentMismatch = false;
 const reconnectAfterKey = 'companionUpdateReconnectAfter';
 let updateReconnectAfter = 0;
 const restoreReconnectWindow = (async () => {
@@ -208,7 +214,7 @@ function parseHostReply(value: unknown): HostReply | null {
 
 function connectHost() {
   if (port) return port;
-  port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  port = chrome.runtime.connectNative(nativeHostNameFor(EXTENSION_DEBUG_BUILD));
   port.onMessage.addListener((raw: unknown) => {
     const message = parseHostReply(raw);
     if (!message) return;
@@ -337,6 +343,7 @@ async function queryAgents(): Promise<{
   executable: string | null;
   failed: boolean;
 }> {
+  if (environmentMismatch) return { agents: [], executable: null, failed: true };
   try {
     const reply = (await hostRequest('agents', {}, 1800)) as {
       agents?: unknown;
@@ -488,6 +495,10 @@ async function queryCompanionUpdate(
 ): Promise<ReturnType<typeof parseCompanionUpdateStatus>> {
   if (bridgeInUse)
     throw Object.assign(new Error('Browser bridge in use'), { code: 'BRIDGE_IN_USE' });
+  if (environmentMismatch)
+    throw Object.assign(new Error('Extension and host build types differ'), {
+      code: 'ENVIRONMENT_MISMATCH',
+    });
   const raw = await hostRequest('status', { force }, 1800);
   const status = parseCompanionUpdateStatus(raw);
   if (!status)
@@ -526,6 +537,7 @@ async function pingHost(): Promise<unknown> {
     minSupportedProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,
     maxSupportedProtocolVersion: BRIDGE_PROTOCOL_MAX_SUPPORTED,
     extensionVersion: BROWSER_EXTENSION_VERSION,
+    buildKind: EXTENSION_BUILD_KIND,
   });
 }
 
@@ -544,6 +556,12 @@ async function ensureBridgeConnected(): Promise<unknown> {
       if (!hasExclusiveAccess(result)) {
         throw Object.assign(new Error('Companion must be updated'), { code: 'UPDATE_COMPANION' });
       }
+      if (!compatibleBuildEnvironment(result, EXTENSION_BUILD_KIND)) {
+        throw Object.assign(new Error('Extension and host build types differ'), {
+          code: 'ENVIRONMENT_MISMATCH',
+        });
+      }
+      environmentMismatch = false;
       bridgeVerified = true;
       setToolbarStatus(compatibleCompanionVersion(result) === null ? 'attention' : 'online');
       void hostRequest('previewReady', { language: translateExtension('htmlLang') }).catch(
@@ -563,7 +581,14 @@ async function ensureBridgeConnected(): Promise<unknown> {
         code === 'UPDATE_EXTENSION' ||
         code === 'UPDATE_COMPANION' ||
         code === 'BRIDGE_PROTOCOL_MISMATCH' ||
+        code === 'ENVIRONMENT_MISMATCH' ||
         code === 'SERVICE_DRAINING';
+      if (code === 'ENVIRONMENT_MISMATCH') {
+        environmentMismatch = true;
+        const active = port;
+        port = null;
+        active?.disconnect();
+      }
       setToolbarStatus(needsAttention ? 'attention' : 'offline');
       mcpRuntimeStatuses.clear();
       void broadcast({ type: 'bridge-state', connected: false, inUse: bridgeInUse });

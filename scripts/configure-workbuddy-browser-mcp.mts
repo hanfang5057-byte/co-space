@@ -5,13 +5,24 @@ import {
   access,
   lstat,
   mkdir,
-  mkdtemp,
   readFile,
   rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
+import {
+  DEV_SESSION_ENV,
+  ensureExtensionDevHome,
+  extensionDevHomePath,
+  extensionDevSessionPath,
+  readActiveExtensionDevHome,
+} from './lib/browser-extension-dev-session.mts';
+import {
+  debugHostManifest,
+  extensionIdFromManifest,
+  writeHostManifest,
+} from './lib/browser-extension-dev-host.mts';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,24 +30,15 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const configPath = path.join(os.homedir(), '.workbuddy', 'mcp.json');
 const serverName = 'cospace-browser-test';
-const nativeHostName = 'com.cospace.review_bridge';
 const debugBinary = path.join(
   root,
   'apps/cospace-companion/target/release',
   process.platform === 'win32' ? 'cospace-companion.exe' : 'cospace-companion',
 );
 const extensionManifest = path.join(root, 'apps/browser-extension/manifest.json');
+const sessionPath = extensionDevSessionPath(root);
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function extensionId(manifest: unknown): string {
-  if (!isRecord(manifest) || typeof manifest.key !== 'string')
-    throw new Error('Browser extension manifest has no stable development key.');
-  const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex');
-  return digest
-    .slice(0, 32)
-    .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
 }
 
 const backup = configPath + '.cospace-debug';
@@ -51,7 +53,9 @@ async function switchWorkbuddy(launcher?: string) {
   if (launcher) {
     const parsed: unknown = JSON.parse(before);
     if (!isRecord(parsed) || !isRecord(parsed.mcpServers) || serverName in parsed.mcpServers)
-      throw new Error('Expected mcpServers with an unused test name.');
+      throw new Error(
+        `WorkBuddy already has ${serverName}; run \`--restore\` before rebinding it.`,
+      );
     after =
       JSON.stringify(
         { ...parsed, mcpServers: { ...parsed.mcpServers, [serverName]: server(launcher) } },
@@ -92,10 +96,24 @@ async function prepare(real: boolean) {
   if (!['darwin', 'linux'].includes(process.platform))
     throw new Error('Isolated development requires macOS or Linux.');
   await access(debugBinary, constants.X_OK);
-  const id = extensionId(JSON.parse(await readFile(extensionManifest, 'utf8')));
-  const home = await mkdtemp(
-    real ? path.join(path.dirname(configPath), 'dev-') : '/tmp/cospace-dev-',
-  );
+  const id = extensionIdFromManifest(JSON.parse(await readFile(extensionManifest, 'utf8')));
+  if (real) {
+    const activeHome = await readActiveExtensionDevHome(root);
+    if (!activeHome)
+      throw new Error(
+        'The development watcher is not ready; start `npm run dev:browser-extension` and retry.',
+      );
+    if (activeHome !== extensionDevHomePath(root))
+      throw new Error(
+        'The active development HOME belongs to another checkout session; restart the watcher and retry.',
+      );
+    const launcher = path.join(activeHome, 'companion');
+    await access(launcher, constants.X_OK);
+    await switchWorkbuddy(launcher);
+    console.log(activeHome);
+    return;
+  }
+  const home = await ensureExtensionDevHome(root);
   if (Buffer.byteLength(path.join(home, '.cospace-browser-bridge/dev/bridge.sock')) >= 104)
     throw new Error('Development IPC path too long.');
   const profile = path.join(home, 'chrome');
@@ -108,29 +126,22 @@ async function prepare(real: boolean) {
     launcher,
     '#!/bin/sh\nexport HOME=' +
       quote(home) +
-      '\nexport XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" COSPACE_BROWSER_PROFILE=dev\nexec ' +
+      '\nexport XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" COSPACE_BROWSER_PROFILE=dev ' +
+      DEV_SESSION_ENV +
+      '=' +
+      quote(sessionPath) +
+      '\nexec ' +
       quote(debugBinary) +
       ' "$@"\n',
-    { mode: 0o700, flag: 'wx' },
+    { mode: 0o700 },
   );
-  await writeFile(
-    path.join(hosts, nativeHostName + '.json'),
-    JSON.stringify({
-      name: nativeHostName,
-      description: 'CoSpace development',
-      type: 'stdio',
-      path: launcher,
-      allowed_origins: ['chrome-extension://' + id + '/'],
-    }),
-    { mode: 0o600, flag: 'wx' },
-  );
+  await writeHostManifest(hosts, debugHostManifest(home, id));
   await writeFile(
     path.join(home, '.workbuddy/mcp.json'),
     JSON.stringify({ mcpServers: { [serverName]: server(launcher) } }),
-    { mode: 0o600, flag: 'wx' },
+    { mode: 0o600 },
   );
-  await writeFile(path.join(skills, 'SKILL.md'), cospaceReviewSkill(), { mode: 0o600, flag: 'wx' });
-  if (real) await switchWorkbuddy(launcher);
+  await writeFile(path.join(skills, 'SKILL.md'), cospaceReviewSkill(), { mode: 0o600 });
   console.log(home);
 }
 const args = process.argv.slice(2);

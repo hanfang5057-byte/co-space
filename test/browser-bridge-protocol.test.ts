@@ -5,7 +5,11 @@ import {
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
   BRIDGE_PROTOCOL_VERSION,
 } from '../apps/browser-extension/version.ts';
-import { compatibleCompanionVersion } from '../apps/browser-extension/bridge-access.ts';
+import {
+  compatibleBuildEnvironment,
+  compatibleCompanionVersion,
+  hostBuildKind,
+} from '../apps/browser-extension/bridge-access.ts';
 import { readCompanionBridgeProtocol } from '../scripts/lib/companion-bridge-protocol.mts';
 
 test('extension protocol constants match the Rust Native Messaging Host', async () => {
@@ -36,4 +40,16 @@ test('extension accepts only a negotiated protocol in its supported range', () =
   ]) {
     assert.equal(compatibleCompanionVersion({ companionVersion, negotiatedProtocolVersion }), null);
   }
+});
+
+test('debug and release builds only accept a matching Host build kind', () => {
+  assert.equal(hostBuildKind({}), 'release');
+  assert.equal(hostBuildKind({ buildKind: 'debug' }), 'debug');
+  assert.equal(hostBuildKind({ buildKind: 'release' }), 'release');
+  assert.equal(hostBuildKind({ buildKind: 'other' }), null);
+  assert.equal(compatibleBuildEnvironment({ buildKind: 'debug' }, 'debug'), true);
+  assert.equal(compatibleBuildEnvironment({ buildKind: 'release' }, 'release'), true);
+  assert.equal(compatibleBuildEnvironment({ buildKind: 'debug' }, 'release'), false);
+  assert.equal(compatibleBuildEnvironment({ buildKind: 'release' }, 'debug'), false);
+  assert.equal(compatibleBuildEnvironment({}, 'debug'), false);
 });

@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cospace_companion::update::{write_update_state, UpdatePhase, UpdateState};
 use interprocess::local_socket::{prelude::*, ConnectOptions};
@@ -61,11 +61,11 @@ fn home() -> PathBuf {
 }
 
 #[cfg(unix)]
-fn wait_for_socket(home: &std::path::Path) -> interprocess::local_socket::Stream {
+fn wait_for_socket(home: &std::path::Path, profile: &str) -> interprocess::local_socket::Stream {
     use interprocess::local_socket::GenericFilePath;
     let path = home
         .join(".cospace-browser-bridge")
-        .join(PROFILE)
+        .join(profile)
         .join("bridge.sock");
     let name = path
         .as_path()
@@ -82,9 +82,9 @@ fn wait_for_socket(home: &std::path::Path) -> interprocess::local_socket::Stream
 }
 
 #[cfg(windows)]
-fn wait_for_socket(_home: &std::path::Path) -> interprocess::local_socket::Stream {
+fn wait_for_socket(_home: &std::path::Path, profile: &str) -> interprocess::local_socket::Stream {
     use interprocess::local_socket::GenericNamespaced;
-    let name = cospace_companion::paths::bridge_pipe_name(PROFILE)
+    let name = cospace_companion::paths::bridge_pipe_name(profile)
         .to_ns_name::<GenericNamespaced>()
         .expect("pipe name");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -143,7 +143,7 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     };
 
     // Before the handshake the host must refuse calls instead of hanging.
-    let mut early = wait_for_socket(&home);
+    let mut early = wait_for_socket(&home, PROFILE);
     early
         .write_all(
             format!(
@@ -225,6 +225,7 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     assert_eq!(handshake["result"]["negotiatedProtocolVersion"], 1);
     assert_eq!(handshake["result"]["extensionOrigin"], ORIGIN);
     assert_eq!(handshake["result"]["exclusiveAccess"], true);
+    assert_eq!(handshake["result"]["buildKind"], "release");
     // The popup asks for a read-only Agent inventory: booleans only, no values.
     std::fs::write(
         home.join(".claude.json"),
@@ -271,7 +272,7 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
 
     // A session announcement is not a kernel call: the host forwards it as its
     // own message kind and acknowledges it on the socket.
-    let mut announcer = wait_for_socket(&home);
+    let mut announcer = wait_for_socket(&home, PROFILE);
     announcer
         .write_all(
             format!(
@@ -337,7 +338,7 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     }
 
     // Drive one kernel call through the local socket.
-    let mut client = wait_for_socket(&home);
+    let mut client = wait_for_socket(&home, PROFILE);
     client
         .write_all(
             format!(
@@ -376,5 +377,109 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
     host.stdin.take();
     let status = host.child.wait().expect("host exit");
     assert!(status.success(), "host exit status {status:?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A debug Host requires a live development session and exposes its build kind.
+#[test]
+fn debug_host_rejects_release_extensions_and_exits_with_its_session() {
+    let home = home().with_file_name(format!("cospace-host-dev-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("temp home");
+    let session_path = home.join("dev-session.json");
+    let write_session = |heartbeat: u64| {
+        std::fs::write(
+            &session_path,
+            serde_json::to_vec(&json!({
+                "schema": 1,
+                "ownerPid": 4242,
+                "heartbeatAt": heartbeat,
+            }))
+            .expect("session JSON"),
+        )
+        .expect("write session");
+    };
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("timestamp");
+    write_session(now);
+    let profile = "hostdev";
+    let spawn = |session: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_cospace-companion"))
+            .arg(ORIGIN)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("LOCALAPPDATA", home.join("AppData/Local"))
+            .env_remove("XDG_DATA_HOME")
+            .env("COSPACE_BROWSER_PROFILE", profile)
+            .env("COSPACE_DEV_SESSION", session)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn debug host")
+    };
+    let missing = spawn(&home.join("missing-session.json"));
+    let exited = missing.wait_with_output().expect("invalid session exit");
+    assert!(
+        !exited.status.success(),
+        "missing session must refuse to start"
+    );
+
+    let mut child = spawn(&session_path);
+    let stdin = child.stdin.take().expect("host stdin");
+    let stdout = child.stdout.take().expect("host stdout");
+    let mut host = Host {
+        child,
+        stdin: Some(stdin),
+        stdout,
+    };
+    // A release extension is refused even though its protocol range matches.
+    host.frame(&json!({
+        "id": "handshake-release",
+        "method": "ping",
+        "payload": {
+            "protocolVersion": 1,
+            "extensionVersion": "0.1.7",
+            "minSupportedProtocolVersion": 1,
+            "maxSupportedProtocolVersion": 1,
+            "buildKind": "release",
+        },
+    }));
+    let rejected = host.read_frame();
+    assert_eq!(rejected["error"]["code"], "ENVIRONMENT_MISMATCH");
+
+    host.frame(&json!({
+        "id": "handshake-debug",
+        "method": "ping",
+        "payload": {
+            "protocolVersion": 1,
+            "extensionVersion": "0.1.7",
+            "minSupportedProtocolVersion": 1,
+            "maxSupportedProtocolVersion": 1,
+            "buildKind": "debug",
+        },
+    }));
+    let accepted = host.read_frame();
+    assert_eq!(accepted["result"]["buildKind"], "debug");
+
+    // The development command removes the lease on exit; the Host follows it.
+    std::fs::remove_file(&session_path).expect("remove session");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let exited = loop {
+        if let Some(status) = host.child.try_wait().expect("poll host") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "debug host did not exit with its session"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(exited.success(), "debug host exit status {exited:?}");
     let _ = std::fs::remove_dir_all(&home);
 }

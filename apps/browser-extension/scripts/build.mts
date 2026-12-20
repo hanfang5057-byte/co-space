@@ -6,7 +6,10 @@ import { writeIcons } from './icons.mts';
 import { BROWSER_EXTENSION_VERSION } from '../version.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const output = path.join(root, 'dist/unpacked');
+const debug = process.argv.includes('--debug') || process.env.COSPACE_DEBUG_BUILD === '1';
+// Keep the local debug package separate from the release package: a developer
+// build must never overwrite or get published from the store archive inputs.
+const output = path.join(root, debug ? 'dist/dev-unpacked' : 'dist/unpacked');
 // Build into a private staging directory and swap it in at the end: two builds
 // sharing one output used to clear and repopulate the same tree, and a failed
 // build left a half-written package behind.
@@ -46,17 +49,22 @@ const assetOptions: BuildOptions = {
   assetNames: 'assets/[name]-[hash]',
   loader: { '.css': 'css', '.svg': 'dataurl', '.png': 'file' },
 };
+const defines = {
+  __COSPACE_BUILD_VERSION__: JSON.stringify(BROWSER_EXTENSION_VERSION),
+  __COSPACE_DEBUG_BUILD__: debug ? 'true' : 'false',
+};
 try {
   await build({
     ...assetOptions,
+    define: defines,
     entryPoints: [{ in: path.join(root, 'review-entry.tsx'), out: 'review.bundle' }],
     format: 'iife',
     // The workbench prints this next to the brand; without the define a packaged
     // build advertises itself as “development”.
-    define: { __COSPACE_BUILD_VERSION__: JSON.stringify(BROWSER_EXTENSION_VERSION) },
   });
   await build({
     ...assetOptions,
+    define: defines,
     entryPoints: [{ in: path.join(root, 'preview-entry.tsx'), out: 'preview' }],
     loader: { ...assetOptions.loader, '.png': 'dataurl' },
     format: 'iife',
@@ -68,11 +76,13 @@ try {
     format: 'iife',
     platform: 'browser',
     target: 'chrome120',
+    define: defines,
     minify: true,
     sourcemap: false,
   });
   await build({
     ...assetOptions,
+    define: defines,
     entryPoints: [{ in: path.join(root, 'popup-entry.tsx'), out: 'popup' }],
     format: 'esm',
   });
@@ -83,4 +93,6 @@ try {
 
 await rm(output, { recursive: true, force: true });
 await rename(staging, output);
-console.log('Built the shared review-ui and extension service worker bundles.');
+console.log(
+  `Built the ${debug ? 'debug' : 'release'} extension package at ${path.relative(root, output)}.`,
+);

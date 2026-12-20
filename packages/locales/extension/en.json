@@ -109,6 +109,8 @@
   "popup.agent.metaUnconfigured": "Not configured · copy this to it",
   "popup.agent.unavailable": "Could not read the Agents on this computer. Try again after the connection recovers.",
   "popup.brandVersion": "Extension {version}",
+  "popup.debugBuildTitle": "Local debug build; connects only to the Host managed by the development command",
+  "popup.bridge.environmentMismatch": "This extension's build type does not match the local Host (debug vs. release), so the connection was refused.",
   "popup.agent.otherHint": "Copy it for an assistant that is not listed; it connects itself.",
   "popup.agent.summary": "{total} total · {unconfigured} unconfigured",
   "popup.agent.summaryAll": "{total} total · all configured"

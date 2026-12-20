@@ -2,8 +2,21 @@ import { spawn } from 'node:child_process';
 import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, open, readFile, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
+import {
+  clearActiveExtensionDevHome,
+  extensionDevTempDirectory,
+  refreshExtensionDevSession,
+  startExtensionDevSession,
+  stopExtensionDevSession,
+  writeActiveExtensionDevHome,
+} from './lib/browser-extension-dev-session.mts';
+import {
+  extensionIdFromManifest,
+  registerDebugHostInBrowserProfiles,
+  unregisterDebugHostInBrowserProfiles,
+} from './lib/browser-extension-dev-host.mts';
+import { DEBUG_NATIVE_HOST_NAME } from '../apps/agent-co-space/native-host-config.ts';
 const root = path.resolve(import.meta.dirname, '..');
 const extension = path.join(root, 'apps/browser-extension');
 const command = process.argv[2] || 'watch';
@@ -49,18 +62,52 @@ async function runNode(script: string, args: string[] = []): Promise<void> {
   await runCommand(process.execPath, [script, ...args]);
 }
 
+async function runNodeCapture(script: string, args: string[] = []): Promise<string> {
+  const child = spawn(process.execPath, [script, ...args], {
+    cwd: root,
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: process.env,
+  });
+  let output = '';
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    output += chunk;
+    process.stdout.write(chunk);
+  });
+  await new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) =>
+      code === 0 ? resolve() : reject(new Error(`${script} exited with ${code}`)),
+    );
+  });
+  return output;
+}
+
+interface BuildHooks {
+  onConfigured?: (home: string) => Promise<void>;
+  isStopping?: () => boolean;
+}
+
 let configured = false;
 
-async function build() {
-  await runNode(path.join(extension, 'scripts/build.mts'));
-  await runNode(path.join(extension, 'scripts/package.mts'));
+async function build(hooks: BuildHooks = {}) {
+  const stopped = () => hooks.isStopping?.() === true;
+  await runNode(path.join(extension, 'scripts/build.mts'), ['--debug']);
+  if (stopped()) return;
   await runCommand('npm', ['run', 'build:companion']);
+  if (stopped()) return;
   if (!configured) {
-    await runNode(path.join(root, 'scripts/configure-workbuddy-browser-mcp.mts'));
+    const output = await runNodeCapture(
+      path.join(root, 'scripts/configure-workbuddy-browser-mcp.mts'),
+    );
+    if (stopped()) return;
+    const home = output.trim().split(/\r?\n/).filter(Boolean).at(-1);
+    if (!home) throw new Error('Development setup did not report its isolated HOME.');
+    if (hooks.onConfigured) await hooks.onConfigured(home);
     configured = true;
   }
   console.log(
-    '[dev:browser-extension] Reload the extension in the isolated profile and restart its test MCP server.',
+    '[dev:browser-extension] Reload the debug extension in your browser and restart its test MCP server.',
   );
 }
 
@@ -87,8 +134,9 @@ async function check() {
 
 async function watchAndBuild() {
   const lockId = createHash('sha256').update(root).digest('hex').slice(0, 16);
-  const lockPath = path.join(os.tmpdir(), `cospace-browser-extension-dev-${lockId}.lock`);
-  await mkdir(os.tmpdir(), { recursive: true });
+  const tempDirectory = extensionDevTempDirectory();
+  const lockPath = path.join(tempDirectory, `cospace-browser-extension-dev-${lockId}.lock`);
+  await mkdir(tempDirectory, { recursive: true });
   let lock: Awaited<ReturnType<typeof open>> | undefined;
   try {
     lock = await open(lockPath, 'wx', 0o600);
@@ -109,20 +157,39 @@ async function watchAndBuild() {
   }
   await lock.writeFile(`${process.pid}\n`);
   await lock.close();
+  await clearActiveExtensionDevHome(root).catch(() => {});
 
+  const session = await startExtensionDevSession(root, process.pid);
+  const heartbeat = setInterval(() => {
+    void refreshExtensionDevSession(session).catch(() => {});
+  }, 1000);
   const watchers: FSWatcher[] = [];
+  let watchHome: string | undefined;
   let stopping = false;
   let running = false;
   let queued = false;
   let warnedAboutUnnamedEvent = false;
   let debounce: NodeJS.Timeout | undefined;
+  let shutdownPromise: Promise<void> | undefined;
+  async function prepareWatchHost(home: string) {
+    const manifest = JSON.parse(
+      await readFile(path.join(extension, 'manifest.json'), 'utf8'),
+    ) as unknown;
+    const extensionId = extensionIdFromManifest(manifest);
+    watchHome = home;
+    const registered = await registerDebugHostInBrowserProfiles(home, extensionId);
+    await writeActiveExtensionDevHome(root, session, home);
+    console.log(
+      `[dev:browser-extension] debug Host ${DEBUG_NATIVE_HOST_NAME} registered in ${registered.length} browser profile(s); release Host registrations are untouched.`,
+    );
+  }
   async function pump() {
     if (running || stopping) return;
     running = true;
     while (queued && !stopping) {
       queued = false;
       try {
-        await build();
+        await build({ onConfigured: prepareWatchHost, isStopping: () => stopping });
       } catch (error: unknown) {
         console.error(
           `[dev:browser-extension] ${error instanceof Error ? error.message : 'unexpected build failure'}; waiting for another change.`,
@@ -152,48 +219,66 @@ async function watchAndBuild() {
       void pump();
     }, 180);
   }
-  async function shutdown() {
-    if (stopping) return;
-    stopping = true;
-    clearTimeout(debounce);
-    watchers.forEach((item) => item.close());
-    while (running) await new Promise((resolve) => setTimeout(resolve, 50));
-    await rm(lockPath, { force: true });
-    console.log('[dev:browser-extension] watcher stopped.');
+  function shutdown(): Promise<void> {
+    shutdownPromise ??= (async () => {
+      stopping = true;
+      clearTimeout(debounce);
+      if (heartbeat) clearInterval(heartbeat);
+      watchers.forEach((item) => item.close());
+      while (running) await new Promise((resolve) => setTimeout(resolve, 50));
+      await stopExtensionDevSession(session).catch(() => {});
+      if (watchHome) {
+        await unregisterDebugHostInBrowserProfiles(watchHome).catch(() => {});
+        await clearActiveExtensionDevHome(root).catch(() => {});
+        console.log('[dev:browser-extension] debug Host registration removed.');
+      }
+      console.log('[dev:browser-extension] debug session closed; debug Hosts are no longer valid.');
+      await rm(lockPath, { force: true });
+      console.log('[dev:browser-extension] watcher stopped.');
+    })();
+    return shutdownPromise;
   }
-  process.once('SIGINT', () => {
-    void shutdown();
+  let resolveStop: (() => void) | undefined;
+  const stopRequested = new Promise<void>((resolve) => {
+    resolveStop = resolve;
   });
-  process.once('SIGTERM', () => {
-    void shutdown();
-  });
+  const requestStop = () => resolveStop?.();
+  process.once('SIGINT', requestStop);
+  process.once('SIGTERM', requestStop);
 
-  for (const relative of watched) {
-    const watcher = watch(path.join(root, relative), { recursive: true }, (_event, filename) => {
-      changed(
-        filename ? path.posix.join(relative, filename.toString().replaceAll('\\', '/')) : null,
+  try {
+    for (const relative of watched) {
+      const watcher = watch(path.join(root, relative), { recursive: true }, (_event, filename) => {
+        changed(
+          filename ? path.posix.join(relative, filename.toString().replaceAll('\\', '/')) : null,
+        );
+      });
+      watcher.on('error', (error: Error) =>
+        console.error(`[dev:browser-extension] watcher error: ${error.message}`),
       );
-    });
-    watcher.on('error', (error: Error) =>
-      console.error(`[dev:browser-extension] watcher error: ${error.message}`),
+      watchers.push(watcher);
+    }
+    console.log(`[dev:browser-extension] watching ${watched.join(', ')}`);
+    console.log(
+      '[dev:browser-extension] each successful rebuild updates apps/browser-extension/dist/dev-unpacked (debug build) and the Companion build; reload the unpacked extension and restart its Workbuddy MCP server to load changes.',
     );
-    watchers.push(watcher);
+    console.log(
+      `[dev:browser-extension] the debug build connects only to ${DEBUG_NATIVE_HOST_NAME}; load dist/dev-unpacked in your browser.`,
+    );
+    console.log(
+      '[dev:browser-extension] debug Host and MCP processes stay valid only while this command runs; stop it to invalidate them.',
+    );
+    console.log(
+      '[dev:browser-extension] page diagnostics are in “排障信息”; use chrome://extensions/ → CoSpace → Inspect views → service worker for background runtime errors.',
+    );
+    queued = true;
+    void pump();
+    await stopRequested;
+  } finally {
+    process.off('SIGINT', requestStop);
+    process.off('SIGTERM', requestStop);
+    await shutdown();
   }
-  console.log(`[dev:browser-extension] watching ${watched.join(', ')}`);
-  console.log(
-    '[dev:browser-extension] each successful rebuild updates apps/browser-extension/dist/unpacked, and the Companion build; reload the unpacked extension and restart its Workbuddy MCP server to load changes.',
-  );
-  console.log(
-    '[dev:browser-extension] page diagnostics are in “排障信息”; use chrome://extensions/ → CoSpace → Inspect views → service worker for background runtime errors.',
-  );
-  queued = true;
-  await pump();
-  await new Promise<void>((resolve) => {
-    const finish = () => resolve();
-    process.once('SIGINT', finish);
-    process.once('SIGTERM', finish);
-  });
-  await shutdown();
 }
 
 try {
