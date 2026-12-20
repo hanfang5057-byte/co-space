@@ -569,6 +569,14 @@ $rollback = Restore-InstallChanges -Changes @(@{ Path = $target; Backup = $backu
 if ($rollback.Conflict -or @($rollback.Residual).Count) { throw 'A clean change did not roll back.' }
 if ([IO.File]::ReadAllText($target) -ne 'old-bytes') { throw 'The previous file was not restored.' }
 
+$deleteTarget = Join-Path $work 'delete.exe'
+$missingBackup = Join-Path $work 'missing-backup.exe'
+[IO.File]::WriteAllText($deleteTarget, 'fresh-bytes')
+$state = Get-InstallFileState -LiteralPath $deleteTarget
+$rollback = Restore-InstallChanges -Changes @(@{ Path = $deleteTarget; Backup = $missingBackup; State = $state })
+if ($rollback.Conflict -or @($rollback.Residual).Count) { throw 'A fresh file did not roll back.' }
+if (Test-Path -LiteralPath $deleteTarget) { throw 'The fresh file was not removed.' }
+
 [IO.File]::WriteAllText($target, 'installed-bytes')
 $state = Get-InstallFileState -LiteralPath $target
 [IO.File]::WriteAllText($backup, 'old-bytes')

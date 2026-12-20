@@ -164,7 +164,17 @@ function Restore-InstallChanges {
         continue
       }
       if (Test-Path -LiteralPath $change.Backup -PathType Leaf) {
-        [IO.File]::Replace($change.Backup, $change.Path, $null)
+        if ([IO.File]::Exists($change.Path)) {
+          if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            [IO.File]::Replace($change.Backup, $change.Path, $null)
+          }
+          else {
+            [IO.File]::Move($change.Backup, $change.Path, $true)
+          }
+        }
+        else {
+          [IO.File]::Move($change.Backup, $change.Path)
+        }
       }
       else {
         [IO.File]::Delete($change.Path)
