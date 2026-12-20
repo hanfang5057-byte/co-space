@@ -57,6 +57,7 @@ it('needs chromium', { skip: 'Chromium executable missing' }, () => {});`,
   const execute = (...args: string[]) => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
+    delete env.COSPACE_CHECK_SUITE;
     const result = spawnSync(process.execPath, [checker, ...args], {
       cwd: workspace,
       encoding: 'utf8',
@@ -157,6 +158,7 @@ test('full node scope requires critical migration and sending tests to complete'
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     delete env.COSPACE_CHECK_COVERAGE;
+    delete env.COSPACE_CHECK_SUITE;
     const result = spawnSync(process.execPath, [checker, 'scope', 'node'], {
       cwd: workspace,
       encoding: 'utf8',
@@ -219,6 +221,7 @@ test('release CLI fails closed for absent hosts, missing files, empty and skippe
     GITHUB_OUTPUT: '',
   };
   delete env.NODE_TEST_CONTEXT;
+  delete env.COSPACE_CHECK_SUITE;
   const run = (product: string) =>
     spawnSync(process.execPath, [checker, 'release', product, 'artifact'], {
       cwd,

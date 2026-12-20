@@ -74,12 +74,17 @@ function runTask(task: Task): Promise<TaskResult> {
 
 const stageIndex = process.argv.indexOf('--stage');
 const stage = stageIndex >= 0 ? process.argv[stageIndex + 1] : undefined;
-if (stage !== undefined && !['static', 'coverage', 'architecture'].includes(stage)) {
-  console.error('Usage: node scripts/check-workspace.mts [--stage static|coverage|architecture]');
+if (
+  stage !== undefined &&
+  !['static', 'static-types', 'static-checks', 'coverage', 'architecture', 'other'].includes(stage)
+) {
+  console.error(
+    'Usage: node scripts/check-workspace.mts [--stage static|static-types|static-checks|coverage|architecture|other]',
+  );
   process.exit(2);
 }
 
-const staticTasks: Task[] = [
+const typecheckTasks: Task[] = [
   { name: 'typecheck', command: node, args: [tsc, '--noEmit'] },
   {
     name: 'typecheck:review-core',
@@ -87,6 +92,9 @@ const staticTasks: Task[] = [
     args: [tsc, '-p', 'packages/review-core/tsconfig.json'],
   },
   { name: 'lint', command: lint.command, args: lint.args },
+];
+
+const checkTasks: Task[] = [
   {
     name: 'format:check',
     command: node,
@@ -108,6 +116,8 @@ const staticTasks: Task[] = [
   },
   { name: 'check:copy', command: node, args: ['scripts/check-copy.mts'] },
 ];
+
+const staticTasks: Task[] = [...typecheckTasks, ...checkTasks];
 
 const precheckTasks: Task[] = [
   { name: 'check:agents', command: node, args: ['scripts/generate-agents.mts', '--check'] },
@@ -133,11 +143,18 @@ const precheckTasks: Task[] = [
   { name: 'verify:architecture', command: node, args: ['scripts/verify-adapter-boundaries.mts'] },
 ];
 
-if (stage === 'static') {
-  const results = await Promise.all([...precheckTasks, ...staticTasks].map(runTask));
+if (stage === 'static' || stage === 'static-types' || stage === 'static-checks') {
+  const tasks =
+    stage === 'static'
+      ? [...precheckTasks, ...staticTasks]
+      : stage === 'static-types'
+        ? typecheckTasks
+        : [...precheckTasks, ...checkTasks];
+  const results = await Promise.all(tasks.map(runTask));
   if (results.some((result) => result.code !== 0)) process.exitCode = 1;
 } else {
-  const needsCompanionBuild = stage !== 'architecture' && !process.env.COSPACE_COMPANION_BIN;
+  const needsCompanionBuild =
+    stage !== 'architecture' && stage !== 'other' && !process.env.COSPACE_COMPANION_BIN;
   const companionBuild = needsCompanionBuild
     ? runTask({
         name: 'companion:build',
@@ -150,8 +167,8 @@ if (stage === 'static') {
   if (stage === 'coverage') {
     testEnv.COSPACE_CHECK_COVERAGE = '1';
     testEnv.COSPACE_CHECK_SUITE = 'coverage';
-  } else if (stage === 'architecture') {
-    testEnv.COSPACE_CHECK_SUITE = 'architecture';
+  } else if (stage === 'architecture' || stage === 'other') {
+    testEnv.COSPACE_CHECK_SUITE = stage;
     delete testEnv.COSPACE_CHECK_COVERAGE;
   }
   if (needsCompanionBuild) testEnv.COSPACE_COMPANION_BIN = companionBinary;
