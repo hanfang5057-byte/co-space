@@ -253,6 +253,28 @@ function Test-InstallFileState {
   )
 }
 
+function Install-CompanionFile {
+  param(
+    [string]$Candidate,
+    [string]$Destination,
+    [string]$Journal,
+    [int]$Index
+  )
+  $next = Join-Path $Journal 'next.exe'
+  $backup = Join-Path $Journal ("previous-" + $Index)
+  Copy-Item -LiteralPath $Candidate -Destination $next
+  # Record the staged file's object identity before commit. ReplaceFile
+  # preserves the replacement file's file ID at the destination, so
+  # rollback never depends on a post-commit read of a mutable path.
+  $state = Get-InstallFileState -LiteralPath $next
+  if (Test-Path -LiteralPath $Destination) {
+    [IO.File]::Replace($next, $Destination, $backup)
+  } else {
+    [IO.File]::Move($next, $Destination)
+  }
+  return @{ Path = $Destination; Backup = $backup; State = $state }
+}
+
 function Restore-InstallChanges {
   param([object[]]$Changes)
   $residual = @()
@@ -333,19 +355,8 @@ try {
   $keepJournal = $false
   try {
     foreach ($destination in @($targetBin, $binPath)) {
-      $next = Join-Path $journal 'next.exe'
-      $backup = Join-Path $journal ("previous-" + $changes.Count)
-      Copy-Item -LiteralPath $candidate -Destination $next
-      # Record the staged file's object identity before commit. ReplaceFile
-      # preserves the replacement file's file ID at the destination, so
-      # rollback never depends on a post-commit read of a mutable path.
-      $state = Get-InstallFileState -LiteralPath $next
-      if (Test-Path -LiteralPath $destination) {
-        [IO.File]::Replace($next, $destination, $backup)
-      } else {
-        [IO.File]::Move($next, $destination)
-      }
-      $changes = @(@{ Path = $destination; Backup = $backup; State = $state }) + $changes
+      $change = Install-CompanionFile -Candidate $candidate -Destination $destination -Journal $journal -Index $changes.Count
+      $changes = @($change) + $changes
     }
     $hostArgs = @('install-host')
     if ($Browser) { $hostArgs += @('--browser', $Browser) }

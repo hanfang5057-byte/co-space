@@ -788,6 +788,39 @@ if ($retryRollback.Conflict -or @($retryRollback.Residual).Count) {
   throw "A retry restore did not roll back: conflict=$($retryRollback.Conflict); residual=$($retryRollback.Residual -join '; ')"
 }
 if ([IO.File]::ReadAllText($retryTarget) -ne 'retry-old') { throw 'The retry restore did not replace the file.' }
+
+$candidate = Join-Path $work 'candidate.exe'
+[IO.File]::WriteAllText($candidate, 'candidate-bytes')
+$flowTarget = Join-Path $work 'flow-target.exe'
+$flowEntry = Join-Path $work 'flow-entry.exe'
+[IO.File]::WriteAllText($flowTarget, 'old-target')
+[IO.File]::WriteAllText($flowEntry, 'old-entry')
+$flowJournal = Join-Path $work 'flow-journal'
+New-Item -ItemType Directory -Path $flowJournal | Out-Null
+$flowChanges = @()
+$flowIndex = 0
+foreach ($destination in @($flowTarget, $flowEntry)) {
+  $change = Install-CompanionFile -Candidate $candidate -Destination $destination -Journal $flowJournal -Index $flowIndex
+  $flowChanges = @($change) + $flowChanges
+  $flowIndex += 1
+}
+if ([IO.File]::ReadAllText($flowTarget) -ne 'candidate-bytes') { throw 'The existing target was not replaced.' }
+if ([IO.File]::ReadAllText($flowEntry) -ne 'candidate-bytes') { throw 'The existing entry was not replaced.' }
+$flowRollback = Restore-InstallChanges -Changes $flowChanges
+if ($flowRollback.Conflict -or @($flowRollback.Residual).Count) {
+  throw "A registration failure did not restore the existing files: conflict=$($flowRollback.Conflict); residual=$($flowRollback.Residual -join '; ')"
+}
+if ([IO.File]::ReadAllText($flowTarget) -ne 'old-target') { throw 'The previous target was not restored.' }
+if ([IO.File]::ReadAllText($flowEntry) -ne 'old-entry') { throw 'The previous entry was not restored.' }
+$flowChanges = @()
+$flowIndex = 0
+foreach ($destination in @($flowTarget, $flowEntry)) {
+  $change = Install-CompanionFile -Candidate $candidate -Destination $destination -Journal $flowJournal -Index $flowIndex
+  $flowChanges = @($change) + $flowChanges
+  $flowIndex += 1
+}
+if ([IO.File]::ReadAllText($flowTarget) -ne 'candidate-bytes') { throw 'The retry did not replace the target.' }
+if ([IO.File]::ReadAllText($flowEntry) -ne 'candidate-bytes') { throw 'The retry did not replace the entry.' }
 Write-Output 'POWERSHELL_CONCURRENCY_OK'
 `;
 
