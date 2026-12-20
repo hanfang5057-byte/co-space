@@ -5,10 +5,14 @@
 //! machine: with a browser present the registration must round-trip, and with
 //! none present the command must explain the situation instead of failing
 //! silently.
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
-use serde_json::{json, Value};
+#[cfg(unix)]
+use serde_json::json;
+use serde_json::Value;
 
 const EXTENSION_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
 

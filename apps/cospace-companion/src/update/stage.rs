@@ -15,12 +15,25 @@ const MAX_VERSION_OUTPUT: u64 = 128;
 
 /// A locally verified candidate, produced only by the staging process.
 pub struct StagedRelease {
+    #[cfg(unix)]
     pub(super) version: String,
     pub(super) binary: PathBuf,
+    #[cfg(unix)]
     pub(super) sha256: String,
 }
 
 impl StagedRelease {
+    fn verified(binary: PathBuf, _release: &VerifiedRelease, _content: &[u8]) -> Self {
+        Self {
+            binary,
+            // Only Unix switches the active entry to a staged candidate.
+            #[cfg(unix)]
+            version: _release.version.clone(),
+            #[cfg(unix)]
+            sha256: sha256_hex(_content),
+        }
+    }
+
     /// Location of the verified candidate within the private installation root.
     pub fn binary_path(&self) -> &Path {
         &self.binary
@@ -200,11 +213,7 @@ pub fn stage_release(
                 return Err(invalid());
             }
             test_candidate(&binary, &release.version)?;
-            return Ok(StagedRelease {
-                version: release.version.clone(),
-                binary,
-                sha256: sha256_hex(&content),
-            });
+            return Ok(StagedRelease::verified(binary, release, &content));
         }
         Ok(_) => return Err(invalid()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -241,11 +250,7 @@ pub fn stage_release(
         }
         test_candidate(&candidate, &release.version)?;
         std::fs::rename(&candidate, &binary).map_err(|_| io_error())?;
-        Ok(StagedRelease {
-            version: release.version.clone(),
-            binary: binary.clone(),
-            sha256: sha256_hex(&content),
-        })
+        Ok(StagedRelease::verified(binary.clone(), release, &content))
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&directory);
@@ -315,9 +320,5 @@ pub fn validate_staged_release(
         return Err(invalid());
     }
     test_candidate(&binary, &release.version)?;
-    Ok(StagedRelease {
-        version: release.version.clone(),
-        binary,
-        sha256: sha256_hex(&expected),
-    })
+    Ok(StagedRelease::verified(binary, release, &expected))
 }

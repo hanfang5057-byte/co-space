@@ -18,6 +18,11 @@ const migrationTests = [
   'profile-backup',
 ] as const;
 const sendingTests = ['host-send-concurrency', 'space-review-send'] as const;
+const browserDevTests = [
+  'browser-extension-dev-host',
+  'browser-extension-dev-watch',
+  'dev-skill',
+] as const;
 const scopes: Record<string, string[]> = {
   node: [rootTests('**/*'), moduleTests('{packages,adapters,apps}/*')],
   'review-core': [
@@ -44,6 +49,7 @@ const scopes: Record<string, string[]> = {
     moduleTests('adapters/dsh'),
     rootTests('{dsh-*,host,host-*,client-bundle,send-target,user,workspace-name}'),
   ],
+  'browser-dev': [rootTests('{browser-extension-dev-*,dev-skill}')],
   'browser-extension': [
     moduleTests('apps/browser-extension'),
     rootTests('{browser-*,extension-*,popup-model,browser-bridge-protocol,companion-update-*}'),
@@ -67,6 +73,7 @@ const requiredModules: Partial<Record<string, readonly string[]>> = {
   node: [...migrationTests, ...sendingTests],
   migration: migrationTests,
   sending: sendingTests,
+  'browser-dev': browserDevTests,
 };
 
 const clientBundleTests = new Set(['test/client-bundle', 'test/host', 'test/dsh-seams']);
@@ -328,7 +335,7 @@ if (import.meta.main) {
       const files = [...new Set(globSync(scopes[selected] ?? []).map(normalize))].sort();
       process.exitCode = await checkNode(files, {
         measureCoverage: selected === 'node' && process.env.COSPACE_CHECK_COVERAGE === '1',
-        requireAll: selected === 'migration' || selected === 'sending',
+        requireAll: selected !== 'node' && requiredModules[selected] !== undefined,
         requiredModules: requiredModules[selected],
       });
       if (process.exitCode !== 0) reportReproduction('scope', [selected]);

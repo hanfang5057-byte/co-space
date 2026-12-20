@@ -97,6 +97,13 @@ it('needs chromium', { skip: 'Chromium executable missing' }, () => {});`,
     path.join(workspace, 'test/host-send-concurrency.test.mjs'),
     `import { test } from 'node:test'; test('sender', () => {});`,
   );
+  writeFileSync(path.join(workspace, 'test/browser-extension-dev-host.test.mjs'), 'test');
+  const browserDev = execute('scope', 'browser-dev');
+  assert.equal(browserDev.status, 1, browserDev.output);
+  assert.match(
+    browserDev.output,
+    /Missing required test files.*browser-extension-dev-watch.*dev-skill/u,
+  );
   const required = execute('scope', 'sending');
   assert.equal(required.status, 1, required.output);
   assert.match(required.output, /Required module has 1 skipped or TODO tests/);

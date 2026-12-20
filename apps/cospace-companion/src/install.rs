@@ -745,9 +745,9 @@ impl Browser {
                 self.windows_key, NATIVE_HOST_NAME
             );
             let manifest = self.manifest_path();
-            return registry_string(&key)
+            registry_string(&key)
                 .map(|value| std::path::Path::new(&value) == manifest.as_path())
-                .unwrap_or(false);
+                .unwrap_or(false)
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -830,7 +830,7 @@ fn set_registry_string(key: &str, manifest_path: &Path) -> Result<(), String> {
     let key = CURRENT_USER
         .create(key)
         .map_err(|error| error.to_string())?;
-    key.set_string("", &manifest_path.to_string_lossy())
+    key.set_string("", manifest_path.to_string_lossy())
         .map_err(|error| error.to_string())
 }
 

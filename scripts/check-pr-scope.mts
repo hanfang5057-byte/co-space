@@ -66,6 +66,20 @@ const extension: CheckPaths = {
   ],
 };
 
+const browserDev: CheckPaths = {
+  files: [
+    '.github/workflows/ci.yml',
+    'scripts/check-pr-scope.mts',
+    'scripts/check-scope.mts',
+    'scripts/dev-browser-extension.mts',
+    'scripts/configure-workbuddy-browser-mcp.mts',
+    'test/dev-skill.test.ts',
+    'apps/agent-co-space/native-host-config.ts',
+    'apps/browser-extension/manifest.json',
+  ],
+  prefixes: ['scripts/lib/browser-extension-dev-', 'test/browser-extension-dev-'],
+};
+
 function matches(files: readonly string[], paths: CheckPaths): boolean {
   return files.some(
     (file) =>
@@ -75,7 +89,7 @@ function matches(files: readonly string[], paths: CheckPaths): boolean {
 
 /** Select the checks a pull request needs in addition to the full workspace gate. */
 export function prChecks(files: readonly string[]) {
-  return { extension: matches(files, extension) };
+  return { extension: matches(files, extension), browserDev: matches(files, browserDev) };
 }
 
 if (import.meta.main) {

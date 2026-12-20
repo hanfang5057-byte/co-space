@@ -3,32 +3,54 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { prChecks } from '../scripts/check-pr-scope.mts';
 
-test('PR paths only select the packaged extension end-to-end check', () => {
-  assert.deepEqual(prChecks(['README.md', 'apps/site/Site.tsx']), { extension: false });
+test('PR paths distinguish packaged extension checks from browser development', () => {
+  assert.deepEqual(prChecks(['README.md', 'apps/site/Site.tsx']), {
+    extension: false,
+    browserDev: false,
+  });
   assert.deepEqual(prChecks(['packages/storage-sqlite/src/migrations/index.ts']), {
     extension: false,
+    browserDev: false,
   });
-  assert.deepEqual(prChecks(['packages/host-api/src/index.ts']), { extension: true });
+  assert.deepEqual(prChecks(['packages/host-api/src/index.ts']), {
+    extension: true,
+    browserDev: false,
+  });
   assert.deepEqual(
     prChecks(['test/profile-backup.test.ts', 'apps/cospace-companion/src/host.rs']),
-    { extension: true },
+    { extension: true, browserDev: false },
   );
+  for (const path of [
+    'scripts/check-pr-scope.mts',
+    'scripts/check-scope.mts',
+    '.github/workflows/ci.yml',
+    'test/browser-extension-dev-watch.test.ts',
+    'apps/browser-extension/manifest.json',
+  ]) {
+    assert.deepEqual(prChecks([path]), { extension: true, browserDev: true }, path);
+  }
+  for (const path of [
+    'scripts/dev-browser-extension.mts',
+    'scripts/configure-workbuddy-browser-mcp.mts',
+    'scripts/lib/browser-extension-dev-session.mts',
+    'test/dev-skill.test.ts',
+  ]) {
+    assert.deepEqual(prChecks([path]), { extension: false, browserDev: true }, path);
+  }
   for (const path of [
     'packages/review-core/src/kernel.ts',
     'package-lock.json',
-    'scripts/check-pr-scope.mts',
     'scripts/lib/cdp-page.mts',
-    '.github/workflows/ci.yml',
   ]) {
-    assert.deepEqual(prChecks([path]), { extension: true }, path);
+    assert.deepEqual(prChecks([path]), { extension: true, browserDev: false }, path);
   }
 });
 
 test('the extension round trip is selected without duplicating workspace test scopes', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const workspace = /^  verify:\n([\s\S]*?)(?=^  \w+:\n)/mu.exec(workflow)?.[1];
+  const workspace = /^  workspace:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(workflow)?.[1];
   assert.ok(workspace);
-  assert.match(workspace, /name: Verify workspace \(ubuntu-latest, Node 24\)/u);
+  assert.match(workflow, /name: Verify workspace \(ubuntu-latest, Node 24\)/u);
   assert.doesNotMatch(
     workspace,
     /outputs\.(?:migration|sending)|check:scope -- (?:migration|sending)/u,
