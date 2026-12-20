@@ -115,7 +115,7 @@ pub fn serve(extension_origin: &str) -> i32 {
     }
     let dev_session = match crate::dev_session::DevSession::start() {
         Ok(session) => session,
-        Err(()) => {
+        Err(_) => {
             eprintln!("CoSpace: the development session is no longer active.");
             return EXIT_BAD_USAGE;
         }

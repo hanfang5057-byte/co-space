@@ -26,6 +26,18 @@ struct Snapshot {
     heartbeat_at: u64,
 }
 
+/// The process was launched with a development-session lease that is not active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InactiveDevSession;
+
+impl std::fmt::Display for InactiveDevSession {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the development session is no longer active")
+    }
+}
+
+impl std::error::Error for InactiveDevSession {}
+
 /// One validated development session owned by a running development command.
 #[derive(Debug, Clone)]
 pub struct DevSession {
@@ -36,14 +48,14 @@ pub struct DevSession {
 impl DevSession {
     /// Return `Ok(None)` for a release process. When the lease variable is set,
     /// the heartbeat must already be valid or the process must refuse to start.
-    pub fn start() -> Result<Option<Self>, ()> {
+    pub fn start() -> Result<Option<Self>, InactiveDevSession> {
         let Some(path) = session_path() else {
             return Ok(None);
         };
-        let now = unix_ms().ok_or(())?;
-        let snapshot = read_snapshot(&path).ok_or(())?;
+        let now = unix_ms().ok_or(InactiveDevSession)?;
+        let snapshot = read_snapshot(&path).ok_or(InactiveDevSession)?;
         if !snapshot_matches(snapshot, snapshot.owner_pid, now) {
-            return Err(());
+            return Err(InactiveDevSession);
         }
         Ok(Some(Self {
             path,

@@ -100,7 +100,7 @@ pub fn normalize_agent_label(raw: &str) -> Option<String> {
 pub fn serve(agent: Option<String>) -> i32 {
     let dev_session = match crate::dev_session::DevSession::start() {
         Ok(session) => session,
-        Err(()) => {
+        Err(_) => {
             eprintln!("CoSpace: the development session is no longer active.");
             return 1;
         }
