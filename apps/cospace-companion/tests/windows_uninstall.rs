@@ -6,6 +6,8 @@
 #![cfg(windows)]
 
 use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
 
 use cospace_companion::install::{
     uninstall_with_registry_root, Browser, UninstallState, BROWSERS, NATIVE_HOST_NAME,
@@ -14,6 +16,11 @@ use serde_json::json;
 use windows_registry::CURRENT_USER;
 
 const EXTENSION_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_fixture() -> std::sync::MutexGuard<'static, ()> {
+    TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 struct Fixture {
     root: String,
@@ -55,6 +62,7 @@ fn write_manifest(path: &std::path::Path, executable: &std::path::Path) {
 
 #[test]
 fn windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manifest() {
+    let _guard = lock_fixture();
     let base =
         std::env::temp_dir().join(format!("cospace-windows-uninstall-{}", std::process::id()));
     let root = format!(r"Software\CoSpaceTests\{}", std::process::id());
@@ -202,4 +210,205 @@ fn windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manife
         uninstall_with_registry_root(&BROWSERS[0..1], &executable, &fixture.root).expect("repeat");
     assert_eq!(repeated.entries[0].state, UninstallState::Absent);
     assert!(repeated.clean());
+}
+
+fn powershell_script(script: &str) -> Result<(), String> {
+    for program in ["powershell.exe", "pwsh"] {
+        let output = Command::new(program)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output();
+        let Ok(output) = output else {
+            continue;
+        };
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(format!(
+            "{program} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Err("PowerShell was not available".to_string())
+}
+
+fn clear_acl_denies_script(key: &str) -> String {
+    let path = format!("HKCU:\\{key}").replace('\'', "''");
+    format!(
+        "$p='{path}'; $acl=Get-Acl -Path $p; \
+         $rules=$acl.GetAccessRules($true,$true,[System.Security.AccessControl.RegistryAccessRule]); \
+         foreach($r in $rules){{ if($r.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny){{ [void]$acl.RemoveAccessRule($r) }} }}; \
+         Set-Acl -Path $p -AclObject $acl"
+    )
+}
+
+struct DenyAcl {
+    key: String,
+}
+
+impl DenyAcl {
+    fn new(key: &str, right: &str) -> Self {
+        let path = format!("HKCU:\\{key}").replace('\'', "''");
+        let script = format!(
+            "$p='{path}'; $id=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+             $rights=[System.Security.AccessControl.RegistryRights]::{right}; \
+             $acl=Get-Acl -Path $p; \
+             $rule=New-Object System.Security.AccessControl.RegistryAccessRule($id,$rights,[System.Security.AccessControl.AccessControlType]::Deny); \
+             $acl.AddAccessRule($rule); Set-Acl -Path $p -AclObject $acl"
+        );
+        powershell_script(&script).expect("apply deny ACL");
+        Self {
+            key: key.to_string(),
+        }
+    }
+}
+
+impl Drop for DenyAcl {
+    fn drop(&mut self) {
+        let _ = powershell_script(&clear_acl_denies_script(&self.key));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn windows_uninstall_rolls_back_after_registration_changes_before_commit() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use cospace_companion::install::set_registry_before_commit_hook;
+
+    let _guard = lock_fixture();
+    let base =
+        std::env::temp_dir().join(format!("cospace-windows-conflict-{}", std::process::id()));
+    let root = format!(r"Software\CoSpaceTests\{}-conflict", std::process::id());
+    let _ = CURRENT_USER.remove_tree(&root);
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create temp base");
+    std::env::set_var("LOCALAPPDATA", &base);
+    let fixture = Fixture {
+        root: root.clone(),
+        base,
+    };
+
+    let executable = PathBuf::from(r"C:\CoSpaceTest\cospace-companion.exe");
+    let manifest = BROWSERS[0].manifest_path();
+    write_manifest(&manifest, &executable);
+    let manifest_value = manifest.to_string_lossy().into_owned();
+    let chrome = browser_key(&fixture.root, &BROWSERS[0]);
+    let chrome_key = CURRENT_USER.create(&chrome).expect("create chrome key");
+    chrome_key
+        .set_string("", &manifest_value)
+        .expect("set chrome default");
+    drop(chrome_key);
+
+    let hooked = Arc::new(AtomicBool::new(false));
+    let target = chrome.clone();
+    let hook_flag = Arc::clone(&hooked);
+    set_registry_before_commit_hook(Some(Box::new(move |key: &str| {
+        if key != target {
+            return;
+        }
+        if let Ok(entry) = CURRENT_USER.options().read().write().open(&target) {
+            if entry.set_string("LateValue", "keep").is_ok() {
+                hook_flag.store(true, Ordering::SeqCst);
+            }
+        }
+    })));
+    struct HookReset;
+    impl Drop for HookReset {
+        fn drop(&mut self) {
+            set_registry_before_commit_hook(None);
+        }
+    }
+    let _reset = HookReset;
+
+    let report = uninstall_with_registry_root(&BROWSERS[0..1], &executable, &fixture.root)
+        .expect("uninstall with concurrent change");
+    assert!(
+        hooked.load(Ordering::SeqCst),
+        "test hook did not change the key"
+    );
+    assert_eq!(report.entries[0].state, UninstallState::Preserved);
+    assert!(!report.clean());
+    assert!(manifest.exists(), "shared manifest must be preserved");
+    let key = CURRENT_USER
+        .open(&chrome)
+        .expect("key remains after rollback");
+    assert_eq!(key.get_string("").expect("default remains"), manifest_value);
+    assert_eq!(
+        key.get_string("LateValue").expect("late value remains"),
+        "keep"
+    );
+}
+
+#[test]
+fn windows_uninstall_preserves_acl_denied_registrations_and_retries() {
+    let _guard = lock_fixture();
+    let base = std::env::temp_dir().join(format!("cospace-windows-acl-{}", std::process::id()));
+    let root = format!(r"Software\CoSpaceTests\{}-acl", std::process::id());
+    let _ = CURRENT_USER.remove_tree(&root);
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create temp base");
+    std::env::set_var("LOCALAPPDATA", &base);
+    let fixture = Fixture {
+        root: root.clone(),
+        base,
+    };
+
+    let executable = PathBuf::from(r"C:\CoSpaceTest\cospace-companion.exe");
+    let manifest = BROWSERS[0].manifest_path();
+    write_manifest(&manifest, &executable);
+    let manifest_value = manifest.to_string_lossy().into_owned();
+    let chrome = browser_key(&fixture.root, &BROWSERS[0]);
+    let chrome_key = CURRENT_USER.create(&chrome).expect("create chrome key");
+    chrome_key
+        .set_string("", &manifest_value)
+        .expect("set chrome default");
+    drop(chrome_key);
+
+    // Reading the registration is denied: preserve it and its manifest.
+    let deny_read = DenyAcl::new(&chrome, "QueryValues");
+    let report = uninstall_with_registry_root(&BROWSERS[0..1], &executable, &fixture.root)
+        .expect("uninstall with denied read");
+    assert_eq!(report.entries[0].state, UninstallState::Preserved);
+    assert!(report.entries[0]
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.contains("cannot read")));
+    assert!(!report.clean());
+    assert!(manifest.exists(), "manifest must remain after denied read");
+    drop(deny_read);
+
+    let retry = uninstall_with_registry_root(&BROWSERS[0..1], &executable, &fixture.root)
+        .expect("retry after restoring read access");
+    assert_eq!(retry.entries[0].state, UninstallState::Removed);
+    assert!(retry.complete());
+    assert!(!manifest.exists());
+
+    // Deleting the registration is denied: preserve it and its manifest.
+    write_manifest(&manifest, &executable);
+    let chrome_key = CURRENT_USER.create(&chrome).expect("recreate chrome key");
+    chrome_key
+        .set_string("", &manifest_value)
+        .expect("set clean chrome default");
+    drop(chrome_key);
+    let deny_delete = DenyAcl::new(&chrome, "Delete");
+    let failed = uninstall_with_registry_root(&BROWSERS[0..1], &executable, &fixture.root)
+        .expect("uninstall with denied delete");
+    assert_eq!(failed.entries[0].state, UninstallState::Failed);
+    assert!(failed.entries[0]
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.contains("cannot remove")));
+    assert!(!failed.clean());
+    assert!(
+        manifest.exists(),
+        "manifest must remain after denied delete"
+    );
+    drop(deny_delete);
+
+    let retry = uninstall_with_registry_root(&BROWSERS[0..1], &executable, &fixture.root)
+        .expect("retry after restoring delete access");
+    assert_eq!(retry.entries[0].state, UninstallState::Removed);
+    assert!(retry.complete());
+    assert!(!manifest.exists());
 }

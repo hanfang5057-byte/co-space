@@ -997,6 +997,33 @@ fn registry_key_present(key: &str) -> bool {
     }
 }
 
+/// Test-only registry removal hook callback.
+#[cfg(all(target_os = "windows", debug_assertions))]
+#[doc(hidden)]
+pub type RegistryBeforeCommitHook = Box<dyn Fn(&str) + Send>;
+
+#[cfg(all(target_os = "windows", debug_assertions))]
+static REGISTRY_BEFORE_COMMIT_HOOK: std::sync::Mutex<Option<RegistryBeforeCommitHook>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only hook invoked after the transacted delete request and before commit.
+#[cfg(all(target_os = "windows", debug_assertions))]
+#[doc(hidden)]
+pub fn set_registry_before_commit_hook(hook: Option<RegistryBeforeCommitHook>) {
+    if let Ok(mut slot) = REGISTRY_BEFORE_COMMIT_HOOK.lock() {
+        *slot = hook;
+    }
+}
+
+#[cfg(all(target_os = "windows", debug_assertions))]
+fn run_registry_before_commit_hook(key: &str) {
+    if let Ok(slot) = REGISTRY_BEFORE_COMMIT_HOOK.lock() {
+        if let Some(hook) = slot.as_ref() {
+            hook(key);
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 fn delete_registry_key_transacted(
@@ -1053,9 +1080,13 @@ fn remove_registry_key_transacted(
     }
     drop(entry);
     match delete_registry_key_transacted(key, &transaction) {
-        Ok(()) => transaction
-            .commit()
-            .map_err(|_| RegistryRemoveError::Failed),
+        Ok(()) => {
+            #[cfg(debug_assertions)]
+            run_registry_before_commit_hook(key);
+            transaction
+                .commit()
+                .map_err(|_| RegistryRemoveError::Failed)
+        }
         Err(code) if registry_win32_error_is_missing(code) => Ok(()),
         Err(_) => Err(RegistryRemoveError::Failed),
     }
