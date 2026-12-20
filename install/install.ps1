@@ -90,6 +90,31 @@ if ($Uninstall) {
   exit 0
 }
 
+function Assert-CompanionArchive([string]$ArchivePath, [string]$BinaryName) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $archive = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+  try {
+    if ($archive.Entries.Count -ne 1) {
+      throw "The archive must contain only $BinaryName at its root."
+    }
+    $entry = $archive.Entries[0]
+    if ($entry.FullName -cne $BinaryName -or $entry.FullName.EndsWith('/')) {
+      throw "The archive must contain only $BinaryName at its root."
+    }
+    $attributes = [int64][BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$entry.ExternalAttributes), 0)
+    $unixType = ($attributes -shr 16) -band 0xF000
+    if (($attributes -band 0x10) -ne 0 -or ($unixType -ne 0 -and $unixType -ne 0x8000)) {
+      throw "The archive entry $BinaryName must be a regular file."
+    }
+    if ($entry.Length -le 0) {
+      throw "The archive entry $BinaryName is empty."
+    }
+  }
+  finally {
+    $archive.Dispose()
+  }
+}
+
 function Get-File([string]$Url, [string]$Destination) {
   for ($attempt = 1; $attempt -le 3; $attempt++) {
     try {
@@ -346,12 +371,19 @@ try {
   if ($expected -ne $actual) {
     throw "Checksum mismatch for $archive; the download was rejected."
   }
+  Assert-CompanionArchive -ArchivePath $zip -BinaryName 'cospace-companion.exe'
   $stage = Join-Path $temp 'stage'
   Expand-Archive -LiteralPath $zip -DestinationPath $stage
-  $candidate = Join-Path $stage 'cospace-companion.exe'
-  if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-    throw 'The archive did not contain cospace-companion.exe.'
+  $staged = @(Get-ChildItem -LiteralPath $stage -Force)
+  if (
+    $staged.Count -ne 1 -or
+    $staged[0].PSIsContainer -or
+    $staged[0].Name -cne 'cospace-companion.exe' -or
+    $staged[0].Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)
+  ) {
+    throw 'The archive did not contain only a regular cospace-companion.exe file.'
   }
+  $candidate = $staged[0].FullName
   $lockStream = Open-InstallLock -InstallRoot $installRoot
   New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
   $targetBin = Join-Path $versionRoot 'cospace-companion.exe'

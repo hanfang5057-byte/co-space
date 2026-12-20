@@ -419,14 +419,29 @@ export function readCompanionArchiveBinary(
   asset: Pick<CompanionAsset, 'file' | 'format' | 'binary'>,
 ): Uint8Array {
   if (asset.format === 'zip') {
-    const entries = unzipSync(archive);
-    const names = Object.keys(entries);
+    const names: string[] = [];
+    const entries = unzipSync(archive, {
+      filter(file) {
+        if (file.name.endsWith('/'))
+          throw new Error(
+            `${asset.file} must contain only ${asset.binary} as a regular file at the archive root`,
+          );
+        const type = (file.attrs >>> 16) & 0xf000;
+        if ((type !== 0 && type !== 0x8000) || (file.attrs & 0x10) !== 0)
+          throw new Error(
+            `${asset.file} must contain only ${asset.binary} as a regular file at the archive root`,
+          );
+        names.push(file.name);
+        return true;
+      },
+    });
     if (names.length !== 1 || names[0] !== asset.binary)
       throw new Error(
         `${asset.file} must contain only ${asset.binary} at the archive root; found ${names.join(', ') || 'nothing'}`,
       );
     const binary = entries[asset.binary];
     if (!binary) throw new Error(`${asset.file} does not contain ${asset.binary}`);
+    if (binary.length === 0) throw new Error(`${asset.file}: ${asset.binary} is empty`);
     return binary;
   }
   const entries = readTarGzEntries(archive);
@@ -441,6 +456,7 @@ export function readCompanionArchiveBinary(
     throw new Error(
       `${asset.file}: ${asset.binary} must be mode 0755; found 0${(entry.mode & 0o777).toString(8)}`,
     );
+  if (entry.data.length === 0) throw new Error(`${asset.file}: ${asset.binary} is empty`);
   return entry.data;
 }
 

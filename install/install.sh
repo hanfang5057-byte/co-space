@@ -332,11 +332,26 @@ if [ "$EXPECTED" != "$ACTUAL" ]; then
   fail "checksum mismatch for $ARCHIVE; the download was rejected"
 fi
 
+ARCHIVE_ENTRIES=$(LC_ALL=C tar -tzf "$TEMP_DIR/$ARCHIVE" 2>/dev/null) ||
+  fail "could not inspect $ARCHIVE"
+[ "$ARCHIVE_ENTRIES" = 'cospace-companion' ] ||
+  fail 'the archive must contain only cospace-companion at its root'
+ARCHIVE_DETAIL=$(LC_ALL=C tar -tvzf "$TEMP_DIR/$ARCHIVE" 2>/dev/null) ||
+  fail "could not inspect $ARCHIVE"
+case "$ARCHIVE_DETAIL" in
+  -*) ;;
+  *) fail 'the archive entry cospace-companion must be a regular file' ;;
+esac
 mkdir "$TEMP_DIR/stage"
-tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/stage"
+tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/stage" ||
+  fail 'could not extract the Companion archive'
+STAGE_ENTRIES=$(ls -A "$TEMP_DIR/stage" 2>/dev/null) || fail 'could not inspect the staged archive'
+[ "$STAGE_ENTRIES" = 'cospace-companion' ] ||
+  fail 'the archive must contain only cospace-companion at its root'
 STAGED="$TEMP_DIR/stage/cospace-companion"
-[ -f "$STAGED" ] && [ ! -L "$STAGED" ] || fail 'the archive did not contain cospace-companion'
-chmod 755 "$STAGED"
+[ -f "$STAGED" ] && [ ! -L "$STAGED" ] || fail 'the archive did not contain a regular cospace-companion file'
+chmod 755 "$STAGED" || fail 'could not make the staged Companion executable'
+[ -x "$STAGED" ] || fail 'the staged Companion is not executable'
 mkdir -p "$INSTALL_ROOT" || fail "could not create $INSTALL_ROOT"
 acquire_install_lock
 trap 'rm -rf "$TEMP_DIR"; release_install_lock' EXIT
