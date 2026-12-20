@@ -324,6 +324,9 @@ jobs:
       - name: Exercise ACL-denied Windows registrations
         if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
         run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_preserves_acl_denied_registrations_and_retries
+      - name: Exercise PowerShell installer archive validation
+        if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
+        run: npm run check:case -- test/windows-release-install.test.ts "PowerShell installer accepts valid archives and rejects malformed ones without changing existing state"
       - name: Exercise PowerShell uninstall
         if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
         run: npm run check:case -- test/windows-uninstall.test.ts "PowerShell uninstall preserves retry and shared installations"

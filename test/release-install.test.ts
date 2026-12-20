@@ -1,15 +1,34 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
+import { zipSync } from 'fflate';
 import {
   commandFor,
   pinInstallCommands,
   reviewInstallCommands,
   SURFACES,
 } from '../scripts/sync-install-commands.mts';
+import {
+  createTarGz,
+  createZip,
+  readCompanionArchiveBinary,
+} from '../scripts/build-companion-assets.mts';
 import { inspectTarball } from '../scripts/verify-tarball.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,10 +36,10 @@ const BLOCK = 512;
 const release = JSON.parse(readFileSync(path.join(root, 'release/npm-version.json'), 'utf8'));
 
 /** Build one ustar header block with a correct checksum. */
-function header(name: string, size: number, type = '0') {
+function header(name: string, size: number, type = '0', mode = 0o644) {
   const block = Buffer.alloc(BLOCK);
   block.write(name, 0, 100, 'latin1');
-  block.write('0000644\0', 100, 'latin1');
+  block.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 'latin1');
   block.write('0000000\0', 108, 'latin1');
   block.write('0000000\0', 116, 'latin1');
   block.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 'latin1');
@@ -87,6 +106,229 @@ test('rejects a header whose checksum does not match its contents', () => {
 
 test('rejects payload that is not gzip data', () => {
   assert.throws(() => inspectTarball(Buffer.from('not a tarball'), 'plain'), /not valid gzip data/);
+});
+
+function archiveFromEntries(
+  entries: readonly {
+    name: string;
+    content?: string;
+    type?: string;
+    mode?: number;
+    modeOnly?: boolean;
+  }[],
+) {
+  const parts = [];
+  for (const entry of entries) {
+    if (entry.modeOnly) {
+      const block = header(entry.name, 0, entry.type ?? '0', entry.mode ?? 0o755);
+      parts.push(block);
+      continue;
+    }
+    const data = Buffer.from(entry.content ?? '');
+    parts.push(
+      header(entry.name, data.length, entry.type ?? '0', entry.mode ?? 0o755),
+      data,
+      Buffer.alloc((BLOCK - (data.length % BLOCK)) % BLOCK),
+    );
+  }
+  if (!entries.some((entry) => entry.modeOnly)) parts.push(Buffer.alloc(BLOCK * 2));
+  return gzipSync(Buffer.concat(parts));
+}
+
+test('Companion archives must contain one non-empty regular executable', () => {
+  const binary = new Uint8Array([1, 2, 3]);
+  const tarAsset = { file: 'a.tar.gz', format: 'tar.gz', binary: 'cospace-companion' } as const;
+  const zipAsset = { file: 'a.zip', format: 'zip', binary: 'cospace-companion.exe' } as const;
+  assert.deepEqual(
+    readCompanionArchiveBinary(createTarGz('cospace-companion', binary), tarAsset),
+    binary,
+  );
+  assert.deepEqual(
+    readCompanionArchiveBinary(createZip('cospace-companion.exe', binary), zipAsset),
+    binary,
+  );
+  assert.throws(
+    () => readCompanionArchiveBinary(createTarGz('cospace-companion', new Uint8Array()), tarAsset),
+    /empty/,
+  );
+  assert.throws(
+    () =>
+      readCompanionArchiveBinary(createZip('cospace-companion.exe', new Uint8Array()), zipAsset),
+    /empty/,
+  );
+  assert.throws(
+    () => readCompanionArchiveBinary(createTarGz('cospace-companion', binary, 0o644), tarAsset),
+    /mode 0755/,
+  );
+  assert.throws(
+    () =>
+      readCompanionArchiveBinary(
+        archiveFromEntries([
+          { name: 'cospace-companion', content: 'x' },
+          { name: 'extra', content: 'y' },
+        ]),
+        tarAsset,
+      ),
+    /only cospace-companion at the archive root/,
+  );
+  assert.throws(
+    () =>
+      readCompanionArchiveBinary(
+        archiveFromEntries([{ name: 'cospace-companion', modeOnly: true, type: '2', mode: 0o777 }]),
+        tarAsset,
+      ),
+    /not a regular file/,
+  );
+  assert.throws(
+    () =>
+      readCompanionArchiveBinary(
+        zipSync(
+          {
+            'cospace-companion.exe': [binary, { os: 3, attrs: (0o120777 << 16) >>> 0 }],
+          },
+          { mtime: new Date(1980, 0, 1) },
+        ),
+        zipAsset,
+      ),
+    /regular file/,
+  );
+});
+
+test(
+  'installer rejects malformed Companion archives before touching existing state',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'install.sh targets macOS and Linux'
+        : !spawnSync('sh', ['-c', 'exit 0']).error
+          ? false
+          : 'sh is required',
+  },
+  (t) => {
+    const sandbox = mkdtempSync(path.join(os.tmpdir(), 'cospace-archive-'));
+    t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+    const home = path.join(sandbox, 'home');
+    const tmp = path.join(sandbox, 'tmp');
+    const shim = path.join(sandbox, 'shim');
+    const site = path.join(sandbox, 'site');
+    const versionDir = path.join(site, 'downloads/browser-companion/1.2.3');
+    for (const directory of [home, tmp, shim, versionDir])
+      mkdirSync(directory, { recursive: true });
+    const platform = `${process.platform === 'darwin' ? 'darwin' : 'linux'}-${
+      process.arch === 'arm64' ? 'arm64' : 'x64'
+    }`;
+    const archiveName = `cospace-companion-${platform}.tar.gz`;
+    const archivePath = path.join(versionDir, archiveName);
+    const curl = path.join(shim, 'curl');
+    writeFileSync(
+      curl,
+      `#!/bin/sh
+out=
+url=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    --connect-timeout|--max-time|--retry|--retry-delay) shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+[ -n "$out" ] && [ -n "$url" ] || exit 2
+src=\${url#file://}
+[ -f "$src" ] || exit 22
+cp "$src" "$out"
+`,
+    );
+    chmodSync(curl, 0o755);
+    const installRoot =
+      process.platform === 'darwin'
+        ? path.join(home, '.cospace-companion')
+        : path.join(home, '.local/share/cospace-companion');
+    const versionRoot = path.join(installRoot, 'versions/1.0.0');
+    const target = path.join(versionRoot, 'cospace-companion');
+    const entry = path.join(installRoot, 'bin/cospace-companion');
+    const sentinel = path.join(home, 'sentinel');
+    mkdirSync(versionRoot, { recursive: true });
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(target, 'old-binary');
+    chmodSync(target, 0o755);
+    symlinkSync(target, entry);
+    writeFileSync(sentinel, 'keep');
+    const before = {
+      target: readFileSync(target),
+      entry: readlinkSync(entry),
+      sentinel: readFileSync(sentinel),
+    };
+    const cases = [
+      {
+        entries: [
+          { name: 'cospace-companion', content: 'x' },
+          { name: 'extra', content: 'y' },
+        ],
+        error: /only cospace-companion|only cospace-companion at its root/,
+      },
+      { entries: [{ name: 'other', content: 'x' }], error: /only cospace-companion/ },
+      {
+        entries: [
+          { name: 'cospace-companion', content: 'x' },
+          { name: 'cospace-companion', content: 'y' },
+        ],
+        error: /only cospace-companion/,
+      },
+      {
+        entries: [{ name: 'cospace-companion', modeOnly: true, type: '2', mode: 0o777 }],
+        error: /regular file/,
+      },
+      { entries: [{ name: 'cospace-companion', content: '' }], error: /empty/ },
+      { entries: [{ name: './cospace-companion', content: 'x' }], error: /only cospace-companion/ },
+    ];
+    for (const testCase of cases) {
+      const archive = archiveFromEntries(testCase.entries);
+      writeFileSync(archivePath, archive);
+      writeFileSync(
+        `${archivePath}.sha256`,
+        `${createHash('sha256').update(archive).digest('hex')}  ${archiveName}\n`,
+      );
+      const result = spawnSync(
+        'sh',
+        [
+          path.join(root, 'install/install.sh'),
+          '--version',
+          '1.2.3',
+          '--extension-id',
+          'a'.repeat(32),
+        ],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            HOME: home,
+            XDG_CONFIG_HOME: path.join(home, '.config'),
+            XDG_DATA_HOME: path.join(home, '.local/share'),
+            COSPACE_SITE_BASE: `file://${site}`,
+            PATH: `${shim}:${process.env.PATH ?? ''}`,
+            TMPDIR: tmp,
+          },
+          timeout: 30000,
+        },
+      );
+      assert.notEqual(result.status, 0, testCase.entries.map((entry) => entry.name).join(','));
+      assert.match(result.stderr, testCase.error);
+      assert.deepEqual(readFileSync(target), before.target);
+      assert.equal(readlinkSync(entry), before.entry);
+      assert.deepEqual(readFileSync(sentinel), before.sentinel);
+    }
+  },
+);
+
+test('PowerShell installer validates archive entries before extraction', () => {
+  const ps1 = readFileSync(path.join(root, 'install/install.ps1'), 'utf8');
+  const verifyCall = ps1.indexOf('Assert-CompanionArchive -ArchivePath $zip');
+  const expandCall = ps1.indexOf('Expand-Archive -LiteralPath $zip');
+  assert.ok(verifyCall >= 0 && verifyCall < expandCall);
+  assert.match(ps1, /System\.IO\.Compression\.ZipFile/);
+  assert.match(ps1, /\$unixType -ne 0 -and \$unixType -ne 0x8000/);
+  assert.match(ps1, /\$staged\[0\]\.Length -le 0/);
 });
 
 test('flags a floating dist-tag as both stale and unsafe', () => {
