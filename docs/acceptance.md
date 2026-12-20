@@ -112,7 +112,11 @@ npm run -s acceptance -- cleanup 183 "$pr_sha" pr-1
 在 macOS 把 `COSPACE_DSH_INSTALL` 指向已安装开发依赖、能运行
 `node --import tsx/esm apps/cli/src/bin.ts web --help` 的 DSH 源码根目录。
 在 CoSpace 仓库安装依赖后执行以下命令。验收取当前 HEAD 的 Git 归档，在私有目录中
-运行 `verify:dsh-package`，不会包含未提交的改动。
+按归档的 `package-lock.json` 执行 `npm ci --ignore-scripts --prefer-offline` 安装依赖，
+不链接原 checkout 的 `node_modules`；先校验所有 workspace 包真实路径都落在快照内，
+再运行 `verify:dsh-package` 并在同一次真实构建中输出 esbuild metafile，随后校验客户端与
+服务端输入全部来自快照，宿主加载的正是这次构建的 `adapters/dsh/dist`，不会包含未提交的
+工作区改动。缺依赖、断链或路径越界会返回 blocked，失败后自动清理可重试。
 
 ```sh
 sha=$(git rev-parse HEAD)

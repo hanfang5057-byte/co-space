@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { requireClientCss } from './lib/client-css.mts';
 import { localBuildVersion } from './local-build-version.mts';
@@ -54,3 +54,10 @@ const target = path.join(adapter, 'client.js');
 const staging = `${target}.${process.pid}.tmp`;
 await writeFile(staging, wrapped);
 await rename(staging, target);
+const metafileDirectory = process.env.COSPACE_BUILD_METAFILE_DIR;
+if (metafileDirectory) {
+  if (!path.isAbsolute(metafileDirectory))
+    throw new Error('COSPACE_BUILD_METAFILE_DIR must be an absolute path');
+  await mkdir(metafileDirectory, { recursive: true });
+  await writeFile(path.join(metafileDirectory, 'client.json'), JSON.stringify(result.metafile));
+}

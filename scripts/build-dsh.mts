@@ -12,7 +12,7 @@ await Promise.all([
   mkdir(path.join(output, 'assets'), { recursive: true }),
 ]);
 
-await build({
+const result = await build({
   entryPoints: [path.join(adapter, 'index.ts')],
   outdir: output,
   outbase: adapter,
@@ -24,6 +24,7 @@ await build({
   packages: 'bundle',
   external: ['zod', '@deepseek-ai/schemastery'],
   sourcemap: false,
+  metafile: true,
   logLevel: 'info',
 });
 
@@ -58,3 +59,10 @@ await Promise.all([
   cp(path.join(adapter, 'client.js'), path.join(output, 'client.js')),
   cp(path.join(adapter, 'adapter.json'), path.join(output, 'adapter.json')),
 ]);
+const metafileDirectory = process.env.COSPACE_BUILD_METAFILE_DIR;
+if (metafileDirectory) {
+  if (!path.isAbsolute(metafileDirectory))
+    throw new Error('COSPACE_BUILD_METAFILE_DIR must be an absolute path');
+  await mkdir(metafileDirectory, { recursive: true });
+  await writeFile(path.join(metafileDirectory, 'server.json'), JSON.stringify(result.metafile));
+}

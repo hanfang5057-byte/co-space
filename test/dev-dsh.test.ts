@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -333,6 +342,118 @@ test('dev watcher refuses to link a missing build', async () => {
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test(
+  'DSH snapshot modules must resolve inside the snapshot instead of the source checkout',
+  { skip: !['linux', 'darwin'].includes(process.platform) },
+  async (t) => {
+    const { verifySnapshotModules } = await import('../scripts/dsh-acceptance.mts');
+    const base = await mkdtemp(path.join(os.tmpdir(), 'cospace-dsh-modules-'));
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const build = path.join(base, 'build');
+    const source = path.join(base, 'source');
+    await mkdir(path.join(build, 'packages/id'), { recursive: true });
+    await mkdir(path.join(build, 'node_modules', '@cospace'), { recursive: true });
+    await mkdir(source, { recursive: true });
+    await writeFile(
+      path.join(build, 'package-lock.json'),
+      JSON.stringify({ packages: { '': { workspaces: ['packages/id'] } } }),
+    );
+    await writeFile(
+      path.join(build, 'packages/id/package.json'),
+      JSON.stringify({ name: '@cospace/id', version: '0.0.0' }),
+    );
+    const link = path.join(build, 'node_modules/@cospace/id');
+    await symlink(source, link, 'dir');
+    assert.throws(() => verifySnapshotModules(build), /snapshot_module_mismatch/);
+    await rm(link);
+    await symlink('../../packages/id', link, 'dir');
+    assert.doesNotThrow(() => verifySnapshotModules(build));
+    await rm(link);
+    assert.throws(() => verifySnapshotModules(build), /snapshot_module_mismatch/);
+  },
+);
+
+test(
+  'DSH snapshot build inputs validate the metafiles from the actual build',
+  { skip: !['linux', 'darwin'].includes(process.platform) },
+  async (t) => {
+    const { verifySnapshotBuildInputs } = await import('../scripts/dsh-acceptance.mts');
+    const base = await mkdtemp(path.join(os.tmpdir(), 'cospace-dsh-inputs-'));
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const build = path.join(base, 'build');
+    const metafiles = path.join(base, 'metafiles');
+    const outside = path.join(base, 'outside/tool');
+    await mkdir(path.join(build, 'adapters/dsh/client'), { recursive: true });
+    await mkdir(path.join(build, 'node_modules'), { recursive: true });
+    await mkdir(metafiles, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await writeFile(path.join(build, 'adapters/dsh/index.ts'), 'export const server = 1;\n');
+    await writeFile(
+      path.join(build, 'adapters/dsh/client/index.tsx'),
+      'export const client = 1;\n',
+    );
+    const clientMeta = { inputs: { 'adapters/dsh/client/index.tsx': {} } };
+    const serverMeta = { inputs: { 'adapters/dsh/index.ts': {} } };
+    await writeFile(path.join(metafiles, 'client.json'), JSON.stringify(clientMeta));
+    await writeFile(path.join(metafiles, 'server.json'), JSON.stringify(serverMeta));
+    assert.doesNotThrow(() => verifySnapshotBuildInputs(build, metafiles));
+
+    await writeFile(path.join(outside, 'index.js'), 'export const outside = 1;\n');
+    await symlink(outside, path.join(build, 'node_modules/outside-tool'), 'dir');
+    await writeFile(
+      path.join(metafiles, 'server.json'),
+      JSON.stringify({
+        inputs: { ...serverMeta.inputs, 'node_modules/outside-tool/index.js': {} },
+      }),
+    );
+    assert.throws(() => verifySnapshotBuildInputs(build, metafiles), /snapshot_inputs_unsafe/);
+    await writeFile(path.join(metafiles, 'server.json'), '{}');
+    assert.throws(() => verifySnapshotBuildInputs(build, metafiles), /snapshot_inputs_unsafe/);
+  },
+);
+
+test(
+  'DSH acceptance rejects a snapshot fallback to workspace dependencies and cleans up for retry',
+  { skip: !['linux', 'darwin'].includes(process.platform) },
+  async (t) => {
+    const { spawnSync } = await import('node:child_process');
+    const { dshAcceptance } = await import('../scripts/dsh-acceptance.mts');
+    const base = await mkdtemp(path.join(os.tmpdir(), 'cospace-dsh-fallback-'));
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const host = path.join(base, 'host');
+    const bin = path.join(base, 'bin');
+    await mkdir(path.join(host, 'apps/cli/src'), { recursive: true });
+    await mkdir(path.join(host, 'node_modules/tsx'), { recursive: true });
+    await mkdir(bin, { recursive: true });
+    await writeFile(path.join(host, 'apps/cli/src/bin.ts'), '');
+    await writeFile(
+      path.join(host, 'apps/cli/package.json'),
+      JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0' }),
+    );
+    const npm = path.join(bin, 'npm');
+    await writeFile(
+      npm,
+      '#!/bin/sh\nif [ "$1" = "ci" ]; then\n  mkdir -p node_modules/@cospace\n  exit 0\nfi\nexit 1\n',
+      { mode: 0o755 },
+    );
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' });
+    assert.equal(head.status, 0);
+    const sha = head.stdout.trim();
+    const environment = {
+      ...process.env,
+      PATH: bin + path.delimiter + process.env.PATH,
+      COSPACE_DSH_INSTALL: host,
+    };
+    const dir = path.join(base, 'run');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await dshAcceptance(dir, sha, environment);
+      assert.equal(result.status, 'blocked');
+      assert.equal(result.reason, 'snapshot_module_mismatch');
+      await assert.rejects(() => readFile(path.join(dir + '.dsh', 'owner')));
+    }
+  },
+);
 
 test(
   'DSH acceptance is isolated, rejects missing sources and refuses an unrelated revision',

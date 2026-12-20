@@ -6,6 +6,7 @@ import {
   mkdirSync,
   lstatSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,8 +18,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 const root = path.resolve(import.meta.dirname, '..');
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
-function sourceHost() {
-  const cwd = process.env.COSPACE_DSH_INSTALL;
+function sourceHost(environment: NodeJS.ProcessEnv) {
+  const cwd = environment.COSPACE_DSH_INSTALL;
   if (
     !cwd ||
     !existsSync(path.join(cwd, 'node_modules/tsx')) ||
@@ -39,31 +40,174 @@ function sourceHost() {
   return { cwd, version: manifest.version };
 }
 
-function checked(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+function checked(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeout = 90000,
+  failure = 'command_failed',
+) {
   const result = spawnSync(command, args, {
     cwd,
     env,
     stdio: 'ignore',
-    timeout: 90000,
+    timeout,
     killSignal: 'SIGKILL',
   });
-  if (result.status !== 0) throw new Error('command_failed');
+  if (result.error || result.status !== 0) throw new Error(failure);
 }
 
-function prepare(dir: string, sha: string, cwd: string, env: NodeJS.ProcessEnv) {
+function isWithin(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function installSnapshotDependencies(
+  build: string,
+  env: NodeJS.ProcessEnv,
+  parentEnvironment: NodeJS.ProcessEnv,
+) {
+  const cache =
+    parentEnvironment.npm_config_cache ??
+    (parentEnvironment.HOME ? path.join(parentEnvironment.HOME, '.npm') : undefined);
+  const npmEnvironment: NodeJS.ProcessEnv = {
+    ...env,
+    npm_config_audit: 'false',
+    npm_config_fund: 'false',
+    npm_config_update_notifier: 'false',
+    ...(cache ? { npm_config_cache: cache } : {}),
+  };
+  checked(
+    'npm',
+    ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'],
+    build,
+    npmEnvironment,
+    180000,
+    'snapshot_dependencies_failed',
+  );
+}
+
+/** Every workspace package in the snapshot must resolve inside the snapshot, never the source checkout. */
+export function verifySnapshotModules(build: string): void {
+  let realBuild: string;
+  let lock: unknown;
+  try {
+    realBuild = realpathSync(build);
+    lock = JSON.parse(readFileSync(path.join(build, 'package-lock.json'), 'utf8'));
+  } catch {
+    throw new Error('snapshot_module_mismatch');
+  }
+  if (!record(lock) || !record(lock.packages)) throw new Error('snapshot_module_mismatch');
+  const rootPackage = lock.packages[''];
+  if (!record(rootPackage) || !Array.isArray(rootPackage.workspaces))
+    throw new Error('snapshot_module_mismatch');
+  for (const workspace of rootPackage.workspaces) {
+    if (
+      typeof workspace !== 'string' ||
+      !workspace ||
+      path.isAbsolute(workspace) ||
+      workspace.split('/').includes('..')
+    )
+      throw new Error('snapshot_module_mismatch');
+    let name: unknown;
+    let expected: string;
+    try {
+      const manifest: unknown = JSON.parse(
+        readFileSync(path.join(build, workspace, 'package.json'), 'utf8'),
+      );
+      if (!record(manifest)) throw new Error('bad manifest');
+      name = manifest.name;
+      expected = realpathSync(path.join(build, workspace));
+    } catch {
+      throw new Error('snapshot_module_mismatch');
+    }
+    if (
+      typeof name !== 'string' ||
+      !/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/u.test(name) ||
+      !isWithin(realBuild, expected)
+    )
+      throw new Error('snapshot_module_mismatch');
+    let resolved: string;
+    try {
+      resolved = realpathSync(path.join(build, 'node_modules', ...name.split('/')));
+    } catch {
+      throw new Error('snapshot_module_mismatch');
+    }
+    if (!isWithin(realBuild, resolved) || resolved !== expected)
+      throw new Error('snapshot_module_mismatch');
+  }
+}
+
+/** Check the metafiles emitted by the snapshot's own build so host-loaded bytes match. */
+export function verifySnapshotBuildInputs(build: string, metafileDirectory: string): void {
+  const realBuild = realpathSync(build);
+  for (const name of ['client.json', 'server.json']) {
+    let metafile: unknown;
+    try {
+      metafile = JSON.parse(readFileSync(path.join(metafileDirectory, name), 'utf8'));
+    } catch {
+      throw new Error('snapshot_inputs_unsafe');
+    }
+    if (!record(metafile) || !record(metafile.inputs)) throw new Error('snapshot_inputs_unsafe');
+    const inputs = Object.keys(metafile.inputs);
+    if (!inputs.length) throw new Error('snapshot_inputs_unsafe');
+    for (const input of inputs) {
+      const candidate = path.isAbsolute(input) ? input : path.resolve(build, input);
+      let resolved: string;
+      try {
+        resolved = realpathSync(candidate);
+      } catch {
+        throw new Error('snapshot_inputs_unsafe');
+      }
+      if (!isWithin(realBuild, resolved)) throw new Error('snapshot_inputs_unsafe');
+    }
+  }
+}
+
+async function prepare(
+  dir: string,
+  sha: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  parentEnvironment: NodeJS.ProcessEnv,
+) {
   const build = path.join(dir, 'build');
   const archive = path.join(dir, 'source.tar');
   mkdirSync(build);
-  checked('git', ['archive', '--output=' + archive, sha], root, env);
-  checked('tar', ['-xf', archive], build, env);
-  symlinkSync(path.join(root, 'node_modules'), path.join(build, 'node_modules'), 'dir');
-  checked('npm', ['run', 'verify:dsh-package'], build, { ...env, COSPACE_BUILD_VERSION: sha });
+  checked(
+    'git',
+    ['archive', '--output=' + archive, sha],
+    root,
+    env,
+    90000,
+    'snapshot_export_failed',
+  );
+  checked('tar', ['-xf', archive], build, env, 90000, 'snapshot_export_failed');
+  installSnapshotDependencies(build, env, parentEnvironment);
+  verifySnapshotModules(build);
+  const metafiles = path.join(dir, 'metafiles');
+  checked(
+    'npm',
+    ['run', 'verify:dsh-package'],
+    build,
+    {
+      ...env,
+      COSPACE_BUILD_VERSION: sha,
+      COSPACE_BUILD_METAFILE_DIR: metafiles,
+    },
+    180000,
+    'package_build_failed',
+  );
+  verifySnapshotBuildInputs(build, metafiles);
   const dist = path.join(build, 'adapters/dsh/dist');
   checked(
     process.execPath,
     ['--import', 'tsx/esm', 'apps/cli/src/bin.ts', 'web', '--help'],
     cwd,
     env,
+    90000,
+    'host_cli_failed',
   );
   const profile = path.join(dir, '.dsh/profiles/web');
   const file = path.join(profile, 'package.json');
@@ -199,8 +343,12 @@ export function cleanDsh(dir: string, sha: string) {
 }
 
 /** Run under the acceptance CLI's per-identity exclusive lock. */
-export async function dshAcceptance(dir: string, sha: string) {
-  const host = sourceHost();
+export async function dshAcceptance(
+  dir: string,
+  sha: string,
+  parentEnvironment: NodeJS.ProcessEnv = process.env,
+) {
+  const host = sourceHost(parentEnvironment);
   if (!host) return { status: 'blocked', reason: 'missing_dsh_source' } as const;
   const revision = spawnSync('git', ['rev-parse', 'HEAD'], {
     cwd: root,
@@ -214,7 +362,7 @@ export async function dshAcceptance(dir: string, sha: string) {
   mkdirSync(home, { mode: 0o700 });
   writeFileSync(path.join(home, 'owner'), sha, { flag: 'wx', mode: 0o600 });
   const env = {
-    PATH: process.env.PATH,
+    PATH: parentEnvironment.PATH,
     HOME: home,
     DSH_HOME: path.join(home, '.dsh'),
     COSPACE_WEB_HOME: path.join(home, 'data'),
@@ -223,7 +371,7 @@ export async function dshAcceptance(dir: string, sha: string) {
   const assertions: string[] = [];
   let phase = 'prepare';
   try {
-    prepare(home, sha, host.cwd, env);
+    await prepare(home, sha, host.cwd, env, parentEnvironment);
     const content = '# CoSpace 验收 📝 ' + randomUUID();
     let docId = '';
     phase = 'start';
@@ -264,13 +412,17 @@ export async function dshAcceptance(dir: string, sha: string) {
       hostVersion: host.version,
       checks: assertions,
     } as const;
-  } catch {
+  } catch (error) {
+    const reason =
+      error instanceof Error && /^[a-z][a-z0-9_]*$/u.test(error.message)
+        ? error.message
+        : phase + '_failed';
     return {
-      status: 'failed',
-      reason: phase + '_failed',
+      status: reason.startsWith('snapshot_') ? ('blocked' as const) : ('failed' as const),
+      reason,
       hostVersion: host.version,
       checks: assertions,
-    } as const;
+    };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
