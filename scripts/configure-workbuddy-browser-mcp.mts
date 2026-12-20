@@ -14,7 +14,6 @@ import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
 import {
   DEV_SESSION_ENV,
   ensureExtensionDevHome,
-  extensionDevHomePath,
   extensionDevSessionPath,
   readActiveExtensionDevHome,
 } from './lib/browser-extension-dev-session.mts';
@@ -92,27 +91,17 @@ function server(command: string) {
   return { command, args: ['mcp', '--agent', 'workbuddy'] };
 }
 
-async function prepare(real: boolean) {
-  if (!['darwin', 'linux'].includes(process.platform))
-    throw new Error('Isolated development requires macOS or Linux.');
-  await access(debugBinary, constants.X_OK);
-  const id = extensionIdFromManifest(JSON.parse(await readFile(extensionManifest, 'utf8')));
-  if (real) {
-    const activeHome = await readActiveExtensionDevHome(root);
-    if (!activeHome)
-      throw new Error(
-        'The development watcher is not ready; start `npm run dev:browser-extension` and retry.',
-      );
-    if (activeHome !== extensionDevHomePath(root))
-      throw new Error(
-        'The active development HOME belongs to another checkout session; restart the watcher and retry.',
-      );
-    const launcher = path.join(activeHome, 'companion');
-    await access(launcher, constants.X_OK);
-    await switchWorkbuddy(launcher);
-    console.log(activeHome);
-    return;
-  }
+async function configureWorkBuddy() {
+  const home = await readActiveExtensionDevHome(root);
+  if (!home)
+    throw new Error(
+      'The development watcher is not ready; start `npm run dev:browser-extension` and retry.',
+    );
+  await switchWorkbuddy(path.join(home, 'companion'));
+  console.log(home);
+}
+
+async function prepareDevelopmentHome(id: string) {
   const home = await ensureExtensionDevHome(root);
   if (Buffer.byteLength(path.join(home, '.cospace-browser-bridge/dev/bridge.sock')) >= 104)
     throw new Error('Development IPC path too long.');
@@ -145,7 +134,14 @@ async function prepare(real: boolean) {
   console.log(home);
 }
 const args = process.argv.slice(2);
-if (!args.length) await prepare(false);
-else if (args.length === 1 && args[0] === '--workbuddy') await prepare(true);
-else if (args.length === 1 && args[0] === '--restore') await switchWorkbuddy();
-else throw new Error('Expected no arguments, --workbuddy or --restore.');
+if (args.length === 1 && args[0] === '--restore') await switchWorkbuddy();
+else {
+  if (args.length > 1 || (args.length === 1 && args[0] !== '--workbuddy'))
+    throw new Error('Expected no arguments, --workbuddy or --restore.');
+  if (!['darwin', 'linux'].includes(process.platform))
+    throw new Error('Isolated development requires macOS or Linux.');
+  await access(debugBinary, constants.X_OK);
+  const id = extensionIdFromManifest(JSON.parse(await readFile(extensionManifest, 'utf8')));
+  if (args[0] === '--workbuddy') await configureWorkBuddy();
+  else await prepareDevelopmentHome(id);
+}

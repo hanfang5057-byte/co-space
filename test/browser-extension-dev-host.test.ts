@@ -9,11 +9,31 @@ import {
   nativeHostNameFor,
 } from '../apps/agent-co-space/native-host-config.ts';
 import {
+  browserHostLocations,
   DEBUG_NATIVE_HOST_MANIFEST,
   extensionIdFromManifest,
   registerDebugHostInBrowserProfiles,
   unregisterDebugHostInBrowserProfiles,
 } from '../scripts/lib/browser-extension-dev-host.mts';
+
+test('Chrome registration follows platform defaults and Linux XDG overrides', () => {
+  const home = path.resolve('home');
+  const config = path.resolve('custom');
+  for (const [platform, env, root] of [
+    ['linux', {}, path.join(home, '.config/google-chrome')],
+    ['linux', { XDG_CONFIG_HOME: config }, path.join(config, 'google-chrome')],
+    [
+      'darwin',
+      { XDG_CONFIG_HOME: config },
+      path.join(home, 'Library/Application Support/Google/Chrome'),
+    ],
+  ] as const) {
+    assert.deepEqual(browserHostLocations(platform, env, home)[0], {
+      root,
+      directory: path.join(root, 'NativeMessagingHosts'),
+    });
+  }
+});
 
 test('debug builds select a separate Native Messaging host name', () => {
   assert.equal(nativeHostNameFor(false), NATIVE_HOST_NAME);
