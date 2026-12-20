@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { prChecks } from '../scripts/check-pr-scope.mts';
+import { allChecks, prChecks } from '../scripts/check-pr-scope.mts';
 import { verifyAcceptedExtension } from '../scripts/verify-accepted-extension.mts';
 
 test('PR paths select only the relevant native checks', () => {
@@ -78,6 +78,30 @@ test('PR paths select only the relevant native checks', () => {
     'test/release-install.test.ts',
   ])
     assert.deepEqual(prChecks([path]), { ...none, installer: true }, path);
+});
+
+test('every trigger selects checks and the protected gate requires selected job results', () => {
+  assert.deepEqual(allChecks(), {
+    extension: true,
+    browserDev: true,
+    installer: true,
+    windowsUninstall: true,
+  });
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const scope = job('scope');
+  const verify = job('verify');
+  assert.ok(scope);
+  assert.ok(verify);
+  assert.doesNotMatch(scope, /if: github\.event_name == 'pull_request'/u);
+  assert.match(scope, /PUSH_BEFORE: \$\{\{ github\.event\.before \}\}/u);
+  assert.match(scope, /git cat-file -e "\$PUSH_BEFORE\^\{commit\}"/u);
+  assert.match(scope, /check-pr-scope\.mts --all/u);
+  assert.match(
+    verify,
+    /fi\n\s+for pair in "\$REQUIRED_BROWSER_DEV:\$BROWSER_DEV" \\\n\s+"\$REQUIRED_INSTALLER:\$INSTALLER_MACOS" "\$REQUIRED_INSTALLER_WINDOWS:\$INSTALLER_WINDOWS"; do\n\s+case "\$pair" in\n\s+true:success\|false:skipped\)/u,
+  );
 });
 
 test('the extension round trip is selected without duplicating workspace test scopes', () => {

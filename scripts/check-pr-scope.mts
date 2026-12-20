@@ -112,21 +112,35 @@ export function prChecks(files: readonly string[]) {
   };
 }
 
-if (import.meta.main) {
-  const [base, merge] = process.argv.slice(2);
-  if (!base || !merge || ![base, merge].every((sha) => /^[a-f0-9]{40}$/u.test(sha))) {
-    throw new Error('Usage: node scripts/check-pr-scope.mts <base SHA> <merge SHA>');
-  }
-  const changed = execFileSync(
-    'git',
-    ['diff', '--name-only', '-z', '--no-renames', base, merge, '--'],
-    {
-      encoding: 'utf8',
-    },
-  )
-    .split('\0')
-    .filter(Boolean);
-  for (const [check, required] of Object.entries(prChecks(changed))) {
+/** Select every conditional check when no trustworthy base revision is available. */
+export function allChecks() {
+  return { extension: true, browserDev: true, installer: true, windowsUninstall: true };
+}
+
+function printChecks(checks: Record<string, boolean>) {
+  for (const [check, required] of Object.entries(checks)) {
     console.log(`${check}=${required}`);
+  }
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--all') {
+    printChecks(allChecks());
+  } else {
+    const [base, merge] = args;
+    if (!base || !merge || ![base, merge].every((sha) => /^[a-f0-9]{40}$/u.test(sha))) {
+      throw new Error('Usage: node scripts/check-pr-scope.mts <base SHA> <merge SHA> | --all');
+    }
+    const changed = execFileSync(
+      'git',
+      ['diff', '--name-only', '-z', '--no-renames', base, merge, '--'],
+      {
+        encoding: 'utf8',
+      },
+    )
+      .split('\0')
+      .filter(Boolean);
+    printChecks(prChecks(changed));
   }
 }
