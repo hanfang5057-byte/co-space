@@ -779,7 +779,7 @@ test('product publishers bind required checks to their own artifacts', () => {
     verifyJob,
     /writeDshEvidence\(\)[\s\S]+verifyDshEvidence\(\)[\s\S]+upload-artifact[\s\S]+dsh-host-evidence/,
   );
-  assert.match(verifyJob, /github\.event_name == 'workflow_dispatch'[\s\S]+npm run pack:dsh/);
+  assert.match(verifyJob, /github\.event_name != 'push'[\s\S]+npm run pack:dsh/);
   assert.match(publishJob, /if: github\.event_name == 'push'/);
   assert.match(publishJob, /needs: verify/);
   assert.doesNotMatch(
@@ -792,6 +792,11 @@ test('product publishers bind required checks to their own artifacts', () => {
   );
   assert.match(publishJob, /DSH_ACCEPTED_ARTIFACT_SHA256[\s\S]+npm publish "\$NPM_TARBALL"/);
   assert.doesNotMatch(publishJob, /npm run pack:dsh|npm run build:dsh|release extension/);
+  const rehearsal = workflow('dsh-host-rehearsal');
+  assert.match(rehearsal, /permissions:\n\s+contents: read/);
+  assert.match(rehearsal, /uses: \.\/\.github\/workflows\/publish-dsh\.yml/);
+  assert.doesNotMatch(rehearsal, /id-token:\s*write|contents:\s*write|npm publish/);
+  assert.match(dsh, /workflow_call:/);
   assert.match(
     workflow('prepare-browser-extension'),
     /needs: \[preflight, acceptance, verify\][\s\S]+accepted-extension[\s\S]+needs.acceptance.outputs.archive[\s\S]+sha256sum[\s\S]+attest-build-provenance/,

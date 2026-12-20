@@ -1,0 +1,41 @@
+name: "Rehearsal: DSH host verification"
+
+# Read-only rehearsal of the release verification job on a dispatched commit or a
+# pull request that changes DSH release acceptance. It stages an ephemeral
+# candidate from the current commit and never runs the publishing job.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'adapters/dsh/**'
+      - 'packages/**'
+      - 'scripts/lib/release-acceptance.mts'
+      - 'scripts/check-scope.mts'
+      - 'scripts/build-client.mts'
+      - 'scripts/build-dsh.mts'
+      - 'scripts/pack-dsh.mts'
+      - 'scripts/verify-dsh-package.mts'
+      - 'release/dsh-hosts.json'
+      - 'release/npm-version.json'
+      - '.github/workflows/publish-dsh.yml'
+      - '.github/workflows/prepare-dsh.yml'
+      - '.github/workflows/dsh-host-rehearsal.yml'
+      - 'test/dsh-seams.test.ts'
+      - 'test/check-scope.test.ts'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-host-rehearsal-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rehearsal:
+    name: Verify the staged DSH candidate on both isolated hosts
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+    uses: ./.github/workflows/publish-dsh.yml
