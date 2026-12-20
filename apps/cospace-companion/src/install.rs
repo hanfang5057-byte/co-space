@@ -370,17 +370,10 @@ fn rollback(changes: Vec<Change>, written: &[u8]) -> String {
             #[cfg(windows)]
             Change::Registry(browser) => {
                 let key = browser.registration_key();
-                let Ok(entry) = windows_registry::CURRENT_USER.open(&key) else {
-                    residual.push(key);
-                    continue;
-                };
-                // A failed set can leave an empty key. Never remove a key
-                // that now contains unrelated values or child registrations.
-                let empty_children = entry.keys().is_ok_and(|mut keys| keys.next().is_none());
-                let owned = entry.values().is_ok_and(|mut values| {
-                    values.all(|(name, _)| name.is_empty() && browser.is_registered())
-                });
-                if !empty_children || !owned || remove_registry_key(&key).is_err() {
+                // A failed set can leave an empty key. The transaction only
+                // removes an empty or provably owned key and never deletes
+                // unrelated values or child registrations.
+                if remove_registry_key_transacted(&key, &browser.manifest_path(), true).is_err() {
                     residual.push(key);
                 }
             }
@@ -629,6 +622,10 @@ fn uninstall_in(
                 entry.state = UninstallState::Preserved;
                 entry.detail =
                     Some("cannot read browser registration; check permissions and retry".into());
+            }
+            RegistryRegistration::Empty => {
+                entry.state = UninstallState::Preserved;
+                entry.detail = Some("browser registration key is empty; left unchanged".into());
             }
             RegistryRegistration::InvalidDefault => {
                 entry.state = UninstallState::Preserved;
@@ -907,6 +904,7 @@ const DEFAULT_REGISTRY_ROOT: &str = "Software";
 enum RegistryRegistration {
     Missing,
     Unreadable,
+    Empty,
     InvalidDefault,
     Foreign,
     Owned { extra: bool },
@@ -958,10 +956,12 @@ fn inspect_registry_entry(entry: &windows_registry::Key, expected: &Path) -> Reg
         Ok(keys) => keys,
         Err(_) => return RegistryRegistration::Unreadable,
     };
-    if keys.next().is_some() {
+    let has_children = keys.next().is_some();
+    if has_children {
         extra = true;
     }
     match default {
+        None if count == 0 && !has_children => RegistryRegistration::Empty,
         None | Some(Err(())) => RegistryRegistration::InvalidDefault,
         Some(Ok(value)) => {
             if Path::new(&value) != expected {
@@ -999,13 +999,26 @@ fn registry_key_present(key: &str) -> bool {
 
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
-fn delete_registry_key_non_recursive(key: &str) -> Result<(), u32> {
-    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
+fn delete_registry_key_transacted(
+    key: &str,
+    transaction: &windows_registry::Transaction,
+) -> Result<(), u32> {
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyTransactedW, HKEY_CURRENT_USER};
     let wide: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `wide` is a live, null-terminated UTF-16 buffer for the duration
-    // of the call, and HKEY_CURRENT_USER is a valid predefined registry root.
-    // RegDeleteKeyW only reads the path and refuses keys with subkeys.
-    let status = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide.as_ptr()) };
+    // SAFETY: `wide` is a live, null-terminated UTF-16 buffer for the call,
+    // `transaction` is a valid handle owned by the Rust wrapper, and
+    // HKEY_CURRENT_USER is a predefined root. The call only reads these
+    // pointers and records the delete in the transaction.
+    let status = unsafe {
+        RegDeleteKeyTransactedW(
+            HKEY_CURRENT_USER,
+            wide.as_ptr(),
+            0,
+            0,
+            transaction.as_raw(),
+            std::ptr::null(),
+        )
+    };
     if status == 0 {
         Ok(())
     } else {
@@ -1014,22 +1027,46 @@ fn delete_registry_key_non_recursive(key: &str) -> Result<(), u32> {
 }
 
 #[cfg(target_os = "windows")]
-fn remove_owned_registry_key(key: &str, expected: &Path) -> Result<(), RegistryRemoveError> {
-    use windows_registry::CURRENT_USER;
-    let entry = CURRENT_USER
+fn remove_registry_key_transacted(
+    key: &str,
+    expected: &Path,
+    allow_empty: bool,
+) -> Result<(), RegistryRemoveError> {
+    use windows_registry::{Transaction, CURRENT_USER};
+    let transaction = Transaction::new().map_err(|_| RegistryRemoveError::Failed)?;
+    let entry = match CURRENT_USER
         .options()
         .read()
         .write()
+        .transaction(&transaction)
         .open(key)
-        .map_err(|_| RegistryRemoveError::Failed)?;
-    if inspect_registry_entry(&entry, expected) != (RegistryRegistration::Owned { extra: false }) {
+    {
+        Ok(entry) => entry,
+        Err(error) if registry_error_is_missing(error.code().0) => return Ok(()),
+        Err(_) => return Err(RegistryRemoveError::Failed),
+    };
+    let state = inspect_registry_entry(&entry, expected);
+    let removable = state == (RegistryRegistration::Owned { extra: false })
+        || (allow_empty && state == RegistryRegistration::Empty);
+    if !removable {
         return Err(RegistryRemoveError::Changed);
     }
     drop(entry);
-    match delete_registry_key_non_recursive(key) {
-        Ok(()) => Ok(()),
+    match delete_registry_key_transacted(key, &transaction) {
+        Ok(()) => transaction
+            .commit()
+            .map_err(|_| RegistryRemoveError::Failed),
         Err(code) if registry_win32_error_is_missing(code) => Ok(()),
-        Err(_) => match inspect_registry_registration(key, expected) {
+        Err(_) => Err(RegistryRemoveError::Failed),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn remove_owned_registry_key(key: &str, expected: &Path) -> Result<(), RegistryRemoveError> {
+    match remove_registry_key_transacted(key, expected, false) {
+        Ok(()) => Ok(()),
+        Err(RegistryRemoveError::Changed) => Err(RegistryRemoveError::Changed),
+        Err(RegistryRemoveError::Failed) => match inspect_registry_registration(key, expected) {
             RegistryRegistration::Missing => Ok(()),
             RegistryRegistration::Owned { extra: false } => Err(RegistryRemoveError::Failed),
             _ => Err(RegistryRemoveError::Changed),
@@ -1041,16 +1078,6 @@ fn remove_owned_registry_key(key: &str, expected: &Path) -> Result<(), RegistryR
 fn registry_key_exists(key: &str) -> bool {
     use windows_registry::CURRENT_USER;
     CURRENT_USER.open(key).is_ok()
-}
-
-#[cfg(target_os = "windows")]
-fn remove_registry_key(key: &str) -> Result<(), String> {
-    match delete_registry_key_non_recursive(key) {
-        Ok(()) => Ok(()),
-        // A missing key is the desired end state.
-        Err(code) if registry_win32_error_is_missing(code) => Ok(()),
-        Err(_) => Err("cannot remove registry key".to_string()),
-    }
 }
 
 #[cfg(test)]
