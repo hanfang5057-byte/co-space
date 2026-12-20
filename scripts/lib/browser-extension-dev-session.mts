@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto';
-import { access, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -10,6 +20,29 @@ export const DEV_SESSION_ENV = 'COSPACE_DEV_SESSION';
 export function extensionDevSessionPath(root: string): string {
   const id = createHash('sha256').update(root).digest('hex').slice(0, 16);
   return path.join(os.tmpdir(), `cospace-browser-extension-dev-${id}.session.json`);
+}
+
+/** Stable private HOME reused across watcher restarts for one checkout. */
+export function extensionDevHomePath(root: string): string {
+  const id = createHash('sha256').update(root).digest('hex').slice(0, 16);
+  return path.join(os.tmpdir(), `cospace-dev-${id}`);
+}
+
+/** Create or validate the private development HOME before launching from it. */
+export async function ensureExtensionDevHome(root: string): Promise<string> {
+  const home = extensionDevHomePath(root);
+  try {
+    await mkdir(home, { mode: 0o700 });
+  } catch (error: unknown) {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
+    const info = await lstat(home);
+    if (!info.isDirectory() || info.isSymbolicLink())
+      throw new Error(`Development HOME is not a private directory: ${home}`);
+    if (typeof process.getuid === 'function' && info.uid !== process.getuid())
+      throw new Error(`Development HOME belongs to another user: ${home}`);
+  }
+  await chmod(home, 0o700);
+  return home;
 }
 
 /** Active development HOME shared with explicit WorkBuddy configuration. */

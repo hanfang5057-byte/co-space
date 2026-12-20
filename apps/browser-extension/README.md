@@ -149,9 +149,10 @@ it stops. The release registration `com.cospace.review_bridge` is never
 modified, so a debug extension can never reach the release Host and a release
 extension can never reach the debug Host.
 
-If you prefer a fully isolated browser profile, the first build also prints a
-private development HOME. Use Chrome for Testing with that HOME and a separate
-user data directory.
+The first build prints this checkout's private development HOME (reused across
+watcher restarts so existing WorkBuddy configuration stays on the same
+endpoint). If you prefer a fully isolated browser profile, use Chrome for
+Testing with that HOME and a separate user data directory.
 
 ```sh
 DEV_HOME=/tmp/cospace-dev-XXXXXX
@@ -175,8 +176,10 @@ Windows automatic setup is unavailable.
 
 To connect a real WorkBuddy client, close it and run
 `node scripts/configure-workbuddy-browser-mcp.mts --workbuddy` while the watcher
-is running; it reuses the active development HOME when available. This adds only
-`cospace-browser-test` to an existing mcpServers object and refuses a name collision.
+is ready; it reuses the stable development HOME and refuses to touch personal
+configuration before the watcher has published its active session. This adds
+only `cospace-browser-test` to an existing mcpServers object and refuses a name
+collision; run `--restore` first before rebinding an existing entry.
 Close WorkBuddy before running
 `node scripts/configure-workbuddy-browser-mcp.mts --restore`.
 If either file changed, reconcile manually using

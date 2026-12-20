@@ -5,7 +5,6 @@ import {
   access,
   lstat,
   mkdir,
-  mkdtemp,
   readFile,
   rename,
   rm,
@@ -14,6 +13,8 @@ import {
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
 import {
   DEV_SESSION_ENV,
+  ensureExtensionDevHome,
+  extensionDevHomePath,
   extensionDevSessionPath,
   readActiveExtensionDevHome,
 } from './lib/browser-extension-dev-session.mts';
@@ -52,7 +53,9 @@ async function switchWorkbuddy(launcher?: string) {
   if (launcher) {
     const parsed: unknown = JSON.parse(before);
     if (!isRecord(parsed) || !isRecord(parsed.mcpServers) || serverName in parsed.mcpServers)
-      throw new Error('Expected mcpServers with an unused test name.');
+      throw new Error(
+        `WorkBuddy already has ${serverName}; run \`--restore\` before rebinding it.`,
+      );
     after =
       JSON.stringify(
         { ...parsed, mcpServers: { ...parsed.mcpServers, [serverName]: server(launcher) } },
@@ -96,17 +99,21 @@ async function prepare(real: boolean) {
   const id = extensionIdFromManifest(JSON.parse(await readFile(extensionManifest, 'utf8')));
   if (real) {
     const activeHome = await readActiveExtensionDevHome(root);
-    if (activeHome) {
-      const launcher = path.join(activeHome, 'companion');
-      await access(launcher, constants.X_OK);
-      await switchWorkbuddy(launcher);
-      console.log(activeHome);
-      return;
-    }
+    if (!activeHome)
+      throw new Error(
+        'The development watcher is not ready; start `npm run dev:browser-extension` and retry.',
+      );
+    if (activeHome !== extensionDevHomePath(root))
+      throw new Error(
+        'The active development HOME belongs to another checkout session; restart the watcher and retry.',
+      );
+    const launcher = path.join(activeHome, 'companion');
+    await access(launcher, constants.X_OK);
+    await switchWorkbuddy(launcher);
+    console.log(activeHome);
+    return;
   }
-  const home = await mkdtemp(
-    real ? path.join(path.dirname(configPath), 'dev-') : '/tmp/cospace-dev-',
-  );
+  const home = await ensureExtensionDevHome(root);
   if (Buffer.byteLength(path.join(home, '.cospace-browser-bridge/dev/bridge.sock')) >= 104)
     throw new Error('Development IPC path too long.');
   const profile = path.join(home, 'chrome');
@@ -126,16 +133,15 @@ async function prepare(real: boolean) {
       '\nexec ' +
       quote(debugBinary) +
       ' "$@"\n',
-    { mode: 0o700, flag: 'wx' },
+    { mode: 0o700 },
   );
   await writeHostManifest(hosts, debugHostManifest(home, id));
   await writeFile(
     path.join(home, '.workbuddy/mcp.json'),
     JSON.stringify({ mcpServers: { [serverName]: server(launcher) } }),
-    { mode: 0o600, flag: 'wx' },
+    { mode: 0o600 },
   );
-  await writeFile(path.join(skills, 'SKILL.md'), cospaceReviewSkill(), { mode: 0o600, flag: 'wx' });
-  if (real) await switchWorkbuddy(launcher);
+  await writeFile(path.join(skills, 'SKILL.md'), cospaceReviewSkill(), { mode: 0o600 });
   console.log(home);
 }
 const args = process.argv.slice(2);

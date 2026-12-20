@@ -24,7 +24,14 @@ import {
   syncInstalledSkills,
 } from '../scripts/dev-skill.mts';
 import type { SkillSyncResult } from '../scripts/dev-skill.mts';
-import { extensionDevSessionPath } from '../scripts/lib/browser-extension-dev-session.mts';
+import {
+  clearActiveExtensionDevHome,
+  extensionDevHomePath,
+  extensionDevSessionPath,
+  startExtensionDevSession,
+  stopExtensionDevSession,
+  writeActiveExtensionDevHome,
+} from '../scripts/lib/browser-extension-dev-session.mts';
 import { DEBUG_NATIVE_HOST_NAME } from '../apps/agent-co-space/native-host-config.ts';
 
 const desired = cospaceReviewSkill();
@@ -317,12 +324,17 @@ test(
       });
     assert.notEqual(run().status, 0);
     await symlink(process.execPath, binary);
+    let devHome = '';
     for (let i = 0; i < 2; i++) {
       const result = run();
       assert.equal(result.status, 0, result.stderr);
       const dir = result.stdout.trim();
-      assert.match(dir, /^\/tmp\/cospace-dev-[a-zA-Z0-9]+$/);
-      t.after(() => rm(dir, { recursive: true, force: true }));
+      assert.equal(dir, extensionDevHomePath(home));
+      if (devHome) assert.equal(dir, devHome);
+      else {
+        devHome = dir;
+        t.after(() => rm(dir, { recursive: true, force: true }));
+      }
       assert.equal(
         await readFile(path.join(dir, '.workbuddy/skills/cospace-review/SKILL.md'), 'utf8'),
         desired,
@@ -346,7 +358,37 @@ test(
       assert.ok(launcher.includes(extensionDevSessionPath(home)));
       assert.equal(await readFile(config, 'utf8'), initial);
     }
+    // The watcher has not published an active HOME yet: refuse to touch the
+    // personal WorkBuddy config, including during an initial build.
+    assert.notEqual(run('--workbuddy').status, 0);
+    assert.equal(await readFile(config, 'utf8'), initial);
+
+    const session = await startExtensionDevSession(home);
+    t.after(() => stopExtensionDevSession(session));
+    await writeActiveExtensionDevHome(home, devHome);
+    t.after(() => clearActiveExtensionDevHome(home));
     assert.equal(run('--workbuddy').status, 0);
+    const configured = JSON.parse(await readFile(config, 'utf8')) as {
+      mcpServers?: Record<string, { command?: unknown }>;
+    };
+    assert.equal(
+      configured.mcpServers?.['cospace-browser-test']?.command,
+      path.join(devHome, 'companion'),
+    );
+    const registeredHost = JSON.parse(
+      await readFile(
+        path.join(devHome, 'chrome/NativeMessagingHosts', `${DEBUG_NATIVE_HOST_NAME}.json`),
+        'utf8',
+      ),
+    ) as { path?: unknown };
+    assert.equal(registeredHost.path, configured.mcpServers?.['cospace-browser-test']?.command);
+    // Re-running setup (as on a watcher restart) keeps the same stable HOME
+    // and launcher, so the configured WorkBuddy command stays aligned.
+    const launcherBefore = await readFile(path.join(devHome, 'companion'), 'utf8');
+    const restarted = run();
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.equal(restarted.stdout.trim(), devHome);
+    assert.equal(await readFile(path.join(devHome, 'companion'), 'utf8'), launcherBefore);
     assert.notEqual(run('--workbuddy').status, 0);
     assert.equal(run('--restore').status, 0);
     assert.equal(await readFile(config, 'utf8'), initial);

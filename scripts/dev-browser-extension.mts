@@ -85,17 +85,22 @@ async function runNodeCapture(script: string, args: string[] = []): Promise<stri
 
 interface BuildHooks {
   onConfigured?: (home: string) => Promise<void>;
+  isStopping?: () => boolean;
 }
 
 let configured = false;
 
 async function build(hooks: BuildHooks = {}) {
+  const stopped = () => hooks.isStopping?.() === true;
   await runNode(path.join(extension, 'scripts/build.mts'), ['--debug']);
+  if (stopped()) return;
   await runCommand('npm', ['run', 'build:companion']);
+  if (stopped()) return;
   if (!configured) {
     const output = await runNodeCapture(
       path.join(root, 'scripts/configure-workbuddy-browser-mcp.mts'),
     );
+    if (stopped()) return;
     const home = output.trim().split(/\r?\n/).filter(Boolean).at(-1);
     if (!home) throw new Error('Development setup did not report its isolated HOME.');
     if (hooks.onConfigured) await hooks.onConfigured(home);
@@ -182,7 +187,7 @@ async function watchAndBuild() {
     while (queued && !stopping) {
       queued = false;
       try {
-        await build({ onConfigured: prepareWatchHost });
+        await build({ onConfigured: prepareWatchHost, isStopping: () => stopping });
       } catch (error: unknown) {
         console.error(
           `[dev:browser-extension] ${error instanceof Error ? error.message : 'unexpected build failure'}; waiting for another change.`,
@@ -214,7 +219,6 @@ async function watchAndBuild() {
   }
   function shutdown(): Promise<void> {
     shutdownPromise ??= (async () => {
-      if (stopping) return;
       stopping = true;
       clearTimeout(debounce);
       if (heartbeat) clearInterval(heartbeat);
@@ -232,12 +236,13 @@ async function watchAndBuild() {
     })();
     return shutdownPromise;
   }
-  process.once('SIGINT', () => {
-    void shutdown();
+  let resolveStop: (() => void) | undefined;
+  const stopRequested = new Promise<void>((resolve) => {
+    resolveStop = resolve;
   });
-  process.once('SIGTERM', () => {
-    void shutdown();
-  });
+  const requestStop = () => resolveStop?.();
+  process.once('SIGINT', requestStop);
+  process.once('SIGTERM', requestStop);
 
   try {
     for (const relative of watched) {
@@ -265,13 +270,11 @@ async function watchAndBuild() {
       '[dev:browser-extension] page diagnostics are in “排障信息”; use chrome://extensions/ → CoSpace → Inspect views → service worker for background runtime errors.',
     );
     queued = true;
-    await pump();
-    await new Promise<void>((resolve) => {
-      const finish = () => resolve();
-      process.once('SIGINT', finish);
-      process.once('SIGTERM', finish);
-    });
+    void pump();
+    await stopRequested;
   } finally {
+    process.off('SIGINT', requestStop);
+    process.off('SIGTERM', requestStop);
     await shutdown();
   }
 }
