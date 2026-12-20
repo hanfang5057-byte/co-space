@@ -21,6 +21,6 @@
 
 ## Verification and generated inputs
 
-- Before committing run `cargo fmt --check`, `cargo clippy --all-targets`, and `cargo test` (or `npm run test:companion`). Cross-check targets you cannot execute (`cargo check --target x86_64-unknown-linux-gnu` and `--target x86_64-pc-windows-gnu`) and do not claim untested platform support.
+- Before committing run `npm run check:scope -- companion` (format, lint, tests). Cross-check targets you cannot execute (`cargo check --target x86_64-unknown-linux-gnu` and `--target x86_64-pc-windows-gnu`) and do not claim untested platform support.
 - Cross-language contract data is generated from the TypeScript authority: run `npm run generate:mcp-contract` after tool/schema/error changes and `npm run check:companion-contract` when the contract capture inputs change. Keep `npm run check:companion-skill` current after skill or version-marker changes. `contract/conformance/` scenarios are shared behavior fixtures; extend them when behavior changes.
 - Add a unit test for pure logic and an integration test for anything crossing a process or socket boundary. Keep dependencies minimal (standard library first, no async runtime); do not add a crate for a single function. Avoid broad reformatting of untouched modules.

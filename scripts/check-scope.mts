@@ -259,6 +259,21 @@ async function checkNode(
   return success ? 0 : 1;
 }
 
+function checkCompanionScope(): number {
+  for (const args of [
+    ['fmt', '--check', '--manifest-path', manifest],
+    ['clippy', '--locked', '--manifest-path', manifest, '--all-targets', '--', '-D', 'warnings'],
+  ]) {
+    const result = spawnSync('cargo', args, { stdio: 'inherit' });
+    if (result.error) console.error(result.error.message);
+    if (result.status !== 0) {
+      reportReproduction('scope', ['companion']);
+      return result.status ?? 1;
+    }
+  }
+  return checkCompanion();
+}
+
 function checkCompanion(name?: string, target?: string): number {
   const args = ['test', '--locked', '--manifest-path', manifest];
   if (target) args.push('--test', target);
@@ -303,7 +318,7 @@ if (import.meta.main) {
     } else if (mode === 'scope' && selected === '--list' && name === undefined) {
       console.log(scopeNames.join('\n'));
     } else if (mode === 'scope' && selected && name === undefined && selected === 'companion') {
-      process.exitCode = checkCompanion();
+      process.exitCode = checkCompanionScope();
     } else if (
       mode === 'scope' &&
       selected &&
