@@ -50,6 +50,7 @@ jobs:
     outputs:
       extension: ${{ steps.pr-checks.outputs.extension }}
       browserDev: ${{ steps.pr-checks.outputs.browserDev }}
+      installer: ${{ steps.pr-checks.outputs.installer }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -216,6 +217,27 @@ jobs:
       - run: npm ci
       - run: npm run check:scope -- browser-dev
 
+  installer-macos:
+    needs: scope
+    if: needs.scope.outputs.installer == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps: &installer-steps
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check:scope -- installer
+
+  installer-windows:
+    needs: scope
+    if: needs.scope.outputs.installer == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps: *installer-steps
+
   # Keep the existing protected check present even when optional checks are not selected.
   verify:
     name: Verify workspace (ubuntu-latest, Node 24)
@@ -227,6 +249,8 @@ jobs:
       - builds
       - extension-round-trip
       - browser-dev
+      - installer-macos
+      - installer-windows
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -240,19 +264,21 @@ jobs:
           EXTENSION: ${{ needs.extension-round-trip.result }}
           REQUIRED_BROWSER_DEV: ${{ needs.scope.outputs.browserDev }}
           BROWSER_DEV: ${{ needs.browser-dev.result }}
+          REQUIRED_INSTALLER: ${{ needs.scope.outputs.installer }}
+          INSTALLER_MACOS: ${{ needs.installer-macos.result }}
+          INSTALLER_WINDOWS: ${{ needs.installer-windows.result }}
         run: |
           for result in "$STATIC" "$TESTS" "$ARCHITECTURE" "$BUILDS"; do
             test "$result" = success
           done
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            case "$REQUIRED_EXTENSION:$EXTENSION" in
-              true:success|false:skipped) ;;
-              *) exit 1 ;;
-            esac
-            case "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" in
-              true:success|false:skipped) ;;
-              *) exit 1 ;;
-            esac
+            for pair in "$REQUIRED_EXTENSION:$EXTENSION" "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" \
+                        "$REQUIRED_INSTALLER:$INSTALLER_MACOS" "$REQUIRED_INSTALLER:$INSTALLER_WINDOWS"; do
+              case "$pair" in
+                true:success|false:skipped) ;;
+                *) echo "Unexpected check result: $pair"; exit 1 ;;
+              esac
+            done
           fi
 
   companion:

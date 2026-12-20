@@ -3,47 +3,57 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { prChecks } from '../scripts/check-pr-scope.mts';
 
-test('PR paths distinguish packaged extension checks from browser development', () => {
-  assert.deepEqual(prChecks(['README.md', 'apps/site/Site.tsx']), {
-    extension: false,
-    browserDev: false,
-  });
-  assert.deepEqual(prChecks(['packages/storage-sqlite/src/migrations/index.ts']), {
-    extension: false,
-    browserDev: false,
-  });
-  assert.deepEqual(prChecks(['packages/host-api/src/index.ts']), {
-    extension: true,
-    browserDev: false,
-  });
+test('PR paths select only the relevant native checks', () => {
+  const none = { extension: false, browserDev: false, installer: false };
+  const extension = { ...none, extension: true };
+  assert.deepEqual(prChecks(['README.md', 'apps/site/Site.tsx']), none);
+  assert.deepEqual(prChecks(['packages/storage-sqlite/src/migrations/index.ts']), none);
   assert.deepEqual(
     prChecks(['test/profile-backup.test.ts', 'apps/cospace-companion/src/host.rs']),
-    { extension: true, browserDev: false },
+    extension,
   );
   for (const path of [
     'scripts/check-pr-scope.mts',
     'scripts/check-scope.mts',
     '.github/workflows/ci.yml',
+  ])
+    assert.deepEqual(
+      prChecks([path]),
+      { extension: true, browserDev: true, installer: true },
+      path,
+    );
+  for (const path of [
     'test/browser-extension-dev-watch.test.ts',
     'apps/browser-extension/manifest.json',
-  ]) {
-    assert.deepEqual(prChecks([path]), { extension: true, browserDev: true }, path);
-  }
+  ])
+    assert.deepEqual(prChecks([path]), { ...extension, browserDev: true }, path);
   for (const path of [
     'scripts/dev-browser-extension.mts',
     'scripts/configure-workbuddy-browser-mcp.mts',
     'scripts/lib/browser-extension-dev-session.mts',
     'test/dev-skill.test.ts',
-  ]) {
-    assert.deepEqual(prChecks([path]), { extension: false, browserDev: true }, path);
-  }
+  ])
+    assert.deepEqual(prChecks([path]), { ...none, browserDev: true }, path);
   for (const path of [
+    'packages/host-api/src/index.ts',
     'packages/review-core/src/kernel.ts',
     'package-lock.json',
     'scripts/lib/cdp-page.mts',
-  ]) {
-    assert.deepEqual(prChecks([path]), { extension: true, browserDev: false }, path);
-  }
+  ])
+    assert.deepEqual(prChecks([path]), extension, path);
+  for (const path of [
+    'install/install.ps1',
+    'install/install.sh',
+    'packages/agent-contract/src/index.ts',
+    'packages/skill-install/src/index.ts',
+  ])
+    assert.deepEqual(prChecks([path]), { ...extension, installer: true }, path);
+  for (const path of [
+    'test/install-concurrency.test.ts',
+    'test/install-skill-update.test.ts',
+    'test/release-install.test.ts',
+  ])
+    assert.deepEqual(prChecks([path]), { ...none, installer: true }, path);
 });
 
 test('the extension round trip is selected without duplicating workspace test scopes', () => {

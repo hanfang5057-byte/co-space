@@ -97,7 +97,7 @@ body:
       description: Use one checkable outcome per bullet. Include relevant regression cases and exact repository test or build commands when known. State any validation that requires a specific host or deployment.
       placeholder: |
         - [ ] Describe the expected result through the relevant product entry point.
-        - [ ] Verify a failure case and the expected successful behavior when applicable.
+        - [ ] Give a counterexample where a superficial check would pass despite the defect, and state what should happen.
         - [ ] Run the relevant checks and record the commands and results in the PR.
     validations:
       required: true
