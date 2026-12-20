@@ -62,21 +62,24 @@ test('the extension round trip is selected without duplicating workspace test sc
     new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
   const extension = job('extension-round-trip');
   const tests = job('tests');
-  const architecture = job('architecture');
+  const architectureCore = job('architecture-core');
+  const architectureApi = job('architecture-api');
   assert.ok(extension);
   assert.ok(tests);
-  assert.ok(architecture);
+  assert.ok(architectureCore);
+  assert.ok(architectureApi);
   assert.match(workflow, /name: Verify workspace \(ubuntu-latest, Node 24\)/u);
   assert.doesNotMatch(
     workflow,
     /outputs\.(?:migration|sending)|check:scope -- (?:migration|sending)/u,
   );
   assert.doesNotMatch(workflow, /Generated files must match their sources/u);
-  assert.match(extension, /needs\.scope\.outputs\.extension == 'true'/u);
+  assert.match(extension, /steps\.scope\.outputs\.extension == 'true'/u);
   assert.match(extension, /uses: \.\/\.github\/actions\/companion-round-trip/u);
   assert.match(extension, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
   assert.match(tests, /node scripts\/check-workspace\.mts --stage coverage/u);
-  assert.match(architecture, /node scripts\/check-workspace\.mts --stage architecture/u);
+  assert.match(architectureCore, /node scripts\/check-workspace\.mts --stage architecture-core/u);
+  assert.match(architectureApi, /node scripts\/check-workspace\.mts --stage architecture-api/u);
 });
 
 test('the protected workspace gate requires the Windows cross-check result', () => {

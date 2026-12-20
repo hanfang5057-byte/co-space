@@ -80,22 +80,24 @@ const requiredModules: Partial<Record<string, readonly string[]>> = {
 
 const clientBundleTests = new Set(['test/client-bundle', 'test/host', 'test/dsh-seams']);
 const rustCompanionTests = new Set(['test/mcp-conformance', 'test/mcp-audit-remediation']);
-const coverageExcludedTests = new Set([
+const architectureCoreTests = new Set([
   'test/architecture-cli',
-  'test/architecture-dependencies',
-  'test/domain-architecture',
   'test/document-session-architecture',
+  'test/domain-architecture',
+]);
+const architectureApiTests = new Set([
+  'test/architecture-dependencies',
   'test/review-api-architecture',
   'test/typed-service-architecture',
 ]);
+const coverageExcludedTests = new Set([...architectureCoreTests, ...architectureApiTests]);
 /**
  * Tests that do not execute the branch-floored packages. They run in their own
  * parallel CI job so the coverage job only pays for tests that contribute to
  * the measured floors. Changing this list requires checking the coverage totals.
  */
-const otherTests = new Set([
-  'test/acceptance',
-  'test/brand-market',
+const browserTests = new Set([
+  'test/annotation-connector',
   'test/browser-bridge-access',
   'test/browser-bridge-protocol',
   'test/browser-diagnostics-surface',
@@ -104,34 +106,84 @@ const otherTests = new Set([
   'test/browser-extension-icons',
   'test/browser-extension-messages',
   'test/browser-popup',
+  'test/comment-range',
+  'test/document-session-react',
+  'test/extension-change-channel',
+  'test/extension-e2e-report',
+  'test/hover-preview',
+  'test/markdown-editor-refresh',
+  'test/popup-model',
+  'test/space-review-document-switch',
+]);
+
+const toolingATests = new Set([
+  'test/acceptance',
+  'test/check-scope',
+  'test/check-workspace',
+  'test/document-navigation',
+  'test/document-session-controller',
+  'test/document-session-remediation',
+  'test/document-session-state',
+  'test/document-surface-shell',
+  'test/install-skill-update',
+  'test/profile-backup-files',
+  'test/profile-home',
+  'test/site-companion-downloads',
+  'test/skill-lifecycle',
+  'test/space-reference',
+  'test/space-surface-header',
+  'test/user',
+  'test/workspace-name',
+]);
+
+const toolingBTests = new Set([
+  'test/acceptance-page',
+  'test/brand-market',
   'test/build-version',
   'test/check-copy',
   'test/check-coverage',
   'test/check-pr-scope',
-  'test/check-scope',
-  'test/check-workspace',
+  'test/client-bundle',
+  'test/companion-update-signing',
+  'test/companion-update-status',
+  'test/companion-version',
   'test/dependency-overrides',
   'test/dev-dsh',
   'test/dev-skill',
-  'test/document-session-react',
+  'test/dsh-documents',
+  'test/dsh-engine',
+  'test/dsh-exports',
   'test/dsh-floor',
-  'test/extension-change-channel',
-  'test/extension-e2e-report',
+  'test/dsh-picker-style',
+  'test/dsh-review-card',
+  'test/dsh-seams',
+  'test/dsh-shell-icon',
+  'test/dsh-tool-views',
+  'test/export',
   'test/home-documents',
-  'test/install-skill-update',
   'test/locale-keys',
   'test/locales',
-  'test/markdown-editor-refresh',
   'test/npm-prefer-online',
-  'test/popup-model',
   'test/release-install',
   'test/release-manifest',
+  'test/review-api-contract',
   'test/semver-order',
-  'test/site-companion-downloads',
+  'test/send-target',
+  'test/service-state',
   'test/site-stable-install',
-  'test/space-review-document-switch',
   'test/theme-contract',
 ]);
+
+const otherTests = new Set([...browserTests, ...toolingATests, ...toolingBTests]);
+const nonCoverageSuites: Readonly<Record<string, ReadonlySet<string>>> = {
+  architecture: coverageExcludedTests,
+  'architecture-core': architectureCoreTests,
+  'architecture-api': architectureApiTests,
+  other: otherTests,
+  'other-browser': browserTests,
+  'other-tooling-a': toolingATests,
+  'other-tooling-b': toolingBTests,
+};
 const manifest = 'apps/cospace-companion/Cargo.toml';
 const normalize = (file: string) => file.split(path.sep).join('/');
 const command = (kind: 'case' | 'scope', args: string[]) => {
@@ -410,14 +462,10 @@ function runSuiteChild(suite: 'architecture' | 'other'): Promise<number> {
 
 async function runNodeChecks(files: string[], options: NodeChecks): Promise<number> {
   const suite = process.env.COSPACE_CHECK_SUITE;
-  if (suite === 'architecture' || suite === 'other') {
-    const selected = files.filter(suite === 'architecture' ? isCoverageExcluded : isOtherTest);
-    if (!selected.length)
-      throw new Error(
-        suite === 'architecture'
-          ? 'No architecture test files matched.'
-          : 'No other test files matched.',
-      );
+  const suiteSelection = suite ? nonCoverageSuites[suite] : undefined;
+  if (suiteSelection) {
+    const selected = files.filter((file) => suiteSelection.has(testBase(file)));
+    if (!selected.length) throw new Error(`No ${suite} test files matched.`);
     return checkNode(selected, {
       ...options,
       measureCoverage: false,
@@ -472,8 +520,7 @@ if (import.meta.main) {
       const measureCoverage =
         selected === 'node' &&
         process.env.COSPACE_CHECK_COVERAGE === '1' &&
-        process.env.COSPACE_CHECK_SUITE !== 'architecture' &&
-        process.env.COSPACE_CHECK_SUITE !== 'other';
+        !(process.env.COSPACE_CHECK_SUITE && process.env.COSPACE_CHECK_SUITE in nonCoverageSuites);
       const options: NodeChecks = {
         measureCoverage,
         requireAll: selected !== 'node' && requiredModules[selected] !== undefined,
