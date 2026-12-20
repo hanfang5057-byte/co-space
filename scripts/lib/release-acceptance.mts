@@ -20,6 +20,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { inspectTarball } from '../verify-tarball.mts';
 import { compareVersions } from '../compare-semver.mts';
@@ -220,6 +221,81 @@ function expectedDshVersion(): string {
     /* fall through to the stable failure code */
   }
   throw new Error('invalid_release_version');
+}
+
+interface DshHostSpec {
+  readonly version: string;
+  readonly ref: string;
+  readonly sourceSha: string;
+  readonly runtimeIntegrity: string;
+}
+
+interface DshHostPolicy {
+  readonly repository: string;
+  readonly minimum: DshHostSpec;
+  readonly current: DshHostSpec;
+}
+
+function parseDshHostSpec(value: unknown, role: string): DshHostSpec {
+  if (
+    !isRecord(value) ||
+    typeof value.version !== 'string' ||
+    !versionPattern.test(value.version) ||
+    typeof value.ref !== 'string' ||
+    !value.ref ||
+    /\s/u.test(value.ref) ||
+    typeof value.sourceSha !== 'string' ||
+    !shaPattern.test(value.sourceSha) ||
+    typeof value.runtimeIntegrity !== 'string' ||
+    !/^sha512-[A-Za-z0-9+/]{86}==$/u.test(value.runtimeIntegrity)
+  )
+    throw new Error(`invalid_host_policy:${role}`);
+  return {
+    version: value.version,
+    ref: value.ref,
+    sourceSha: value.sourceSha,
+    runtimeIntegrity: value.runtimeIntegrity,
+  };
+}
+
+/** Trusted, checked-in host policy used by both the verify and publish jobs. */
+export function loadDshHostPolicy(): DshHostPolicy {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path.join(root, 'release/dsh-hosts.json'), 'utf8'));
+  } catch {
+    throw new Error('invalid_host_policy');
+  }
+  if (
+    !isRecord(raw) ||
+    raw.schema !== 1 ||
+    typeof raw.repository !== 'string' ||
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(raw.repository)
+  )
+    throw new Error('invalid_host_policy');
+  return {
+    repository: raw.repository,
+    minimum: parseDshHostSpec(raw.minimum, 'minimum'),
+    current: parseDshHostSpec(raw.current, 'current'),
+  };
+}
+
+function verifyHostPolicy(
+  role: string | undefined,
+  sourceHost: HostSource,
+  runtime: HostRuntime,
+): void {
+  if (role === undefined || role === '') return;
+  if (role !== 'minimum' && role !== 'current') throw new Error('invalid_host_role');
+  const expected = loadDshHostPolicy()[role];
+  if (
+    sourceHost.version !== expected.version ||
+    sourceHost.sha !== expected.sourceSha ||
+    runtime.version !== expected.version ||
+    runtime.kind !== 'npm-tarball' ||
+    runtime.integrity !== expected.runtimeIntegrity
+  )
+    throw new Error('host_policy_mismatch');
 }
 
 function verifyReleaseBinding(artifact: string, digest: string, version: string): string | null {
@@ -704,98 +780,7 @@ function hostEnvironment(isolationRoot: string) {
   };
 }
 
-function clientProxy(documentProxy?: unknown) {
-  const proxy: unknown = new Proxy(function () {}, {
-    get(_target, property) {
-      if (property === 'then') return undefined;
-      if (property === Symbol.toPrimitive) return () => '';
-      if (property === 'toString') return () => '';
-      if (property === 'nodeType') return 1;
-      if (property === 'ownerDocument') return documentProxy;
-      if (property === 'length') return 0;
-      if (property === '__esModule' || property === 'default') return proxy;
-      return proxy;
-    },
-    apply() {
-      return proxy;
-    },
-    construct() {
-      return proxy as object;
-    },
-    set() {
-      return true;
-    },
-  });
-  return proxy;
-}
-
-function materializeClientBundle(servedScript: string) {
-  let registration: unknown;
-  const documentProxy = clientProxy();
-  const noop = () => {};
-  const sandbox: Record<string, unknown> = {
-    window: {
-      __ModuleLoader__: {
-        load(value: unknown) {
-          registration = value;
-        },
-      },
-    },
-    document: documentProxy,
-    navigator: { userAgent: 'node' },
-    location: { href: 'http://127.0.0.1/' },
-    localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
-    sessionStorage: { getItem: () => null, setItem: noop, removeItem: noop },
-    addEventListener: noop,
-    removeEventListener: noop,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    requestAnimationFrame: noop,
-    console,
-    URL,
-    URLSearchParams,
-    TextEncoder,
-    TextDecoder,
-    AbortController,
-    AbortSignal,
-    Response,
-    Request,
-    Headers,
-    fetch,
-    HTMLElement: function () {},
-    Element: function () {},
-    Node: function () {},
-    CSSStyleSheet: function () {},
-  };
-  try {
-    vm.runInNewContext(servedScript, sandbox, { timeout: 10000 });
-  } catch {
-    throw new Error('client_bundle_execution_failed');
-  }
-  if (
-    !isRecord(registration) ||
-    registration.id !== 'dsh-plugin-space' ||
-    typeof registration.factory !== 'function'
-  )
-    throw new Error('client_bundle_unregistered');
-  const reactProxy = clientProxy(documentProxy);
-  let exports: unknown;
-  try {
-    exports = registration.factory((specifier: unknown) => {
-      if (specifier === 'react' || specifier === 'react/jsx-runtime' || specifier === 'react-dom')
-        return reactProxy;
-      throw new Error('client_bundle_external_missing');
-    });
-  } catch (error) {
-    if (error instanceof Error && /^[a-z_]+$/u.test(error.message)) throw error;
-    throw new Error('client_bundle_execution_failed');
-  }
-  return { exports, documentProxy };
-}
-
-/** Verify the served candidate bundle executes, materializes, and applies under the loader contract. */
+/** Verify the graph row, declared injections, and exact served candidate bytes. */
 export function validateDshClientLoad(input: {
   readonly clientSource: string;
   readonly manifest: Record<string, unknown>;
@@ -837,78 +822,594 @@ export function validateDshClientLoad(input: {
   );
   if (normalizedServed.trimEnd() !== input.clientSource.trimEnd())
     throw new Error('client_bundle_mismatch');
-  const { exports, documentProxy } = materializeClientBundle(input.servedScript);
+  return ['client_boot_graph', 'client_inject_available', 'client_bundle_served'];
+}
+
+const dshClientRequiredSlots = [
+  'main',
+  'sidebar.panellist',
+  'conversation.user.text.node',
+  'sidebar.right.pane.tab',
+  'sidebar.right.pane.tab.title',
+  'sidebar.right.tab.menu.item',
+  'shell.overlay',
+  'tool.call.toolview',
+] as const;
+
+interface DshClientBoundaryState {
+  readonly requiredInject: readonly string[];
+  readonly loadedModules: readonly string[];
+  readonly moduleErrors: readonly string[];
+  readonly requiredServices: readonly string[];
+  readonly availableServices: readonly string[];
+  readonly candidateActive: boolean;
+  readonly requiredSlots: readonly string[];
+  readonly candidateSlots: readonly string[];
+  readonly localeNamespace: string;
+  readonly localeKey: string;
+  readonly localeValue: string;
+}
+
+/** Require the real client loader and Cordis services to have delivered the candidate. */
+export function validateDshClientBoundaryState(state: DshClientBoundaryState): string[] {
+  const loaded = new Set(state.loadedModules);
+  const failed = new Set(state.moduleErrors);
   if (
-    !isRecord(exports) ||
-    typeof exports.name !== 'string' ||
-    typeof exports.apply !== 'function' ||
-    !Array.isArray(exports.inject) ||
-    exports.inject.some((name) => typeof name !== 'string' || !name)
+    !state.requiredInject.length ||
+    state.requiredInject.some((id) => !loaded.has(id) || failed.has(id)) ||
+    failed.size > 0
   )
-    throw new Error('client_plugin_invalid');
-  const serviceProxy = clientProxy(documentProxy);
-  const localeNamespaces: string[] = [];
-  const slotNames: string[] = [];
-  const context: Record<string, unknown> = {
-    get: () => serviceProxy,
-    effect: (callback: () => unknown) => {
-      callback();
-      return () => {};
+    throw new Error('client_inject_load_failed');
+  const available = new Set(state.availableServices);
+  if (
+    !state.requiredServices.length ||
+    state.requiredServices.some((name) => !available.has(name)) ||
+    !state.candidateActive
+  )
+    throw new Error('client_plugin_not_active');
+  const slots = new Set(state.candidateSlots);
+  if (state.requiredSlots.some((key) => !slots.has(key)))
+    throw new Error('client_slots_unavailable');
+  if (
+    state.localeNamespace !== 'space' ||
+    !state.localeKey ||
+    !state.localeValue ||
+    state.localeValue === state.localeKey
+  )
+    throw new Error('client_locale_unavailable');
+  return ['client_bundle_executed', 'client_plugin_applied'];
+}
+
+function makeBrowserElement(): Record<string, unknown> {
+  const noop = () => {};
+  const style = {
+    setProperty: noop,
+    removeProperty: noop,
+    getPropertyValue: () => '',
+    getPropertyPriority: () => '',
+  };
+  return {
+    dataset: {},
+    style,
+    className: '',
+    textContent: '',
+    innerHTML: '',
+    children: [],
+    append: noop,
+    appendChild: noop,
+    prepend: noop,
+    remove: noop,
+    replaceChildren: noop,
+    replaceWith: noop,
+    addEventListener: noop,
+    removeEventListener: noop,
+    setAttribute: noop,
+    removeAttribute: noop,
+    getAttribute: () => null,
+    toggleAttribute: noop,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      width: 0,
+      height: 0,
+    }),
+    focus: noop,
+    blur: noop,
+    click: noop,
+    insertAdjacentHTML: noop,
+    attributes: [],
+    childNodes: [],
+    namespaceURI: 'http://www.w3.org/2000/svg',
+    localName: 'svg',
+  };
+}
+
+function installBrowserGlobals(pageUrl: URL): () => void {
+  const noop = () => {};
+  const documentStub: Record<string, unknown> = {
+    documentElement: makeBrowserElement(),
+    body: makeBrowserElement(),
+    head: makeBrowserElement(),
+    createElement: makeBrowserElement,
+    createElementNS: makeBrowserElement,
+    createTextNode: () => ({}),
+    importNode: (node: unknown) => node,
+    addEventListener: noop,
+    removeEventListener: noop,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: () => makeBrowserElement(),
+    readyState: 'complete',
+    visibilityState: 'visible',
+    fonts: new EventTarget(),
+    hasFocus: () => true,
+    prepend: noop,
+    append: noop,
+    remove: noop,
+    replaceChildren: noop,
+    defaultView: globalThis,
+    adoptedStyleSheets: [],
+  };
+  const values: Record<string, unknown> = {
+    window: globalThis,
+    self: globalThis,
+    document: documentStub,
+    navigator: { userAgent: 'node', language: 'en', languages: ['en'], platform: 'linux' },
+    location: {
+      href: pageUrl.href,
+      origin: pageUrl.origin,
+      host: pageUrl.host,
+      hostname: pageUrl.hostname,
+      protocol: pageUrl.protocol,
+      pathname: pageUrl.pathname,
+      search: pageUrl.search,
+      hash: '',
     },
-    inject: (names: unknown, callback: (scope: Record<string, unknown>) => unknown) => {
-      if (!Array.isArray(names)) return;
-      const scope: Record<string, unknown> = { ...context };
-      for (const name of names) scope[String(name)] = serviceProxy;
-      callback(scope);
+    localStorage: { getItem: () => null, setItem: noop, removeItem: noop, clear: noop },
+    sessionStorage: { getItem: () => null, setItem: noop, removeItem: noop, clear: noop },
+    addEventListener: noop,
+    removeEventListener: noop,
+    dispatchEvent: () => true,
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    matchMedia: () => ({
+      matches: false,
+      addEventListener: noop,
+      removeEventListener: noop,
+      addListener: noop,
+      removeListener: noop,
+    }),
+    ResizeObserver: class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
     },
-    slots: {
-      inject: (name: string, callback: () => unknown) => {
-        callback();
-        slotNames.push(name);
-        return () => {};
-      },
-      register: (definition: unknown) => {
-        if (isRecord(definition) && typeof definition.name === 'string')
-          slotNames.push(definition.name);
-        return () => {};
-      },
+    MutationObserver: class {
+      observe(): void {}
+      disconnect(): void {}
     },
-    locale: {
-      register: (namespace: string) => {
-        localeNamespaces.push(namespace);
-        return () => {};
-      },
-      bind: () => (key: string) => key,
-      getSnapshot: () => ({ active: 'en' }),
+    HTMLElement: class {},
+    Element: class {},
+    Node: class {},
+    CSSStyleSheet: class {},
+    getComputedStyle: () => ({ getPropertyValue: () => '', getPropertyPriority: () => '' }),
+    innerWidth: 1280,
+    innerHeight: 800,
+    scrollX: 0,
+    scrollY: 0,
+    devicePixelRatio: 1,
+    DOMParser: class {
+      parseFromString(): { documentElement: Record<string, unknown> } {
+        return { documentElement: makeBrowserElement() };
+      }
     },
-    uiSession: serviceProxy,
-    uiConversation: serviceProxy,
-    sidebarRight: serviceProxy,
-    sidebarRightTabs: serviceProxy,
-    sessions: serviceProxy,
-    uiWorkspace: serviceProxy,
-    workspaces: serviceProxy,
-    layout: serviceProxy,
-    conversation: serviceProxy,
+  };
+  const previous: Array<[string, PropertyDescriptor | undefined]> = [];
+  for (const [name, value] of Object.entries(values)) {
+    previous.push([name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+    try {
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    } catch {
+      /* Keep the host global when the runtime makes it read-only. */
+    }
+  }
+  return () => {
+    for (const [name, descriptor] of previous.reverse()) {
+      try {
+        if (descriptor === undefined) Reflect.deleteProperty(globalThis, name);
+        else Object.defineProperty(globalThis, name, descriptor);
+      } catch {
+        /* A cleanup failure must not replace the boundary result. */
+      }
+    }
+  };
+}
+
+interface ShellStaticModule {
+  readonly id: string;
+  readonly factory: (require: (specifier: string) => unknown) => unknown;
+}
+
+async function captureShellStaticModules(runtime: HostRuntime): Promise<ShellStaticModule[]> {
+  const requireBase = runtime.manifestPath ?? path.join(runtime.cwd, 'package.json');
+  const runtimeRequire = createRequire(requireBase);
+  const frontendRoot = packageRootOfFromRequire(runtimeRequire, '@deepseek-ai/dsh-web-frontend');
+  if (!frontendRoot) throw new Error('client_static_modules_failed');
+  const html = readFileSync(path.join(frontendRoot, 'dist/index.html'), 'utf8');
+  const asset =
+    /<script\b[^>]*type="module"[^>]*src="\.\/([^"]+\.js)"/u.exec(html)?.[1] ??
+    /<script\b[^>]*src="\.\/([^"]+\.js)"[^>]*type="module"/u.exec(html)?.[1];
+  if (!asset) throw new Error('client_static_modules_failed');
+  const assetPath = path.resolve(frontendRoot, 'dist', asset);
+  if (!assetPath.startsWith(path.resolve(frontendRoot, 'dist') + path.sep))
+    throw new Error('client_static_modules_failed');
+  let resolveCapture: (modules: ShellStaticModule[]) => void = () => {};
+  const captured = new Promise<ShellStaticModule[]>((resolve) => {
+    resolveCapture = resolve;
+  });
+  const globalRecord = globalThis as unknown as Record<string, unknown>;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, '__ModuleLoader__');
+  globalRecord.__ModuleLoader__ = {
+    create(options: { staticModules?: unknown }) {
+      if (Array.isArray(options.staticModules)) {
+        resolveCapture(
+          options.staticModules.filter(
+            (entry): entry is ShellStaticModule =>
+              isRecord(entry) &&
+              typeof entry.id === 'string' &&
+              typeof entry.factory === 'function',
+          ),
+        );
+      }
+      throw new Error('cospace_static_capture');
+    },
   };
   try {
-    (exports.apply as (ctx: unknown) => void)(context);
+    await import(pathToFileURL(assetPath).href);
+    const modules = await Promise.race([
+      captured,
+      delay(10000, null, { ref: false }).then(() => {
+        throw new Error('client_static_modules_failed');
+      }),
+    ]);
+    if (!modules.length) throw new Error('client_static_modules_failed');
+    return modules;
   } catch {
-    throw new Error('client_apply_failed');
+    throw new Error('client_static_modules_failed');
+  } finally {
+    try {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, '__ModuleLoader__');
+      else Object.defineProperty(globalThis, '__ModuleLoader__', previous);
+    } catch {
+      /* best effort */
+    }
   }
-  if (
-    !localeNamespaces.includes('space') ||
-    !slotNames.includes('main') ||
-    !slotNames.includes('sidebar.right.pane.tab')
-  )
-    throw new Error('client_apply_failed');
-  return [
-    'client_boot_graph',
-    'client_inject_available',
-    'client_bundle_served',
-    'client_bundle_executed',
-    'client_plugin_applied',
-  ];
+}
+
+/** Boot the real DSH loader and Cordis service tree against a live host session. */
+async function validateDshClientRuntime(input: {
+  readonly graph: unknown;
+  readonly manifest: Record<string, unknown>;
+  readonly candidateSource: string;
+  readonly servedScript: string;
+  readonly pageUrl: URL;
+  readonly cookie: string;
+  readonly runtime: HostRuntime;
+}): Promise<string[]> {
+  const declared =
+    isRecord(input.manifest.dsh) &&
+    isRecord(input.manifest.dsh.client) &&
+    Array.isArray(input.manifest.dsh.client.inject)
+      ? input.manifest.dsh.client.inject.filter(
+          (id): id is string => typeof id === 'string' && id.length > 0,
+        )
+      : [];
+  if (!declared.length) throw new Error('client_inject_mismatch');
+  if (!isRecord(input.graph) || !Array.isArray(input.graph.entries))
+    throw new Error('client_boot_graph_invalid');
+  const graphEntries = input.graph.entries.filter(isRecord);
+  const rowsById = new Map<string, Record<string, unknown>>();
+  for (const row of graphEntries) {
+    if (typeof row.id === 'string') rowsById.set(row.id, row);
+  }
+  const selected = new Set<string>();
+  const add = (rawId: string): void => {
+    const id = rawId.endsWith('/client') ? rawId.slice(0, -'/client'.length) : rawId;
+    if (selected.has(id) || !rowsById.has(id)) return;
+    selected.add(id);
+    const row = rowsById.get(id)!;
+    for (const list of [row.inject, row.external]) {
+      if (!Array.isArray(list)) continue;
+      for (const dependency of list) if (typeof dependency === 'string') add(dependency);
+    }
+  };
+  for (const row of graphEntries) {
+    if (row.immediately === true && typeof row.id === 'string') add(row.id);
+  }
+  add('dsh-plugin-space');
+  for (const id of declared) add(id);
+  // The tool view slot this package contributes to is declared by ui-tool under the chat.slot.
+  add('@deepseek-ai/dsh-client-ui-chat');
+  add('@deepseek-ai/dsh-client-ui-tool');
+  const selectedRows = [...selected]
+    .map((id) => rowsById.get(id))
+    .filter((row): row is Record<string, unknown> => row !== undefined);
+  const filteredGraph = {
+    rev: input.graph.rev,
+    ...(input.graph.release === undefined ? {} : { release: input.graph.release }),
+    entries: selectedRows,
+    batches: selectedRows.map((row) => ({
+      phase: 'application',
+      url: row.url,
+      rev: row.rev,
+      entries: [row.id],
+    })),
+  };
+  const consoleMethods = ['log', 'info', 'warn', 'error', 'debug'] as const;
+  const originalConsole = consoleMethods.map(
+    (name) => [name, console[name]] as [typeof name, (typeof console)[typeof name]],
+  );
+  const restoreBrowser = installBrowserGlobals(input.pageUrl);
+  const globalRecord = globalThis as unknown as Record<string, unknown>;
+  try {
+    for (const name of consoleMethods)
+      (console as unknown as Record<string, unknown>)[name] = () => {};
+    const staticModules = await captureShellStaticModules(input.runtime);
+    const cordisModule = await (staticModules
+      .find((module) => module.id === '@deepseek-ai/cordis')!
+      .factory(() => {
+        throw new Error('client_runtime_unavailable');
+      }) as Record<string, unknown>);
+    const ContextConstructor = cordisModule.Context;
+    if (typeof ContextConstructor !== 'function') throw new Error('client_runtime_unavailable');
+    const runtimeRequire = createRequire(
+      input.runtime.manifestPath ?? path.join(input.runtime.cwd, 'package.json'),
+    );
+    const loaderRoot = packageRootOfFromRequire(
+      runtimeRequire,
+      '@deepseek-ai/cordis-plugin-loader',
+    );
+    if (!loaderRoot) throw new Error('client_runtime_unavailable');
+    const loaderManifest: unknown = JSON.parse(
+      readFileSync(path.join(loaderRoot, 'package.json'), 'utf8'),
+    );
+    if (!isRecord(loaderManifest)) throw new Error('client_runtime_unavailable');
+    const loaderEntry = path.resolve(
+      loaderRoot,
+      typeof loaderManifest.main === 'string' ? loaderManifest.main : 'index.js',
+    );
+    const loaderModule = (await import(pathToFileURL(loaderEntry).href)) as Record<string, unknown>;
+    const LoaderConstructor = loaderModule.default ?? loaderModule.Loader;
+    if (typeof LoaderConstructor !== 'function') throw new Error('client_runtime_unavailable');
+
+    const pendingQueue: Array<Record<string, unknown>> = [];
+    const target: Record<string, unknown> = {
+      mode: 'queue',
+      pendingQueue,
+      load(registration: unknown) {
+        if (isRecord(registration)) pendingQueue.push(registration);
+      },
+      create(options: Record<string, unknown>) {
+        if (this.mode !== 'queue') throw new Error('client_bootstrap_failed');
+        const index = pendingQueue.findIndex(
+          (registration) => registration.id === '@deepseek-ai/dsh-client-modules',
+        );
+        const registration = pendingQueue[index];
+        if (!registration || typeof registration.factory !== 'function')
+          throw new Error('client_bootstrap_failed');
+        pendingQueue.splice(index, 1);
+        const bootstrapExports = (registration.factory as (require: unknown) => unknown)(() => {
+          throw new Error('client_bootstrap_failed');
+        });
+        if (
+          !isRecord(bootstrapExports) ||
+          typeof bootstrapExports.createClientModuleSystem !== 'function' ||
+          typeof bootstrapExports.apply !== 'function'
+        )
+          throw new Error('client_bootstrap_failed');
+        return (
+          bootstrapExports.createClientModuleSystem as (
+            target: unknown,
+            bootstrap: unknown,
+            options: unknown,
+          ) => unknown
+        ).call(
+          bootstrapExports,
+          target,
+          { id: registration.id, exports: bootstrapExports },
+          options,
+        );
+      },
+    };
+    globalRecord.__ModuleLoader__ = target;
+    const loadScript = async (url: string): Promise<void> => {
+      const absolute = new URL(url, input.pageUrl).href;
+      let script: string;
+      try {
+        const response = await fetch(absolute, {
+          headers: { cookie: input.cookie },
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!response.ok) throw new Error('client_script_fetch_failed');
+        script = await response.text();
+      } catch {
+        throw new Error('client_script_fetch_failed');
+      }
+      try {
+        vm.runInThisContext(script, { filename: absolute, timeout: 20000 });
+      } catch {
+        throw new Error('client_script_load_failed');
+      }
+    };
+    const bootstrapBatch = Array.isArray(input.graph.batches)
+      ? input.graph.batches
+          .filter(isRecord)
+          .find((batch) => batch.phase === 'bootstrap' && typeof batch.url === 'string')
+      : undefined;
+    if (!bootstrapBatch || typeof bootstrapBatch.url !== 'string')
+      throw new Error('client_bootstrap_failed');
+    await loadScript(bootstrapBatch.url);
+    const candidateSystem = (target.create as (options: Record<string, unknown>) => unknown)({
+      boot: filteredGraph,
+      staticModules,
+      loadBundle: (url: string) => loadScript(url),
+    });
+    interface ClientModuleSystem {
+      readonly manifest: {
+        readonly plugins: readonly { readonly id: string; readonly immediately: boolean }[];
+      };
+      readonly loadCache: Map<string, unknown>;
+      readonly entries: { start(loader: unknown, manifest: unknown): Promise<void> };
+      readonly importError: (id: string) => Error | undefined;
+      readonly prefetch: (id: string) => Promise<void>;
+      dispose?: () => Promise<void>;
+    }
+    const system = candidateSystem as ClientModuleSystem;
+    if (
+      !isRecord(system) ||
+      typeof system.prefetch !== 'function' ||
+      typeof system.entries?.start !== 'function' ||
+      !(system.loadCache instanceof Map) ||
+      !Array.isArray(system.manifest?.plugins)
+    )
+      throw new Error('client_bootstrap_failed');
+    const context = new (
+      ContextConstructor as new () => {
+        plugin(plugin: unknown): Promise<void>;
+        get(name: string): unknown;
+        loader?: unknown;
+        fiber: { dispose(): Promise<void> };
+      }
+    )();
+    await context.plugin(LoaderConstructor);
+    const loader = context.loader as
+      | {
+          internal?: unknown;
+          entries(): Iterable<{
+            options?: { name?: unknown };
+            fiber?: { state?: unknown };
+          }>;
+          await(): Promise<void>;
+        }
+      | undefined;
+    if (!isRecord(loader) || typeof loader.await !== 'function')
+      throw new Error('client_runtime_unavailable');
+    loader.internal = system;
+    await Promise.all(
+      system.manifest.plugins
+        .filter((plugin) => plugin.immediately)
+        .map((plugin) => system.prefetch(plugin.id).catch(() => undefined)),
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('client_boot_timeout')), 30000);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([
+        (async () => {
+          await system.entries.start(loader, system.manifest);
+          await loader.await();
+        })(),
+        timeout,
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    const candidateRecord = system.loadCache.get('dsh-plugin-space');
+    const candidateExports =
+      isRecord(candidateRecord) && isRecord(candidateRecord.exports)
+        ? candidateRecord.exports
+        : null;
+    const requiredServices =
+      candidateExports && Array.isArray(candidateExports.inject)
+        ? candidateExports.inject.filter((name): name is string => typeof name === 'string')
+        : [];
+    const candidateEntries = [...loader.entries()];
+    const candidateEntry = candidateEntries.find(
+      (entry) => entry.options?.name === 'dsh-plugin-space',
+    );
+    const slots = context.get('slots');
+    const candidateSlots: string[] = [];
+    if (
+      isRecord(slots) &&
+      typeof slots.entries === 'function' &&
+      candidateExports &&
+      typeof candidateExports.name === 'string'
+    ) {
+      for (const key of dshClientRequiredSlots) {
+        const entries = (slots.entries as (key: string) => unknown)(key);
+        if (
+          Array.isArray(entries) &&
+          entries.some((entry) => {
+            if (!isRecord(entry)) return false;
+            return (
+              entry.module === 'dsh-plugin-space' ||
+              entry.registrant === 'dsh-plugin-space' ||
+              entry.registrant === candidateExports.name
+            );
+          })
+        )
+          candidateSlots.push(key);
+      }
+    }
+    const locale = context.get('locale');
+    const localeKey = 'error.genericAction';
+    let localeValue = '';
+    if (isRecord(locale) && typeof locale.bind === 'function') {
+      try {
+        const translate = (locale.bind as (namespace: string) => (key: string) => string)('space');
+        localeValue = typeof translate === 'function' ? translate(localeKey) : '';
+      } catch {
+        localeValue = '';
+      }
+    }
+    const moduleErrors: string[] = [];
+    for (const id of [...declared, 'dsh-plugin-space']) {
+      if (typeof system.importError === 'function' && system.importError(id)) moduleErrors.push(id);
+    }
+    const checks = validateDshClientBoundaryState({
+      requiredInject: declared,
+      loadedModules: [...system.loadCache.keys()],
+      moduleErrors,
+      requiredServices,
+      availableServices: requiredServices.filter((name) => context.get(name) !== undefined),
+      candidateActive: candidateEntry?.fiber?.state === 2,
+      requiredSlots: [...dshClientRequiredSlots],
+      candidateSlots,
+      localeNamespace: 'space',
+      localeKey,
+      localeValue,
+    });
+    await Promise.race([
+      context.fiber.dispose().catch(() => undefined),
+      delay(3000, null, { ref: false }),
+    ]);
+    if (typeof system.dispose === 'function')
+      await Promise.race([
+        system.dispose().catch(() => undefined),
+        delay(3000, null, { ref: false }),
+      ]);
+    return checks;
+  } catch (error) {
+    if (error instanceof Error && /^[a-z_]+$/u.test(error.message)) throw error;
+    throw new Error('client_runtime_failed');
+  } finally {
+    for (const [name, value] of originalConsole)
+      (console as unknown as Record<string, unknown>)[name] = value;
+    try {
+      Reflect.deleteProperty(globalThis, '__ModuleLoader__');
+    } catch {
+      /* best effort */
+    }
+    restoreBrowser();
+  }
 }
 
 interface HostProbeOptions {
@@ -1136,6 +1637,17 @@ export async function isolatedHostAcceptance(options: HostProbeOptions) {
           servedScript,
         }),
       );
+      checks.push(
+        ...(await validateDshClientRuntime({
+          graph,
+          manifest: pluginManifest,
+          candidateSource: candidateClientSource,
+          servedScript,
+          pageUrl: session.pageUrl,
+          cookie: session.cookie,
+          runtime: options.runtime,
+        })),
+      );
       const created = await call('createDocument', {
         content: '# Release candidate',
         operationId: randomUUID(),
@@ -1192,9 +1704,11 @@ function runIsolatedHostProbe(
       runtime,
     };
     const script =
+      "const fs = await import('node:fs');" +
       'const mod = await import(process.env.COSPACE_ACCEPTANCE_MODULE);' +
       'const result = await mod.isolatedHostAcceptance(JSON.parse(process.env.COSPACE_ACCEPTANCE_OPTIONS));' +
-      'process.stdout.write(JSON.stringify(result));';
+      'fs.writeSync(1, JSON.stringify(result));' +
+      'process.exit(0);';
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
       cwd: root,
       encoding: 'utf8',
@@ -1288,6 +1802,7 @@ export function releaseAcceptance(product: string, artifact: string) {
       digest = prepared.digest;
       verifyExtractedPackage(prepared.packageRoot);
       const floor = dshFloor(prepared.manifest);
+      if (floor !== loadDshHostPolicy().minimum.version) throw new Error('host_policy_mismatch');
       if (compareVersions(sourceHost.version, floor) < 0) throw new Error('unsupported_host');
       const result = runDshSourceChecks(prepared.packageRoot, sourceHost);
       output = result.stdout ?? '';
@@ -1297,6 +1812,7 @@ export function releaseAcceptance(product: string, artifact: string) {
         runtime = resolveHostRuntime(sourceHost);
         if (runtime !== null) {
           if (!sourceHost.sha) throw new Error('missing_host_revision');
+          verifyHostPolicy(process.env.COSPACE_DSH_ROLE, sourceHost, runtime);
           const probe = runIsolatedHostProbe(
             prepared.packageRoot,
             artifact,
@@ -1467,7 +1983,53 @@ function candidateBinding(
   return { name: path.basename(artifact), bytes, sha256, manifestSha256: sha256File(manifestPath) };
 }
 
-function evidenceHost(report: unknown, role: 'minimum' | 'current', expectedSha256: string) {
+function parseEvidenceHost(
+  host: unknown,
+  role: 'minimum' | 'current',
+  expectedSha256: string,
+  expectedHost: DshHostSpec,
+) {
+  if (!isRecord(host)) throw new Error('evidence_mismatch');
+  if (
+    host.role !== role ||
+    host.artifactSha256 !== expectedSha256 ||
+    !isRecord(host.source) ||
+    !isRecord(host.runtime) ||
+    !Array.isArray(host.checks) ||
+    host.checks.some((name) => typeof name !== 'string') ||
+    !runtimeCheckNames.every((name) => (host.checks as unknown[]).includes(name)) ||
+    host.source.version !== expectedHost.version ||
+    host.source.sha !== expectedHost.sourceSha ||
+    host.runtime.version !== expectedHost.version ||
+    host.runtime.kind !== 'npm-tarball' ||
+    host.runtime.integrity !== expectedHost.runtimeIntegrity ||
+    typeof host.runtime.treeSha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/u.test(host.runtime.treeSha256) ||
+    typeof host.runtime.tarballSha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/u.test(host.runtime.tarballSha256)
+  )
+    throw new Error('evidence_mismatch');
+  return {
+    role,
+    source: { version: expectedHost.version, sha: expectedHost.sourceSha },
+    runtime: {
+      version: expectedHost.version,
+      kind: 'npm-tarball' as const,
+      integrity: expectedHost.runtimeIntegrity,
+      treeSha256: host.runtime.treeSha256,
+      tarballSha256: host.runtime.tarballSha256,
+    },
+    checks: host.checks as string[],
+    artifactSha256: expectedSha256,
+  };
+}
+
+function evidenceHost(
+  report: unknown,
+  role: 'minimum' | 'current',
+  expectedSha256: string,
+  expectedHost: DshHostSpec,
+) {
   if (!isRecord(report)) throw new Error('evidence_mismatch');
   if (
     report.product !== 'dsh' ||
@@ -1475,38 +2037,31 @@ function evidenceHost(report: unknown, role: 'minimum' | 'current', expectedSha2
     report.artifactSha256 !== expectedSha256 ||
     report.runtime !== 'passed' ||
     !Array.isArray(report.runtimeChecks) ||
+    report.runtimeChecks.some((name) => typeof name !== 'string') ||
     !runtimeCheckNames.every((name) => (report.runtimeChecks as unknown[]).includes(name))
   )
     throw new Error('evidence_mismatch');
-  if (
-    typeof report.sourceHostVersion !== 'string' ||
-    !versionPattern.test(report.sourceHostVersion) ||
-    typeof report.sourceHostSha !== 'string' ||
-    !shaPattern.test(report.sourceHostSha) ||
-    typeof report.runtimeHostVersion !== 'string' ||
-    !versionPattern.test(report.runtimeHostVersion) ||
-    report.runtimeHostVersion !== report.sourceHostVersion ||
-    typeof report.runtimeHostIntegrity !== 'string' ||
-    !report.runtimeHostIntegrity
-  )
-    throw new Error('evidence_mismatch');
-  return {
-    role,
-    source: { version: report.sourceHostVersion, sha: report.sourceHostSha },
-    runtime: {
-      version: report.runtimeHostVersion,
-      kind: typeof report.runtimeHostKind === 'string' ? report.runtimeHostKind : null,
-      integrity: report.runtimeHostIntegrity,
-      treeSha256:
-        typeof report.runtimeHostTreeSha256 === 'string' ? report.runtimeHostTreeSha256 : null,
-      tarballSha256:
-        typeof report.runtimeHostTarballSha256 === 'string'
-          ? report.runtimeHostTarballSha256
-          : null,
+  return parseEvidenceHost(
+    {
+      role,
+      source: {
+        version: report.sourceHostVersion,
+        sha: report.sourceHostSha,
+      },
+      runtime: {
+        version: report.runtimeHostVersion,
+        kind: report.runtimeHostKind,
+        integrity: report.runtimeHostIntegrity,
+        treeSha256: report.runtimeHostTreeSha256,
+        tarballSha256: report.runtimeHostTarballSha256,
+      },
+      checks: report.runtimeChecks,
+      artifactSha256: report.artifactSha256,
     },
-    checks: report.runtimeChecks,
-    artifactSha256: report.artifactSha256,
-  };
+    role,
+    expectedSha256,
+    expectedHost,
+  );
 }
 
 /** Build the cross-job evidence bound to one candidate tarball from both host reports. */
@@ -1516,6 +2071,7 @@ export function writeDshEvidence(env: NodeJS.ProcessEnv = process.env) {
   const currentPath = env.COSPACE_DSH_CURRENT_REPORT?.trim();
   const output = env.COSPACE_DSH_EVIDENCE_OUTPUT?.trim();
   if (!floorPath || !currentPath || !output) throw new Error('missing_evidence_input');
+  const policy = loadDshHostPolicy();
   const candidate = candidateBinding(expected.artifact, expected.manifestPath, expected);
   let floor: unknown;
   let current: unknown;
@@ -1542,8 +2098,8 @@ export function writeDshEvidence(env: NodeJS.ProcessEnv = process.env) {
     commit: expected.commit,
     candidate,
     hosts: [
-      evidenceHost(floor, 'minimum', candidate.sha256),
-      evidenceHost(current, 'current', candidate.sha256),
+      evidenceHost(floor, 'minimum', candidate.sha256, policy.minimum),
+      evidenceHost(current, 'current', candidate.sha256, policy.current),
     ],
   };
   writeFileSync(output, `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 });
@@ -1561,6 +2117,7 @@ export function verifyDshEvidence(env: NodeJS.ProcessEnv = process.env) {
   } catch {
     throw new Error('invalid_evidence');
   }
+  const policy = loadDshHostPolicy();
   const candidate = candidateBinding(expected.artifact, expected.manifestPath, expected);
   if (
     !isRecord(evidence) ||
@@ -1578,46 +2135,26 @@ export function verifyDshEvidence(env: NodeJS.ProcessEnv = process.env) {
     evidence.hosts.length !== 2
   )
     throw new Error('evidence_mismatch');
-  const hosts = evidence.hosts.map((host) => {
+  const byRole = new Map<'minimum' | 'current', ReturnType<typeof parseEvidenceHost>>();
+  for (const host of evidence.hosts) {
     if (!isRecord(host)) throw new Error('evidence_mismatch');
     const role = host.role;
     if (role !== 'minimum' && role !== 'current') throw new Error('evidence_mismatch');
-    if (!isRecord(host.source) || !isRecord(host.runtime)) throw new Error('evidence_mismatch');
-    if (
-      typeof host.source.version !== 'string' ||
-      !versionPattern.test(host.source.version) ||
-      typeof host.source.sha !== 'string' ||
-      !shaPattern.test(host.source.sha) ||
-      typeof host.runtime.version !== 'string' ||
-      !versionPattern.test(host.runtime.version) ||
-      host.runtime.version !== host.source.version ||
-      typeof host.runtime.integrity !== 'string' ||
-      !host.runtime.integrity ||
-      !Array.isArray(host.checks) ||
-      !runtimeCheckNames.every((name) => (host.checks as unknown[]).includes(name)) ||
-      host.artifactSha256 !== candidate.sha256
-    )
-      throw new Error('evidence_mismatch');
-    return {
+    if (byRole.has(role)) throw new Error('evidence_mismatch');
+    byRole.set(
       role,
-      source: { version: host.source.version, sha: host.source.sha },
-      runtime: {
-        version: host.runtime.version,
-        kind: typeof host.runtime.kind === 'string' ? host.runtime.kind : null,
-        integrity: host.runtime.integrity,
-        treeSha256: typeof host.runtime.treeSha256 === 'string' ? host.runtime.treeSha256 : null,
-        tarballSha256:
-          typeof host.runtime.tarballSha256 === 'string' ? host.runtime.tarballSha256 : null,
-      },
-      checks: host.checks,
-      artifactSha256: host.artifactSha256,
-    };
-  });
-  if (
-    hosts.find((host) => host.role === 'minimum') === undefined ||
-    hosts.find((host) => host.role === 'current') === undefined
-  )
-    throw new Error('evidence_mismatch');
+      parseEvidenceHost(
+        host,
+        role,
+        candidate.sha256,
+        role === 'minimum' ? policy.minimum : policy.current,
+      ),
+    );
+  }
+  const minimumHost = byRole.get('minimum');
+  const currentHost = byRole.get('current');
+  if (!minimumHost || !currentHost) throw new Error('evidence_mismatch');
+  const hosts = [minimumHost, currentHost];
   if (env.GITHUB_STEP_SUMMARY) {
     const summary = {
       product: 'dsh',

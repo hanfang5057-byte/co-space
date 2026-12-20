@@ -103,12 +103,23 @@ jobs:
         run: |
           echo "::error::This version is already published or cannot be newly published; prepare the next version."
           exit 1
+      - name: Resolve the current pinned DSH source
+        if: steps.candidate.outputs.exists != 'true'
+        id: hosts
+        shell: bash
+        run: |
+          node --input-type=module -e '
+          import fs from "node:fs";
+          import { loadDshHostPolicy } from "./scripts/lib/release-acceptance.mts";
+          const policy = loadDshHostPolicy();
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, "ref=" + policy.current.ref + "\nsha=" + policy.current.sourceSha + "\n");
+          '
       - name: Select the pinned DSH source for release acceptance
         if: steps.candidate.outputs.exists != 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: deepseek-ai/deepseek-harness
-          ref: bb6cdc38265d7e445b9ae6e18ff025cc918a9b87
+          ref: ${{ steps.hosts.outputs.ref }}
           path: .acceptance-dsh
           persist-credentials: false
       - name: Verify the DSH seams before accepting the candidate

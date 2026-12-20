@@ -78,7 +78,7 @@ actually completed for the candidate.
 
 | Product | Required evidence and local invocation |
 | --- | --- |
-| DSH | Candidate acceptance validates the packed tarball, its package identity and entry files, and the six source seam tests. Set `COSPACE_DSH_INSTALL` to the absolute DSH source root and run `node scripts/check-scope.mts release dsh <packed.tgz>`. Set `COSPACE_DSH_RUNTIME` to the matching installed `@deepseek-ai/dsh` package directory and `COSPACE_DSH_RUNTIME_REQUIRED=1` to also boot an isolated profile with the extracted candidate tarball, verify the Web boot graph and served candidate `client.js` execution and plugin apply, exercise the authenticated review route, and read the document back after a restart. `COSPACE_DSH_SHA` binds the source checkout used by the seam checks; `COSPACE_DSH_RUNTIME_TARBALL` plus `COSPACE_DSH_RUNTIME_INTEGRITY` bind the installed runtime tree to the immutable npm tarball integrity, and the evidence records the source version/SHA separately from the actual runtime version/integrity. The prepare workflow pins the supported DSH host revision for source seam acceptance. The publish workflow runs host acceptance in a read-only job without OIDC or write permission on both the declared minimum host (`engines.dsh` floor) and the current pinned host, uploads candidate-bound evidence, and the separate publish job downloads the candidate and evidence again, verifies both, and only then runs npm publish. Update the pinned host revision in both workflows when changing the supported host. |
+| DSH | Candidate acceptance validates the packed tarball, its package identity and entry files, and the six source seam tests. Set `COSPACE_DSH_INSTALL` to the absolute DSH source root and run `node scripts/check-scope.mts release dsh <packed.tgz>`. Set `COSPACE_DSH_RUNTIME` to the matching installed `@deepseek-ai/dsh` package directory and `COSPACE_DSH_RUNTIME_REQUIRED=1` to also boot an isolated profile with the extracted candidate tarball, then load the candidate through the real Web client module loader and Cordis service boundary. That boundary executes the served candidate bundle, requires every declared injected client package to load, requires the candidate's injected services and registered CoSpace slots/locale namespace to be live, exercises the authenticated review route, and reads the document back after a restart. `COSPACE_DSH_SHA` binds the source checkout used by the seam checks; `COSPACE_DSH_RUNTIME_TARBALL` plus `COSPACE_DSH_RUNTIME_INTEGRITY` bind the installed runtime tree to the immutable npm tarball integrity, and the evidence records the source version/SHA separately from the actual runtime version/integrity. The trusted host pins for both the minimum (`engines.dsh` floor) and current roles live in `release/dsh-hosts.json`: version, source ref/SHA, and npm tarball integrity. The prepare workflow uses the current pinned source for seam acceptance; the publish workflow runs the two roles in a read-only job without OIDC or write permission, checks each checkout and npm runtime against the policy, uploads candidate-bound evidence, and the separate publish job downloads the candidate and evidence again, verifies both roles against the policy, and only then runs npm publish. Updating a supported host means updating both the plugin floor (when applicable) and `release/dsh-hosts.json`. A manual `workflow_dispatch` of the publish workflow runs the same read-only dual-host verification and evidence check against an ephemeral candidate staged from the dispatched commit and never runs the publish job; use it for a no-write rehearsal. |
 | Extension | Rust Companion end-to-end acceptance builds and verifies the packaged extension archive before the ZIP is staged. |
 | Companion | The native Linux x64 release scope runs before packaging. All other target binaries are built in the same prepare workflow, and every generated archive and skill digest is verified. |
 
@@ -97,12 +97,15 @@ DSH command responsibilities are intentionally separate:
   `npm run check:dsh-version`; the DSH prepare workflow enforces that order and
   then runs the pinned DSH seam acceptance. Publishing verifies the exact
   prepared candidate in a separate read-only job on the declared minimum and
-  current supported DSH hosts, fails closed for a missing host, broken
+  current supported DSH hosts from `release/dsh-hosts.json`, fails closed for a
+  missing host, failed injected client module or loader boundary, broken
   registration, failed client load or mismatched bytes, and uploads
   candidate-bound evidence. The publish job, which is the only job with OIDC and
   write permissions, re-downloads the candidate and evidence, verifies both
-  again, and publishes only the tarball whose digest the evidence recorded. It
-  never rebuilds the candidate.
+  roles against the checked-in host policy, and publishes only the tarball whose
+  digest the evidence recorded. It never rebuilds the candidate; the same
+  workflow's `workflow_dispatch` mode is a read-only rehearsal that never runs
+  the publish job.
 
 The `CI: Platform compatibility` workflow still runs weekly and on demand,
 separately from PR checks. It covers Node 22.22.2 on Ubuntu, macOS and Windows
