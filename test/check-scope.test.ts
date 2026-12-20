@@ -8,6 +8,40 @@ import test from 'node:test';
 
 const checker = path.resolve(import.meta.dirname, '../scripts/check-scope.mts');
 
+test(
+  'Companion scope stops on Clippy warnings while case runs stay focused',
+  {
+    skip: process.platform === 'win32',
+  },
+  (t) => {
+    const cwd = mkdtempSync(path.join(tmpdir(), 'cospace-cargo-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeFileSync(
+      path.join(cwd, 'cargo'),
+      `#!/bin/sh
+echo "$@"
+case "$*" in
+  "clippy "*"--all-targets -- -D warnings") exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const execute = (...args: string[]) =>
+      spawnSync(process.execPath, [checker, ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: cwd },
+      });
+    const scope = execute('scope', 'companion');
+    assert.equal(scope.status, 1, scope.stdout);
+    assert.match(scope.stdout, /^fmt .*--check.*\nclippy /u);
+    assert.doesNotMatch(scope.stdout, /^test /mu);
+    const single = execute('case', 'companion');
+    assert.equal(single.status, 0, single.stderr);
+    assert.match(single.stdout, /^test --locked /u);
+  },
+);
+
 test('module failures print a command that selects the same nested case', (t) => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'cospace-check-scope-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
