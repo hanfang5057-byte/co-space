@@ -78,7 +78,7 @@ actually completed for the candidate.
 
 | Product | Required evidence and local invocation |
 | --- | --- |
-| DSH | Six source seam tests. Set `COSPACE_DSH_INSTALL` to the absolute source root and run `node scripts/check-scope.mts release dsh <packed.tgz>`. The prepare workflow pins the supported DSH host revision. Update that revision when changing the supported host. |
+| DSH | Candidate acceptance validates the packed tarball, its package identity and entry files, and the six source seam tests. Set `COSPACE_DSH_INSTALL` to the absolute DSH source root and run `node scripts/check-scope.mts release dsh <packed.tgz>`. Set `COSPACE_DSH_RUNTIME` to the matching installed `@deepseek-ai/dsh` package directory and `COSPACE_DSH_RUNTIME_REQUIRED=1` to also boot an isolated profile with the extracted candidate tarball, verify the Web boot graph and served candidate `client.js` execution and plugin apply, exercise the authenticated review route, and read the document back after a restart. `COSPACE_DSH_SHA` binds the source checkout used by the seam checks; `COSPACE_DSH_RUNTIME_TARBALL` plus `COSPACE_DSH_RUNTIME_INTEGRITY` bind the installed runtime tree to the immutable npm tarball integrity, and the evidence records the source version/SHA separately from the actual runtime version/integrity. The prepare workflow pins the supported DSH host revision for source seam acceptance. The publish workflow runs host acceptance in a read-only job without OIDC or write permission on both the declared minimum host (`engines.dsh` floor) and the current pinned host, uploads candidate-bound evidence, and the separate publish job downloads the candidate and evidence again, verifies both, and only then runs npm publish. Update the pinned host revision in both workflows when changing the supported host. |
 | Extension | Rust Companion end-to-end acceptance builds and verifies the packaged extension archive before the ZIP is staged. |
 | Companion | The native Linux x64 release scope runs before packaging. All other target binaries are built in the same prepare workflow, and every generated archive and skill digest is verified. |
 
@@ -88,12 +88,21 @@ DSH command responsibilities are intentionally separate:
   generated outputs, install commands, Market Index validation, and architecture;
   its tests and coverage cover the package behavior.
 - `npm run verify:dsh-package` builds the DSH package and verifies the staged
-  package contents and in-process lifecycle. It does not repeat unrelated
-  workspace gates.
+  package contents and in-process lifecycle. It also accepts
+  `--package-root <extracted-package>` to verify the package extracted from a
+  candidate tarball, which is how release acceptance rejects plain text, wrong
+  packages, and damaged entries before any host or publish step. It does not
+  repeat unrelated workspace gates.
 - `npm run pack:dsh` packages only after `npm run check` and
   `npm run check:dsh-version`; the DSH prepare workflow enforces that order and
-  then runs the pinned DSH seam acceptance. Publishing verifies and publishes
-  the exact prepared candidate without rebuilding.
+  then runs the pinned DSH seam acceptance. Publishing verifies the exact
+  prepared candidate in a separate read-only job on the declared minimum and
+  current supported DSH hosts, fails closed for a missing host, broken
+  registration, failed client load or mismatched bytes, and uploads
+  candidate-bound evidence. The publish job, which is the only job with OIDC and
+  write permissions, re-downloads the candidate and evidence, verifies both
+  again, and publishes only the tarball whose digest the evidence recorded. It
+  never rebuilds the candidate.
 
 The `CI: Platform compatibility` workflow still runs weekly and on demand,
 separately from PR checks. It covers Node 22.22.2 on Ubuntu, macOS and Windows

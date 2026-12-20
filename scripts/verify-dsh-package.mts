@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,23 @@ import { inspectTarball } from './verify-tarball.mts';
 import type { DshContext } from '../adapters/dsh/index.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
-const packageRoot = path.join(root, 'adapters/dsh/dist');
+const argv = process.argv.slice(2);
+let packageRootArgument: string | undefined;
+for (let index = 0; index < argv.length; index += 1) {
+  const argument = argv[index];
+  if (argument === '--package-root') {
+    const value = argv[index + 1];
+    if (!value || packageRootArgument !== undefined)
+      throw new Error('--package-root requires one directory');
+    packageRootArgument = value;
+    index += 1;
+    continue;
+  }
+  throw new Error(`unknown argument ${JSON.stringify(argument)}`);
+}
+const packageRoot = packageRootArgument
+  ? path.resolve(packageRootArgument)
+  : path.join(root, 'adapters/dsh/dist');
 const manifest = JSON.parse(await readFile(path.join(packageRoot, 'package.json'), 'utf8'));
 assert.equal(manifest.name, 'dsh-plugin-space');
 assert.equal(manifest.description, brand.description.en);
@@ -42,6 +59,14 @@ assert.ok(
   clientCssFindings.length === 0,
   `${path.relative(root, clientBundlePath)}: ${clientCssFindings.join('; ')}`,
 );
+for (const entryFile of ['index.js', 'client.js']) {
+  const check = spawnSync(process.execPath, ['--check', path.join(packageRoot, entryFile)], {
+    encoding: 'utf8',
+    timeout: 30000,
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  assert.equal(check.status, 0, `${entryFile} must be valid JavaScript`);
+}
 // The published plugin must be able to upgrade a profile an earlier release
 // wrote. Losing that code silently is how a data-layout change turns into a
 // workspace that only offers "retry", so assert it on the artifact itself.
@@ -127,9 +152,9 @@ assert.deepEqual(
   [],
   'the release entry must import only Node builtins and declared dependencies',
 );
-const releaseVersion = JSON.parse(
-  await readFile(path.join(root, 'release/npm-version.json'), 'utf8'),
-).version;
+const releaseVersion =
+  process.env.COSPACE_RELEASE_VERSION ||
+  JSON.parse(await readFile(path.join(root, 'release/npm-version.json'), 'utf8')).version;
 assert.equal(manifest.version, releaseVersion, 'the release marker must match the staged package');
 assert.doesNotMatch(
   entry,
@@ -149,7 +174,12 @@ await cp(path.join(packageRoot, 'index.js'), path.join(isolatedPackage, 'index.j
 // Mirror the dependency layout a real `dsh plugin add` install gets, so the
 // load below cannot be masked by workspace node_modules. Dependencies are
 // copied with their declared dependency closure.
-const requireFromAdapter = createRequire(path.join(root, 'adapters/dsh/package.json'));
+const dependencyRoot = process.env.COSPACE_DSH_DEPENDENCY_ROOT?.trim();
+const requireFromAdapter = createRequire(
+  dependencyRoot
+    ? path.join(path.resolve(dependencyRoot), 'package.json')
+    : path.join(root, 'adapters/dsh/package.json'),
+);
 
 /** Package root of one dependency; packages that do not export their manifest are located by walking up from the resolved entry. */
 const packageRootOf = (name: string): string => {
@@ -246,7 +276,7 @@ const stagedTarball = path.join(
   'artifacts/npm-packages',
   `${manifest.name}-${manifest.version}.tgz`,
 );
-if (existsSync(stagedTarball)) {
+if (!packageRootArgument && existsSync(stagedTarball)) {
   const { entries } = inspectTarball(await readFile(stagedTarball), path.basename(stagedTarball));
   assert.ok(entries.length > 0, 'the staged tarball must contain at least one entry');
 }
