@@ -86,26 +86,53 @@ test('an MCP create whose response was lost replays once and conflicts on a diff
   const runtime = createDshLocalSpace({ home: path.join(root, 'profile') });
   try {
     const { kernel, toolService } = await runtime.ensure();
-    const create = createToolSpecs(toolService).get('space_document_create');
-    assert.ok(create);
     const args = {
       text: '# Committed before response loss\n\nBody',
       operationId: 'mcp-lost-response',
     };
-    const committed = (await create.execute(args)) as { id: string };
     const server = createMcpServer(toolService);
     const client = new Client({ name: 'lost-response-test', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const deliver = clientTransport.onmessage;
+    let dropResponse = true;
+    let droppedResponse = false;
+    clientTransport.onmessage = (message, extra) => {
+      if (
+        dropResponse &&
+        typeof message === 'object' &&
+        message !== null &&
+        ('result' in message || 'error' in message)
+      ) {
+        dropResponse = false;
+        droppedResponse = true;
+        return;
+      }
+      deliver?.call(clientTransport, message, extra);
+    };
     try {
+      const started = Date.now();
+      await assert.rejects(
+        client.callTool({ name: 'space_document_create', arguments: args }, undefined, {
+          timeout: 100,
+        }),
+      );
+      const elapsed = Date.now() - started;
+      assert.equal(droppedResponse, true, 'the first MCP response was not dropped');
+      assert.ok(elapsed >= 80 && elapsed < 2_000, `MCP lost response took ${elapsed}ms`);
+      const committed = (await kernel.listDocuments()) as { id: string }[];
+      assert.equal(committed.length, 1, 'the dropped write was not committed before retry');
+      const committedId = committed[0]!.id;
+      assert.equal((await kernel.readReviewDocument(committedId))?.content, args.text);
+
       const replay = toolPayload(
         await client.callTool({ name: 'space_document_create', arguments: args }),
       );
-      assert.equal(replay.id, committed.id);
+      assert.equal(replay.id, committedId);
       const repeated = toolPayload(
         await client.callTool({ name: 'space_document_create', arguments: args }),
       );
-      assert.equal(repeated.id, committed.id);
+      assert.equal(repeated.id, committedId);
       assert.equal((await kernel.listDocuments()).length, 1);
       const conflict = await client.callTool({
         name: 'space_document_create',
@@ -115,7 +142,7 @@ test('an MCP create whose response was lost replays once and conflicts on a diff
       const failure = toolPayload(conflict);
       assert.equal((failure.error as { code?: unknown })?.code, 'OPERATION_ID_CONFLICT');
       assert.equal((await kernel.listDocuments()).length, 1);
-      assert.equal((await kernel.readReviewDocument(committed.id))?.content, args.text);
+      assert.equal((await kernel.readReviewDocument(committedId))?.content, args.text);
     } finally {
       await client.close();
       await server.close();

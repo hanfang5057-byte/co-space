@@ -322,6 +322,7 @@ export async function api(
   const requestArgs = reviewMethod ? validateReviewApiArgs(reviewMethod, args) : args;
   const operationId = validRequestId(args?.operationId) ? args.operationId : undefined;
   let response;
+  let text: string;
   try {
     response = await fetch(COSPACE_API_PATH, {
       method: 'POST',
@@ -332,6 +333,7 @@ export async function api(
       body: JSON.stringify({ method, args: requestArgs }),
       ...(options.signal ? { signal: options.signal } : {}),
     });
+    text = await response.text();
   } catch (error) {
     if (!options.signal?.aborted)
       browserDiagnostic('request.failure', {
@@ -352,7 +354,6 @@ export async function api(
   }
   // Host admission answers a rejected request with plain text, not the API's
   // JSON envelope; parse once so the caller still receives an explicit code.
-  const text = await response.text();
   let body: unknown = null;
   try {
     body = text ? JSON.parse(text) : null;

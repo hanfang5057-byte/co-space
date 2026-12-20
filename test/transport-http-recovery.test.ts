@@ -154,6 +154,7 @@ test('loopback HTTP response loss retries one committed create and rejects a dif
   const home = await mkdtemp(path.join(os.tmpdir(), 'cospace-http-replay-'));
   const host = createTestHostApi({ home, prompt: async () => ({ accepted: true }) });
   let dropNext = false;
+  let dropped: { status: number; body: string } | undefined;
   const server = createServer(async (request, response) => {
     if (request.method === 'POST' && request.url === COSPACE_API_PATH) {
       const capture = { status: 200, headers: {} as Record<string, string>, body: '' };
@@ -169,6 +170,7 @@ test('loopback HTTP response loss retries one committed create and rejects a dif
           capture.body = body;
           if (dropNext) {
             dropNext = false;
+            dropped = { status: capture.status, body: capture.body };
             response.socket?.destroy();
             return;
           }
@@ -192,11 +194,22 @@ test('loopback HTTP response loss retries one committed create and rejects a dif
     const create = { content: '# Committed before response loss', operationId: 'http-drop-create' };
     dropNext = true;
     await assert.rejects(api('createDocument', create), { code: 'REQUEST_FAILED' });
-    const replay = (await api('createDocument', create)) as { id: string };
-    const documents = (await host.dispatch('listDocuments')) as { id: string }[];
+    assert.ok(dropped, 'the first response was not captured for the drop');
+    assert.equal(dropped.status, 200);
+    const droppedBody = JSON.parse(dropped.body) as { result?: { id?: unknown } };
+    assert.equal(typeof droppedBody.result?.id, 'string');
+    const committedId = droppedBody.result!.id as string;
+    const beforeRetry = (await host.dispatch('listDocuments')) as { id: string }[];
     assert.deepEqual(
-      documents.map((document) => document.id),
-      [replay.id],
+      beforeRetry.map((document) => document.id),
+      [committedId],
+    );
+    const replay = (await api('createDocument', create)) as { id: string };
+    assert.equal(replay.id, committedId);
+    const afterRetry = (await host.dispatch('listDocuments')) as { id: string }[];
+    assert.deepEqual(
+      afterRetry.map((document) => document.id),
+      [committedId],
     );
     await assert.rejects(api('createDocument', { ...create, content: '# Different payload' }), {
       code: 'OPERATION_ID_CONFLICT',
@@ -271,6 +284,61 @@ test('HTTP timeout, cancellation and invalid responses end within bounds without
       });
       assert.ok(Date.now() - started < 2_000, `${nextMode} response did not fail promptly`);
     }
+  } finally {
+    globalThis.fetch = originalFetch;
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+test('HTTP response body interruption, timeout and cancellation stay sanitized and bounded', async () => {
+  let mode: 'break' | 'hang' = 'hang';
+  const server = createServer((request, response) => {
+    if (request.url !== COSPACE_API_PATH) {
+      response.writeHead(404).end();
+      return;
+    }
+    request.resume();
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.write('{"result":"SECRET_PARTIAL_BODY');
+    if (mode === 'break') setTimeout(() => response.destroy(), 10);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, options) =>
+    originalFetch(new URL(String(input), `http://127.0.0.1:${address.port}`), options);
+  const assertFault = (error: Error & { code?: string; requestId?: string }) => {
+    assert.equal(error.code, 'REQUEST_FAILED');
+    assert.equal(typeof error.requestId, 'string');
+    assert.ok((error.requestId ?? '').length > 0);
+    assert.doesNotMatch(error.message, /SECRET/u);
+    return true;
+  };
+  try {
+    mode = 'break';
+    const breakStarted = Date.now();
+    await assert.rejects(api('getTreeSnapshot', {}), assertFault);
+    assert.ok(Date.now() - breakStarted < 2_000, 'body interruption was not bounded');
+
+    mode = 'hang';
+    const timeoutStarted = Date.now();
+    await assert.rejects(
+      api('getTreeSnapshot', {}, { signal: AbortSignal.timeout(120) }),
+      assertFault,
+    );
+    assert.ok(Date.now() - timeoutStarted < 2_000, 'body timeout was not bounded');
+
+    const controller = new AbortController();
+    const cancelStarted = Date.now();
+    const pending = api('getTreeSnapshot', {}, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 30);
+    await assert.rejects(pending, assertFault);
+    assert.ok(Date.now() - cancelStarted < 2_000, 'body cancellation was not bounded');
   } finally {
     globalThis.fetch = originalFetch;
     server.closeAllConnections();
