@@ -1,11 +1,43 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { allChecks, prChecks } from '../scripts/check-pr-scope.mts';
 import { verifyAcceptedExtension } from '../scripts/verify-accepted-extension.mts';
+
+function workflowStepRun(workflow: string, name: string): string {
+  const lines = workflow.split('\n');
+  const nameIndex = lines.findIndex((line) => line.trim() === `- name: ${name}`);
+  assert.ok(nameIndex >= 0, name);
+  const runIndex = lines.findIndex(
+    (line, index) => index > nameIndex && /^\s+run: \|$/u.test(line),
+  );
+  const runLine = lines[runIndex];
+  assert.ok(runLine, name);
+  const runIndent = runLine.match(/^(\s*)/u)?.[1]?.length ?? 0;
+  const body: string[] = [];
+  let contentIndent: number | undefined;
+  for (let index = runIndex + 1; index < lines.length; index++) {
+    const line = lines[index]!;
+    if (line.trim() === '') {
+      body.push('');
+      continue;
+    }
+    const indent = line.match(/^(\s*)/u)?.[1]?.length ?? 0;
+    if (indent <= runIndent) break;
+    contentIndent ??= indent;
+    body.push(line.slice(Math.min(indent, contentIndent)));
+  }
+  while (body[body.length - 1] === '') body.pop();
+  return body.join('\n');
+}
+
+function git(args: readonly string[], cwd: string): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
 
 test('PR paths select only the relevant native checks', () => {
   const none = { extension: false, browserDev: false, installer: false, windowsUninstall: false };
@@ -46,6 +78,7 @@ test('PR paths select only the relevant native checks', () => {
     'scripts/lib/acceptance-page.mts',
     'scripts/lib/cdp-page.mts',
     'scripts/lib/companion-e2e-report.mts',
+    'scripts/verify-accepted-extension.mts',
   ])
     assert.deepEqual(prChecks([path]), extension, path);
   for (const path of [
@@ -103,6 +136,141 @@ test('every trigger selects checks and the protected gate requires selected job 
     /fi\n\s+for pair in "\$REQUIRED_BROWSER_DEV:\$BROWSER_DEV" \\\n\s+"\$REQUIRED_INSTALLER:\$INSTALLER_MACOS" "\$REQUIRED_INSTALLER_WINDOWS:\$INSTALLER_WINDOWS"; do\n\s+case "\$pair" in\n\s+true:success\|false:skipped\)/u,
   );
 });
+
+test(
+  'non-PR triggers select from the pushed diff or fall back to every check',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-scope-repo-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    mkdirSync(path.join(directory, 'scripts'), { recursive: true });
+    writeFileSync(
+      path.join(directory, 'scripts/check-pr-scope.mts'),
+      readFileSync(new URL('../scripts/check-pr-scope.mts', import.meta.url)),
+    );
+    writeFileSync(path.join(directory, 'README.md'), 'base\n');
+    git(['init', '-q'], directory);
+    git(['config', 'user.email', 'test@example.com'], directory);
+    git(['config', 'user.name', 'Test'], directory);
+    git(['add', '.'], directory);
+    git(['commit', '-q', '-m', 'base'], directory);
+    const base = git(['rev-parse', 'HEAD'], directory);
+    mkdirSync(path.join(directory, 'scripts'), { recursive: true });
+    writeFileSync(path.join(directory, 'scripts/verify-accepted-extension.mts'), 'export {};\n');
+    git(['add', '.'], directory);
+    git(['commit', '-q', '-m', 'extension verifier'], directory);
+    const verifier = git(['rev-parse', 'HEAD'], directory);
+    mkdirSync(path.join(directory, 'docs'), { recursive: true });
+    writeFileSync(path.join(directory, 'docs/acceptance.md'), 'docs\n');
+    git(['add', '.'], directory);
+    git(['commit', '-q', '-m', 'docs'], directory);
+    const docs = git(['rev-parse', 'HEAD'], directory);
+
+    const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    const selectRun = workflowStepRun(workflow, 'Select high-risk checks for this candidate');
+    const select = (env: Record<string, string>) => {
+      const output = path.join(directory, `output-${Math.random().toString(16).slice(2)}`);
+      const result = spawnSync('bash', ['-c', selectRun], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EVENT_NAME: 'push',
+          PULL_REQUEST_BASE: '',
+          PUSH_BEFORE: base,
+          CANDIDATE_SHA: verifier,
+          GITHUB_OUTPUT: output,
+          ...env,
+        },
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return Object.fromEntries(
+        readFileSync(output, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('=')),
+      );
+    };
+    assert.deepEqual(select({}), {
+      extension: 'true',
+      browserDev: 'false',
+      installer: 'false',
+      windowsUninstall: 'false',
+    });
+    assert.deepEqual(select({ CANDIDATE_SHA: docs, PUSH_BEFORE: verifier }), {
+      extension: 'false',
+      browserDev: 'false',
+      installer: 'false',
+      windowsUninstall: 'false',
+    });
+    const fallbacks: Record<string, string>[] = [
+      { PUSH_BEFORE: '0'.repeat(40) },
+      { EVENT_NAME: 'workflow_dispatch', PUSH_BEFORE: '' },
+    ];
+    for (const env of fallbacks)
+      assert.deepEqual(select(env), {
+        extension: 'true',
+        browserDev: 'true',
+        installer: 'true',
+        windowsUninstall: 'true',
+      });
+  },
+);
+
+test(
+  'the protected gate rejects a selected native check that was skipped',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'cospace-gate-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const bytes = Buffer.from('accepted-extension-bytes');
+    writeFileSync(path.join(directory, 'cospace-browser-extension.zip'), bytes);
+    const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    const gateRun = workflowStepRun(
+      workflow,
+      'Require workspace success and selected optional results',
+    );
+    const baseEnv = {
+      STATIC_CHECKS: 'success',
+      STATIC_TYPES: 'success',
+      TESTS: 'success',
+      OTHER_BROWSER: 'success',
+      OTHER_POPUP: 'success',
+      OTHER_TOOLING_A: 'success',
+      OTHER_TOOLING_B: 'success',
+      ARCHITECTURE_CORE: 'success',
+      ARCHITECTURE_API: 'success',
+      BUILDS: 'success',
+      COMPANION_WINDOWS: 'success',
+      COMPANION_TEST: 'success',
+      SCOPE: 'success',
+      EXTENSION: 'success',
+      EXTENSION_VERIFIED: createHash('sha256').update(bytes).digest('hex'),
+      EXTENSION_ARTIFACT_DIR: directory,
+      REQUIRED_EXTENSION: 'false',
+      BROWSER_DEV: 'skipped',
+      REQUIRED_BROWSER_DEV: 'false',
+      REQUIRED_INSTALLER: 'false',
+      INSTALLER_MACOS: 'skipped',
+      REQUIRED_INSTALLER_WINDOWS: 'true',
+      INSTALLER_WINDOWS: 'success',
+      GITHUB_EVENT_NAME: 'push',
+    };
+    const runGate = (overrides: Record<string, string> = {}) =>
+      spawnSync('bash', ['-c', gateRun], {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { ...process.env, ...baseEnv, ...overrides },
+      });
+    const passed = runGate();
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    const failed = runGate({ REQUIRED_INSTALLER: 'true', INSTALLER_MACOS: 'skipped' });
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stdout + failed.stderr, /Unexpected check result: true:skipped/u);
+    const missingDigest = runGate({ EXTENSION_VERIFIED: '' });
+    assert.notEqual(missingDigest.status, 0);
+  },
+);
 
 test('the extension round trip is selected without duplicating workspace test scopes', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');

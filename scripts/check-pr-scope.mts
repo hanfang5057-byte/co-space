@@ -37,6 +37,7 @@ const extension: CheckPaths = {
     'scripts/generate-mcp-contract.mts',
     'scripts/generate-popup-tokens.mts',
     'scripts/lib/companion-bridge-protocol.mts',
+    'scripts/verify-accepted-extension.mts',
     'scripts/verify-extension-package.mts',
   ],
   prefixes: [
