@@ -378,6 +378,12 @@ jobs:
       - name: Exercise isolated Windows registry uninstall
         if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
         run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manifest
+      - name: Exercise Windows registry transaction rollback
+        if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
+        run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_rolls_back_after_registration_changes_before_commit
+      - name: Exercise ACL-denied Windows registrations
+        if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
+        run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_preserves_acl_denied_registrations_and_retries
       - name: Exercise PowerShell uninstall
         if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
         run: npm run check:case -- test/windows-uninstall.test.ts "PowerShell uninstall preserves retry and shared installations"

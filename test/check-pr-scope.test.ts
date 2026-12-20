@@ -173,6 +173,14 @@ test('optional native jobs stay gated by scope and are checked by the protected 
     installerMacos,
     /check:case -- test\/windows-uninstall.test.ts "PowerShell uninstall/u,
   );
+  assert.match(
+    installerMacos,
+    /check:case -- apps\/cospace-companion\/tests\/windows_uninstall.rs windows_uninstall_rolls_back_after_registration_changes_before_commit/u,
+  );
+  assert.match(
+    installerMacos,
+    /check:case -- apps\/cospace-companion\/tests\/windows_uninstall.rs windows_uninstall_preserves_acl_denied_registrations_and_retries/u,
+  );
 });
 
 test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {
