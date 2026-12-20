@@ -38,11 +38,18 @@ export function parseVersion(input: string): ParsedVersion {
   const match = SEMVER.exec(input.trim());
   if (!match) throw new Error(`not a SemVer 2.0.0 version: ${JSON.stringify(input)}`);
   const [, major, minor, patch, prerelease] = match;
+  const prereleaseIdentifier: string[] = prerelease ? prerelease.split('.') : [];
+  for (const identifier of prereleaseIdentifier) {
+    if (NUMERIC.test(identifier) && identifier.length > 1 && identifier.startsWith('0'))
+      throw new Error(
+        `numeric prerelease identifiers must not have leading zeroes: ${JSON.stringify(input)}`,
+      );
+  }
   return {
     major: Number(major),
     minor: Number(minor),
     patch: Number(patch),
-    prerelease: prerelease ? prerelease.split('.') : [],
+    prerelease: prereleaseIdentifier,
   };
 }
 
@@ -57,7 +64,10 @@ export function nextPatchVersion(input: string): string {
 function compareIdentifiers(left: string, right: string): number {
   const leftNumeric = NUMERIC.test(left);
   const rightNumeric = NUMERIC.test(right);
-  if (leftNumeric && rightNumeric) return Math.sign(Number(left) - Number(right));
+  if (leftNumeric && rightNumeric) {
+    if (left.length !== right.length) return left.length < right.length ? -1 : 1;
+    return left === right ? 0 : left < right ? -1 : 1;
+  }
   if (leftNumeric) return -1;
   if (rightNumeric) return 1;
   if (left === right) return 0;

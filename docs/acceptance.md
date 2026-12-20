@@ -5,10 +5,25 @@
 每次验收指定独立 ID，保留这三个值可在终端中断后重复清理。
 不针对 PR 的本地或定时运行把 PR 写为 0。
 
+自动验收优先使用 `npm run -s acceptance -- …` 或 `npm run e2e:companion`：macOS 启动分支
+已自动传入 `--use-mock-keychain`，无需额外设置。确需手动启动可视化 Chrome for Testing 时，
+使用独立测试 profile 和临时 `--user-data-dir`，并同样传入 `--use-mock-keychain`，不要复用
+日常 Chrome 配置：
+
+```sh
+"/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
+  --user-data-dir="$(mktemp -d /tmp/cospace-chrome-testing.XXXXXX)" \
+  --use-mock-keychain
+```
+
+若弹窗提示「找不到用于储存 Chromium 的钥匙串」，点「取消」，关闭该实例后用上面的参数
+重新启动测试 profile；不要点「还原为默认」，也不要修改系统钥匙串或日常 Chrome 配置。
+模拟钥匙串只用于隔离测试实例，不用于验证真实钥匙串行为。
+
 ```sh
 npm run -s acceptance -- doctor
 sha=$(git rev-parse HEAD)
-for op in prepare start inspect report; do
+for op in prepare start inspect; do
   npm run -s acceptance -- "$op" 181 "$sha" smoke-1 || break
 done
 npm run -s acceptance -- cleanup 181 "$sha" smoke-1
@@ -20,11 +35,15 @@ prepare 返回私有目录和预留 IPC 路径。场景脚本应将构建写入�
 blocked。stop 停止匹配的临时浏览器并保留同一目录供再次 start，cleanup 在停止后删除目录。
 同一运行 ID 的写操作由 SQLite 互斥，重复启动返回 run_busy。锁文件留在用户私有临时目录供重试使用。
 cleanup 只回收匹配的浏览器和目录，正常退出超时后会再次核对唯一进程标识并强制结束该临时浏览器。遇到 host_busy 等待退出后再试。
-report 的 JSON 包含平台、场景、断言和脱敏证据索引。清理前将 lifecycle.json 与报告一起保存。
-场景脚本在私有目录写入经过校验的 scenario.json 后，report 一并包含其中的步骤断言、
-状态和证据摘要；状态为 failed 或 blocked 时 report 同样以非零退出。
+report 是场景验收报告，必须先有通过校验的 `scenario.json`：缺少报告返回 blocked
+`scenario_missing`，不会把浏览器探活当作验收。JSON 中的 `scenario` 保留已校验的场景标签
+（如 `mcp`、`mcp+offline` 或 `all`），`scope` 为 `scenario`，并包含平台、断言和脱敏证据索引；
+清理前将 lifecycle.json 与报告一起保存。场景脚本在私有目录写入经过校验的 scenario.json 后，
+report 一并包含其中的步骤断言、状态和证据摘要，并校验所选场景的必跑断言、重复项、状态一致性
+与摘要是否被篡改；状态为 failed 或 blocked 时 report 同样以非零退出。
 passed 仅表示当前操作成功，failed 表示断言失败，blocked 表示缺少环境或资源占用，
 not_applicable 表示平台不适用。必跑场景只接受 passed。此入口不执行产品业务验收。
+生命周期探活使用 `start` / `inspect` 的结果，不构成场景验收。
 
 ## 场景目录
 

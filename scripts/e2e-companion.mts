@@ -931,13 +931,11 @@ async function runSuggestionsScenario() {
     };
     if (typeof value.version !== 'number' || typeof value.content !== 'string')
       throw new Error('Preview snapshot did not return versioned document content');
+    if (!value.content.includes('hello'))
+      throw new Error('Preview snapshot did not contain the test text');
     return value as { version: number; content: string };
   });
   const from = snapshot.content.indexOf('hello');
-  if (from < 0) {
-    assertions.push({ name: 'suggestions.preview_snapshot', status: 'failed' });
-    throw new Error('Preview snapshot did not contain the test text');
-  }
   const client = requireMcp();
   await step('suggestions.accept', async () => {
     const suggested = callResult(

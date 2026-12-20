@@ -67,7 +67,9 @@ const scenario =
       ? 'exploration'
       : action === 'dsh' || action === 'cleanup-dsh'
         ? 'dsh-restart'
-        : 'chromium-lifecycle';
+        : action === 'report'
+          ? 'scenario-report'
+          : 'chromium-lifecycle';
 
 function result(
   status: 'passed' | 'failed' | 'blocked' | 'not_applicable',
@@ -126,34 +128,42 @@ function reportResult(port?: number) {
   const scenarioResult = existsSync(dir) ? readScenarioReport() : { ok: true as const, raw: '' };
   if (!scenarioResult.ok) return result('blocked', 'invalid_scenario');
   const report = scenarioResult.report;
-  let status: 'passed' | 'failed' | 'blocked' = port ? 'passed' : 'failed';
-  let reason = port ? 'host_responded' : 'host_unavailable';
-  if (report?.status === 'failed') {
+  if (!report) return result('blocked', 'scenario_missing');
+  let status: 'passed' | 'failed' | 'blocked';
+  let reason: string;
+  if (report.status === 'passed') {
+    status = port ? 'passed' : 'failed';
+    reason = port ? 'scenario_passed' : 'host_unavailable';
+  } else if (report.status === 'failed') {
     status = 'failed';
     reason = 'scenario_failed';
-  } else if (report?.status === 'blocked') {
+  } else {
     status = 'blocked';
     reason = 'scenario_blocked';
   }
   const assertion = { name: reason, status };
-  const assertions = [...(report?.assertions ?? []), assertion];
-  const evidence = JSON.stringify({ ...identity, scenario, assertions });
+  const assertions = [...report.assertions, assertion];
+  const evidence = JSON.stringify({
+    ...identity,
+    scenario: report.scenario,
+    scope: 'scenario',
+    assertions,
+  });
   const temp = file(randomUUID());
   writeFileSync(temp, evidence, { flag: 'wx', mode: 0o600 });
   renameSync(temp, file('lifecycle.json'));
   const index: { name: string; sha256: string }[] = [
     { name: 'lifecycle.json', sha256: hash(evidence) },
+    { name: 'scenario.json', sha256: hash(scenarioResult.raw) },
+    ...report.evidence,
   ];
-  if (report) {
-    index.push({ name: 'scenario.json', sha256: hash(scenarioResult.raw) });
-    index.push(...report.evidence);
-  }
   console.log(
     JSON.stringify({
       ...identity,
       platform: process.platform,
       arch: process.arch,
-      scenario,
+      scenario: report.scenario,
+      scope: 'scenario',
       status,
       reason,
       assertions,
