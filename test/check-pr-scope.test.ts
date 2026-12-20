@@ -91,6 +91,27 @@ test('the protected workspace gate requires the Windows cross-check result', () 
   assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"/u);
 });
 
+test('optional native jobs stay gated by scope and are checked by the protected gate', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const browserDev = job('browser-dev');
+  const installerMacos = job('installer-macos');
+  const installerWindows = job('installer-windows');
+  const verify = job('verify');
+  assert.ok(browserDev);
+  assert.ok(installerMacos);
+  assert.ok(installerWindows);
+  assert.ok(verify);
+  assert.match(browserDev, /needs: scope[\s\S]*needs\.scope\.outputs\.browserDev == 'true'/u);
+  assert.match(installerMacos, /needs: scope[\s\S]*needs\.scope\.outputs\.installer == 'true'/u);
+  assert.match(installerWindows, /needs: scope[\s\S]*needs\.scope\.outputs\.installer == 'true'/u);
+  assert.match(verify, /REQUIRED_BROWSER_DEV: \$\{\{ needs\.scope\.outputs\.browserDev \}\}/u);
+  assert.match(verify, /REQUIRED_INSTALLER: \$\{\{ needs\.scope\.outputs\.installer \}\}/u);
+  assert.match(verify, /"\$REQUIRED_INSTALLER:\$INSTALLER_MACOS"/u);
+  assert.match(verify, /"\$REQUIRED_INSTALLER:\$INSTALLER_WINDOWS"/u);
+});
+
 test('packaged popup clipboard verification uses the installed browser before release acceptance', () => {
   const action = readFileSync(
     new URL('../.github/actions/companion-round-trip/action.yml', import.meta.url),
