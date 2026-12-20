@@ -734,6 +734,7 @@ if ($rollback.Conflict -or @($rollback.Residual).Count) {
   throw "A clean change did not roll back: conflict=$($rollback.Conflict); residual=$($rollback.Residual -join '; ')"
 }
 if ([IO.File]::ReadAllText($target) -ne 'old-bytes') { throw 'The previous file was not restored.' }
+if (Test-Path -LiteralPath $backup) { throw 'The previous file backup was not moved by the restore.' }
 
 $deleteTarget = Join-Path $work 'delete.exe'
 $missingBackup = Join-Path $work 'missing-backup.exe'

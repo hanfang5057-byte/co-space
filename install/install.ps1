@@ -289,7 +289,14 @@ function Restore-InstallChanges {
       if (Test-Path -LiteralPath $change.Backup -PathType Leaf) {
         if ([IO.File]::Exists($change.Path)) {
           if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-            [IO.File]::Replace($change.Backup, $change.Path, $null)
+            # ReplaceFile records the replaced file in a real backup path; an
+            # empty path is rejected. Keep that discarded file inside the
+            # journal's volume so a failed restore still has recovery material.
+            $discarded = Join-Path (Split-Path -Parent $change.Backup) (
+              '.restore-' + [Guid]::NewGuid().ToString('N')
+            )
+            [IO.File]::Replace($change.Backup, $change.Path, $discarded)
+            Remove-Item -LiteralPath $discarded -Force -ErrorAction SilentlyContinue
           }
           else {
             [IO.File]::Move($change.Backup, $change.Path, $true)
