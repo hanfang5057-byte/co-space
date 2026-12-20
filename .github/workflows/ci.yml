@@ -229,7 +229,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run check:scope -- installer
+      - name: Run installer regressions with PowerShell available
+        shell: pwsh
+        run: npm run check:scope -- installer
 
   installer-windows:
     needs: scope

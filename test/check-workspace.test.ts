@@ -20,8 +20,8 @@ test('installer scope requires each discovered file to run its native cases', (t
   const cwd = mkdtempSync(path.join(tmpdir(), 'cospace-installer-scope-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   mkdirSync(path.join(cwd, 'test'));
-  const run = () => {
-    const env = { ...process.env };
+  const run = (ci = true) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, CI: String(ci) };
     delete env.NODE_TEST_CONTEXT;
     return spawnSync(
       process.execPath,
@@ -49,8 +49,16 @@ test('installer scope requires each discovered file to run its native cases', (t
   write('install-extra', skipped);
   assert.equal(run().status, 1);
   write('install-extra', passing + skipped);
-  const ok = run();
+  const ok = run(false);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  if (process.platform === 'win32') assert.equal(run().status, 0);
+  write(
+    'install-extra',
+    passing + "test('PowerShell', {skip: 'PowerShell is not installed'}, () => {});",
+  );
+  const missing = run();
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /1 skipped or TODO/u);
   write('install-extra', passing + "test.skip('missing native tool', () => {});");
   assert.equal(run().status, 1);
 });

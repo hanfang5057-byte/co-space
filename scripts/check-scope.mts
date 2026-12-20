@@ -103,6 +103,12 @@ function reportReproduction(kind: 'case' | 'scope', args: string[]): void {
   console.error(`Reproduce: ${command(kind, args)}`);
 }
 
+function installerSkipReason() {
+  if (process.platform === 'win32') return 'install.sh targets macOS and Linux';
+  // A missing tool is optional only for local Unix development.
+  return process.env.CI === 'true' ? undefined : 'PowerShell is not installed';
+}
+
 interface NodeChecks {
   name?: string;
   measureCoverage?: boolean;
@@ -411,13 +417,7 @@ if (import.meta.main) {
       const options: NodeChecks = {
         measureCoverage,
         requireAll: selected !== 'node' && requiredModules[selected] !== undefined,
-        // Each native runner must execute its own installer cases in every file.
-        platformSkip:
-          selected !== 'installer'
-            ? undefined
-            : process.platform === 'win32'
-              ? 'install.sh targets macOS and Linux'
-              : 'PowerShell is not installed',
+        platformSkip: selected === 'installer' ? installerSkipReason() : undefined,
         requiredModules: requiredModules[selected],
       };
       process.exitCode =
