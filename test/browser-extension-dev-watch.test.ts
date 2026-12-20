@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import {
+  browserHostLocations,
+  DEBUG_NATIVE_HOST_MANIFEST,
+} from '../scripts/lib/browser-extension-dev-host.mts';
 import {
   copyFile,
   mkdir,
@@ -17,9 +20,9 @@ import { test } from 'node:test';
 import {
   extensionDevActiveHomePath,
   extensionDevSessionPath,
-  extensionDevTempDirectory,
+  extensionDevHomePath,
+  extensionDevLockPath,
 } from '../scripts/lib/browser-extension-dev-session.mts';
-import { browserHostLocations } from '../scripts/lib/browser-extension-dev-host.mts';
 
 const WATCHED_DIRECTORIES = [
   'packages/review-ui/src',
@@ -89,11 +92,7 @@ await writeFile(process.env.COSPACE_WATCH_BUILD_STARTED, 'started');
 await new Promise((resolve) => setTimeout(resolve, 500));
 `,
     );
-    const id = createHash('sha256').update(root).digest('hex').slice(0, 16);
-    const lockPath = path.join(
-      extensionDevTempDirectory(),
-      `cospace-browser-extension-dev-${id}.lock`,
-    );
+    const lockPath = extensionDevLockPath(root);
     const sessionPath = extensionDevSessionPath(root);
     const activeHomePath = extensionDevActiveHomePath(root);
 
@@ -145,10 +144,7 @@ test(
   async (t) => {
     const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-ready-')));
     const userHome = await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-home-'));
-    const devHome = path.join(
-      extensionDevTempDirectory(),
-      `cospace-dev-${createHash('sha256').update(root).digest('hex').slice(0, 16)}`,
-    );
+    const devHome = extensionDevHomePath(root);
     t.after(() => rm(root, { recursive: true, force: true }));
     t.after(() => rm(userHome, { recursive: true, force: true }));
     t.after(() => rm(devHome, { recursive: true, force: true }));
@@ -205,25 +201,17 @@ for (;;) {
     const initial = '{"mcpServers":{"cospace":{"args":["custom"]}}}';
     await mkdir(path.dirname(config), { recursive: true });
     await writeFile(config, initial);
-    const [chromeProfile] = browserHostLocations(
-      process.platform,
-      { XDG_CONFIG_HOME: path.join(userHome, '.config') },
-      userHome,
-    );
-    if (!chromeProfile) throw new Error('Missing Chrome profile location');
-    const browserRoot = chromeProfile.root;
-    await mkdir(browserRoot, { recursive: true });
-    // A file where the registration directory belongs makes Host registration fail.
-    await writeFile(path.join(browserRoot, 'NativeMessagingHosts'), 'blocked');
-
     const env = {
       ...process.env,
       HOME: userHome,
       XDG_CONFIG_HOME: path.join(userHome, '.config'),
-      TMPDIR: '/var/folders/aa/bbbbbbbbbbbbbbbbbbbb/T',
       COSPACE_WATCH_BUILD_STARTED: started,
       COSPACE_WATCH_BUILD_RELEASE: release,
     };
+    const [browser] = browserHostLocations(process.platform, env, userHome);
+    assert.ok(browser);
+    await mkdir(browser.root, { recursive: true });
+    await writeFile(browser.directory, 'blocked');
     let output = '';
     const child = spawn(
       process.execPath,
@@ -260,7 +248,31 @@ for (;;) {
     assert.notEqual(runWorkbuddy().status, 0);
     assert.equal(await readFile(config, 'utf8'), initial);
 
+    // Repair the profile and retry in the same watcher session.
+    await rm(browser.directory);
+    await writeFile(path.join(root, 'apps/browser-extension/retry.ts'), '');
+    await waitForFile(activeHomePath, 10_000, () => output);
+    const manifest = path.join(browser.directory, DEBUG_NATIVE_HOST_MANIFEST);
+    const registered = JSON.parse(await readFile(manifest, 'utf8')) as { path: string };
+    assert.equal(registered.path, path.join(devHome, 'companion'));
+    const configured = runWorkbuddy();
+    assert.equal(configured.status, 0, configured.stderr);
+    const saved = JSON.parse(await readFile(config, 'utf8')) as {
+      mcpServers: Record<string, { command: string }>;
+    };
+    assert.equal(saved.mcpServers['cospace-browser-test']?.command, registered.path);
+
     child.kill('SIGTERM');
     assert.deepEqual(await exit, { code: 0, signal: null }, output);
+    for (const file of [manifest, activeHomePath, extensionDevSessionPath(root)])
+      await assert.rejects(readFile(file), { code: 'ENOENT' });
+    const restored = spawnSync(
+      process.execPath,
+      [path.join(root, 'scripts/configure-workbuddy-browser-mcp.mts'), '--restore'],
+      { encoding: 'utf8', env },
+    );
+    assert.equal(restored.status, 0, restored.stderr);
+    assert.notEqual(runWorkbuddy().status, 0);
+    assert.equal(await readFile(config, 'utf8'), initial);
   },
 );

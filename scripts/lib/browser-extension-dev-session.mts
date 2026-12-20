@@ -1,5 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access, chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  constants,
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -7,19 +17,30 @@ import path from 'node:path';
 export const DEV_SESSION_ENV = 'COSPACE_DEV_SESSION';
 
 /** Short, stable temporary root so Unix socket paths stay under the OS limit. */
-export function extensionDevTempDirectory(): string {
+function extensionDevTempDirectory(): string {
   return process.platform === 'win32' ? os.tmpdir() : '/tmp';
+}
+
+function checkoutId(root: string): string {
+  return createHash('sha256').update(root).digest('hex').slice(0, 16);
+}
+
+export function extensionDevLockPath(root: string): string {
+  return path.join(
+    extensionDevTempDirectory(),
+    `cospace-browser-extension-dev-${checkoutId(root)}.lock`,
+  );
 }
 
 /** Heartbeat file shared by the watcher and every launcher it prepares for this checkout. */
 export function extensionDevSessionPath(root: string): string {
-  const id = createHash('sha256').update(root).digest('hex').slice(0, 16);
+  const id = checkoutId(root);
   return path.join(extensionDevTempDirectory(), `cospace-browser-extension-dev-${id}.session.json`);
 }
 
 /** Stable private HOME reused across watcher restarts for one checkout. */
 export function extensionDevHomePath(root: string): string {
-  const id = createHash('sha256').update(root).digest('hex').slice(0, 16);
+  const id = checkoutId(root);
   return path.join(extensionDevTempDirectory(), `cospace-dev-${id}`);
 }
 
@@ -46,7 +67,7 @@ export function extensionDevActiveHomePath(root: string): string {
 }
 
 export interface ExtensionDevSession {
-  path: string;
+  root: string;
   ownerPid: number;
   sessionId: string;
 }
@@ -68,28 +89,30 @@ export async function startExtensionDevSession(
   ownerPid = process.pid,
   sessionId = randomUUID(),
 ): Promise<ExtensionDevSession> {
+  await clearActiveExtensionDevHome(root);
   const sessionPath = extensionDevSessionPath(root);
   await writeHeartbeat(sessionPath, ownerPid, sessionId);
-  return { path: sessionPath, ownerPid, sessionId };
+  return { root, ownerPid, sessionId };
 }
 
 /** Keep the lease alive while the watcher is running. */
 export async function refreshExtensionDevSession(session: ExtensionDevSession): Promise<void> {
-  await writeHeartbeat(session.path, session.ownerPid, session.sessionId);
+  await writeHeartbeat(extensionDevSessionPath(session.root), session.ownerPid, session.sessionId);
 }
 
 /** Invalidate every debug Host/MCP launched from this checkout. */
 export async function stopExtensionDevSession(session: ExtensionDevSession): Promise<void> {
-  await rm(session.path, { force: true });
+  await rm(extensionDevSessionPath(session.root), { force: true });
+  await clearActiveExtensionDevHome(session.root);
 }
 
 /** Publish the active development HOME bound to the current watcher session. */
 export async function writeActiveExtensionDevHome(
-  root: string,
   session: ExtensionDevSession,
   home: string,
 ): Promise<void> {
-  const target = extensionDevActiveHomePath(root);
+  if (home !== extensionDevHomePath(session.root)) throw new Error('Unexpected development HOME.');
+  const target = extensionDevActiveHomePath(session.root);
   const temp = `${target}.${process.pid}.tmp`;
   const body = JSON.stringify({
     schema: 1,
@@ -101,7 +124,7 @@ export async function writeActiveExtensionDevHome(
   await rename(temp, target);
 }
 
-export async function clearActiveExtensionDevHome(root: string): Promise<void> {
+async function clearActiveExtensionDevHome(root: string): Promise<void> {
   await rm(extensionDevActiveHomePath(root), { force: true });
 }
 
@@ -123,18 +146,18 @@ export async function readActiveExtensionDevHome(root: string): Promise<string |
       !ownerAlive(ownerPid)
     )
       return undefined;
+    const home = extensionDevHomePath(root);
     const ready: unknown = JSON.parse(await readFile(extensionDevActiveHomePath(root), 'utf8'));
     if (
       !isRecord(ready) ||
       ready.schema !== 1 ||
       ready.sessionId !== sessionId ||
       ready.ownerPid !== ownerPid ||
-      typeof ready.home !== 'string' ||
-      !path.isAbsolute(ready.home)
+      ready.home !== home
     )
       return undefined;
-    await access(path.join(ready.home, 'companion'));
-    return ready.home;
+    await access(path.join(home, 'companion'), constants.X_OK);
+    return home;
   } catch {
     return undefined;
   }

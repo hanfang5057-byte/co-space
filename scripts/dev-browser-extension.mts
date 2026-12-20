@@ -1,11 +1,9 @@
 import { spawn } from 'node:child_process';
 import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, open, readFile, rm } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
-  clearActiveExtensionDevHome,
-  extensionDevTempDirectory,
+  extensionDevLockPath,
   refreshExtensionDevSession,
   startExtensionDevSession,
   stopExtensionDevSession,
@@ -133,10 +131,8 @@ async function check() {
 }
 
 async function watchAndBuild() {
-  const lockId = createHash('sha256').update(root).digest('hex').slice(0, 16);
-  const tempDirectory = extensionDevTempDirectory();
-  const lockPath = path.join(tempDirectory, `cospace-browser-extension-dev-${lockId}.lock`);
-  await mkdir(tempDirectory, { recursive: true });
+  const lockPath = extensionDevLockPath(root);
+  await mkdir(path.dirname(lockPath), { recursive: true });
   let lock: Awaited<ReturnType<typeof open>> | undefined;
   try {
     lock = await open(lockPath, 'wx', 0o600);
@@ -157,11 +153,15 @@ async function watchAndBuild() {
   }
   await lock.writeFile(`${process.pid}\n`);
   await lock.close();
-  await clearActiveExtensionDevHome(root).catch(() => {});
 
   const session = await startExtensionDevSession(root, process.pid);
+  let refreshing: Promise<void> | undefined;
   const heartbeat = setInterval(() => {
-    void refreshExtensionDevSession(session).catch(() => {});
+    refreshing ??= refreshExtensionDevSession(session)
+      .catch(() => {})
+      .finally(() => {
+        refreshing = undefined;
+      });
   }, 1000);
   const watchers: FSWatcher[] = [];
   let watchHome: string | undefined;
@@ -178,7 +178,7 @@ async function watchAndBuild() {
     const extensionId = extensionIdFromManifest(manifest);
     watchHome = home;
     const registered = await registerDebugHostInBrowserProfiles(home, extensionId);
-    await writeActiveExtensionDevHome(root, session, home);
+    await writeActiveExtensionDevHome(session, home);
     console.log(
       `[dev:browser-extension] debug Host ${DEBUG_NATIVE_HOST_NAME} registered in ${registered.length} browser profile(s); release Host registrations are untouched.`,
     );
@@ -223,13 +223,13 @@ async function watchAndBuild() {
     shutdownPromise ??= (async () => {
       stopping = true;
       clearTimeout(debounce);
-      if (heartbeat) clearInterval(heartbeat);
+      clearInterval(heartbeat);
+      await refreshing;
       watchers.forEach((item) => item.close());
       while (running) await new Promise((resolve) => setTimeout(resolve, 50));
       await stopExtensionDevSession(session).catch(() => {});
       if (watchHome) {
         await unregisterDebugHostInBrowserProfiles(watchHome).catch(() => {});
-        await clearActiveExtensionDevHome(root).catch(() => {});
         console.log('[dev:browser-extension] debug Host registration removed.');
       }
       console.log('[dev:browser-extension] debug session closed; debug Hosts are no longer valid.');

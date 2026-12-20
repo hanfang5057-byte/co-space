@@ -25,13 +25,14 @@ import {
 } from '../scripts/dev-skill.mts';
 import type { SkillSyncResult } from '../scripts/dev-skill.mts';
 import {
-  clearActiveExtensionDevHome,
+  extensionDevActiveHomePath,
   extensionDevHomePath,
   extensionDevSessionPath,
   startExtensionDevSession,
   stopExtensionDevSession,
   writeActiveExtensionDevHome,
 } from '../scripts/lib/browser-extension-dev-session.mts';
+import { browserHostLocations } from '../scripts/lib/browser-extension-dev-host.mts';
 import { DEBUG_NATIVE_HOST_NAME } from '../apps/agent-co-space/native-host-config.ts';
 
 const desired = cospaceReviewSkill();
@@ -288,13 +289,9 @@ test(
     const binary = path.join(home, 'apps/cospace-companion/target/release/cospace-companion');
     const config = path.join(home, '.workbuddy/mcp.json');
     const skill = path.join(skillDirectoryForAgent('workbuddy', home), 'SKILL.md');
-    const host = path.join(
-      home,
-      process.platform === 'darwin'
-        ? 'Library/Application Support/Google/Chrome'
-        : '.config/google-chrome',
-      'NativeMessagingHosts/com.cospace.review_bridge.json',
-    );
+    const [browser] = browserHostLocations(process.platform, {}, home);
+    assert.ok(browser);
+    const host = path.join(browser.directory, 'com.cospace.review_bridge.json');
     for (const file of [script, binary, config, skill, host])
       await mkdir(path.dirname(file), { recursive: true });
     await copyFile('scripts/configure-workbuddy-browser-mcp.mts', script);
@@ -376,18 +373,21 @@ test(
 
     const session = await startExtensionDevSession(home);
     t.after(() => stopExtensionDevSession(session));
-    t.after(() => clearActiveExtensionDevHome(home));
     // A fresh session lease alone is not ready: the Host registration and its
     // matching ready record must both exist.
     assert.notEqual(run('--workbuddy').status, 0);
     assert.equal(await readFile(config, 'utf8'), initial);
-    await writeActiveExtensionDevHome(home, session, devHome);
+    await writeActiveExtensionDevHome(session, devHome);
     // A ready record from the previous session cannot authorize a restart.
+    const readyPath = extensionDevActiveHomePath(home);
+    const stale = await readFile(readyPath);
     const restartedSession = await startExtensionDevSession(home);
+    await assert.rejects(readFile(readyPath), { code: 'ENOENT' });
+    await writeFile(readyPath, stale);
     t.after(() => stopExtensionDevSession(restartedSession));
     assert.notEqual(run('--workbuddy').status, 0);
     assert.equal(await readFile(config, 'utf8'), initial);
-    await writeActiveExtensionDevHome(home, restartedSession, devHome);
+    await writeActiveExtensionDevHome(restartedSession, devHome);
     assert.equal(run('--workbuddy').status, 0);
     const configured = JSON.parse(await readFile(config, 'utf8')) as {
       mcpServers?: Record<string, { command?: unknown }>;

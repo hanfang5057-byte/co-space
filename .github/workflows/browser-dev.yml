@@ -1,0 +1,30 @@
+name: Browser development
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/browser-dev.yml'
+      - 'scripts/dev-browser-extension.mts'
+      - 'scripts/configure-workbuddy-browser-mcp.mts'
+      - 'scripts/lib/browser-extension-dev-*.mts'
+      - 'test/browser-extension-dev-*.test.ts'
+      - 'test/dev-skill.test.ts'
+      - 'apps/agent-co-space/native-host-config.ts'
+      - 'apps/browser-extension/manifest.json'
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    name: Browser development lifecycle (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node --test test/browser-extension-dev-*.test.ts test/dev-skill.test.ts
