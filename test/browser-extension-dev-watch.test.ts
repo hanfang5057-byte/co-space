@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -58,7 +67,7 @@ test(
   'watcher cleans up and exits after one SIGTERM during the first build',
   { skip: process.platform === 'win32', timeout: 30_000 },
   async (t) => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-test-'));
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-test-')));
     t.after(() => rm(root, { recursive: true, force: true }));
     for (const directory of WATCHED_DIRECTORIES)
       await mkdir(path.join(root, directory), { recursive: true });
@@ -134,7 +143,7 @@ test(
   'watcher publishes readiness only after Host registration succeeds',
   { skip: process.platform === 'win32', timeout: 30_000 },
   async (t) => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-ready-'));
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-ready-')));
     const userHome = await mkdtemp(path.join(os.tmpdir(), 'cospace-watch-home-'));
     const devHome = path.join(
       extensionDevTempDirectory(),

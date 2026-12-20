@@ -282,7 +282,7 @@ test(
   'development isolates the browser, MCP and Skill and guards explicit restoration',
   { skip: process.platform === 'win32' },
   async (t) => {
-    const home = await mkdtemp('/tmp/dev-test-');
+    const home = await realpath(await mkdtemp('/tmp/dev-test-'));
     t.after(() => rm(home, { recursive: true, force: true }));
     const script = path.join(home, 'scripts/configure-workbuddy-browser-mcp.mts');
     const binary = path.join(home, 'apps/cospace-companion/target/release/cospace-companion');
