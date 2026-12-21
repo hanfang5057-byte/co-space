@@ -26,6 +26,29 @@ import { SURFACES } from '../scripts/sync-install-commands.mts';
 import { chromeBinary, until } from './support/browser.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
+
+/** Clipboard text on Windows uses CRLF; normalize only that line-ending boundary. */
+function normalizeClipboardNewlines(text: string): string {
+  return text.replace(/\r\n/gu, '\n');
+}
+
+test('clipboard text comparison normalizes only CRLF line endings', () => {
+  const expected = 'first line\nsecond line\n  keep spaces\nlast line';
+  assert.equal(normalizeClipboardNewlines(expected.replace(/\n/gu, '\r\n')), expected);
+  assert.notEqual(normalizeClipboardNewlines('first line\r\nsecond line\r\nlast line'), expected);
+  assert.notEqual(
+    normalizeClipboardNewlines(expected.replace('second', 'sec0nd').replace(/\n/gu, '\r\n')),
+    expected,
+  );
+  assert.notEqual(
+    normalizeClipboardNewlines(expected.replace('  keep', ' keep').replace(/\n/gu, '\r\n')),
+    expected,
+  );
+  assert.notEqual(
+    normalizeClipboardNewlines(expected.replace('spaces', 'spaces ').replace(/\n/gu, '\r\n')),
+    expected,
+  );
+});
 const siteChrome = process.env.COSPACE_E2E_CHROME || chromeBinary;
 interface BuiltSite {
   directory: string;
@@ -521,7 +544,9 @@ test(
           `);
             await evaluate('document.querySelector(".command .copy").click(); "clicked"');
             const copied = await until(async () => {
-              const text = await evaluate('navigator.clipboard.readText()');
+              const text = normalizeClipboardNewlines(
+                await evaluate('navigator.clipboard.readText()'),
+              );
               return text === expectedCommand ? text : undefined;
             }, `${language} command copy did not match the released version`);
             assert.equal(copied, expectedCommand);
@@ -569,7 +594,10 @@ test(
                   labels.copied,
                 `${language} instruction copy did not succeed`,
               );
-              assert.equal(await evaluate('navigator.clipboard.readText()'), instruction);
+              assert.equal(
+                normalizeClipboardNewlines(await evaluate('navigator.clipboard.readText()')),
+                instruction,
+              );
             }
 
             const links = JSON.parse(
@@ -674,7 +702,10 @@ test(
                 copiedLabel,
               `${language} Agent instruction copy did not succeed`,
             );
-            assert.equal(await evaluate('navigator.clipboard.readText()'), instruction);
+            assert.equal(
+              normalizeClipboardNewlines(await evaluate('navigator.clipboard.readText()')),
+              instruction,
+            );
             const links = JSON.parse(
               await evaluate(`
                 JSON.stringify([...document.querySelectorAll('a[download]')].map((anchor) => ({
