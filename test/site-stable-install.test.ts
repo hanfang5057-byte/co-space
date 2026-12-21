@@ -15,7 +15,13 @@ import {
 } from '../scripts/build-companion-assets.mts';
 import { evaluatePage, focusPage, openTab } from '../scripts/lib/cdp-page.mts';
 import { renderStableSite, validateStableSite } from '../scripts/site-install-policy.mts';
-import { verifySiteDownloads } from '../scripts/verify-site-install-command.mts';
+import {
+  assertDisposableWindowsRehearsal,
+  rehearseSiteInstallation,
+  verifyBuiltSite,
+  verifyPublishedSite,
+  verifySiteDownloads,
+} from '../scripts/verify-site-install-command.mts';
 import { SURFACES } from '../scripts/sync-install-commands.mts';
 import { chromeBinary, until } from './support/browser.ts';
 
@@ -54,10 +60,20 @@ async function buildFixtureSite(): Promise<string> {
   await symlink(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), 'junction');
   const binaries = path.join(fixture, 'fixture-binaries');
   const skills = path.join(fixture, 'fixture-skills');
+  const currentPlatform = `${process.platform === 'win32' ? 'windows' : process.platform}-${
+    process.arch === 'arm64' ? 'arm64' : 'x64'
+  }`;
   for (const { os: name, arch, binary } of COMPANION_PLATFORMS) {
     const directory = path.join(binaries, `${name}-${arch}`);
     await mkdir(directory, { recursive: true });
-    await writeFile(path.join(directory, binary), `fixture binary for ${name}-${arch}`);
+    const fixtureBinary =
+      process.platform !== 'win32' && `${name}-${arch}` === currentPlatform
+        ? `#!/bin/sh
+if [ "$1" = "--version" ] || [ "$1" = "version" ]; then printf '1.2.3\n'; fi
+exit 0
+`
+        : `fixture binary for ${name}-${arch}`;
+    await writeFile(path.join(directory, binary), fixtureBinary);
   }
   await mkdir(path.join(skills, COMPANION_SKILL_NAME), { recursive: true });
   await writeFile(path.join(skills, COMPANION_SKILL_NAME, 'SKILL.md'), '# Fixture skill\n');
@@ -82,14 +98,17 @@ async function buildFixtureSite(): Promise<string> {
     path.join(release.directory, 'manifest.sig'),
     sign(null, await readFile(path.join(release.directory, 'manifest.json')), keys.privateKey),
   );
+  const publicKeyHex = keys.publicKey
+    .export({ format: 'der', type: 'spki' })
+    .subarray(-32)
+    .toString('hex');
+  process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX = publicKeyHex;
   const build = spawnSync(process.execPath, ['scripts/build-site.mts', '--offline'], {
     cwd: fixture,
     env: {
       ...process.env,
-      COSPACE_UPDATE_PUBLIC_KEY_HEX: keys.publicKey
-        .export({ format: 'der', type: 'spki' })
-        .subarray(-32)
-        .toString('hex'),
+      COSPACE_SITE_COMMIT: 'a'.repeat(40),
+      COSPACE_UPDATE_PUBLIC_KEY_HEX: publicKeyHex,
     },
     encoding: 'utf8',
     timeout: 60_000,
@@ -238,6 +257,117 @@ test('the site publishes paired Chinese and English pages', async () => {
   assert.match(zh, /extension-workbench-zh\.png/u);
   assert.match(en, /extension-workbench-en\.png/u);
   assert.doesNotMatch(`${zh}${en}`, /preview-desktop/u);
+});
+
+test('built site release record binds commit, scripts, extension and Companion versions', async (t) => {
+  const { directory } = await ensureFixtureSite();
+  const copy = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-verify-'));
+  t.after(() => rm(copy, { recursive: true, force: true }));
+  await cp(directory, copy, { recursive: true });
+  const recordPath = path.join(copy, 'site-release.json');
+  const record = JSON.parse(await readFile(recordPath, 'utf8')) as {
+    sourceCommit: string;
+    installers: Record<string, string>;
+  };
+  assert.equal(record.sourceCommit, 'a'.repeat(40));
+  await verifyBuiltSite(copy);
+
+  const script = path.join(copy, 'install/install.sh');
+  const original = await readFile(script, 'utf8');
+  await writeFile(script, `${original}\n# changed without rebuilding the record\n`);
+  await assert.rejects(
+    verifyBuiltSite(copy),
+    /site-release\.json\.installers\.install\/install\.sh digest/,
+  );
+
+  const stalePins = original.replaceAll('1.2.3|cospace-companion-', '1.2.2|cospace-companion-');
+  assert.notEqual(stalePins, original);
+  await writeFile(script, stalePins);
+  record.installers['install/install.sh'] = createHash('sha256').update(stalePins).digest('hex');
+  await writeFile(recordPath, JSON.stringify(record, null, 2));
+  await assert.rejects(verifyBuiltSite(copy), /install\.sh pins do not match.*1\.2\.3/);
+
+  const broken = JSON.parse(await readFile(recordPath, 'utf8')) as { sourceCommit: string };
+  broken.sourceCommit = 'not-a-commit';
+  await writeFile(recordPath, JSON.stringify(broken, null, 2));
+  await assert.rejects(verifyBuiltSite(copy), /sourceCommit must be a full lowercase commit SHA/);
+});
+
+test('published site verification locates cache mix and passes after rollback', async (t) => {
+  const { directory, version } = await ensureFixtureSite();
+  const served = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-served-'));
+  const previous = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-previous-'));
+  t.after(async () => {
+    await rm(served, { recursive: true, force: true });
+    await rm(previous, { recursive: true, force: true });
+  });
+  await cp(directory, served, { recursive: true });
+  await cp(directory, previous, { recursive: true });
+  await withStaticSite(served, async (base) => {
+    await verifyPublishedSite(base);
+    const latest = path.join(served, 'downloads/browser-companion/latest.txt');
+    const originalLatest = await readFile(latest, 'utf8');
+    await writeFile(latest, '1.2.2\n');
+    await assert.rejects(verifyPublishedSite(base), /latest\.txt: must contain only 1\.2\.3/);
+    await writeFile(latest, originalLatest);
+
+    const english = path.join(served, 'en/index.html');
+    const originalEnglish = await readFile(english, 'utf8');
+    assert.ok(originalEnglish.includes(version));
+    await writeFile(english, originalEnglish.replaceAll(version, '0.0.1'));
+    await assert.rejects(verifyPublishedSite(base), /Published pages disagree on the DSH pin/);
+    await writeFile(english, originalEnglish);
+
+    const releasePath = path.join(served, 'site-release.json');
+    const releaseText = await readFile(releasePath, 'utf8');
+    const release = JSON.parse(releaseText) as {
+      companion: unknown;
+      extension: unknown;
+    };
+    for (const component of ['companion', 'extension'] as const) {
+      const mismatched = { ...release, [component]: null };
+      await writeFile(releasePath, JSON.stringify(mismatched, null, 2));
+      await assert.rejects(
+        verifyPublishedSite(base),
+        new RegExp(`site-release\\.json\\.${component} is null.*advertises`, 'u'),
+      );
+    }
+    await writeFile(releasePath, releaseText);
+
+    const zhPage = path.join(served, 'index.html');
+    const enPage = path.join(served, 'en/index.html');
+    const originalZh = await readFile(zhPage, 'utf8');
+    const originalEn = await readFile(enPage, 'utf8');
+    const hideExtension = (html: string) =>
+      html.replace(
+        /<a\b[^>]*href="[^"]*\/downloads\/browser-extension\/[^"]*"[^>]*>[\s\S]*?<\/a>/u,
+        '',
+      );
+    const zhWithout = hideExtension(originalZh);
+    const enWithout = hideExtension(originalEn);
+    assert.notEqual(zhWithout, originalZh);
+    assert.notEqual(enWithout, originalEn);
+    const missingPageRecord = JSON.parse(releaseText) as {
+      pages: Record<string, string>;
+    };
+    missingPageRecord.pages['index.html'] = createHash('sha256').update(zhWithout).digest('hex');
+    missingPageRecord.pages['en/index.html'] = createHash('sha256').update(enWithout).digest('hex');
+    await writeFile(zhPage, zhWithout);
+    await writeFile(enPage, enWithout);
+    await writeFile(releasePath, JSON.stringify(missingPageRecord, null, 2));
+    await assert.rejects(
+      verifyPublishedSite(base),
+      /site-release\.json\.extension records a release component.*does not advertise/u,
+    );
+    await writeFile(zhPage, originalZh);
+    await writeFile(enPage, originalEn);
+    await writeFile(releasePath, releaseText);
+
+    // Rollback serves the complete previous verified snapshot again.
+    await rm(served, { recursive: true, force: true });
+    await cp(previous, served, { recursive: true });
+    await verifyPublishedSite(base);
+  });
 });
 
 test('built pages reject missing packages and broken download links', async () => {
@@ -586,3 +716,48 @@ test(
     });
   },
 );
+
+test(
+  'built site scripts install the fixture candidate in isolation and reject bad version, missing files and bad digests',
+  {
+    skip: process.platform === 'win32' && 'POSIX fixture rehearsal',
+    timeout: 60_000,
+  },
+  async (t) => {
+    const { directory } = await ensureFixtureSite();
+    const copy = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-rehearse-'));
+    t.after(() => rm(copy, { recursive: true, force: true }));
+    await cp(directory, copy, { recursive: true });
+    const result = await rehearseSiteInstallation(copy);
+    assert.equal(result.version, '1.2.3');
+    assert.deepEqual(result.blocked, ['missing', 'bad-digest', 'version-mismatch']);
+  },
+);
+
+test('Windows installer rehearsal requires a disposable runner or explicit disposable account', () => {
+  assert.doesNotThrow(() => assertDisposableWindowsRehearsal('darwin', {}));
+  assert.doesNotThrow(() => assertDisposableWindowsRehearsal('linux', {}));
+  assert.throws(
+    () => assertDisposableWindowsRehearsal('win32', {}),
+    /Windows site install rehearsal.*disposable/iu,
+  );
+  assert.throws(
+    () =>
+      assertDisposableWindowsRehearsal('win32', {
+        GITHUB_ACTIONS: 'true',
+        RUNNER_ENVIRONMENT: 'self-hosted',
+      }),
+    /disposable/iu,
+  );
+  assert.doesNotThrow(() =>
+    assertDisposableWindowsRehearsal('win32', {
+      GITHUB_ACTIONS: 'true',
+      RUNNER_ENVIRONMENT: 'github-hosted',
+    }),
+  );
+  assert.doesNotThrow(() =>
+    assertDisposableWindowsRehearsal('win32', {
+      COSPACE_REHEARSAL_DISPOSABLE_WINDOWS: '1',
+    }),
+  );
+});

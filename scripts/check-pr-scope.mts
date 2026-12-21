@@ -72,8 +72,24 @@ const extension: CheckPaths = {
 };
 
 const installer: CheckPaths = {
-  files: [...checkInputs, 'test/release-install.test.ts'],
-  prefixes: ['install/', 'test/install-', 'packages/agent-contract/', 'packages/skill-install/'],
+  files: [
+    ...checkInputs,
+    'test/release-install.test.ts',
+    'scripts/build-site.mts',
+    'scripts/build-companion-assets.mts',
+    'scripts/fetch-companion-assets.mts',
+    'scripts/site-install-policy.mts',
+    'scripts/verify-companion-assets.mts',
+    'scripts/verify-site-install-command.mts',
+    'test/site-stable-install.test.ts',
+  ],
+  prefixes: [
+    'install/',
+    'test/install-',
+    'test/site-',
+    'packages/agent-contract/',
+    'packages/skill-install/',
+  ],
 };
 
 const browserDev: CheckPaths = {

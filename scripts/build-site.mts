@@ -1,4 +1,5 @@
 import { chmod, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import path from 'node:path';
@@ -13,8 +14,31 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'apps/site/dist');
 const downloads = path.join(root, 'apps/site/downloads');
 const STABLE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const COMMIT = /^[a-f0-9]{40}$/;
+const RELEASE_BUILD = process.argv.includes('--require-companion-downloads');
+const RELEASE_RECORD = 'site-release.json';
 /** Where the published site lives; overridable for an EdgeOne Makers domain. */
 const DEFAULT_SITE_BASE_URL = 'https://cospace.hakov.cn';
+
+/** Resolve the exact source commit bound into the published release record. */
+function resolveSourceCommit(): string | null {
+  const configured = process.env.COSPACE_SITE_COMMIT?.trim() ?? process.env.GITHUB_SHA?.trim();
+  if (configured) {
+    if (!COMMIT.test(configured))
+      throw new Error('COSPACE_SITE_COMMIT/GITHUB_SHA must be a full lowercase commit SHA');
+    return configured;
+  }
+  const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' });
+  const commit = git.status === 0 ? git.stdout.trim() : '';
+  if (COMMIT.test(commit)) return commit;
+  if (RELEASE_BUILD)
+    throw new Error(
+      'A release site build requires a full source commit (run from a git checkout or set COSPACE_SITE_COMMIT).',
+    );
+  return null;
+}
+
+const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 /** Read one `--flag value` or `--flag=value` argument. */
 function optionValue(name: string): string | undefined {
@@ -65,16 +89,15 @@ async function fileExists(target: string): Promise<boolean> {
 let installerPins = '';
 async function prepareCompanionDownloads(): Promise<CompanionDownloads | null> {
   const companionDirectory = path.join(downloads, 'browser-companion');
-  const requireAllPlatforms = process.argv.includes('--require-companion-downloads');
   if (!(await fileExists(companionDirectory))) {
-    if (requireAllPlatforms)
+    if (RELEASE_BUILD)
       throw new Error(
         'Companion downloads are missing. Run `node scripts/fetch-companion-assets.mts` before publishing the site.',
       );
     return null;
   }
   const published = await verifyLocalCompanionDownloads(companionDirectory, {
-    requireAllPlatforms,
+    requireAllPlatforms: RELEASE_BUILD,
   }).catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(
@@ -230,6 +253,7 @@ async function publishInstallers(outputDirectory: string): Promise<string> {
   return base;
 }
 
+const sourceCommit = resolveSourceCommit();
 const companion = await prepareCompanionDownloads();
 await rm(output, { recursive: true, force: true });
 await mkdir(path.join(output, 'assets'), { recursive: true });
@@ -316,6 +340,65 @@ try {
 } finally {
   await rm(rendererPath, { force: true });
 }
+
+const installerHashes = Object.fromEntries(
+  await Promise.all(
+    ['install.sh', 'install.ps1'].map(async (name) => {
+      const bytes = await readFile(path.join(output, 'install', name));
+      return [`install/${name}`, sha256(bytes)] as const;
+    }),
+  ),
+);
+const pageHashes = Object.fromEntries(
+  await Promise.all(
+    [['index.html', 'index.html'] as const, ['en/index.html', 'en/index.html'] as const].map(
+      async ([pathName, relative]) => {
+        const bytes = await readFile(path.join(output, relative));
+        return [pathName, sha256(bytes)] as const;
+      },
+    ),
+  ),
+);
+const companionRelease = companion
+  ? {
+      version: companion.companionVersion,
+      manifestUrl: companion.manifestUrl,
+      manifestSha256: sha256(
+        await readFile(
+          path.join(
+            output,
+            'downloads/browser-companion',
+            companion.companionVersion,
+            'manifest.json',
+          ),
+        ),
+      ),
+      latestJsonSha256: sha256(
+        await readFile(path.join(output, 'downloads/browser-companion/latest.json')),
+      ),
+      latestTxt: (
+        await readFile(path.join(output, 'downloads/browser-companion/latest.txt'), 'utf8')
+      ).trim(),
+    }
+  : null;
+const releaseRecord = {
+  schemaVersion: 1,
+  sourceCommit,
+  siteBaseUrl: installerBase,
+  dshVersion,
+  extension: extension
+    ? {
+        version: extension.version,
+        file: extension.file,
+        sha256: extension.sha256,
+        size: extension.size,
+      }
+    : null,
+  companion: companionRelease,
+  installers: installerHashes,
+  pages: pageHashes,
+};
+await writeFile(path.join(output, RELEASE_RECORD), `${JSON.stringify(releaseRecord, null, 2)}\n`);
 
 console.log(`Built static site at ${path.relative(root, output)}`);
 console.log(`DSH install command pinned to ${dshVersion}`);

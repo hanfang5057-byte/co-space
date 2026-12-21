@@ -266,6 +266,14 @@ async function verifyDownloads(
   return { version: latest.companionVersion, manifest };
 }
 
+/** Verify a deployed or mirrored Companion tree through read-only HTTP GETs. */
+export async function verifyPublishedCompanionDownloads(
+  baseUrl: string,
+  options?: VerifyOptions,
+): Promise<VerifiedDownloads> {
+  return verifyDownloads(httpSource(baseUrl), options);
+}
+
 /** Verify the local installer files and any associated signed update metadata. */
 export async function verifyLocalCompanionDownloads(
   directory: string,

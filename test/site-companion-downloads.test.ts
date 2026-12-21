@@ -57,7 +57,11 @@ test('the site release requires a complete Companion tree and preserves the last
       ],
       {
         cwd: fixture,
-        env: { ...process.env, COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey },
+        env: {
+          ...process.env,
+          COSPACE_SITE_COMMIT: 'a'.repeat(40),
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey,
+        },
         encoding: 'utf8',
         timeout: 30_000,
       },

@@ -8,6 +8,15 @@
 
 Makers 使用 [fetch-companion-assets.mts](../scripts/fetch-companion-assets.mts) 下载与当前版本标记一致的资产。默认访问 GitHub API 和 Release 下载地址。网络出口受限时，可在有网络的环境构建后上传静态产物，或用 `--base https://<镜像>/<tag>` 指向包含同一套 Release 文件的镜像。
 
+## 部署入口与平台配置核实
+
+仓库内没有 EdgeOne Makers 项目配置、部署凭据或自动部署 workflow，因此无法从代码读取并确认线上项目的关联分支、触发方式、构建镜像和缓存规则；这些平台配置标记为**待核实**，不得根据文件 `Last-Modified` 推断部署者。
+
+已明确的两种交付路径：
+
+- **Git 构建**：Makers 连接本仓库，选择已包含对应发行版下载树的分支，使用 Node 24 执行下方构建命令，输出目录为 `apps/site/dist`。部署后的 `site-release.json` 必须记录该次来源提交 `sourceCommit`。
+- **手动上传静态产物**：在可信检出的已准备发行版分支上本地执行同一构建命令，再上传整个 `apps/site/dist`。不要只替换页面或部分下载文件；回退也必须恢复完整目录。
+
 ## 2. 配置域名
 
 先在 Makers 项目绑定站点域名。域名变更时，在仓库根目录运行以下命令，然后按下一节重建并部署。
@@ -33,27 +42,39 @@ node scripts/fetch-companion-assets.mts
 npm run build:browser-extension
 npm run build:site:release -- --base-url https://<最终域名>/
 node scripts/verify-companion-assets.mts --dir apps/site/dist/downloads/browser-companion
-node scripts/verify-site-install-command.mts --built --wait-for-registry
+node scripts/verify-site-install-command.mts --built --wait-for-registry --rehearse
 ```
 
-发布构建在替换 `apps/site/dist` 前验证五个平台归档、校验文件、版本指针和 skill。开发预览用 `npm run build:site`，没有下载目录时可以生成待发布页面。站点默认从 npm 获取 `dsh-plugin-space` 的稳定版本，用于中英文安装命令。仅本地离线检查时可传 `--offline`，用仓库版本标记生成。扩展构建提供站点使用的 ZIP，缺少 ZIP 时站点显示从源码构建的入口。
+Windows 上 `--rehearse` 会通过真实 PowerShell 安装器写入当前用户 HKCU 的浏览器注册表，禁止在日常账号直接运行。只能在一次性 GitHub-hosted Windows runner（CI 自动识别），或在明确的一次性 Windows 账号中设置 `COSPACE_REHEARSAL_DISPOSABLE_WINDOWS=1` 后运行；演练开始前发现已有 CoSpace 注册、卸载失败、安装目录残留或注册表未清理都会让演练失败。
+
+发布构建写入 `site-release.json`，绑定来源提交、DSH 版本、扩展版本与 ZIP 摘要、Companion 版本及 `manifest.json`/`latest.json` 摘要、两种安装脚本摘要和两份页面摘要；发布构建要求完整 40 位提交（Git 检出自动读取，离线环境可用 `COSPACE_SITE_COMMIT` 显式指定）。发布构建在替换 `apps/site/dist` 前验证五个平台归档、校验文件、版本指针和 skill。脚本单改后也必须重新走候选包构建与摘要绑定；构建或 `verify-site-install-command.mts --built` 会在安装脚本摘要、版本或内嵌的归档/Skill 摘要不匹配时阻断。`--rehearse` 会在隔离用户目录中直接执行最终 `apps/site/dist/install/` 里的安装脚本，从本地只读服务安装同一份候选包并核对已安装版本，同时确认版本不符、缺少归档和损坏摘要都在写入前阻断；这台机器没有可用候选包或安装器失败时必须在上线前修复。开发预览用 `npm run build:site`，没有下载目录时可以生成待发布页面。站点默认从 npm 获取 `dsh-plugin-space` 的稳定版本，用于中英文安装命令。仅本地离线检查时可传 `--offline`，用仓库版本标记生成。扩展构建提供站点使用的 ZIP，缺少 ZIP 时站点显示从源码构建的入口。
 
 部署时原样保留 `apps/site/dist/downloads/` 下的归档、校验文件、JSON、签名及 skill。保持同一版本路径的资产内容不可变。Makers 的文件大小、文件数、响应头和缓存行为以实际部署验收为准。
 
 ## 4. 验收部署
 
-将 `BASE` 设为实际发布地址，再验证安装入口及 Companion 资产。
+上线前已在第 3 节用最终站点目录里的脚本和同一份候选包完成隔离安装；部署后将 `BASE` 设为实际发布地址，只执行只读 GET 核对最终页面、双语入口、版本指针、安装脚本摘要和 Companion 资产；以下命令不会修改生产配置或重发历史资产。
 
 ```sh
 BASE=https://<最终域名>
+node scripts/verify-site-install-command.mts --base "$BASE" --wait-for-registry
+node scripts/verify-companion-assets.mts --base "$BASE/downloads/browser-companion"
+curl -fsS "$BASE/site-release.json"
 curl -fsS "$BASE/downloads/browser-companion/latest.txt"
 curl -fsS "$BASE/downloads/browser-companion/latest.json"
 curl -fsSI "$BASE/install/install.sh"
 curl -fsSI "$BASE/install/install.ps1"
-node scripts/verify-companion-assets.mts --base "$BASE/downloads/browser-companion"
 ```
 
-打开站点的中文和英文入口，检查 DSH 安装命令、扩展下载和 Agent 安装说明。再在干净浏览器配置中走一次 [Rust Companion 安装流程](../apps/cospace-companion/README.md#install)，用 `cospace-companion doctor --json` 核对注册状态，并在扩展弹窗验证桥接可用。商店扩展 ID 可用后，按 [Companion 命令与浏览器注册说明](../apps/cospace-companion/README.md#commands)维护。
+`verify-site-install-command.mts --base` 会读取实际服务的 `/` 与 `/en/`、`site-release.json`、两种安装脚本和全部下载链接，并把摘要、DSH/扩展/Companion 版本和 `latest.txt`/`latest.json` 指针逐项对齐；出现缓存混版时会指出具体路径与期望/实际值。发布校验还要求记录里的 Companion 和扩展版本与页面实际下载入口同时存在或同时缺席，记录缺失却仍展示下载入口会立即失败。保存 `site-release.json` 中的 `sourceCommit` 作为上线回读记录。
+
+打开站点的中文和英文入口，核对 DSH 安装命令、扩展下载和 Agent 安装说明文本。浏览器扩展如果走商店分发，另外在干净浏览器配置中验证扩展安装与弹窗桥接状态；Companion 安装本身不再留到上线后补验。商店扩展 ID 可用后，按 [Companion 命令与浏览器注册说明](../apps/cospace-companion/README.md#commands)维护。
+
+### 缓存混版与回退演练
+
+在部署前保留一份已通过本地验收的完整 `apps/site/dist` 快照及其 `site-release.json`。回退只能整目录恢复上一个已验证快照，禁止只回退页面、脚本或单个下载文件。
+
+本地演练：用任意静态服务器托管一个快照副本，运行 `node scripts/verify-site-install-command.mts --base http://127.0.0.1:<port>/`（不传 `--wait-for-registry`，离线固定版本可验收）。随后模拟 CDN 缓存混版（例如仅把 `downloads/browser-companion/latest.txt` 改为旧版本，或仅把英文页面换成另一 DSH 版本），命令必须失败并报告具体文件与版本差异；再恢复整个上一份已验证快照，命令重新通过。之后按同样方式检查真实部署地址。
 
 ## 首装信任边界与离线复验
 
