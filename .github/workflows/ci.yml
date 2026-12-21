@@ -19,6 +19,8 @@ on:
       - 'assets/**'
       - 'packages/**'
       - 'scripts/**'
+      - 'scripts/residue-baseline.json'
+      - 'knip.json'
       - 'test/**'
       - 'release/browser-extension-version.json'
       - 'release/agent-co-space-version.json'
@@ -106,6 +108,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-workspace-format-cache-node24-
       - run: node scripts/check-workspace.mts --stage static-checks
+        env:
+          COSPACE_RESIDUE_BASE: ${{ github.event.pull_request.base.sha }}
 
   static-types:
     name: TypeScript and lint checks
