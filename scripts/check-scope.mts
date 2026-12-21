@@ -64,7 +64,7 @@ const scopes: Record<string, string[]> = {
   installer: [rootTests('{install-*,release-install}')],
   tooling: [
     rootTests(
-      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,check-residue,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,typed-service-*}',
+      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,check-residue,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,release-tag,skill-lifecycle,typed-service-*}',
     ),
   ],
 };
@@ -169,6 +169,7 @@ const toolingBTests = new Set([
   'test/npm-prefer-online',
   'test/release-install',
   'test/release-manifest',
+  'test/release-tag',
   'test/review-api-contract',
   'test/semver-order',
   'test/send-target',

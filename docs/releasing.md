@@ -53,6 +53,19 @@ from that Release in the Chrome Web Store Developer Dashboard. Store review and
 rollout remain controlled by Google; a public GitHub Release records the exact
 artifact, not store approval.
 
+After a candidate draft is prepared, maintainers can verify it and create the
+annotated local tag with:
+
+```sh
+npm run release:tag -- <dsh|companion|extension> [version]
+```
+
+Add `--push` to push the tag immediately after verification. The command checks
+the draft release identity, manifest, exact asset bytes and GitHub provenance,
+refuses existing tags, verifies the candidate commit is reachable from
+`origin/main`, and creates the annotated tag at that exact commit. Pushing the
+protected tag remains the publication approval.
+
 A draft extension candidate is only compatible with the tag-triggered publisher
 when the tag points to a commit that contains `.github/workflows/publish-browser-extension.yml`'s `extension-v*` trigger, and when the draft's `targetCommitish`, `release-candidate.json` `commit`, and provenance all equal that same commit. A draft prepared before that workflow reached `main` (including the unreleased `extension-v0.1.9` draft from `8cf0db27`) cannot be approved by tagging its old commit or by pointing the tag at a newer commit:
 
