@@ -124,6 +124,7 @@ const checkTasks: Task[] = [
     args: ['scripts/sync-install-commands.mts', '--check'],
   },
   { name: 'check:copy', command: node, args: ['scripts/check-copy.mts'] },
+  { name: 'check:residue', command: node, args: ['scripts/check-residue.mts'] },
 ];
 
 const staticTasks: Task[] = [...typecheckTasks, ...checkTasks];
