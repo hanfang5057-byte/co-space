@@ -60,11 +60,14 @@ annotated local tag with:
 npm run release:tag -- <dsh|companion|extension> [version]
 ```
 
-Add `--push` to push the tag immediately after verification. The command checks
-the draft release identity, manifest, exact asset bytes and GitHub provenance,
-refuses existing tags, verifies the candidate commit is reachable from
-`origin/main`, and creates the annotated tag at that exact commit. Pushing the
-protected tag remains the publication approval.
+Add `--push` to push the tag immediately after verification. The command resolves
+one GitHub repository from the Git fetch/push targets, passes it to every GitHub
+API and provenance check, rejects mismatched Git targets, checks the draft
+release identity, manifest, exact asset bytes, GitHub provenance, candidate
+version marker and tag-triggered publisher workflow, refuses existing tags,
+verifies the candidate commit is reachable from `origin/main`, and creates the
+annotated tag at that exact commit. Pushing the protected tag remains the
+publication approval.
 
 A draft extension candidate is only compatible with the tag-triggered publisher
 when the tag points to a commit that contains `.github/workflows/publish-browser-extension.yml`'s `extension-v*` trigger, and when the draft's `targetCommitish`, `release-candidate.json` `commit`, and provenance all equal that same commit. A draft prepared before that workflow reached `main` (including the unreleased `extension-v0.1.9` draft from `8cf0db27`) cannot be approved by tagging its old commit or by pointing the tag at a newer commit:

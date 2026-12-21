@@ -6,12 +6,14 @@
  *   npm run release:tag -- <dsh|companion|extension> [version] [--push]
  *
  * The candidate draft must be a draft GitHub Release whose target commit equals
- * the manifest commit and whose downloaded assets match the manifest and GitHub
- * artifact attestations. The local annotated tag is created only after every
- * check passes. Pushing the protected tag remains an explicit approval step.
+ * the manifest commit, whose downloaded files match the manifest and GitHub
+ * artifact attestations, and whose commit contains the matching version marker
+ * and a tag-triggered publisher workflow. The local annotated tag is created
+ * only after every check passes; pushing the protected tag remains an explicit
+ * approval step.
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,21 +29,36 @@ import {
 
 const root = path.resolve(import.meta.dirname, '..');
 const PRODUCT_CONFIG: Readonly<
-  Record<ReleaseProduct, { markerPath: string; workflowPath: string; label: string }>
+  Record<
+    ReleaseProduct,
+    {
+      markerPath: string;
+      prepareWorkflowPath: string;
+      publishWorkflowPath: string;
+      tagPrefix: string;
+      label: string;
+    }
+  >
 > = {
   dsh: {
     markerPath: 'release/npm-version.json',
-    workflowPath: '.github/workflows/prepare-dsh.yml',
+    prepareWorkflowPath: '.github/workflows/prepare-dsh.yml',
+    publishWorkflowPath: '.github/workflows/publish-dsh.yml',
+    tagPrefix: 'dsh-v',
     label: 'DSH plugin',
   },
   companion: {
     markerPath: 'release/cospace-companion-version.json',
-    workflowPath: '.github/workflows/build-companion.yml',
+    prepareWorkflowPath: '.github/workflows/build-companion.yml',
+    publishWorkflowPath: '.github/workflows/publish-companion.yml',
+    tagPrefix: 'companion-v',
     label: 'CoSpace Companion',
   },
   extension: {
     markerPath: 'release/browser-extension-version.json',
-    workflowPath: '.github/workflows/prepare-browser-extension.yml',
+    prepareWorkflowPath: '.github/workflows/prepare-browser-extension.yml',
+    publishWorkflowPath: '.github/workflows/publish-browser-extension.yml',
+    tagPrefix: 'extension-v',
     label: 'CoSpace Browser Extension',
   },
 };
@@ -103,6 +120,19 @@ export function verifyCandidateDirectory(
   return manifest;
 }
 
+export function parseGitHubRepository(remote: string): string {
+  const normalized = remote
+    .trim()
+    .replace(/\/+$/u, '')
+    .replace(/\.git$/u, '');
+  const match =
+    /^(?:https?:\/\/|ssh:\/\/)(?:[^@/]+@)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/u.exec(
+      normalized,
+    ) ?? /^git@github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/u.exec(normalized);
+  if (!match) throw new Error('Git origin must point to a GitHub repository in owner/name form');
+  return `${match[1]}/${match[2]}`;
+}
+
 function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv): string {
   const result = spawnSync(command, args, {
     cwd: root,
@@ -129,25 +159,38 @@ function ghToken(env: NodeJS.ProcessEnv): string {
   return result.stdout.trim();
 }
 
-function repositoryName(env: NodeJS.ProcessEnv): string {
-  const configured = env.GITHUB_REPOSITORY?.trim();
-  if (configured) {
-    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(configured))
-      throw new Error('GITHUB_REPOSITORY must be owner/name');
-    return configured;
-  }
-  const value = run(
-    'gh',
-    ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'],
-    env,
-  ).trim();
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value))
-    throw new Error('Could not resolve the GitHub repository');
-  return value;
+function gitConfigValues(key: string): string[] {
+  const result = spawnSync('git', ['config', '--get-all', key], { cwd: root, encoding: 'utf8' });
+  if (result.error) throw new Error(`git config failed: ${result.error.message}`);
+  if (result.status === 1) return [];
+  if (result.status !== 0) throw new Error(`git config could not read ${key}`);
+  return result.stdout
+    .split(/\r?\n/u)
+    .map((value) => value.trim())
+    .filter(Boolean);
 }
 
-function releaseView(tag: string, env: NodeJS.ProcessEnv) {
-  const raw = run('gh', ['release', 'view', tag, '--json', 'isDraft,targetCommitish'], env);
+function releaseRepository(): string {
+  const fetchUrls = gitConfigValues('remote.origin.url');
+  if (fetchUrls.length !== 1) throw new Error('Git remote origin must have exactly one fetch URL');
+  const fetchRepository = parseGitHubRepository(fetchUrls[0]!);
+  const configuredPushUrls = gitConfigValues('remote.origin.pushurl');
+  const pushRepositories = (configuredPushUrls.length > 0 ? configuredPushUrls : fetchUrls).map(
+    parseGitHubRepository,
+  );
+  if (pushRepositories.some((repository) => repository !== fetchRepository))
+    throw new Error(
+      `Git fetch target ${fetchRepository} and push target(s) ${pushRepositories.join(', ')} mismatch`,
+    );
+  return fetchRepository;
+}
+
+function releaseView(tag: string, repository: string, env: NodeJS.ProcessEnv) {
+  const raw = run(
+    'gh',
+    ['release', 'view', tag, '--repo', repository, '--json', 'isDraft,targetCommitish'],
+    env,
+  );
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -165,9 +208,58 @@ function releaseView(tag: string, env: NodeJS.ProcessEnv) {
   const release = parsed as { isDraft: boolean; targetCommitish: string };
   if (!release.isDraft)
     throw new Error(`Release ${tag} is already public; refusing to tag it again`);
-  if (!/^[0-9a-f]{40}$/.test(release.targetCommitish))
+  if (!/^[0-9a-f]{40}$/u.test(release.targetCommitish))
     throw new Error(`Release ${tag} target commit is invalid`);
   return release;
+}
+
+function commitFile(commit: string, file: string): string {
+  const result = spawnSync('git', ['show', `${commit}:${file}`], { cwd: root, encoding: 'utf8' });
+  if (result.error) throw new Error(`git show failed: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`Candidate commit ${commit} is missing ${file}`);
+  return result.stdout;
+}
+
+/** Reject candidates whose commit cannot publish through its own tag workflow. */
+export function verifyCandidateCommit(
+  commit: string,
+  product: ReleaseProduct,
+  version: string,
+): void {
+  const config = PRODUCT_CONFIG[assertProduct(product)];
+  let marker: unknown;
+  try {
+    marker = JSON.parse(commitFile(commit, config.markerPath));
+  } catch {
+    throw new Error(`Candidate commit ${commit} marker ${config.markerPath} is not valid JSON`);
+  }
+  if (
+    marker === null ||
+    typeof marker !== 'object' ||
+    Array.isArray(marker) ||
+    typeof (marker as { version?: unknown }).version !== 'string' ||
+    (marker as { version: string }).version !== version
+  )
+    throw new Error(
+      `Candidate commit ${commit} marker version in ${config.markerPath} does not match ${version}`,
+    );
+  const workflow = commitFile(commit, config.publishWorkflowPath);
+  const trigger = new RegExp(
+    `(?:^|\\n)on:\\s*\\n\\s*push:\\s*\\n\\s*tags:\\s*\\n\\s*-\\s*['"]?${config.tagPrefix}\\*['"]?\\s*(?:\\n|$)`,
+    'u',
+  );
+  if (!trigger.test(workflow))
+    throw new Error(
+      `Candidate commit ${commit} publisher does not have the ${config.tagPrefix}* tag trigger`,
+    );
+  if (
+    workflow.includes('git cat-file -t') ||
+    !workflow.includes('git/ref/tags/') ||
+    !workflow.includes('git/tags/')
+  )
+    throw new Error(
+      `Candidate commit ${commit} publisher does not verify annotated tags through GitHub API`,
+    );
 }
 
 function main(): void {
@@ -183,7 +275,7 @@ function main(): void {
       ).version,
     );
   const tag = releaseTag(args.product, version);
-
+  const repository = releaseRepository();
   const baseEnv = { ...process.env, GH_TOKEN: ghToken(process.env) };
   const existingLocal = spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`], {
     cwd: root,
@@ -198,18 +290,31 @@ function main(): void {
   );
   if (existingRemote.trim()) throw new Error(`Refusing to overwrite existing remote tag ${tag}`);
 
-  const release = releaseView(tag, baseEnv);
+  const release = releaseView(tag, repository, baseEnv);
   const commit = release.targetCommitish;
+  run('git', ['fetch', '--no-tags', 'origin', 'main'], process.env);
+  const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', commit, 'origin/main'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  if (ancestor.error) throw new Error(`git merge-base failed: ${ancestor.error.message}`);
+  if (ancestor.status !== 0)
+    throw new Error(`Candidate commit ${commit} is not reachable from origin/main`);
+  verifyCandidateCommit(commit, args.product, version);
+
   const work = mkdtempSync(path.join(tmpdir(), `cospace-release-${tag}-`));
   try {
-    run('gh', ['release', 'download', tag, '--dir', work, '--clobber'], baseEnv);
+    run(
+      'gh',
+      ['release', 'download', tag, '--repo', repository, '--dir', work, '--clobber'],
+      baseEnv,
+    );
     const manifest = verifyCandidateDirectory(work, {
       product: args.product,
       version,
       tag,
       commit,
     });
-    const repository = repositoryName(baseEnv);
     const files = readdirSync(work, { withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => entry.name)
@@ -221,7 +326,7 @@ function main(): void {
           'scripts/verify-release-provenance.mts',
           path.join(work, file),
           repository,
-          config.workflowPath,
+          config.prepareWorkflowPath,
           'refs/heads/main',
           commit,
         ],
@@ -230,22 +335,13 @@ function main(): void {
       console.log(`Verified provenance: ${file}`);
     }
     console.log(
-      `Verified draft ${tag}: ${manifest.assets.length} asset(s), commit ${commit}, provenance from ${config.workflowPath}`,
+      `Verified draft ${tag}: ${manifest.assets.length} asset(s), commit ${commit}, provenance from ${config.prepareWorkflowPath}`,
     );
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 
-  run('git', ['fetch', '--no-tags', 'origin', 'main'], process.env);
-  const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', commit, 'origin/main'], {
-    cwd: root,
-    encoding: 'utf8',
-  });
-  if (ancestor.error) throw new Error(`git merge-base failed: ${ancestor.error.message}`);
-  if (ancestor.status !== 0)
-    throw new Error(`Candidate commit ${commit} is not reachable from origin/main`);
-
-  run('git', ['tag', '-a', tag, commit, '-m', tagMessage(args.product, version)], baseEnv);
+  run('git', ['tag', '-a', tag, commit, '-m', tagMessage(args.product, version)], process.env);
   console.log(`Created annotated tag ${tag} at ${commit}`);
   if (args.push) {
     run('git', ['push', 'origin', tag], process.env);
@@ -255,7 +351,7 @@ function main(): void {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     main();
   } catch (error) {
