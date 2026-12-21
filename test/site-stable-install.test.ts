@@ -16,6 +16,7 @@ import {
 import { evaluatePage, focusPage, openTab } from '../scripts/lib/cdp-page.mts';
 import { renderStableSite, validateStableSite } from '../scripts/site-install-policy.mts';
 import {
+  assertDisposableWindowsRehearsal,
   rehearseSiteInstallation,
   verifyBuiltSite,
   verifyPublishedSite,
@@ -732,3 +733,31 @@ test(
     assert.deepEqual(result.blocked, ['missing', 'bad-digest', 'version-mismatch']);
   },
 );
+
+test('Windows installer rehearsal requires a disposable runner or explicit disposable account', () => {
+  assert.doesNotThrow(() => assertDisposableWindowsRehearsal('darwin', {}));
+  assert.doesNotThrow(() => assertDisposableWindowsRehearsal('linux', {}));
+  assert.throws(
+    () => assertDisposableWindowsRehearsal('win32', {}),
+    /Windows site install rehearsal.*disposable/iu,
+  );
+  assert.throws(
+    () =>
+      assertDisposableWindowsRehearsal('win32', {
+        GITHUB_ACTIONS: 'true',
+        RUNNER_ENVIRONMENT: 'self-hosted',
+      }),
+    /disposable/iu,
+  );
+  assert.doesNotThrow(() =>
+    assertDisposableWindowsRehearsal('win32', {
+      GITHUB_ACTIONS: 'true',
+      RUNNER_ENVIRONMENT: 'github-hosted',
+    }),
+  );
+  assert.doesNotThrow(() =>
+    assertDisposableWindowsRehearsal('win32', {
+      COSPACE_REHEARSAL_DISPOSABLE_WINDOWS: '1',
+    }),
+  );
+});

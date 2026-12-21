@@ -571,6 +571,20 @@ function rehearsalPlatform(): RehearsalPlatform {
 
 type RehearsalFault = 'none' | 'missing' | 'bad-digest' | 'version-mismatch';
 
+/** Reject Windows rehearsal on a normal account because install.ps1 writes HKCU. */
+export function assertDisposableWindowsRehearsal(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  if (platform !== 'win32') return;
+  const hosted = env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted';
+  const acknowledged = env.COSPACE_REHEARSAL_DISPOSABLE_WINDOWS === '1';
+  if (!hosted && !acknowledged)
+    throw new Error(
+      'Windows site install rehearsal writes real HKCU browser registrations. Run it only on a disposable GitHub-hosted Windows runner or in a disposable Windows account with COSPACE_REHEARSAL_DISPOSABLE_WINDOWS=1.',
+    );
+}
+
 async function rehearsalServer(
   siteDirectory: string,
   versions: { readonly expected: string; readonly wrong: string },
@@ -741,6 +755,54 @@ async function runRehearsalInstaller(
   return runRehearsalCommand('powershell.exe', args, fallbackEnv);
 }
 
+const REHEARSAL_WINDOWS_REGISTRY_KEYS = [
+  'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.cospace.review_bridge',
+  'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.cospace.review_bridge',
+  'HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\com.cospace.review_bridge',
+  'HKCU\\Software\\Chromium\\NativeMessagingHosts\\com.cospace.review_bridge',
+] as const;
+
+async function windowsRehearsalRegistrations(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const present: string[] = [];
+  for (const key of REHEARSAL_WINDOWS_REGISTRY_KEYS) {
+    const result = await runRehearsalCommand('reg.exe', ['query', key, '/ve'], env, 10_000);
+    if (result.status === 0) {
+      present.push(key);
+      continue;
+    }
+    if (result.status === 1) continue;
+    throw new Error(
+      `Cannot inspect Windows browser registration ${key}: ${
+        result.output.trim() || `exit ${String(result.status)}`
+      }`,
+    );
+  }
+  return present;
+}
+
+async function cleanupRehearsalInstall(
+  script: string,
+  platform: RehearsalPlatform,
+  env: NodeJS.ProcessEnv,
+  entry: string,
+): Promise<string | null> {
+  const problems: string[] = [];
+  const uninstall = await runRehearsalInstaller(script, platform, env, { uninstall: true });
+  if (uninstall.status !== 0) {
+    problems.push(`uninstall failed (${String(uninstall.status)}): ${uninstall.output.trim()}`);
+  }
+  if (existsSync(entry)) problems.push(`installed entry remains at ${entry}`);
+  if (platform.os === 'windows') {
+    try {
+      const remaining = await windowsRehearsalRegistrations(env);
+      if (remaining.length) problems.push(`browser registrations remain: ${remaining.join(', ')}`);
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  return problems.length > 0 ? problems.join('; ') : null;
+}
+
 /**
  * Run the rendered installer from the final site output against its served
  * candidate downloads in an isolated home. The positive install must report the
@@ -757,6 +819,14 @@ export async function rehearseSiteInstallation(
     throw new Error('Site installer rehearsal requires a recorded Companion download');
   const version = verified.record.companion.version;
   const platform = rehearsalPlatform();
+  assertDisposableWindowsRehearsal(process.platform, process.env);
+  if (platform.os === 'windows') {
+    const existing = await windowsRehearsalRegistrations(process.env);
+    if (existing.length > 0)
+      throw new Error(
+        `Windows site install rehearsal requires no existing CoSpace browser registrations; found ${existing.join(', ')}`,
+      );
+  }
   const wrongVersion = version === '0.0.1' ? '0.0.2' : '0.0.1';
   const script = path.join(
     directory,
@@ -773,19 +843,17 @@ export async function rehearseSiteInstallation(
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-rehearsal-'));
   const report = options.report ?? (() => {});
   const blocked: string[] = [];
+  let preserveRoot = false;
   try {
     const positive = await isolatedRehearsalHome(root, 'positive', platform);
+    const positiveEnv = {
+      ...positive.env,
+      COSPACE_SITE_BASE: server.base,
+    };
     server.setFault('none');
-    const install = await runRehearsalInstaller(
-      script,
-      platform,
-      {
-        ...positive.env,
-        COSPACE_SITE_BASE: server.base,
-      },
-      { version },
-    );
+    let positiveError: unknown;
     try {
+      const install = await runRehearsalInstaller(script, platform, positiveEnv, { version });
       if (install.status !== 0)
         throw new Error(`Built site installer failed: ${install.output.trim()}`);
       if (!existsSync(positive.entry))
@@ -793,7 +861,7 @@ export async function rehearseSiteInstallation(
       const reported = await runRehearsalCommand(
         positive.entry,
         ['--version'],
-        { ...positive.env, COSPACE_SITE_BASE: server.base },
+        positiveEnv,
         15_000,
       );
       if (reported.status !== 0 || reported.output.trim() !== version)
@@ -801,17 +869,24 @@ export async function rehearseSiteInstallation(
           `Installed Companion reported version ${JSON.stringify(reported.output.trim())}; expected ${version}`,
         );
       report(`Rehearsed built site installer with Companion ${version}`);
-    } finally {
-      await runRehearsalInstaller(
-        script,
-        platform,
-        {
-          ...positive.env,
-          COSPACE_SITE_BASE: server.base,
-        },
-        { uninstall: true },
+    } catch (error) {
+      positiveError = error;
+    }
+    const cleanupProblem = await cleanupRehearsalInstall(
+      script,
+      platform,
+      positiveEnv,
+      positive.entry,
+    );
+    if (cleanupProblem) {
+      preserveRoot = true;
+      const detail = positiveError instanceof Error ? `${positiveError.message}; ` : '';
+      throw new Error(
+        `${detail}built site installer cleanup failed: ${cleanupProblem}` +
+          (platform.os === 'windows' ? `; kept intended install root at ${positive.entry}` : ''),
       );
     }
+    if (positiveError) throw positiveError;
 
     const scenarios = [
       {
@@ -852,10 +927,17 @@ export async function rehearseSiteInstallation(
         throw new Error(`Built site installer leaked an entry after ${scenario.name}`);
       blocked.push(scenario.name);
     }
+    if (platform.os === 'windows') {
+      const remaining = await windowsRehearsalRegistrations(process.env);
+      if (remaining.length > 0)
+        throw new Error(
+          `Windows site install rehearsal left browser registrations: ${remaining.join(', ')}`,
+        );
+    }
     return { version, blocked };
   } finally {
     await server.close();
-    await rm(root, { recursive: true, force: true });
+    if (!preserveRoot) await rm(root, { recursive: true, force: true });
   }
 }
 
