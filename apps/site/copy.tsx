@@ -137,7 +137,7 @@ const ZH: SiteCopy = {
       lead: '独立的 Chromium 浏览器扩展，文档保存在当前浏览器中。安装后可在扩展内连接本机 Companion，让 AI 助手提出修改建议。',
       installLabel: '从 Chrome 应用商店安装',
       installNote: '安装后，在扩展弹窗中按指引连接本机 Companion。',
-      zipLabel: '下载 ZIP 手动安装',
+      zipLabel: '在 GitHub Releases 下载 ZIP',
     },
   },
   use: {
@@ -232,7 +232,7 @@ const EN: SiteCopy = {
       lead: 'A standalone Chromium extension with documents stored in this browser. After installing, connect the local Companion in the extension to let your AI assistant suggest edits.',
       installLabel: 'Install from Chrome Web Store',
       installNote: 'After installing, follow the extension popup to connect the local Companion.',
-      zipLabel: 'Download ZIP for manual install',
+      zipLabel: 'Download ZIP from GitHub Releases',
     },
   },
   use: {

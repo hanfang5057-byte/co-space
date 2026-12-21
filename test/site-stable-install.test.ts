@@ -34,7 +34,9 @@ interface BuiltSite {
 let fixtureSite: Promise<BuiltSite> | undefined;
 let builtSite: Promise<BuiltSite> | undefined;
 
-async function buildFixtureSite(): Promise<string> {
+async function buildFixtureSite(
+  options: { extensionVersion?: string; includeExtensionArchive?: boolean } = {},
+): Promise<string> {
   const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-fixture-'));
   process.once('exit', () => rmSync(fixture, { recursive: true, force: true }));
   for (const relative of [
@@ -81,16 +83,21 @@ exit 0
     output: path.join(fixture, 'apps/site/downloads/browser-companion'),
     version: '1.2.3',
   });
-  const marker = JSON.parse(
-    await readFile(path.join(fixture, 'release/browser-extension-version.json'), 'utf8'),
-  ) as { version: string };
-  const extension = path.join(fixture, 'apps/browser-extension/dist');
-  await mkdir(path.join(extension, 'unpacked'), { recursive: true });
-  await writeFile(
-    path.join(extension, 'unpacked/manifest.json'),
-    JSON.stringify({ manifest_version: 3, name: 'CoSpace', version: marker.version }),
-  );
-  await writeFile(path.join(extension, 'cospace-browser-extension.zip'), 'fixture extension zip');
+  const markerPath = path.join(fixture, 'release/browser-extension-version.json');
+  const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { version: string };
+  if (options.extensionVersion) {
+    marker.version = options.extensionVersion;
+    await writeFile(markerPath, `${JSON.stringify(marker, null, 2)}\n`);
+  }
+  if (options.includeExtensionArchive !== false) {
+    const extension = path.join(fixture, 'apps/browser-extension/dist');
+    await mkdir(path.join(extension, 'unpacked'), { recursive: true });
+    await writeFile(
+      path.join(extension, 'unpacked/manifest.json'),
+      JSON.stringify({ manifest_version: 3, name: 'CoSpace', version: marker.version }),
+    );
+    await writeFile(path.join(extension, 'cospace-browser-extension.zip'), 'fixture extension zip');
+  }
   const keys = generateKeyPairSync('ed25519');
   await writeFile(
     path.join(release.directory, 'manifest.sig'),
@@ -388,14 +395,7 @@ test(
   async () => {
     if (!siteChrome) throw new Error('A Chromium executable is unavailable');
     const { version } = await ensureBuiltSite();
-    const extensionVersion = (
-      JSON.parse(
-        await readFile(path.join(root, 'release/browser-extension-version.json'), 'utf8'),
-      ) as {
-        version: string;
-      }
-    ).version;
-    const expectedZipUrl = `https://github.com/hanfang5057-byte/co-space/releases/download/extension-v${extensionVersion}/cospace-browser-extension-v${extensionVersion}.zip`;
+    const expectedZipUrl = 'https://github.com/hanfang5057-byte/co-space/releases';
     await withStaticSite((await ensureBuiltSite()).directory, async (base) => {
       await withSiteBrowser(base, async (browserPort) => {
         const port = String(browserPort);
@@ -510,7 +510,9 @@ test(
             assert.equal(browserCard.zipHref, expectedZipUrl);
             assert.match(
               browserCard.zipText,
-              language === 'zh' ? /下载 ZIP 手动安装/u : /Download ZIP for manual install/u,
+              language === 'zh'
+                ? /在 GitHub Releases 下载 ZIP/u
+                : /Download ZIP from GitHub Releases/u,
             );
             assert.equal(browserCard.steps, 0, `${language} browser card still has manual steps`);
           } finally {
@@ -524,22 +526,11 @@ test(
 
 test('offline fixture site keeps published downloads without rendering manual install steps', async () => {
   const { directory, html } = await ensureFixtureSite();
-  const extensionVersion = (
-    JSON.parse(
-      await readFile(path.join(root, 'release/browser-extension-version.json'), 'utf8'),
-    ) as {
-      version: string;
-    }
-  ).version;
   for (const page of Object.values(html)) {
     assert.doesNotMatch(page, /<pre>/u);
     assert.doesNotMatch(page, /downloads\/browser-(?:companion|extension)/u);
     assert.doesNotMatch(page, /class="[^"]*(?:guide|downloads|store-link)[^"]*"/u);
-    assert.ok(
-      page.includes(
-        `https://github.com/hanfang5057-byte/co-space/releases/download/extension-v${extensionVersion}/cospace-browser-extension-v${extensionVersion}.zip`,
-      ),
-    );
+    assert.ok(page.includes('href="https://github.com/hanfang5057-byte/co-space/releases"'));
   }
   assert.ok(
     existsSync(
@@ -550,6 +541,31 @@ test('offline fixture site keeps published downloads without rendering manual in
     await readFile(path.join(directory, 'downloads/browser-companion/1.2.3/manifest.json'), 'utf8'),
   ) as { assets?: unknown[] };
   assert.ok((manifest.assets?.length ?? 0) >= 5);
+});
+
+test('ZIP fallback stays on public Releases when main is ahead of the published ZIP', async () => {
+  const previousPublicKey = process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+  let fixture: string | undefined;
+  try {
+    fixture = await buildFixtureSite({
+      extensionVersion: '0.1.10',
+      includeExtensionArchive: false,
+    });
+    const { html } = await readBuiltSite(path.join(fixture, 'apps/site/dist'));
+    for (const [language, page] of Object.entries(html)) {
+      assert.ok(page.includes('href="https://github.com/hanfang5057-byte/co-space/releases"'));
+      assert.doesNotMatch(page, /releases\/download/u);
+      assert.doesNotMatch(page, /extension-v0\.1\.10/u);
+      assert.match(
+        page,
+        language === 'zh' ? /在 GitHub Releases 下载 ZIP/u : /Download ZIP from GitHub Releases/u,
+      );
+    }
+  } finally {
+    if (previousPublicKey === undefined) delete process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+    else process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX = previousPublicKey;
+    if (fixture) await rm(fixture, { recursive: true, force: true });
+  }
 });
 
 test(
