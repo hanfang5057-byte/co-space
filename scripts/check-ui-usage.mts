@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse, type DefaultTreeAdapterMap } from 'parse5';
+import { parse, parseFragment, type DefaultTreeAdapterMap } from 'parse5';
 import postcss from 'postcss';
 import selectors from 'postcss-selector-parser';
 import ts from 'typescript';
@@ -14,6 +14,9 @@ interface Definition {
   external?: string;
 }
 const roots = ['packages/review-ui/src', 'apps/browser-extension', 'adapters/dsh', 'apps/site'];
+// Third-party Milkdown Crepe list-item DOM classes. Only selectors nested
+// beneath a Milkdown/editor marker may classify these as external DOM.
+const MILKDOWN_LIST_ITEM_CLASSES = new Set(['bullet', 'children', 'list-item']);
 const production = (path: string) =>
   roots.some((root) => path.startsWith(root + '/')) &&
   !/(^|\/)(tests?|fixtures|dist|node_modules|scripts|_locales)\/|\.(test|spec|generated)\./.test(
@@ -165,15 +168,24 @@ export function scanUsage(files: Map<string, string>) {
         n.arguments.forEach(read);
       }
     }
-    function htmlClasses(n: ts.Node, raw: string) {
-      const location = path + ':' + (tree.getLineAndCharacterOfPosition(n.getStart()).line + 1);
-      for (const match of raw.matchAll(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/gu)) {
-        for (const token of (match[1] ?? match[2] ?? '').split(/\s+/u)) {
-          if (!token) continue;
-          if (!token.includes('*')) mark('css', token);
-          else if (/[^*]/u.test(token)) dynamic.set('css:' + token, location);
-        }
+    function markClassValue(value: string, location: string) {
+      for (const token of value.split(/\s+/u)) {
+        if (!token) continue;
+        if (!token.includes('*')) mark('css', token);
+        else if (/[^*]/u.test(token)) dynamic.set('css:' + token, location);
       }
+    }
+    function htmlClasses(n: ts.Node, raw: string) {
+      if (!raw.includes('<') || !/class/iu.test(raw)) return;
+      const location = path + ':' + (tree.getLineAndCharacterOfPosition(n.getStart()).line + 1);
+      const walk = (node: DefaultTreeAdapterMap['node']) => {
+        if ('attrs' in node)
+          for (const attr of node.attrs)
+            if (attr.name === 'class' && attr.value) markClassValue(attr.value, location);
+        if ('childNodes' in node) node.childNodes.forEach(walk);
+        if ('content' in node) walk(node.content);
+      };
+      walk(parseFragment(raw));
     }
     function visit(n: ts.Node) {
       if (ts.isStringLiteralLike(n)) htmlClasses(n, n.text);
@@ -228,29 +240,33 @@ export function scanUsage(files: Map<string, string>) {
     if (path.endsWith('.css')) {
       const classes = new Set<string>();
       const externalClasses = new Set<string>();
+      const unscopedClasses = new Set<string>();
       postcss.parse(code, { from: path }).walkRules((r) => {
         selectors((root) => {
           for (const selector of root.nodes) {
-            const values: string[] = [];
-            let editorScoped = false;
+            let editorMarkerSeen = false;
             selector.walkClasses((c) => {
-              values.push(c.value);
               classes.add(c.value);
-              if (/^(cm-|CodeMirror|milkdown|ProseMirror|ͼ)/u.test(c.value)) editorScoped = true;
+              if (/^(cm-|CodeMirror|milkdown|ProseMirror|ͼ)/u.test(c.value)) {
+                editorMarkerSeen = true;
+                return;
+              }
+              if (editorMarkerSeen && MILKDOWN_LIST_ITEM_CLASSES.has(c.value))
+                externalClasses.add(c.value);
+              else unscopedClasses.add(c.value);
             });
-            if (editorScoped)
-              for (const value of values)
-                if (!value.startsWith('space-')) externalClasses.add(value);
           }
         }).processSync(r.selector);
       });
-      for (const symbol of classes)
+      for (const symbol of classes) {
+        const external = externalClasses.has(symbol) && !unscopedClasses.has(symbol);
         definitions.push({
           rule: 'css',
           path,
           symbol,
-          ...(externalClasses.has(symbol) ? { external: 'Editor DOM' } : {}),
+          ...(external ? { external: 'Editor DOM' } : {}),
         });
+      }
     } else if (path.endsWith('.html')) html(parse(code));
     else if (/\.[cm]?[jt]sx?$/.test(path)) source(path, code);
   }

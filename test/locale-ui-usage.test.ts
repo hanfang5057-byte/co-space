@@ -172,3 +172,41 @@ test('runtime-emitted HTML classes and the theme root class count as production 
     ],
   );
 });
+
+test('data-class and plain text lookalikes do not count as HTML consumers', () => {
+  const results = scanUsage(
+    new Map([
+      [
+        'packages/review-ui/src/render.ts',
+        `export const markup = \`<div data-class="space-orphan" class="space-real">class="space-quoted"</div>\`;
+         export const shadow = '<span data-class="space-orphan"></span>';
+         export const text = 'class="space-quoted"';`,
+      ],
+      [
+        'packages/review-ui/src/space.css',
+        '.space-orphan { color:red } .space-quoted { color:blue } .space-real { color:green }',
+      ],
+    ]),
+  );
+  assert.deepEqual(results.map((item) => [item.symbol, item.kind]).sort(), [
+    ['space-orphan', 'unused'],
+    ['space-quoted', 'unused'],
+  ]);
+});
+
+test('editor exemptions stay scoped to source-backed Milkdown classes and descendants', () => {
+  const results = scanUsage(
+    new Map([
+      [
+        'packages/review-ui/src/space.css',
+        '.milkdown .bullet { color:red } .bullet { color:blue } .orphan .milkdown { color:green } .milkdown .unrelated { color:black }',
+      ],
+    ]),
+  );
+  assert.deepEqual(results.map((item) => [item.symbol, item.kind]).sort(), [
+    ['bullet', 'unused'],
+    ['milkdown', 'external'],
+    ['orphan', 'unused'],
+    ['unrelated', 'unused'],
+  ]);
+});
