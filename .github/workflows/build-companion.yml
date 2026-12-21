@@ -20,6 +20,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     outputs:
       version: ${{ steps.check.outputs.version }}
@@ -33,6 +34,46 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Wait for complete CI on this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_COMMIT: ${{ github.sha }}
+          CI_BRANCH: main
+        run: |
+          runs="$RUNNER_TEMP/ci-runs.json"
+          deadline=$((SECONDS + 1800))
+          while true; do
+            gh run list --workflow ci.yml --commit "$CI_COMMIT" --branch "$CI_BRANCH" \
+              --limit 50 --json databaseId,headSha,headBranch,status,conclusion,url > "$runs"
+            CI_RUNS="$runs" node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { ciReleaseGate } from "./scripts/lib/release-acceptance.mts";
+              const gate = ciReleaseGate(JSON.parse(readFileSync(process.env.CI_RUNS, "utf8")), {
+                commit: process.env.CI_COMMIT,
+                branch: process.env.CI_BRANCH,
+              });
+              console.log(gate.ready ? "ready" : gate.pending ? "pending" : gate.reason);
+            ' > "$RUNNER_TEMP/ci-gate.txt"
+            gate="$(cat "$RUNNER_TEMP/ci-gate.txt")"
+            case "$gate" in
+              ready)
+                echo "Complete CI verified for $CI_COMMIT."
+                break
+                ;;
+              pending)
+                if [ "$SECONDS" -ge "$deadline" ]; then
+                  echo "::error::CI for $CI_COMMIT did not complete before timeout."
+                  exit 1
+                fi
+                sleep 15
+                ;;
+              *)
+                echo "::error::CI for $CI_COMMIT is not a completed success ($gate)."
+                exit 1
+                ;;
+            esac
+          done
       - name: Check for an existing complete candidate
         id: check
         shell: bash
@@ -139,21 +180,27 @@ jobs:
           cp "build-info-${{ matrix.platform }}.txt" \
             "artifacts/companion/${{ matrix.platform }}/build-info.txt"
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.platform != 'linux-arm64'
         with:
           node-version: 24
-      - name: Require native Linux Companion tests
+      - name: Require native Companion candidate acceptance
         id: native
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.platform != 'linux-arm64'
         timeout-minutes: 20
-        run: node scripts/check-scope.mts release companion artifacts/companion/linux-x64/cospace-companion
-      - name: Record accepted Linux binary
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          binary=cospace-companion
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then binary="$binary.exe"; fi
+          node scripts/check-scope.mts release companion \
+            "artifacts/companion/${{ matrix.platform }}/$binary"
+      - name: Record accepted Companion binary
+        if: matrix.platform != 'linux-arm64'
+        shell: bash
         env:
           ACCEPTED_SHA: ${{ steps.native.outputs.artifact }}
         run: |
           test -n "$ACCEPTED_SHA"
-          echo "$ACCEPTED_SHA" > artifacts/companion/linux-x64/accepted.sha256
+          echo "$ACCEPTED_SHA" > "artifacts/companion/${{ matrix.platform }}/accepted.sha256"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: companion-${{ matrix.platform }}
@@ -190,11 +237,40 @@ jobs:
             mkdir -p "artifacts/companion/$platform"
             cp "$directory"/* "artifacts/companion/$platform/"
           done
-      - name: Require matching Linux acceptance before packaging
+      - name: Require matching native acceptance before packaging
+        shell: bash
         run: |
-          cd artifacts/companion/linux-x64
-          test "$(cat accepted.sha256)" = "$(sha256sum cospace-companion | cut -d' ' -f1)"
-          rm accepted.sha256
+          accepted=0
+          for directory in artifacts/companion/*; do
+            platform="${directory##*/}"
+            if [ "$platform" = "linux-arm64" ]; then
+              test ! -f "$directory/accepted.sha256"
+              continue
+            fi
+            test -f "$directory/accepted.sha256"
+            binary="$directory/cospace-companion"
+            if [ "$platform" = "windows-x64" ]; then binary="$binary.exe"; fi
+            test "$(cat "$directory/accepted.sha256")" = "$(sha256sum "$binary" | cut -d' ' -f1)"
+            rm "$directory/accepted.sha256"
+            accepted=$((accepted + 1))
+          done
+          test "$accepted" -eq 4
+      - name: Build the packaged extension for candidate bridge acceptance
+        shell: bash
+        run: |
+          npm run build:browser-extension
+          package_dir="$RUNNER_TEMP/extension-package"
+          rm -rf "$package_dir"
+          mkdir -p "$package_dir"
+          unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
+          node scripts/verify-extension-package.mts "$package_dir" --store
+      - name: Verify extension bridge and doctor with the accepted Companion candidate
+        uses: ./.github/actions/companion-round-trip
+        with:
+          prebuilt: 'true'
+          companion: ${{ github.workspace }}/artifacts/companion/linux-x64/cospace-companion
+        env:
+          COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
       - name: Generate the version manifest and archives
         run: node scripts/build-companion-assets.mts
       - name: Sign update metadata
@@ -245,7 +321,9 @@ jobs:
             --product companion --version "$version" --commit "$GITHUB_SHA" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --output "$stage/release-candidate.json" \
-            --check "native release scope on linux-x64" \
+            --check "native candidate acceptance on darwin-arm64, darwin-x64, linux-x64 and windows-x64" \
+            --check "candidate version, MCP initialization and doctor on native platforms" \
+            --check "extension bridge and doctor with the accepted linux-x64 Companion candidate" \
             --check "build-companion-assets and verify-companion-assets" \
             --check "signed update metadata" \
             "${args[@]}"

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
   assess,
+  ciReleaseGate,
   validateDshClientBoundaryState,
   validateDshClientLoad,
   verifyDshEvidence,
@@ -153,9 +155,9 @@ it('needs chromium', { skip: 'Chromium executable missing' }, () => {});`,
 
 test('release evidence requires a complete run of exactly the selected product', () => {
   const output = [
-    'host_relays_mcp_requests_to_the_browser_and_back',
-    'rust_companion_matches_the_reference_wire_contract',
-    'registering_another_browser_preserves_existing_origins',
+    'candidate_reports_version',
+    'candidate_initializes_mcp',
+    'candidate_doctor_matches',
   ]
     .map((name) => 'test ' + name + ' ... ok')
     .join('\n');
@@ -174,6 +176,193 @@ test('release evidence requires a complete run of exactly the selected product',
   assert.ok(!assess('companion', output, 0, '').passed);
   assert.ok(!assess('extension', output, 0, hash).passed);
 });
+
+test('Companion release gate requires a complete successful CI run for the exact commit', () => {
+  const commit = 'a'.repeat(40);
+  const run = (overrides: Record<string, unknown> = {}) => ({
+    databaseId: 10,
+    headSha: commit,
+    headBranch: 'main',
+    status: 'completed',
+    conclusion: 'success',
+    url: 'https://github.com/example/actions/runs/10',
+    ...overrides,
+  });
+  assert.deepEqual(ciReleaseGate([run()], { commit, branch: 'main' }), {
+    ready: true,
+    pending: false,
+    reason: 'complete',
+    run: { id: 10, url: 'https://github.com/example/actions/runs/10' },
+  });
+  assert.equal(ciReleaseGate([], { commit, branch: 'main' }).reason, 'ci_missing');
+  assert.equal(
+    ciReleaseGate([run({ headSha: 'b'.repeat(40) })], { commit, branch: 'main' }).reason,
+    'ci_missing',
+  );
+  assert.equal(
+    ciReleaseGate([run({ headBranch: 'feature' })], { commit, branch: 'main' }).reason,
+    'ci_missing',
+  );
+  assert.equal(
+    ciReleaseGate([run({ status: 'in_progress', conclusion: null })], { commit, branch: 'main' })
+      .reason,
+    'ci_pending',
+  );
+  assert.equal(
+    ciReleaseGate([run({ status: 'completed', conclusion: 'cancelled' })], {
+      commit,
+      branch: 'main',
+    }).reason,
+    'ci_failed',
+  );
+  assert.equal(
+    ciReleaseGate([run(), run({ databaseId: 11, conclusion: 'failure' })], {
+      commit,
+      branch: 'main',
+    }).reason,
+    'ci_failed',
+  );
+  assert.equal(
+    ciReleaseGate([run(), run({ databaseId: 11, status: 'queued', conclusion: null })], {
+      commit,
+      branch: 'main',
+    }).reason,
+    'ci_pending',
+  );
+  assert.equal(
+    ciReleaseGate([run(), run({ databaseId: 12 })], { commit, branch: 'main' }).run?.id,
+    12,
+  );
+  assert.throws(() => ciReleaseGate([{ databaseId: 1 }], { commit }), /invalid_ci_evidence/);
+  assert.throws(() => ciReleaseGate([run()], { commit: 'short' }), /invalid_ci_expected/);
+});
+
+test(
+  'Companion release acceptance executes the candidate binary for version, MCP and doctor',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const cwd = mkdtempSync(path.join(tmpdir(), 'companion-candidate-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const output = path.join(cwd, 'github-output');
+    writeFileSync(output, '');
+    const version = JSON.parse(readFileSync('release/agent-co-space-version.json', 'utf8'))
+      .version as string;
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      GITHUB_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: '',
+    };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.COSPACE_CHECK_SUITE;
+    const run = (artifact: string) =>
+      spawnSync(process.execPath, [checker, 'release', 'companion', artifact], {
+        encoding: 'utf8',
+        env,
+      });
+    const reportOf = (result: ReturnType<typeof run>) =>
+      JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}') as Record<string, unknown>;
+    const script = (name: string, body: string) => {
+      const file = path.join(cwd, name);
+      writeFileSync(file, '#!/bin/sh\nset -eu\n' + body, { mode: 0o755 });
+      return file;
+    };
+    const mcpReply = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        protocolVersion: '2024-11-05',
+        serverInfo: { name: 'CoSpace', version },
+        capabilities: {},
+      },
+    });
+    const doctorReply = (executable: string) =>
+      JSON.stringify({
+        platform: process.platform,
+        architecture: process.arch,
+        version,
+        bridgeEndpoint: path.join(cwd, 'bridge.sock'),
+        executable,
+        ready: false,
+        runtime: { state: 'host_offline', connected: false },
+        browsers: [],
+      });
+    const valid = script(
+      'valid-companion',
+      `case "$1" in
+  version) printf '%s\\n' '${version}' ;;
+  mcp) cat >/dev/null; printf '%s\\n' '${mcpReply}' ;;
+  doctor) printf '%s\\n' '${doctorReply(path.join(cwd, 'valid-companion'))}' ;;
+  *) exit 2 ;;
+esac
+`,
+    );
+    writeFileSync(output, '');
+    const passed = run(valid);
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    const passedReport = reportOf(passed);
+    assert.equal(passedReport.product, 'companion');
+    assert.equal(passedReport.passed, true);
+    const digest = createHash('sha256').update(readFileSync(valid)).digest('hex');
+    assert.equal(passedReport.artifactSha256, digest);
+    assert.match(readFileSync(output, 'utf8'), new RegExp(`^artifact=${digest}$`, 'm'));
+
+    const bin = path.join(cwd, 'bin');
+    const cargoMarker = path.join(cwd, 'cargo-called');
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, 'cargo'),
+      `#!/bin/sh\nprintf called > "${cargoMarker}"\nprintf 'test host_relays_mcp_requests_to_the_browser_and_back ... ok\\n'\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    env.PATH = bin + path.delimiter + (process.env.PATH ?? '');
+    const plain = path.join(cwd, 'plain-text');
+    writeFileSync(plain, 'not a binary\n');
+    writeFileSync(output, '');
+    const plainResult = run(plain);
+    assert.equal(plainResult.status, 1, plainResult.stdout);
+    assert.equal(reportOf(plainResult).passed, false);
+    assert.match(plainResult.stdout, /"reason":"invalid_artifact"/);
+    assert.equal(
+      existsSync(cargoMarker),
+      false,
+      'candidate acceptance must not fall back to cargo',
+    );
+    assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m);
+
+    const cases: Array<[string, string, string]> = [
+      ['wrong-version', `printf '%s\\n' '0.0.0'`, 'candidate_version_mismatch'],
+      [
+        'bad-mcp',
+        `if [ "$1" = mcp ]; then printf '%s\\n' '{}'; else printf '%s\\n' '${version}'; fi`,
+        'candidate_mcp_failed',
+      ],
+      [
+        'bad-doctor',
+        `if [ "$1" = mcp ]; then cat >/dev/null; printf '%s\\n' '${mcpReply}'; elif [ "$1" = doctor ]; then printf '%s\\n' '${doctorReply('/bin/sh')}'; else printf '%s\\n' '${version}'; fi`,
+        'candidate_doctor_failed',
+      ],
+      [
+        'changed-candidate',
+        `printf '\\n# replaced during acceptance\\n' >> "$0"
+case "$1" in
+  version) printf '%s\\n' '${version}' ;;
+  mcp) cat >/dev/null; printf '%s\\n' '${mcpReply}' ;;
+  doctor) printf '%s\\n' '${doctorReply(path.join(cwd, 'changed-candidate'))}' ;;
+esac`,
+        'artifact_changed',
+      ],
+    ];
+    for (const [name, body, reason] of cases) {
+      const artifact = script(name, body);
+      writeFileSync(output, '');
+      const result = run(artifact);
+      assert.equal(result.status, 1, `${name}: ${result.stdout}`);
+      assert.equal(reportOf(result).passed, false, name);
+      assert.match(result.stdout, new RegExp(`"reason":"${reason}"`), name);
+      assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m, name);
+    }
+  },
+);
 
 test('full node scope requires critical migration and sending tests to complete', (t) => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'cospace-check-scope-node-'));
@@ -808,12 +997,31 @@ test('product publishers bind required checks to their own artifacts', () => {
     workflow('e2e-companion'),
     /steps.acceptance.outputs.archive[\s\S]+accepted-extension/,
   );
+  const buildCompanion = workflow('build-companion');
   assert.match(
-    workflow('build-companion'),
-    /steps.native.outputs.artifact[\s\S]+cat accepted.sha256[\s\S]+build-companion-assets/,
+    buildCompanion,
+    /Wait for complete CI on this commit[\s\S]+ciReleaseGate[\s\S]+gh release create "\$TAG" --draft/,
   );
   assert.match(
-    workflow('build-companion'),
-    /if: matrix.target == 'x86_64-unknown-linux-gnu'\s+timeout-minutes: 20\s+run: node scripts\/check-scope.mts release companion[\s\S]+upload-artifact/,
+    buildCompanion,
+    /if: matrix\.platform != 'linux-arm64'[\s\S]+id: native[\s\S]+check-scope\.mts release companion[\s\S]+accepted\.sha256/,
+  );
+  assert.match(
+    buildCompanion,
+    /steps\.native\.outputs\.artifact[\s\S]+echo "\$ACCEPTED_SHA" > "artifacts\/companion\/\${{ matrix\.platform }}\/accepted\.sha256"[\s\S]+upload-artifact/,
+  );
+  assert.match(
+    buildCompanion,
+    /accepted=0[\s\S]+test "\$accepted" -eq 4[\s\S]+companion-round-trip[\s\S]+companion: \$\{\{ github\.workspace \}\}\/artifacts\/companion\/linux-x64\/cospace-companion[\s\S]+build-companion-assets[\s\S]+release-manifest\.mts create[\s\S]+gh release create "\$TAG" --draft/,
+  );
+  assert.match(
+    workflow('publish-companion'),
+    /Wait for complete CI on this commit[\s\S]+ciReleaseGate[\s\S]+gh release download "\$TAG"[\s\S]+-F draft=false/,
+  );
+  const roundTripAction = readFileSync('.github/actions/companion-round-trip/action.yml', 'utf8');
+  assert.match(roundTripAction, /inputs:\s*\n\s+prebuilt:[\s\S]+companion:/);
+  assert.match(
+    roundTripAction,
+    /COSPACE_E2E_COMPANION=\$candidate[\s\S]+COSPACE_E2E_COMPANION_SHA256=\$digest[\s\S]+sha256sum "\$COSPACE_E2E_COMPANION"/,
   );
 });

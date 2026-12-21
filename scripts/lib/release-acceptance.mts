@@ -7,10 +7,12 @@ import {
   appendFileSync,
   constants,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -49,11 +51,7 @@ const required = {
     'reconnected and issued a fresh preview link',
     'all assertions passed',
   ],
-  companion: [
-    'host_relays_mcp_requests_to_the_browser_and_back',
-    'rust_companion_matches_the_reference_wire_contract',
-    'registering_another_browser_preserves_existing_origins',
-  ],
+  companion: ['candidate_reports_version', 'candidate_initializes_mcp', 'candidate_doctor_matches'],
 };
 type Product = keyof typeof required;
 
@@ -116,6 +114,61 @@ export function assess(product: Product, output: string, exit: number | null, di
     summary,
     exit,
     passed,
+  };
+}
+
+/** Require a complete successful CI run for one exact main commit. */
+export function ciReleaseGate(
+  runs: unknown,
+  expected: { readonly commit: string; readonly branch?: string },
+): {
+  ready: boolean;
+  pending: boolean;
+  reason: 'complete' | 'ci_missing' | 'ci_pending' | 'ci_failed';
+  run?: { id: number; url: string | null };
+} {
+  if (!shaPattern.test(expected.commit)) throw new Error('invalid_ci_expected');
+  if (!Array.isArray(runs)) throw new Error('invalid_ci_evidence');
+  const parsed = runs.map((run) => {
+    if (
+      !isRecord(run) ||
+      !Number.isSafeInteger(run.databaseId) ||
+      Number(run.databaseId) <= 0 ||
+      typeof run.headSha !== 'string' ||
+      !shaPattern.test(run.headSha) ||
+      typeof run.status !== 'string' ||
+      (run.conclusion !== null && typeof run.conclusion !== 'string') ||
+      (run.headBranch !== undefined &&
+        run.headBranch !== null &&
+        typeof run.headBranch !== 'string') ||
+      (run.url !== undefined && typeof run.url !== 'string')
+    )
+      throw new Error('invalid_ci_evidence');
+    return {
+      id: Number(run.databaseId),
+      headSha: run.headSha,
+      headBranch: typeof run.headBranch === 'string' ? run.headBranch : null,
+      status: run.status,
+      conclusion: run.conclusion,
+      url: typeof run.url === 'string' ? run.url : null,
+    };
+  });
+  const matching = parsed.filter(
+    (run) =>
+      run.headSha === expected.commit &&
+      (expected.branch === undefined || run.headBranch === expected.branch),
+  );
+  if (!matching.length) return { ready: false, pending: false, reason: 'ci_missing' };
+  if (matching.some((run) => run.status !== 'completed'))
+    return { ready: false, pending: true, reason: 'ci_pending' };
+  if (matching.some((run) => run.conclusion !== 'success'))
+    return { ready: false, pending: false, reason: 'ci_failed' };
+  const selected = [...matching].sort((left, right) => right.id - left.id)[0]!;
+  return {
+    ready: true,
+    pending: false,
+    reason: 'complete',
+    run: { id: selected.id, url: selected.url },
   };
 }
 
@@ -1754,6 +1807,136 @@ function runIsolatedHostProbe(
   }
 }
 
+function expectedCompanionVersion(): string {
+  const configured = process.env.COSPACE_RELEASE_VERSION;
+  if (configured !== undefined && configured !== '') {
+    if (!versionPattern.test(configured)) throw new Error('invalid_release_version');
+    return configured;
+  }
+  try {
+    const marker: unknown = JSON.parse(
+      readFileSync(path.join(root, 'release/agent-co-space-version.json'), 'utf8'),
+    );
+    if (
+      isRecord(marker) &&
+      typeof marker.version === 'string' &&
+      versionPattern.test(marker.version)
+    )
+      return marker.version;
+  } catch {
+    /* fall through to the stable failure code */
+  }
+  throw new Error('invalid_release_version');
+}
+
+function probeCompanionCandidate(artifact: string, version: string) {
+  const executable = path.resolve(artifact);
+  let info;
+  try {
+    info = statSync(executable);
+    if (!info.isFile() || info.size === 0) throw new Error('invalid_artifact');
+    accessSync(executable, constants.X_OK);
+  } catch {
+    throw new Error('invalid_artifact');
+  }
+  const isolationRoot = mkdtempSync(path.join(tmpdir(), 'cospace-companion-probe-'));
+  try {
+    const home = path.join(isolationRoot, 'home');
+    const temporary = path.join(isolationRoot, 'tmp');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(temporary, { recursive: true });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      LOCALAPPDATA: path.join(isolationRoot, 'local-app-data'),
+      APPDATA: path.join(isolationRoot, 'app-data'),
+      XDG_DATA_HOME: path.join(isolationRoot, 'data'),
+      XDG_CONFIG_HOME: path.join(isolationRoot, 'config'),
+      TMPDIR: temporary,
+      COSPACE_BROWSER_PROFILE: 'release-probe',
+    };
+    const run = (args: string[], input?: string) =>
+      spawnSync(executable, args, {
+        env,
+        encoding: 'utf8',
+        timeout: 20000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 4 * 1024 * 1024,
+        ...(input === undefined ? {} : { input }),
+      });
+    const reportedVersion = run(['version']);
+    if (reportedVersion.error || reportedVersion.status === null)
+      throw new Error('invalid_artifact');
+    if (reportedVersion.status !== 0 || reportedVersion.stdout.trim() !== version)
+      throw new Error('candidate_version_mismatch');
+    const init = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2024-11-05',
+        clientInfo: { name: 'release-probe', version: '1' },
+        capabilities: {},
+      },
+    };
+    const mcp = run(['mcp'], JSON.stringify(init) + '\n');
+    if (mcp.error || mcp.status === null) throw new Error('candidate_mcp_failed');
+    const lines = (mcp.stdout ?? '')
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    let mcpResponse: unknown;
+    try {
+      mcpResponse = mcp.status === 0 && lines.length === 1 ? JSON.parse(lines[0]!) : undefined;
+    } catch {
+      mcpResponse = undefined;
+    }
+    if (
+      !isRecord(mcpResponse) ||
+      mcpResponse.jsonrpc !== '2.0' ||
+      mcpResponse.id !== 1 ||
+      !isRecord(mcpResponse.result) ||
+      !isRecord(mcpResponse.result.serverInfo) ||
+      mcpResponse.result.serverInfo.version !== version
+    )
+      throw new Error('candidate_mcp_failed');
+    const doctor = run(['doctor', '--json']);
+    if (doctor.error || doctor.status === null || (doctor.status !== 0 && doctor.status !== 1))
+      throw new Error('candidate_doctor_failed');
+    let doctorReport: unknown;
+    try {
+      doctorReport = JSON.parse(doctor.stdout);
+    } catch {
+      throw new Error('candidate_doctor_failed');
+    }
+    if (
+      !isRecord(doctorReport) ||
+      doctorReport.version !== version ||
+      typeof doctorReport.executable !== 'string' ||
+      !isRecord(doctorReport.runtime) ||
+      typeof doctorReport.runtime.state !== 'string'
+    )
+      throw new Error('candidate_doctor_failed');
+    try {
+      if (realpathSync(doctorReport.executable) !== realpathSync(executable))
+        throw new Error('candidate_doctor_failed');
+    } catch {
+      throw new Error('candidate_doctor_failed');
+    }
+    return {
+      output: [
+        'test candidate_reports_version ... ok',
+        'test candidate_initializes_mcp ... ok',
+        'test candidate_doctor_matches ... ok',
+      ].join('\n'),
+      exit: 0,
+    };
+  } finally {
+    rmSync(isolationRoot, { recursive: true, force: true });
+  }
+}
+
 function run(product: Product) {
   const opts = {
     encoding: 'utf8',
@@ -1761,12 +1944,6 @@ function run(product: Product) {
     killSignal: 'SIGKILL',
     maxBuffer: 16 * 1024 * 1024,
   } as const;
-  if (product === 'companion')
-    return spawnSync(
-      'cargo',
-      ['test', '--locked', '--manifest-path', 'apps/cospace-companion/Cargo.toml'],
-      opts,
-    );
   if (product === 'extension') {
     const chrome = process.env.COSPACE_E2E_CHROME ?? '';
     if (!path.isAbsolute(chrome) || !statSync(chrome, { throwIfNoEntry: false })?.isFile())
@@ -1853,6 +2030,15 @@ export function releaseAcceptance(product: string, artifact: string) {
       if (passed) reason = 'complete';
       else if (reason === 'incomplete_evidence' && runtimeState === 'not_run')
         reason = 'incomplete_evidence';
+    } else if (selected === 'companion') {
+      const version = expectedCompanionVersion();
+      digest = fingerprint(artifact);
+      const result = probeCompanionCandidate(artifact, version);
+      if (fingerprint(artifact) !== digest) throw new Error('artifact_changed');
+      output = result.output;
+      exit = result.exit;
+      report = assess(selected, output, exit, digest);
+      if (report.passed) reason = 'complete';
     } else {
       digest = fingerprint(artifact);
       const result = run(selected);
