@@ -44,12 +44,14 @@ are awaited until the step timeout.
 | Product | Version marker | Prepare on `main` | Approve and publish |
 | --- | --- | --- | --- |
 | DSH plugin | `release/npm-version.json` | `Prepare: DSH candidate` | Push `dsh-v<version>`. `Release: DSH plugin` publishes the exact tarball through npm Trusted Publishing and then makes the prepared GitHub Release public. |
-| Browser extension | `release/browser-extension-version.json` | `Prepare: Browser extension candidate` | Push `extension-v<version>` to approve it. Then manually run `Release: Browser extension` with that tag. It submits the exact ZIP to Chrome Web Store and only then makes the prepared GitHub Release public. |
+| Browser extension | `release/browser-extension-version.json` | `Prepare: Browser extension candidate` | Push `extension-v<version>`. `Release: Browser extension` verifies the prepared candidate and makes its GitHub Release public with the exact ZIP; upload that ZIP to Chrome Web Store manually. |
 | Rust Companion | `release/cospace-companion-version.json` | `Prepare: Companion candidate` | Push `companion-v<version>`. `Release: Companion` makes the prepared, signed draft Release public without recompiling or re-signing. |
 
-The browser extension store submission remains manual while its first listing is
-under Google review. Store review and rollout are still controlled by Google; a
-public GitHub Release records the submitted artifact, not store approval.
+Chrome Web Store submission remains manual: after the protected tag publishes
+the GitHub Release, upload the exact `cospace-browser-extension-v<version>.zip`
+from that Release in the Chrome Web Store Developer Dashboard. Store review and
+rollout remain controlled by Google; a public GitHub Release records the exact
+artifact, not store approval.
 
 Historical releases keep their existing names (`v*`, `browser-companion-v*`, and
 `browser-extension-v*`). Do not move or delete those tags. New releases use the

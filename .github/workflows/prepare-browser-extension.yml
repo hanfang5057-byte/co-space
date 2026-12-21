@@ -1,8 +1,9 @@
 name: 'Prepare: Browser extension candidate'
 
 # Builds and accepts the extension once, then stores the final ZIP in a draft
-# Release. Creating a protected extension-v* tag approves that candidate, but a
-# separate manual step remains responsible for submitting it to Chrome Web Store.
+# Release. Creating and pushing a protected extension-v* tag approves that
+# candidate and publishes the GitHub Release; uploading the ZIP to Chrome Web
+# Store remains manual.
 on:
   workflow_dispatch:
 
@@ -193,5 +194,5 @@ jobs:
           fi
           gh release create "$TAG" --draft --target "$GITHUB_SHA" \
             --title "CoSpace Browser Extension $VERSION - release candidate" \
-            --notes "Prepared from $GITHUB_SHA. Create the protected tag extension-v$VERSION to approve this exact ZIP; store submission remains manual." \
+            --notes "Prepared from $GITHUB_SHA. Push the protected tag extension-v$VERSION to publish this exact ZIP; upload it to Chrome Web Store manually." \
             "$assets"/*
