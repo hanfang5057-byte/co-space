@@ -578,3 +578,19 @@ test('native rehearsal rejects prefixed and prerelease pointers before running t
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('native upgrade rehearsal requires an independently rendered previous installer', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-upgrade-'));
+  try {
+    writeFileSync(path.join(directory, 'latest.txt'), '0.3.7\n');
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/rehearse-native-install.mts', directory, 'current.sh', '0.3.6'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /previous installer required/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

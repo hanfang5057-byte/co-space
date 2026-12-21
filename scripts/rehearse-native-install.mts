@@ -1,4 +1,4 @@
-// node scripts/rehearse-native-install.mts <browser-companion mirror> <rendered installer> <previous stable version>
+// node scripts/rehearse-native-install.mts <browser-companion mirror> <rendered installer> <previous stable version> <previous rendered installer>
 // Use trusted release bytes only. Windows requires a fresh disposable GitHub-hosted runner.
 import { spawnSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -33,7 +33,7 @@ const id = 'a'.repeat(32);
 const host = 'com.cospace.review_bridge';
 
 async function main() {
-  const [, , directory, script, previous] = process.argv;
+  const [, , directory, script, previous, previousScript] = process.argv;
   check(directory, 'mirror required');
   const pointer = readFileSync(join(directory, 'latest.txt'), 'utf8');
   const latest = pointer.trim();
@@ -44,6 +44,7 @@ async function main() {
     throw new ProbeError('invalid stable pointer');
   }
   check(script && previous, 'script and previous required');
+  check(previousScript, 'previous installer required');
   assertCompanionVersion(previous);
   check(latest.localeCompare(previous, 'en', { numeric: true }) > 0, 'previous release required');
   check(win || mac || process.platform === 'linux', 'unsupported platform');
@@ -52,11 +53,16 @@ async function main() {
       process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted',
       'disposable runner required',
     );
+  const previousPath = resolve(previousScript);
+  const previousInstaller = readFileSync(previousPath);
   const installer = readFileSync(script);
   const scriptPath = resolve(script);
   check(
-    !installer.toString().includes('__COSPACE_INSTALL_PINS__') &&
-      installer.toString().split('__COSPACE_SITE_BASE__').length <= 2,
+    [installer, previousInstaller].every(
+      (installer) =>
+        !installer.toString().includes('__COSPACE_INSTALL_PINS__') &&
+        installer.toString().split('__COSPACE_SITE_BASE__').length <= 2,
+    ),
     'rendered installer required',
   );
   const commit = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
@@ -147,7 +153,7 @@ async function main() {
         win ? 'powershell.exe' : 'sh',
         [
           ...(win ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File'] : []),
-          scriptPath,
+          version === previous ? previousPath : scriptPath,
           ...args,
         ],
         {
@@ -341,7 +347,15 @@ fi
     }
     await run('');
     checkRegistryEmpty();
-    console.log(JSON.stringify({ commit, platform, installer: digest(installer), passed: true }));
+    console.log(
+      JSON.stringify({
+        commit,
+        platform,
+        installer: digest(installer),
+        previousInstaller: digest(previousInstaller),
+        passed: true,
+      }),
+    );
   } finally {
     server.close();
     rmSync(home, { recursive: true, force: true });
