@@ -482,3 +482,18 @@ test('the resolved profile home is recorded as a closed vocabulary without the p
   assert.equal(records[1]!.profileLocation, undefined);
   assert.doesNotMatch(JSON.stringify(records), /Users|tmp/);
 });
+
+test('retired Local Server codes fall back to the safe unknown error', () => {
+  for (const suffix of [
+    'RUNTIME_MISSING',
+    'START_TIMEOUT',
+    'UNAVAILABLE',
+    'PROTOCOL_MISMATCH',
+    'VERSION_MISMATCH',
+    'BUILD_MISMATCH',
+    'REQUEST_FAILED',
+    'SESSION_FAILED',
+  ]) {
+    assert.equal(safeErrorCode({ code: 'LOCAL_SERVER_' + suffix }), 'INTERNAL_ERROR');
+  }
+});
