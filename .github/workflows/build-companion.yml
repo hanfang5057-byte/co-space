@@ -197,8 +197,6 @@ jobs:
           rm accepted.sha256
       - name: Generate the version manifest and archives
         run: node scripts/build-companion-assets.mts
-      - name: Verify every archive and skill digest
-        run: node scripts/verify-companion-assets.mts
       - name: Sign update metadata
         shell: bash
         env:
@@ -222,6 +220,9 @@ jobs:
             --sequence "$COSPACE_UPDATE_SEQUENCE" --expires "$expires" \
             --key-id "$COSPACE_UPDATE_KEY_ID" --private-key "$keyfile" \
             --public-key-hex "$COSPACE_UPDATE_PUBLIC_KEY_HEX"
+          cp "apps/site/downloads/browser-companion/$version"/update.{json,sig} apps/site/downloads/browser-companion/
+      - name: Verify every archive, skill digest and installer signature against the pinned key
+        run: node scripts/verify-companion-assets.mts
       - name: Stage the exact release assets and candidate manifest
         shell: bash
         run: |
@@ -233,7 +234,7 @@ jobs:
           cp "$directory"/cospace-companion-*.tar.gz "$stage/"
           cp "$directory"/cospace-companion-*.zip "$stage/"
           cp "$directory"/cospace-companion-*.sha256 "$stage/"
-          cp "$directory/manifest.json" "$directory/update.json" "$directory/update.sig" "$stage/"
+          cp "$directory/manifest.sig" "$directory/manifest.json" "$directory/update.json" "$directory/update.sig" "$stage/"
           cp apps/site/downloads/browser-companion/latest.json \
             apps/site/downloads/browser-companion/latest.txt "$stage/"
           cp "$directory/skills/cospace-review/SKILL.md" "$stage/SKILL.md"

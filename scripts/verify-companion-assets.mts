@@ -13,6 +13,7 @@
  *   node scripts/verify-companion-assets.mts --base https://example.com/co-space/downloads/browser-companion
  *   node scripts/verify-companion-assets.mts --version 0.3.4
  */
+import { createPublicKey, verify } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -122,6 +123,28 @@ function describeBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${bytes} B`;
+}
+
+// Reviewed independently of the download mirror. Only this exact pre-signing
+// manifest remains supported. Never trust key material supplied by a release.
+const installerPublicKey = '4607ecccf277e2004bde387f4eb05d2e3ead70f1908fed987bef7a38e6505ded';
+const legacyManifestDigest = '6e5c446558bc3f32b8ca68359fbd8e3f62ad728a495a3f6d94b1e61bb0408063';
+
+export function verifyInstallerManifest(
+  bytes: Uint8Array,
+  signature: Uint8Array | undefined,
+): void {
+  if (!signature && sha256Hex(bytes) === legacyManifestDigest) return;
+  if (!signature) throw new Error('manifest.sig is required for first installation');
+  const trusted = process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX ?? installerPublicKey;
+  if (!/^[0-9a-f]{64}$/.test(trusted)) throw new Error('invalid installer public key');
+  const key = createPublicKey({
+    key: Buffer.from('302a300506032b6570032100' + trusted, 'hex'),
+    format: 'der',
+    type: 'spki',
+  });
+  if (signature.length !== 64 || !verify(null, bytes, key, signature))
+    throw new Error('invalid installer signature');
 }
 
 interface VerifyOptions {
@@ -234,6 +257,12 @@ async function verifyDownloads(
     throw new Error(
       `Companion downloads at ${source.label} are incomplete or invalid:\n${issues.map((issue) => `  - ${issue}`).join('\n')}`,
     );
+  verifyInstallerManifest(
+    manifestBytes,
+    sha256Hex(manifestBytes) === legacyManifestDigest
+      ? undefined
+      : await source.read(`${latest.companionVersion}/manifest.sig`),
+  );
   return { version: latest.companionVersion, manifest };
 }
 

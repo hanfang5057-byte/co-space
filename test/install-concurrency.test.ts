@@ -104,6 +104,7 @@ async function createSandbox(versions: Record<string, BinaryMode>): Promise<Sand
     process.arch === 'arm64' ? 'arm64' : 'x64'
   }`;
   const archiveName = `cospace-companion-${platform}.tar.gz`;
+  const pins: string[] = [];
   for (const [version, mode] of Object.entries(versions)) {
     const versionDir = path.join(site, 'downloads/browser-companion', version);
     const buildDir = path.join(rootDir, `build-${version}`);
@@ -119,12 +120,17 @@ async function createSandbox(versions: Record<string, BinaryMode>): Promise<Sand
     assert.equal(tar.status, 0, tar.stderr);
     await writeFile(`${archive}.sha256`, `${digest(await readFile(archive))}  ${archiveName}\n`);
 
+    pins.push([version, archiveName, digest(await readFile(archive)), digest(desired)].join('|'));
     const skill = path.join(versionDir, 'skills/cospace-review/SKILL.md');
     await mkdir(path.dirname(skill), { recursive: true });
     await writeFile(skill, desired);
     await writeFile(`${skill}.sha256`, `${digest(desired)}  SKILL.md\n`);
   }
 
+  await writeFile(
+    path.join(rootDir, 'install.sh'),
+    (await readFile(installer, 'utf8')).replace('__COSPACE_INSTALL_PINS__', pins.join('\n')),
+  );
   const curl = path.join(shim, 'curl');
   await writeFile(curl, FAKE_CURL);
   await chmod(curl, 0o755);
@@ -171,7 +177,7 @@ interface InstallResult {
 function runInstall(sandbox: Sandbox, version: string): InstallResult {
   const result = spawnSync(
     'sh',
-    [installer, '--version', version, '--extension-id', EXTENSION_ID],
+    [path.join(sandbox.root, 'install.sh'), '--version', version, '--extension-id', EXTENSION_ID],
     { encoding: 'utf8', env: installerEnv(sandbox), timeout: 30_000 },
   );
   return {
@@ -187,10 +193,14 @@ interface PausedInstall {
 }
 
 function startPausedInstall(sandbox: Sandbox, version: string): PausedInstall {
-  const child = spawn('sh', [installer, '--version', version, '--extension-id', EXTENSION_ID], {
-    env: installerEnv(sandbox),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const child = spawn(
+    'sh',
+    [path.join(sandbox.root, 'install.sh'), '--version', version, '--extension-id', EXTENSION_ID],
+    {
+      env: installerEnv(sandbox),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
   let stdout = '';
   let stderr = '';
   child.stdout?.on('data', (chunk: Buffer) => {
