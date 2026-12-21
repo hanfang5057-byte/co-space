@@ -1,0 +1,140 @@
+name: Temporary Companion handoff rehearsal
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.pull_request.number == 315
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+            binary: cospace-companion
+          - os: macos-15
+            platform: darwin-arm64
+            target: aarch64-apple-darwin
+            binary: cospace-companion
+          - os: macos-15-intel
+            platform: darwin-x64
+            target: x86_64-apple-darwin
+            binary: cospace-companion
+          - os: windows-latest
+            platform: windows-x64
+            target: x86_64-pc-windows-msvc
+            binary: cospace-companion.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: ./.github/actions/cargo-cache
+        with:
+          key-suffix: handoff-${{ matrix.platform }}
+          target-dir: target
+      - name: Build candidate
+        shell: bash
+        run: |
+          cargo build --release --locked \
+            --manifest-path apps/cospace-companion/Cargo.toml \
+            --target-dir target --target ${{ matrix.target }}
+          mkdir -p "artifacts/companion/${{ matrix.platform }}"
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" \
+            "artifacts/companion/${{ matrix.platform }}/${{ matrix.binary }}"
+      - name: Exercise native install and bridge
+        shell: bash
+        run: |
+          directory="artifacts/companion/${{ matrix.platform }}"
+          node scripts/check-scope.mts release companion \
+            "$directory/${{ matrix.binary }}" > "$directory/native-evidence.json"
+          cat "$directory/native-evidence.json"
+          node -e 'const fs=require("fs");const crypto=require("crypto");for(const f of process.argv.slice(1)){console.log(f+" "+crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex"))}' \
+            "$directory/${{ matrix.binary }}"
+      - name: Record accepted artifacts
+        shell: bash
+        run: |
+          directory="artifacts/companion/${{ matrix.platform }}"
+          node -e 'const fs=require("fs");const crypto=require("crypto");process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' \
+            "$directory/${{ matrix.binary }}" > "$directory/accepted.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: companion-${{ matrix.platform }}
+          path: artifacts/companion/${{ matrix.platform }}
+          if-no-files-found: error
+          retention-days: 1
+
+  handoff:
+    if: github.event.pull_request.number == 315
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: companion-*
+          path: artifacts/downloaded
+      - name: Verify downloaded candidate and restore execute permission after decoding digest
+        shell: bash
+        run: |
+          version="$(node -p "require('./release/agent-co-space-version.json').version")"
+          checks="$RUNNER_TEMP/native-checks.txt"
+          : > "$checks"
+          for source in artifacts/downloaded/companion-*; do
+            platform="${source##*/companion-}"
+            directory="artifacts/companion/$platform"
+            mkdir -p "$directory"
+            cp "$source"/* "$directory/"
+            binary="$directory/cospace-companion"
+            if [ "$platform" = "windows-x64" ]; then binary="$binary.exe"; fi
+            digest="$(cat "$directory/accepted.sha256")"
+            echo "before chmod: $(ls -l "$binary")"
+            test "$digest" = "$(sha256sum "$binary" | cut -d' ' -f1)"
+            EVIDENCE="$directory/native-evidence.json" PLATFORM="$platform" \
+              ARTIFACT_SHA="$digest" EXPECTED_VERSION="$version" \
+              node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                import { verifyCompanionEvidence } from "./scripts/lib/release-acceptance.mts";
+                verifyCompanionEvidence(
+                  JSON.parse(readFileSync(process.env.EVIDENCE, "utf8")),
+                  {
+                    platform: process.env.PLATFORM,
+                    artifactSha256: process.env.ARTIFACT_SHA,
+                    version: process.env.EXPECTED_VERSION,
+                  },
+                );
+                console.log(process.env.PLATFORM + " native evidence verified");
+              ' >> "$checks"
+            chmod +x "$binary"
+            test -x "$binary"
+          done
+          cat "$checks"
+      - name: Build the packaged extension for candidate bridge acceptance
+        shell: bash
+        run: |
+          npm run build:browser-extension
+          package_dir="$RUNNER_TEMP/extension-package"
+          rm -rf "$package_dir"
+          mkdir -p "$package_dir"
+          unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
+          node scripts/verify-extension-package.mts "$package_dir" --store
+      - name: Verify extension bridge and doctor with the downloaded candidate
+        uses: ./.github/actions/companion-round-trip
+        with:
+          prebuilt: 'true'
+          companion: ${{ github.workspace }}/artifacts/companion/linux-x64/cospace-companion
+        env:
+          COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
