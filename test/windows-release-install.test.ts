@@ -26,7 +26,11 @@ interface InstallResult {
   stderr: string;
 }
 
-function runInstaller(env: NodeJS.ProcessEnv, version: string): Promise<InstallResult> {
+function runInstaller(
+  script: string,
+  env: NodeJS.ProcessEnv,
+  version: string,
+): Promise<InstallResult> {
   return new Promise((resolve) => {
     const child = spawn(
       'pwsh',
@@ -36,7 +40,7 @@ function runInstaller(env: NodeJS.ProcessEnv, version: string): Promise<InstallR
         '-ExecutionPolicy',
         'Bypass',
         '-File',
-        path.join(root, 'install/install.ps1'),
+        script,
         '-ExtensionId',
         'a'.repeat(32),
         '-Version',
@@ -84,7 +88,16 @@ test(
     assert.equal(compile.status, 0, `${compile.error?.message ?? ''}\n${compile.stderr}`);
     const stubBytes = new Uint8Array(readFileSync(stub));
     const archiveName = 'cospace-companion-windows-x64.zip';
+    const pins: string[] = [];
     const writeVersion = (version: string, archive: Uint8Array, withSkill: boolean) => {
+      pins.push(
+        [
+          version,
+          archiveName,
+          createHash('sha256').update(archive).digest('hex'),
+          createHash('sha256').update('# CoSpace Skill\n').digest('hex'),
+        ].join('|'),
+      );
       const directory = path.join(downloads, version);
       mkdirSync(directory, { recursive: true });
       writeFileSync(path.join(directory, archiveName), archive);
@@ -190,7 +203,15 @@ test(
       USERPROFILE: home,
       HOME: home,
     };
-    const valid = await runInstaller(env, '1.2.3');
+    const script = path.join(sandbox, 'install.ps1');
+    writeFileSync(
+      script,
+      readFileSync(path.join(root, 'install/install.ps1'), 'utf8').replace(
+        '__COSPACE_INSTALL_PINS__',
+        pins.join('\n'),
+      ),
+    );
+    const valid = await runInstaller(script, env, '1.2.3');
     assert.equal(valid.status, 0, `${valid.stdout}\n${valid.stderr}`);
     const installRoot = path.join(localAppData, 'CoSpace/companion');
     const target = path.join(installRoot, 'versions/1.2.3/cospace-companion.exe');
@@ -204,8 +225,12 @@ test(
       entry: readFileSync(entry),
       sentinel: readFileSync(sentinel),
     };
+    writeVersion('1.2.3', Buffer.from('replacement'), false);
+    const replaced = await runInstaller(script, env, '1.2.3');
+    assert.notEqual(replaced.status, 0);
+    assert.match(replaced.stderr, /trusted installer manifest/);
     for (const [version, , error] of invalid) {
-      const result = await runInstaller(env, version);
+      const result = await runInstaller(script, env, version);
       assert.notEqual(result.status, 0, `${version}: ${result.stderr}`);
       assert.match(result.stderr, error, version);
       assert.equal(existsSync(path.join(installRoot, `versions/${version}`)), false, version);

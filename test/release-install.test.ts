@@ -289,15 +289,22 @@ cp "$src" "$out"
         `${archivePath}.sha256`,
         `${createHash('sha256').update(archive).digest('hex')}  ${archiveName}\n`,
       );
+      const script = path.join(sandbox, 'install.sh');
+      writeFileSync(
+        script,
+        readFileSync(path.join(root, 'install/install.sh'), 'utf8').replace(
+          '__COSPACE_INSTALL_PINS__',
+          [
+            '1.2.3',
+            archiveName,
+            createHash('sha256').update(archive).digest('hex'),
+            '0'.repeat(64),
+          ].join('|'),
+        ),
+      );
       const result = spawnSync(
         'sh',
-        [
-          path.join(root, 'install/install.sh'),
-          '--version',
-          '1.2.3',
-          '--extension-id',
-          'a'.repeat(32),
-        ],
+        [script, '--version', '1.2.3', '--extension-id', 'a'.repeat(32)],
         {
           encoding: 'utf8',
           env: {

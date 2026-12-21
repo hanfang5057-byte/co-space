@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildCompanionAssets } from '../scripts/build-companion-assets.mts';
@@ -162,6 +162,26 @@ test('site publishes only signed metadata matching its rebuilt release assets', 
     'SKILL.md.sha256',
     await readFile(path.join(fixtureRelease.directory, 'skills/cospace-review/SKILL.md.sha256')),
   );
+  const keyFile = path.join(fixtureRelease.root, 'fixture.pem');
+  await writeFile(keyFile, keys.privateKey.export({ type: 'pkcs8', format: 'pem' }), {
+    mode: 0o600,
+  });
+  execFileSync(process.execPath, [
+    'scripts/sign-companion-update.mts',
+    '--directory',
+    fixtureRelease.directory,
+    '--sequence',
+    '3',
+    '--expires',
+    '4102444800',
+    '--key-id',
+    'fixture-key',
+    '--private-key',
+    keyFile,
+    '--public-key-hex',
+    publicKeyHex,
+  ]);
+  files.set('manifest.sig', await readFile(path.join(fixtureRelease.directory, 'manifest.sig')));
   files.set('update.json', signed.manifest);
   files.set('update.sig', signed.signature);
   const server = createServer((request, response) => {

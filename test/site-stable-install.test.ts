@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -61,7 +61,7 @@ async function buildFixtureSite(): Promise<string> {
   }
   await mkdir(path.join(skills, COMPANION_SKILL_NAME), { recursive: true });
   await writeFile(path.join(skills, COMPANION_SKILL_NAME, 'SKILL.md'), '# Fixture skill\n');
-  await buildCompanionAssets({
+  const release = await buildCompanionAssets({
     input: binaries,
     skills,
     output: path.join(fixture, 'apps/site/downloads/browser-companion'),
@@ -77,8 +77,20 @@ async function buildFixtureSite(): Promise<string> {
     JSON.stringify({ manifest_version: 3, name: 'CoSpace', version: marker.version }),
   );
   await writeFile(path.join(extension, 'cospace-browser-extension.zip'), 'fixture extension zip');
+  const keys = generateKeyPairSync('ed25519');
+  await writeFile(
+    path.join(release.directory, 'manifest.sig'),
+    sign(null, await readFile(path.join(release.directory, 'manifest.json')), keys.privateKey),
+  );
   const build = spawnSync(process.execPath, ['scripts/build-site.mts', '--offline'], {
     cwd: fixture,
+    env: {
+      ...process.env,
+      COSPACE_UPDATE_PUBLIC_KEY_HEX: keys.publicKey
+        .export({ format: 'der', type: 'spki' })
+        .subarray(-32)
+        .toString('hex'),
+    },
     encoding: 'utf8',
     timeout: 60_000,
   });
