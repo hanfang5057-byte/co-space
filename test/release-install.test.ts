@@ -560,3 +560,21 @@ test('release CI uses one blocking runner and keeps platform checks separate', (
   assert.doesNotMatch(platformWorkflow, /continue-on-error|advisory/);
   assert.match(platformWorkflow, /node-version: 22\.22\.2/);
 });
+
+test('native rehearsal rejects prefixed and prerelease pointers before running the installer', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-pointer-'));
+  try {
+    for (const version of ['v0.3.7', '0.3.7-beta.1', '0.3.7\n0.3.8']) {
+      writeFileSync(path.join(directory, 'latest.txt'), version + '\n');
+      const result = spawnSync(
+        process.execPath,
+        ['scripts/rehearse-native-install.mts', directory],
+        { encoding: 'utf8' },
+      );
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /invalid stable pointer/);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
