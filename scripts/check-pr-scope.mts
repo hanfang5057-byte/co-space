@@ -32,6 +32,7 @@ const extension: CheckPaths = {
     'release/agent-co-space-version.json',
     'release/browser-extension-version.json',
     'scripts/e2e-companion.mts',
+    'scripts/e2e-profile-backup.mts',
     'scripts/generate-agents.mts',
     'scripts/generate-locales.mjs',
     'scripts/generate-mcp-contract.mts',
