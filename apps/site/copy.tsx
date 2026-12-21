@@ -125,7 +125,7 @@ const ZH: SiteCopy = {
       commandLabel: '安装命令',
       supportNote: (
         <>
-          需要 DSH <code>0.2.3-alpha.2</code> 及以上。
+          支持 DSH <code>0.2.3-alpha.2</code>–<code>0.3.0-rc.1</code>，后续版本同样可用。
         </>
       ),
     },
@@ -219,7 +219,7 @@ const EN: SiteCopy = {
       commandLabel: 'Install command',
       supportNote: (
         <>
-          Requires DSH <code>0.2.3-alpha.2</code> or later.
+          Supports DSH <code>0.2.3-alpha.2</code>–<code>0.3.0-rc.1</code>; later releases work too.
         </>
       ),
     },

@@ -93,7 +93,7 @@ export const MUTATIONS: readonly MutationSample[] = [
     find: '      await navigator.clipboard.writeText(command);',
     replace: '      await navigator.clipboard.writeText(command.slice(1));',
     testFile: 'test/site-stable-install.test.ts',
-    caseName: 'built site copies bilingual commands and downloads real assets in Chromium',
+    caseName: 'built site copies bilingual DSH commands and links the extension store in Chromium',
     expectedPattern: 'command copy did not match the released version',
   },
   {
