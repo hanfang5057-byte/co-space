@@ -15,7 +15,11 @@ import {
 } from '../scripts/build-companion-assets.mts';
 import { evaluatePage, focusPage, openTab } from '../scripts/lib/cdp-page.mts';
 import { renderStableSite, validateStableSite } from '../scripts/site-install-policy.mts';
-import { verifySiteDownloads } from '../scripts/verify-site-install-command.mts';
+import {
+  verifyBuiltSite,
+  verifyPublishedSite,
+  verifySiteDownloads,
+} from '../scripts/verify-site-install-command.mts';
 import { SURFACES } from '../scripts/sync-install-commands.mts';
 import { chromeBinary, until } from './support/browser.ts';
 
@@ -82,14 +86,17 @@ async function buildFixtureSite(): Promise<string> {
     path.join(release.directory, 'manifest.sig'),
     sign(null, await readFile(path.join(release.directory, 'manifest.json')), keys.privateKey),
   );
+  const publicKeyHex = keys.publicKey
+    .export({ format: 'der', type: 'spki' })
+    .subarray(-32)
+    .toString('hex');
+  process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX = publicKeyHex;
   const build = spawnSync(process.execPath, ['scripts/build-site.mts', '--offline'], {
     cwd: fixture,
     env: {
       ...process.env,
-      COSPACE_UPDATE_PUBLIC_KEY_HEX: keys.publicKey
-        .export({ format: 'der', type: 'spki' })
-        .subarray(-32)
-        .toString('hex'),
+      COSPACE_SITE_COMMIT: 'a'.repeat(40),
+      COSPACE_UPDATE_PUBLIC_KEY_HEX: publicKeyHex,
     },
     encoding: 'utf8',
     timeout: 60_000,
@@ -238,6 +245,71 @@ test('the site publishes paired Chinese and English pages', async () => {
   assert.match(zh, /extension-workbench-zh\.png/u);
   assert.match(en, /extension-workbench-en\.png/u);
   assert.doesNotMatch(`${zh}${en}`, /preview-desktop/u);
+});
+
+test('built site release record binds commit, scripts, extension and Companion versions', async (t) => {
+  const { directory } = await ensureFixtureSite();
+  const copy = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-verify-'));
+  t.after(() => rm(copy, { recursive: true, force: true }));
+  await cp(directory, copy, { recursive: true });
+  const recordPath = path.join(copy, 'site-release.json');
+  const record = JSON.parse(await readFile(recordPath, 'utf8')) as {
+    sourceCommit: string;
+    installers: Record<string, string>;
+  };
+  assert.equal(record.sourceCommit, 'a'.repeat(40));
+  await verifyBuiltSite(copy);
+
+  const script = path.join(copy, 'install/install.sh');
+  const original = await readFile(script, 'utf8');
+  await writeFile(script, `${original}\n# changed without rebuilding the record\n`);
+  await assert.rejects(
+    verifyBuiltSite(copy),
+    /site-release\.json\.installers\.install\/install\.sh digest/,
+  );
+
+  const stalePins = original.replaceAll('1.2.3|cospace-companion-', '1.2.2|cospace-companion-');
+  assert.notEqual(stalePins, original);
+  await writeFile(script, stalePins);
+  record.installers['install/install.sh'] = createHash('sha256').update(stalePins).digest('hex');
+  await writeFile(recordPath, JSON.stringify(record, null, 2));
+  await assert.rejects(verifyBuiltSite(copy), /install\.sh pins do not match.*1\.2\.3/);
+
+  const broken = JSON.parse(await readFile(recordPath, 'utf8')) as { sourceCommit: string };
+  broken.sourceCommit = 'not-a-commit';
+  await writeFile(recordPath, JSON.stringify(broken, null, 2));
+  await assert.rejects(verifyBuiltSite(copy), /sourceCommit must be a full lowercase commit SHA/);
+});
+
+test('published site verification locates cache mix and passes after rollback', async (t) => {
+  const { directory, version } = await ensureFixtureSite();
+  const served = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-served-'));
+  const previous = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-previous-'));
+  t.after(async () => {
+    await rm(served, { recursive: true, force: true });
+    await rm(previous, { recursive: true, force: true });
+  });
+  await cp(directory, served, { recursive: true });
+  await cp(directory, previous, { recursive: true });
+  await withStaticSite(served, async (base) => {
+    await verifyPublishedSite(base);
+    const latest = path.join(served, 'downloads/browser-companion/latest.txt');
+    const originalLatest = await readFile(latest, 'utf8');
+    await writeFile(latest, '1.2.2\n');
+    await assert.rejects(verifyPublishedSite(base), /latest\.txt: must contain only 1\.2\.3/);
+    await writeFile(latest, originalLatest);
+
+    const english = path.join(served, 'en/index.html');
+    const originalEnglish = await readFile(english, 'utf8');
+    assert.ok(originalEnglish.includes(version));
+    await writeFile(english, originalEnglish.replaceAll(version, '0.0.1'));
+    await assert.rejects(verifyPublishedSite(base), /Published pages disagree on the DSH pin/);
+
+    // Rollback serves the complete previous verified snapshot again.
+    await rm(served, { recursive: true, force: true });
+    await cp(previous, served, { recursive: true });
+    await verifyPublishedSite(base);
+  });
 });
 
 test('built pages reject missing packages and broken download links', async () => {
