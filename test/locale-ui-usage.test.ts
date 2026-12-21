@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { scanUsage } from '../scripts/check-ui-usage.mts';
+import { evaluateResidue, type ResidueFinding } from '../scripts/check-residue.mts';
 
 test('removing the final production consumer reports unchanged definitions in their own namespace', () => {
   const files = new Map([
@@ -128,23 +129,46 @@ test('concatenated translation keys preserve static fragments and the translator
   );
 });
 
-test('third-party editor classes scoped under Milkdown stay advisory while orphan CoSpace classes block', () => {
-  const results = scanUsage(
-    new Map([
-      [
-        'packages/review-ui/src/space.css',
-        '.milkdown .milkdown-list-item-block > .list-item .bullet, .milkdown .children { color:red } .space-orphan { color:red }',
-      ],
-    ]),
+const MILKDOWN_BULLET_BRANCH =
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet svg';
+const MILKDOWN_CHILDREN_BRANCH =
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children';
+const MILKDOWN_LIST_ITEM_BRANCH =
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block > .list-item';
+
+const residueGate = (files: Map<string, string>) =>
+  evaluateResidue(
+    scanUsage(files).map((item): ResidueFinding => ({
+      rule: item.rule,
+      path: item.path,
+      symbol: item.symbol,
+      kind: item.kind === 'unused' ? 'blocking' : 'warning',
+      evidence: item.evidence,
+    })),
   );
-  assert.deepEqual(results.map((r) => [r.symbol, r.kind]).sort(), [
-    ['bullet', 'external'],
-    ['children', 'external'],
-    ['list-item', 'external'],
-    ['milkdown', 'external'],
-    ['milkdown-list-item-block', 'external'],
-    ['space-orphan', 'unused'],
+
+test('reviewed Milkdown branches stay advisory while orphan CoSpace classes block', () => {
+  const files = new Map([
+    [
+      'packages/review-ui/src/space.css',
+      `${MILKDOWN_BULLET_BRANCH} {} ${MILKDOWN_CHILDREN_BRANCH} {} ${MILKDOWN_LIST_ITEM_BRANCH} {} .space-orphan {}`,
+    ],
   ]);
+  const results = scanUsage(files);
+  assert.deepEqual(
+    results
+      .filter((item) => ['bullet', 'children', 'list-item'].includes(item.symbol))
+      .map((item) => [item.symbol, item.kind])
+      .sort(),
+    [
+      ['bullet', 'external'],
+      ['children', 'external'],
+      ['list-item', 'external'],
+    ],
+  );
+  const gate = residueGate(files);
+  assert.equal(gate.ok, false);
+  assert.ok(gate.problems.some((problem) => problem.includes('space-orphan')));
 });
 
 test('runtime-emitted HTML classes and the theme root class count as production consumers', () => {
@@ -194,36 +218,36 @@ test('data-class and plain text lookalikes do not count as HTML consumers', () =
   ]);
 });
 
-test('editor exemptions stay scoped to source-backed Milkdown classes and descendants', () => {
-  const results = scanUsage(
-    new Map([
-      [
-        'packages/review-ui/src/space.css',
-        '.milkdown .bullet { color:red } .bullet { color:blue } .orphan .milkdown { color:green } .milkdown .unrelated { color:black }',
-      ],
-    ]),
-  );
-  assert.deepEqual(results.map((item) => [item.symbol, item.kind]).sort(), [
-    ['bullet', 'unused'],
-    ['milkdown', 'external'],
-    ['orphan', 'unused'],
-    ['unrelated', 'unused'],
-  ]);
-});
+const unreviewedMilkdownCases: ReadonlyArray<readonly [string, string, string]> = [
+  ['global same-name rule', `${MILKDOWN_BULLET_BRANCH} {} .bullet {}`, 'bullet'],
+  ['comma branch', `${MILKDOWN_BULLET_BRANCH}, .bullet { color:red }`, 'bullet'],
+  ['sibling combinator', '.milkdown + .bullet { color:red }', 'bullet'],
+  ['negated editor marker', ':not(.milkdown) .bullet { color:red }', 'bullet'],
+  [':is() nested occurrence', `${MILKDOWN_BULLET_BRANCH} {} :is(.bullet) { color:red }`, 'bullet'],
+  [
+    ':where() nested occurrence',
+    `${MILKDOWN_BULLET_BRANCH} {} :where(.milkdown .bullet) { color:red }`,
+    'bullet',
+  ],
+  [
+    'outside editor ancestor',
+    `${MILKDOWN_BULLET_BRANCH} {} .orphan .milkdown .bullet { color:red }`,
+    'bullet',
+  ],
+  [
+    'mixed reviewed and unreviewed rules',
+    `${MILKDOWN_CHILDREN_BRANCH} {} .children { color:red }`,
+    'children',
+  ],
+];
 
-test('editor exemptions require a positive descendant or child combinator from a real marker', () => {
-  const results = scanUsage(
-    new Map([
-      [
-        'packages/review-ui/src/space.css',
-        '.milkdown + .bullet { color:red } :not(.milkdown) .children { color:blue } .milkdown .list-item { color:green }',
-      ],
-    ]),
-  );
-  assert.deepEqual(results.map((item) => [item.symbol, item.kind]).sort(), [
-    ['bullet', 'unused'],
-    ['children', 'unused'],
-    ['list-item', 'external'],
-    ['milkdown', 'external'],
-  ]);
-});
+for (const [label, css, symbol] of unreviewedMilkdownCases) {
+  test(`unreviewed Milkdown-like rule fails the final residue gate: ${label}`, () => {
+    const gate = residueGate(new Map([['packages/review-ui/src/space.css', css]]));
+    assert.equal(gate.ok, false);
+    assert.ok(
+      gate.problems.some((problem) => problem.includes(symbol)),
+      JSON.stringify(gate.problems),
+    );
+  });
+}

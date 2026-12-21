@@ -14,9 +14,19 @@ interface Definition {
   external?: string;
 }
 const roots = ['packages/review-ui/src', 'apps/browser-extension', 'adapters/dsh', 'apps/site'];
-// Third-party Milkdown Crepe list-item DOM classes. Only selectors nested
-// beneath a Milkdown/editor marker may classify these as external DOM.
-const MILKDOWN_LIST_ITEM_CLASSES = new Set(['bullet', 'children', 'list-item']);
+// Third-party Milkdown Crepe list-item DOM classes and the exact reviewed
+// selector branches in packages/review-ui/src/space.css that style them.
+const MILKDOWN_COMPATIBILITY_CLASSES = new Set(['bullet', 'children', 'list-item']);
+const REVIEWED_MILKDOWN_SELECTORS = new Set([
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block > .list-item',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet svg',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet::before',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children > p',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > p',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ul',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ol',
+]);
 const production = (path: string) =>
   roots.some((root) => path.startsWith(root + '/')) &&
   !/(^|\/)(tests?|fixtures|dist|node_modules|scripts|_locales)\/|\.(test|spec|generated)\./.test(
@@ -244,30 +254,16 @@ export function scanUsage(files: Map<string, string>) {
       postcss.parse(code, { from: path }).walkRules((r) => {
         selectors((root) => {
           for (const selector of root.nodes) {
+            const normalized = selector.toString().replace(/\s+/gu, ' ').trim();
+            const reviewed = REVIEWED_MILKDOWN_SELECTORS.has(normalized);
+            const selectorClasses = new Set<string>();
             selector.walkClasses((c) => {
               classes.add(c.value);
+              selectorClasses.add(c.value);
             });
-            let editorAncestor = false;
-            let compoundHasMarker = false;
-            for (const node of selector.nodes) {
-              if (node.type === 'combinator') {
-                const combinator = node.value.trim();
-                if (combinator === '' || combinator === '>') {
-                  if (compoundHasMarker) editorAncestor = true;
-                } else {
-                  editorAncestor = false;
-                }
-                compoundHasMarker = false;
-                continue;
-              }
-              if (node.type !== 'class') continue;
-              const value = node.value;
-              if (/^(cm-|CodeMirror|milkdown|ProseMirror|ͼ)/u.test(value)) {
-                compoundHasMarker = true;
-                continue;
-              }
-              if (editorAncestor && MILKDOWN_LIST_ITEM_CLASSES.has(value))
-                externalClasses.add(value);
+            for (const value of selectorClasses) {
+              if (!MILKDOWN_COMPATIBILITY_CLASSES.has(value)) continue;
+              if (reviewed) externalClasses.add(value);
               else unscopedClasses.add(value);
             }
           }
