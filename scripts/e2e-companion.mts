@@ -7,6 +7,14 @@
  * its own synthetic documents. Select scenarios with `--scenario name` or
  * `COSPACE_E2E_SCENARIO`; the default runs the complete sequence.
  *
+ * Supervised client run on a disposable macOS account only, with all personal
+ * clients closed. Set COSPACE_SUPERVISED_CLIENT=1 and COSPACE_DISPOSABLE_ACCOUNT
+ * to the dedicated short account name. Run with --client codex or --client workbuddy.
+ * If asked to sign in, quit. Otherwise use the client's CoSpace tools to create
+ * a document containing exactly “CoSpace acceptance document”, read by raw id,
+ * retain the id privately and quit. On automatic relaunch read the same id and
+ * quit. Retain only the final JSON line. Never record the interactive terminal.
+ *
  * Requirements (CI installs them, a developer points at them):
  *   COSPACE_E2E_CHROME     Chrome for Testing or Chromium that accepts
  *                          `--load-extension` (branded Chrome ignores it).
@@ -35,6 +43,13 @@ import {
 } from './lib/companion-e2e-report.mts';
 import { evaluatePage as tabText, openTab, record } from './lib/cdp-page.mts';
 
+import { clientConfig, desktopLock, preflight, synthetic } from './lib/acceptance-client.mts';
+
+const requested = process.argv[2] === '--client' ? process.argv[3] : undefined;
+const session =
+  (requested === 'codex' || requested === 'workbuddy') && process.argv.length === 4
+    ? preflight(requested)
+    : undefined;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const chromePath = process.env.COSPACE_E2E_CHROME;
 const companion = path.resolve(
@@ -43,18 +58,21 @@ const companion = path.resolve(
 );
 const extension = await realpath(
   process.env.COSPACE_E2E_EXTENSION ?? path.join(root, 'apps/browser-extension/dist/unpacked'),
-);
+).catch((error) => {
+  if (session) session.blocked('extension_missing');
+  throw error;
+});
 const hostName = 'com.cospace.review_bridge';
 
 let selected: E2EScenario[];
 try {
-  selected = selectScenarios(process.argv.slice(2));
+  selected = session ? [] : selectScenarios(process.argv.slice(2));
 } catch (error) {
   console.error(`e2e: ${error instanceof Error ? error.message : String(error)}`);
   console.error(`e2e: scenarios are ${E2E_SCENARIOS.join(', ')}`);
   process.exit(2);
 }
-const scenarioName = scenarioLabel(selected);
+const scenarioName = session ? 'client' : scenarioLabel(selected);
 
 const failures: string[] = [];
 const log = (message: string) => console.log(`e2e: ${message}`);
@@ -1171,4 +1189,112 @@ async function main(): Promise<number> {
   return exitCode;
 }
 
-process.exitCode = await main();
+// Supervised mode has its own evidence; it never starts the standard MCP client.
+async function runClient(active: ReturnType<typeof preflight>) {
+  identity = resolveIdentity();
+  identity.run = randomUUID();
+  const prepared = acceptance(identity, 'prepare');
+  if (prepared.status !== 'passed' || typeof prepared.directory !== 'string')
+    return active.blocked('prepare_failed');
+  const directory = prepared.directory;
+  const home = path.join(directory, 'home');
+  const { client } = active.base;
+  const checks: string[] = [];
+  let unlock: (() => void) | undefined;
+  let status = 'blocked';
+  let reason = 'desktop_busy';
+  let cleanup = false;
+  try {
+    unlock = desktopLock(path.dirname(directory));
+    environment = {
+      directory,
+      environment: runtimeEnvironment(directory),
+      socket: path.join(home, '.cospace-browser-bridge/run/bridge.sock'),
+    };
+    reason = 'companion_unavailable';
+    await registerHost(environment);
+    checks.push('installed');
+    reason = 'browser_unavailable';
+    await startBrowser();
+    reason = 'config_unavailable';
+    clientConfig(client, home, companion, synthetic);
+    for (const retry of [false, true]) {
+      if (retry) {
+        await stopBrowser();
+        await startBrowser();
+        await writeFile(path.join(home, 'restart'), '1', { mode: 0o600, flag: 'wx' });
+      }
+      reason = 'client_or_login_required';
+      const launched = spawnSync(
+        active.executable,
+        client === 'codex' ? [] : ['--user-data-dir=' + path.join(home, 'workbuddy-profile')],
+        {
+          cwd: home,
+          env: {
+            HOME: home,
+            CODEX_HOME: path.join(home, '.codex'),
+            TMPDIR: path.join(directory, 'tmp'),
+            PATH: '/usr/bin:/bin',
+            TERM: 'xterm-256color',
+          },
+          stdio: client === 'codex' ? 'inherit' : 'ignore',
+          timeout: 600000,
+          killSignal: 'SIGKILL',
+        },
+      );
+      if (launched.status !== 0) throw new Error('client_unavailable');
+      const prefix = retry ? 'restart-' : '';
+      for (const event of retry
+        ? ['configured', 'discovered', 'recovered']
+        : ['configured', 'discovered', 'created', 'read']) {
+        if (!(await exists(path.join(home, prefix + event)))) throw new Error('incomplete_session');
+        checks.push(prefix + event);
+        reason = 'missing_client_evidence';
+      }
+      const docId = await readFile(path.join(home, 'created'), 'utf8');
+      status = 'failed';
+      reason = 'extension_mismatch';
+      if (!/^[\w-]{1,128}$/.test(docId)) throw new Error('invalid_id');
+      const target = {
+        debuggerUrl: await openTab(
+          requirePort(),
+          'chrome-extension://' + id + '/review.html?id=' + encodeURIComponent(docId),
+        ),
+      };
+      await waitFor('extension readback', 12000, async () => {
+        const value = await tabText(
+          target,
+          `(async () => {
+          const docId=${JSON.stringify(docId)};
+          const {result}=await chrome.runtime.sendMessage({type:'review-api',method:'readDocument',args:{docId}});
+          return result?.id===docId&&result.content===${JSON.stringify(synthetic)}?'verified':'missing';
+        })()`,
+        );
+        return value === 'verified' ? true : undefined;
+      });
+      checks.push(prefix + 'extension');
+      status = 'blocked';
+      reason = 'restart_unavailable';
+    }
+    status = 'passed';
+    reason = 'verified';
+  } catch {
+    // Only fixed stage codes enter evidence.
+  } finally {
+    try {
+      cleanup = acceptance(identity, 'cleanup').status === 'passed';
+    } catch {
+      cleanup = false;
+    } finally {
+      unlock?.();
+    }
+  }
+  if (!cleanup) {
+    status = 'failed';
+    reason = 'cleanup_failed';
+  }
+  console.log(JSON.stringify({ ...identity, ...active.base, status, reason, checks, cleanup }));
+  return !cleanup ? 3 : status === 'passed' ? 0 : status === 'blocked' ? 2 : 1;
+}
+
+process.exitCode = session ? await runClient(session) : await main();
