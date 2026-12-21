@@ -475,6 +475,44 @@ test(
       assert.ok(isolated.includes(launcher));
       assert.ok(isolated.includes(DEV_SERVER_NAME));
     }
+    // Client settings written to the isolated profile survive watcher rebuilds.
+    const isolatedClaude = agentConfigPath(devHome, 'claude-code');
+    const claudeSettings = JSON.parse(await readFile(isolatedClaude, 'utf8')) as {
+      theme?: string;
+      mcpServers: Record<string, unknown>;
+    };
+    await writeFile(
+      isolatedClaude,
+      JSON.stringify(
+        {
+          ...claudeSettings,
+          theme: 'dark',
+          mcpServers: { ...claudeSettings.mcpServers, thirdParty: { command: '/opt/third' } },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    const isolatedCodex = agentConfigPath(devHome, 'codex');
+    const codexWithClient = `${await readFile(isolatedCodex, 'utf8')}\n[client]\ntheme = "dark"\n`;
+    await writeFile(isolatedCodex, codexWithClient);
+    await prepareIsolatedAgentConfigs(devHome, launcher);
+    const rebuiltClaude = JSON.parse(await readFile(isolatedClaude, 'utf8')) as {
+      theme?: string;
+      mcpServers: Record<string, { command?: string }>;
+    };
+    assert.equal(rebuiltClaude.theme, 'dark');
+    assert.equal(rebuiltClaude.mcpServers.thirdParty?.command, '/opt/third');
+    assert.equal(rebuiltClaude.mcpServers[DEV_SERVER_NAME]?.command, launcher);
+    assert.equal(await readFile(isolatedCodex, 'utf8'), codexWithClient);
+    // A stale owned TOML entry is updated without dropping client settings.
+    await writeFile(isolatedCodex, codexWithClient.replace(launcher, '/tmp/old-dev/companion'));
+    await prepareIsolatedAgentConfigs(devHome, launcher);
+    const rebuiltCodex = await readFile(isolatedCodex, 'utf8');
+    assert.ok(rebuiltCodex.includes(launcher));
+    assert.ok(rebuiltCodex.includes('[client]\ntheme = "dark"'));
+
+    // Existing daily configs keep their exact bytes through backup and restore.
     const codexConfig = agentConfigPath(realHome, 'codex');
     await mkdir(path.dirname(codexConfig), { recursive: true });
     const codexOriginal =
@@ -511,6 +549,29 @@ test(
     assert.equal(await readFile(workbuddyConfig, 'utf8'), workbuddyOriginal);
     await assert.rejects(stat(`${codexConfig}.cospace-debug`));
     await assert.rejects(stat(`${workbuddyConfig}.cospace-debug`));
+
+    // A missing original config can be added and then restored to absence.
+    const cursorConfig = agentConfigPath(realHome, 'cursor');
+    await assert.rejects(stat(cursorConfig));
+    await configureDailyAgent({ home: realHome, agent: 'cursor', launcher });
+    const cursorParsed = JSON.parse(await readFile(cursorConfig, 'utf8')) as {
+      mcpServers: Record<string, { command?: string }>;
+    };
+    assert.equal(cursorParsed.mcpServers[DEV_SERVER_NAME]?.command, launcher);
+    await restoreDailyAgent({ home: realHome, agent: 'cursor' });
+    await assert.rejects(stat(cursorConfig));
+    await assert.rejects(stat(`${cursorConfig}.cospace-debug`));
+
+    // An inline TOML table cannot safely take an appended subtable; reject it
+    // without changing the file or leaving a blocking backup directory.
+    const inlineToml =
+      'mcp_servers = { cospace = { command = "/opt/cospace-companion", args = ["mcp", "--agent", "codex"] }, other = { command = "/opt/other" } }\n';
+    parseToml(inlineToml);
+    await writeFile(codexConfig, inlineToml);
+    await assert.rejects(configureDailyAgent({ home: realHome, agent: 'codex', launcher }), /TOML/);
+    assert.equal(await readFile(codexConfig, 'utf8'), inlineToml);
+    await assert.rejects(stat(`${codexConfig}.cospace-debug`));
+    await writeFile(codexConfig, codexOriginal);
 
     // A concurrent edit is never overwritten; the backup remains for manual removal.
     await configureDailyAgent({ home: realHome, agent: 'codex', launcher });

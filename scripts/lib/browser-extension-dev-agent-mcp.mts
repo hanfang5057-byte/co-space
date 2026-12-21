@@ -15,6 +15,11 @@ interface AgentTarget {
   kind: 'json' | 'toml';
 }
 
+interface ConfigSnapshot {
+  text: string;
+  mode: number;
+}
+
 const AGENT_TARGETS: Record<DevAgentId, AgentTarget> = {
   'claude-code': { config: '.claude.json', kind: 'json' },
   codex: { config: '.codex/config.toml', kind: 'toml' },
@@ -34,6 +39,22 @@ export function agentConfigPath(home: string, agent: DevAgentId): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function deepEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime();
+  if (Array.isArray(left) && Array.isArray(right))
+    return left.length === right.length && left.every((value, i) => deepEqual(value, right[i]));
+  if (isRecord(left) && isRecord(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    return (
+      leftKeys.length === rightKeys.length &&
+      leftKeys.every((key) => key in right && deepEqual(left[key], right[key]))
+    );
+  }
+  return false;
 }
 
 function digest(value: string): string {
@@ -82,35 +103,115 @@ function addJsonEntry(before: string | null, agent: DevAgentId, launcher: string
   );
 }
 
+function parseTomlDocument(existing: string): unknown {
+  if (existing.trim().length === 0) return {};
+  try {
+    return parseToml(existing);
+  } catch {
+    throw new Error('The existing MCP configuration is not valid TOML.');
+  }
+}
+
+function validateTomlAddition(
+  original: unknown,
+  candidateText: string,
+  agent: DevAgentId,
+  launcher: string,
+): void {
+  let candidate: unknown;
+  try {
+    candidate = parseToml(candidateText);
+  } catch {
+    throw new Error(
+      'Cannot safely add cospace-browser-test to this TOML layout (for example an inline mcp_servers table). Use the isolated profile instead.',
+    );
+  }
+  if (!isRecord(original) || !isRecord(candidate))
+    throw new Error('The existing TOML configuration must be a table.');
+  const candidateServers = candidate.mcp_servers;
+  if (!isRecord(candidateServers))
+    throw new Error('Cannot safely add cospace-browser-test to this TOML layout.');
+  if (!deepEqual(candidateServers[DEV_SERVER_NAME], serverEntry(agent, launcher)))
+    throw new Error('The TOML update did not produce the requested development entry.');
+  const withoutDev = { ...candidateServers };
+  delete withoutDev[DEV_SERVER_NAME];
+  const originalServers = isRecord(original.mcp_servers) ? { ...original.mcp_servers } : {};
+  delete originalServers[DEV_SERVER_NAME];
+  const originalRest = { ...original };
+  delete originalRest.mcp_servers;
+  const candidateRest = { ...candidate };
+  delete candidateRest.mcp_servers;
+  if (!deepEqual(originalRest, candidateRest) || !deepEqual(originalServers, withoutDev))
+    throw new Error(
+      'Adding cospace-browser-test would change existing TOML settings; use the isolated profile instead.',
+    );
+}
+
 function addTomlEntry(before: string | null, agent: DevAgentId, launcher: string): string {
   const existing = before ?? '';
-  if (existing.trim().length > 0) {
-    let parsed: unknown;
-    try {
-      parsed = parseToml(existing);
-    } catch {
-      throw new Error('The existing MCP configuration is not valid TOML.');
-    }
-    if (!isRecord(parsed)) throw new Error('The existing MCP config must be a TOML table.');
-    const servers = parsed.mcp_servers;
-    if (servers !== undefined && !isRecord(servers))
-      throw new Error('The existing mcp_servers value must be a table.');
-    if (isRecord(servers) && DEV_SERVER_NAME in servers)
-      throw new Error(
-        `The config already has ${DEV_SERVER_NAME}; restore or remove it manually first.`,
-      );
-  }
+  const original = parseTomlDocument(existing);
+  if (!isRecord(original)) throw new Error('The existing MCP config must be a TOML table.');
+  const servers = original.mcp_servers;
+  if (servers !== undefined && !isRecord(servers))
+    throw new Error('The existing mcp_servers value must be a table.');
+  if (isRecord(servers) && DEV_SERVER_NAME in servers)
+    throw new Error(
+      `The config already has ${DEV_SERVER_NAME}; restore or remove it manually first.`,
+    );
   const entry = serverEntry(agent, launcher);
   const table =
     `[mcp_servers.${tomlString(DEV_SERVER_NAME)}]\n` +
     `command = ${tomlString(entry.command)}\n` +
     `args = [${entry.args.map(tomlString).join(', ')}]\n`;
-  if (existing.length === 0) return table;
-  const separator = existing.endsWith('\n\n') ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
-  return existing + separator + table;
+  const separator =
+    existing.length === 0
+      ? ''
+      : existing.endsWith('\n\n')
+        ? ''
+        : existing.endsWith('\n')
+          ? '\n'
+          : '\n\n';
+  const candidate = existing.length === 0 ? table : existing + separator + table;
+  validateTomlAddition(original, candidate, agent, launcher);
+  return candidate;
 }
 
-async function readOptionalFile(file: string): Promise<{ text: string; mode: number } | null> {
+function replaceTomlDevEntry(existing: string, agent: DevAgentId, launcher: string): string {
+  const original = parseTomlDocument(existing);
+  if (!isRecord(original)) throw new Error('The existing MCP config must be a TOML table.');
+  const entry = serverEntry(agent, launcher);
+  const lines = existing.split('\n');
+  const header =
+    /^\[mcp_servers\.(?:cospace-browser-test|"cospace-browser-test"|'cospace-browser-test')\]\s*(?:#.*)?$/;
+  const start = lines.findIndex((line) => header.test(line.trim()));
+  if (start === -1)
+    throw new Error('Existing cospace-browser-test TOML entry uses an unsupported layout.');
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line !== undefined && line.trim().startsWith('[')) {
+      end = index;
+      break;
+    }
+  }
+  let commandLine = -1;
+  let argsLine = -1;
+  for (let index = start + 1; index < end; index += 1) {
+    const line = lines[index];
+    if (line === undefined) continue;
+    if (/^\s*command\s*=/.test(line)) commandLine = index;
+    if (/^\s*args\s*=/.test(line)) argsLine = index;
+  }
+  if (commandLine === -1 || argsLine === -1)
+    throw new Error('Existing cospace-browser-test TOML entry cannot be updated safely.');
+  lines[commandLine] = `command = ${tomlString(entry.command)}`;
+  lines[argsLine] = `args = [${entry.args.map(tomlString).join(', ')}]`;
+  const candidate = lines.join('\n');
+  validateTomlAddition(original, candidate, agent, launcher);
+  return candidate;
+}
+
+async function readOptionalFile(file: string): Promise<ConfigSnapshot | null> {
   let info: Stats;
   try {
     info = await lstat(file);
@@ -134,7 +235,9 @@ async function removeBackup(backup: string): Promise<void> {
  * Add only the development server entry to one Agent's configuration.
  *
  * The original bytes (or an absence marker) are saved beside the file before
- * the atomic replace. An existing development entry is never overwritten.
+ * the atomic replace. An existing development entry is never overwritten, and
+ * failures before the replace remove the temporary backup so a retry is not
+ * blocked.
  */
 export async function configureDailyAgent(options: {
   home: string;
@@ -152,20 +255,25 @@ export async function configureDailyAgent(options: {
   await mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
   const backup = backupDirectory(configPath);
   await mkdir(backup, { mode: 0o700 });
-  await writeFile(path.join(backup, 'hash'), digest(before ?? '') + digest(after), {
-    flag: 'wx',
-    mode: 0o600,
-  });
-  if (before === null) {
-    await writeFile(path.join(backup, 'absent'), '', { flag: 'wx', mode: 0o600 });
-  } else {
-    await writeFile(path.join(backup, 'original'), before, { flag: 'wx', mode: 0o600 });
+  try {
+    await writeFile(path.join(backup, 'hash'), digest(before ?? '') + digest(after), {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    if (before === null) {
+      await writeFile(path.join(backup, 'absent'), '', { flag: 'wx', mode: 0o600 });
+    } else {
+      await writeFile(path.join(backup, 'original'), before, { flag: 'wx', mode: 0o600 });
+    }
+    const temp = path.join(backup, 'next');
+    await writeFile(temp, after, { flag: 'wx', mode: current?.mode ?? 0o600 });
+    const latest = await readOptionalFile(configPath);
+    if ((latest?.text ?? null) !== before) throw new Error('Concurrent edit. Config preserved.');
+    await rename(temp, configPath);
+  } catch (error: unknown) {
+    await removeBackup(backup).catch(() => {});
+    throw error;
   }
-  const temp = path.join(backup, 'next');
-  await writeFile(temp, after, { flag: 'wx', mode: current?.mode ?? 0o600 });
-  if ((await readOptionalFile(configPath))?.text !== before)
-    throw new Error('Concurrent edit. Config preserved.');
-  await rename(temp, configPath);
   return configPath;
 }
 
@@ -207,33 +315,105 @@ export async function restoreDailyAgent(options: {
     throw new Error(
       'Config or backup changed. The backup was preserved; remove only the development entry manually.',
     );
+  const recheck = await readOptionalFile(configPath);
+  if ((recheck?.text ?? null) !== (current?.text ?? null))
+    throw new Error('Config changed during restore. The backup was preserved.');
   if (original === null) {
-    if (current !== null) await rm(configPath);
+    if (recheck !== null) await rm(configPath);
   } else {
     const temp = path.join(backup, 'next');
     await writeFile(temp, original.text, { flag: 'wx', mode: current?.mode ?? original.mode });
+    const confirm = await readOptionalFile(configPath);
+    if ((confirm?.text ?? null) !== (current?.text ?? null)) {
+      await rm(temp, { force: true });
+      throw new Error('Config changed during restore. The backup was preserved.');
+    }
     await rename(temp, configPath);
   }
   await removeBackup(backup);
   return configPath;
 }
 
-/** Prepare isolated development HOME configs for every known Agent. */
+async function replaceIfUnchanged(
+  configPath: string,
+  before: ConfigSnapshot | null,
+  after: string,
+  mode: number,
+): Promise<void> {
+  const temp = path.join(
+    path.dirname(configPath),
+    `.${path.basename(configPath)}.cospace-dev.${process.pid}.tmp`,
+  );
+  await writeFile(temp, after, { flag: 'wx', mode });
+  try {
+    const latest = await readOptionalFile(configPath);
+    if ((latest?.text ?? null) !== (before?.text ?? null))
+      throw new Error('Concurrent edit in the isolated Agent config. Settings preserved.');
+    await rename(temp, configPath);
+  } catch (error: unknown) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
+/** Prepare isolated development HOME configs without overwriting client settings. */
 export async function prepareIsolatedAgentConfigs(home: string, launcher: string): Promise<void> {
   for (const agent of DEV_AGENT_IDS) {
     const configPath = agentConfigPath(home, agent);
-    await mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
+    const existing = await readOptionalFile(configPath);
     const target = AGENT_TARGETS[agent];
-    const content =
-      target.kind === 'json'
-        ? JSON.stringify(
-            { mcpServers: { [DEV_SERVER_NAME]: serverEntry(agent, launcher) } },
-            null,
-            2,
-          ) + '\n'
-        : `[mcp_servers.${tomlString(DEV_SERVER_NAME)}]\n` +
-          `command = ${tomlString(launcher)}\n` +
-          `args = [${serverEntry(agent, launcher).args.map(tomlString).join(', ')}]\n`;
-    await writeFile(configPath, content, { mode: 0o600 });
+    const desired = serverEntry(agent, launcher);
+    if (target.kind === 'json') {
+      if (existing === null) {
+        await mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
+        const content =
+          JSON.stringify({ mcpServers: { [DEV_SERVER_NAME]: desired } }, null, 2) + '\n';
+        await replaceIfUnchanged(configPath, null, content, 0o600);
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(existing.text);
+      } catch {
+        throw new Error('The existing isolated MCP configuration is not valid JSON.');
+      }
+      if (!isRecord(parsed)) throw new Error('The existing isolated MCP config must be an object.');
+      const servers = parsed.mcpServers;
+      if (servers !== undefined && !isRecord(servers))
+        throw new Error('The existing isolated mcpServers value must be an object.');
+      const currentServers = servers ?? {};
+      if (deepEqual(currentServers[DEV_SERVER_NAME], desired)) continue;
+      const content =
+        JSON.stringify(
+          {
+            ...parsed,
+            mcpServers: { ...currentServers, [DEV_SERVER_NAME]: desired },
+          },
+          null,
+          2,
+        ) + '\n';
+      await replaceIfUnchanged(configPath, existing, content, existing.mode);
+      continue;
+    }
+    if (existing === null) {
+      await mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
+      const content = addTomlEntry(null, agent, launcher);
+      await replaceIfUnchanged(configPath, null, content, 0o600);
+      continue;
+    }
+    const parsed = parseTomlDocument(existing.text);
+    if (!isRecord(parsed))
+      throw new Error('The existing isolated MCP config must be a TOML table.');
+    const servers = parsed.mcp_servers;
+    if (servers !== undefined && !isRecord(servers))
+      throw new Error('The existing isolated mcp_servers value must be a table.');
+    if (isRecord(servers) && DEV_SERVER_NAME in servers) {
+      if (deepEqual(servers[DEV_SERVER_NAME], desired)) continue;
+      const content = replaceTomlDevEntry(existing.text, agent, launcher);
+      await replaceIfUnchanged(configPath, existing, content, existing.mode);
+      continue;
+    }
+    const content = addTomlEntry(existing.text, agent, launcher);
+    await replaceIfUnchanged(configPath, existing, content, existing.mode);
   }
 }

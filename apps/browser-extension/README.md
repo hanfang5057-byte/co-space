@@ -169,7 +169,11 @@ prepares isolated development MCP configuration for all four known Agents under
 `$DEV_HOME` (`.claude.json`, `.codex/config.toml`, `.cursor/mcp.json`,
 `.workbuddy/mcp.json`) and the Skill under `$DEV_HOME/.workbuddy`; running a test
 Agent with `HOME=$DEV_HOME` uses those files without touching daily
-configuration. The popup prompt prefers that isolated profile.
+configuration. Rebuilds only add or refresh the owned `cospace-browser-test`
+entry and keep other settings the test client writes to those files. A TOML
+layout that cannot safely take an appended table (for example an inline
+`mcp_servers` table) is rejected with guidance to use the isolated profile. The
+popup prompt prefers that isolated profile.
 
 The popup's Agent inventory reads the real home's configuration read-only
 through the launcher's `COSPACE_AGENT_HOME` and counts only entries that point
