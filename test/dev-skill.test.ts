@@ -460,6 +460,56 @@ test(
 );
 
 test(
+  'isolated rebuild updates only managed development fields for JSON and TOML',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const devHome = await mkdtemp(path.join(tempRoot, 'cospace-dev-field-owner-'));
+    t.after(() => rm(devHome, { recursive: true, force: true }));
+    const launcherA = path.join(devHome, 'companion-a');
+    const launcherB = path.join(devHome, 'companion-b');
+    await prepareIsolatedAgentConfigs(devHome, launcherA);
+    const claudePath = agentConfigPath(devHome, 'claude-code');
+    const claude = JSON.parse(await readFile(claudePath, 'utf8')) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    const claudeEntryFixture = claude.mcpServers[DEV_SERVER_NAME];
+    assert.ok(claudeEntryFixture);
+    claudeEntryFixture.env = { CLIENT_SETTING: 'keep' };
+    await writeFile(claudePath, JSON.stringify(claude, null, 2) + '\n');
+    const claudeBytes = await readFile(claudePath, 'utf8');
+
+    const codexPath = agentConfigPath(devHome, 'codex');
+    const codexBytes = (await readFile(codexPath, 'utf8')) + 'env = { CLIENT_SETTING = "keep" }\n';
+    await writeFile(codexPath, codexBytes);
+    parseToml(codexBytes);
+
+    // Same launcher: leave both files untouched, including client options inside the entry.
+    await prepareIsolatedAgentConfigs(devHome, launcherA);
+    assert.equal(await readFile(claudePath, 'utf8'), claudeBytes);
+    assert.equal(await readFile(codexPath, 'utf8'), codexBytes);
+
+    // New launcher: update only command/args and keep the client option.
+    await prepareIsolatedAgentConfigs(devHome, launcherB);
+    const updatedClaude = JSON.parse(await readFile(claudePath, 'utf8')) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    const claudeEntry = updatedClaude.mcpServers[DEV_SERVER_NAME];
+    assert.ok(claudeEntry);
+    assert.equal(claudeEntry.command, launcherB);
+    assert.deepEqual(claudeEntry.args, ['mcp', '--agent', 'claude-code']);
+    assert.deepEqual(claudeEntry.env, { CLIENT_SETTING: 'keep' });
+    const updatedCodex = parseToml(await readFile(codexPath, 'utf8')) as {
+      mcp_servers: Record<string, Record<string, unknown>>;
+    };
+    const codexEntry = updatedCodex.mcp_servers[DEV_SERVER_NAME];
+    assert.ok(codexEntry);
+    assert.equal(codexEntry.command, launcherB);
+    assert.deepEqual(codexEntry.args, ['mcp', '--agent', 'codex']);
+    assert.equal(JSON.stringify(codexEntry.env), JSON.stringify({ CLIENT_SETTING: 'keep' }));
+  },
+);
+
+test(
   'development agent setup restores daily configs and preserves concurrent edits',
   { skip: process.platform === 'win32' },
   async (t) => {

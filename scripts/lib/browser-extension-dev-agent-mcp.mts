@@ -69,6 +69,20 @@ function serverEntry(agent: DevAgentId, launcher: string) {
   return { command: launcher, args: ['mcp', '--agent', agent] };
 }
 
+function managedFieldsMatch(entry: unknown, agent: DevAgentId, launcher: string): boolean {
+  if (!isRecord(entry)) return false;
+  const desired = serverEntry(agent, launcher);
+  return entry.command === desired.command && deepEqual(entry.args, desired.args);
+}
+
+function withoutManagedFields(entry: unknown): unknown {
+  if (!isRecord(entry)) return entry;
+  const remaining = { ...entry };
+  delete remaining.command;
+  delete remaining.args;
+  return remaining;
+}
+
 function tomlString(value: string): string {
   return JSON.stringify(value);
 }
@@ -112,27 +126,46 @@ function parseTomlDocument(existing: string): unknown {
   }
 }
 
-function validateTomlAddition(
+function validateTomlMutation(
   original: unknown,
   candidateText: string,
   agent: DevAgentId,
   launcher: string,
+  updateExisting: boolean,
 ): void {
   let candidate: unknown;
   try {
     candidate = parseToml(candidateText);
   } catch {
     throw new Error(
-      'Cannot safely add cospace-browser-test to this TOML layout (for example an inline mcp_servers table). Use the isolated profile instead.',
+      'Cannot safely update cospace-browser-test in this TOML layout (for example an inline mcp_servers table). Use the isolated profile instead.',
     );
   }
   if (!isRecord(original) || !isRecord(candidate))
     throw new Error('The existing TOML configuration must be a table.');
+  const desired = serverEntry(agent, launcher);
   const candidateServers = candidate.mcp_servers;
   if (!isRecord(candidateServers))
-    throw new Error('Cannot safely add cospace-browser-test to this TOML layout.');
-  if (!deepEqual(candidateServers[DEV_SERVER_NAME], serverEntry(agent, launcher)))
+    throw new Error('Cannot safely update cospace-browser-test in this TOML layout.');
+  const candidateEntry = candidateServers[DEV_SERVER_NAME];
+  if (!managedFieldsMatch(candidateEntry, agent, launcher))
     throw new Error('The TOML update did not produce the requested development entry.');
+  if (updateExisting) {
+    const originalServers = isRecord(original.mcp_servers) ? original.mcp_servers : {};
+    if (
+      !deepEqual(
+        withoutManagedFields(candidateEntry),
+        withoutManagedFields(originalServers[DEV_SERVER_NAME]),
+      )
+    )
+      throw new Error(
+        'Updating cospace-browser-test would change other existing TOML fields; use the isolated profile instead.',
+      );
+  } else if (!deepEqual(candidateEntry, desired)) {
+    throw new Error(
+      'Adding cospace-browser-test would change other TOML fields; use the isolated profile instead.',
+    );
+  }
   const withoutDev = { ...candidateServers };
   delete withoutDev[DEV_SERVER_NAME];
   const originalServers = isRecord(original.mcp_servers) ? { ...original.mcp_servers } : {};
@@ -143,7 +176,7 @@ function validateTomlAddition(
   delete candidateRest.mcp_servers;
   if (!deepEqual(originalRest, candidateRest) || !deepEqual(originalServers, withoutDev))
     throw new Error(
-      'Adding cospace-browser-test would change existing TOML settings; use the isolated profile instead.',
+      'Updating cospace-browser-test would change existing TOML settings; use the isolated profile instead.',
     );
 }
 
@@ -172,7 +205,7 @@ function addTomlEntry(before: string | null, agent: DevAgentId, launcher: string
           ? '\n'
           : '\n\n';
   const candidate = existing.length === 0 ? table : existing + separator + table;
-  validateTomlAddition(original, candidate, agent, launcher);
+  validateTomlMutation(original, candidate, agent, launcher, false);
   return candidate;
 }
 
@@ -207,7 +240,7 @@ function replaceTomlDevEntry(existing: string, agent: DevAgentId, launcher: stri
   lines[commandLine] = `command = ${tomlString(entry.command)}`;
   lines[argsLine] = `args = [${entry.args.map(tomlString).join(', ')}]`;
   const candidate = lines.join('\n');
-  validateTomlAddition(original, candidate, agent, launcher);
+  validateTomlMutation(original, candidate, agent, launcher, true);
   return candidate;
 }
 
@@ -382,12 +415,21 @@ export async function prepareIsolatedAgentConfigs(home: string, launcher: string
       if (servers !== undefined && !isRecord(servers))
         throw new Error('The existing isolated mcpServers value must be an object.');
       const currentServers = servers ?? {};
-      if (deepEqual(currentServers[DEV_SERVER_NAME], desired)) continue;
+      const currentEntry = currentServers[DEV_SERVER_NAME];
+      if (currentEntry !== undefined) {
+        if (!isRecord(currentEntry))
+          throw new Error('The existing isolated cospace-browser-test entry must be an object.');
+        if (managedFieldsMatch(currentEntry, agent, launcher)) continue;
+      }
+      const nextEntry =
+        currentEntry === undefined
+          ? desired
+          : { ...currentEntry, command: desired.command, args: desired.args };
       const content =
         JSON.stringify(
           {
             ...parsed,
-            mcpServers: { ...currentServers, [DEV_SERVER_NAME]: desired },
+            mcpServers: { ...currentServers, [DEV_SERVER_NAME]: nextEntry },
           },
           null,
           2,
@@ -408,7 +450,10 @@ export async function prepareIsolatedAgentConfigs(home: string, launcher: string
     if (servers !== undefined && !isRecord(servers))
       throw new Error('The existing isolated mcp_servers value must be a table.');
     if (isRecord(servers) && DEV_SERVER_NAME in servers) {
-      if (deepEqual(servers[DEV_SERVER_NAME], desired)) continue;
+      const currentEntry = servers[DEV_SERVER_NAME];
+      if (!isRecord(currentEntry))
+        throw new Error('The existing isolated cospace-browser-test entry must be a table.');
+      if (managedFieldsMatch(currentEntry, agent, launcher)) continue;
       const content = replaceTomlDevEntry(existing.text, agent, launcher);
       await replaceIfUnchanged(configPath, existing, content, existing.mode);
       continue;
