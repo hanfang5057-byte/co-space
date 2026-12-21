@@ -61,7 +61,7 @@ npm run release:tag -- <dsh|companion|extension> [version]
 ```
 
 Add `--push` to push the tag immediately after verification. The command resolves
-one GitHub repository from the Git fetch/push targets, passes it to every GitHub
+one GitHub repository from the effective Git fetch/push targets (including configured URL rewrites), passes it to every GitHub
 API and provenance check, rejects mismatched Git targets, checks the draft
 release identity, manifest, exact asset bytes, GitHub provenance, candidate
 version marker and tag-triggered publisher workflow, refuses existing tags,

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import {
   parseReleaseTagArgs,
   tagMessage,
@@ -91,34 +92,49 @@ test('annotated tag messages identify the product and version', () => {
   assert.equal(tagMessage('extension', '0.1.9'), 'CoSpace Browser Extension 0.1.9');
 });
 
+function copyTagScripts(destination: string): void {
+  mkdirSync(path.join(destination, 'scripts'), { recursive: true });
+  for (const file of ['release-tag.mts', 'release-manifest.mts']) {
+    writeFileSync(
+      path.join(destination, 'scripts', file),
+      readFileSync(new URL(`../scripts/${file}`, import.meta.url)),
+    );
+  }
+  writeFileSync(
+    path.join(destination, 'scripts', 'verify-release-provenance.mts'),
+    "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.FAKE_PROVENANCE_LOG, process.argv.slice(2).join('|') + '\\n');\n",
+  );
+}
+
+function realGitBinary(): string {
+  const locator = process.platform === 'win32' ? 'where' : 'which';
+  const result = spawnSync(locator, ['git'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const resolved = result.stdout
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find(Boolean);
+  assert.ok(resolved, 'git executable not found');
+  return resolved;
+}
+
 function commandFixture(
   t: { after: (fn: () => void) => void },
   options: {
     markerVersion?: string;
     workflow?: string;
-    pushUrl?: string;
+    pushUrls?: string;
   } = {},
 ) {
   const root = mkdtempSync(path.join(tmpdir(), 'release-tag-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo');
   const remote = path.join(root, 'remote.git');
-  const bin = path.join(root, 'bin');
   const release = path.join(root, 'release');
-  mkdirSync(repo + '/scripts', { recursive: true });
+  mkdirSync(repo, { recursive: true });
   mkdirSync(remote, { recursive: true });
-  mkdirSync(bin, { recursive: true });
   mkdirSync(release, { recursive: true });
-  for (const file of ['release-tag.mts', 'release-manifest.mts']) {
-    writeFileSync(
-      path.join(repo, 'scripts', file),
-      readFileSync(new URL(`../scripts/${file}`, import.meta.url)),
-    );
-  }
-  writeFileSync(
-    path.join(repo, 'scripts', 'verify-release-provenance.mts'),
-    "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.FAKE_PROVENANCE_LOG, process.argv.slice(2).join('|') + '\\n');\n",
-  );
+  copyTagScripts(repo);
   const workflow =
     options.workflow ??
     `name: Release
@@ -141,10 +157,10 @@ jobs:
     path.join(repo, 'release/browser-extension-version.json'),
     `${JSON.stringify({ version: options.markerVersion ?? '0.1.9' }, null, 2)}\n`,
   );
+  const ghScript = path.join(root, 'gh.mjs');
   writeFileSync(
-    path.join(bin, 'gh'),
-    `#!/usr/bin/env node
-const { appendFileSync, cpSync } = require('node:fs');
+    ghScript,
+    `import { appendFileSync, cpSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(args) + '\\n');
 if (args[0] === 'release' && args[1] === 'view') {
@@ -156,10 +172,31 @@ if (args[0] === 'release' && args[1] === 'view') {
   process.exit(2);
 }
 `,
-    { mode: 0o755 },
+  );
+  const gitScript = path.join(root, 'git.mjs');
+  writeFileSync(
+    gitScript,
+    `import { appendFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const args = process.argv.slice(2);
+appendFileSync(process.env.FAKE_GIT_LOG, JSON.stringify(args) + '\\n');
+if (args[0] === 'remote' && args[1] === 'get-url') {
+  const urls = args.includes('--push')
+    ? process.env.FAKE_GIT_PUSH_URLS
+    : process.env.FAKE_GIT_FETCH_URLS;
+  process.stdout.write(urls.split(',').join('\\n') + '\\n');
+  process.exit(0);
+}
+const result = spawnSync(process.env.REAL_GIT, args, { stdio: 'inherit' });
+if (result.error) {
+  console.error(result.error.message);
+  process.exit(1);
+}
+process.exit(result.status ?? 1);
+`,
   );
   const git = (args: string[]) => {
-    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    const result = spawnSync(process.env.REAL_GIT ?? 'git', args, { cwd: repo, encoding: 'utf8' });
     assert.equal(result.status, 0, `${args.join(' ')}\n${result.stderr}`);
     return result.stdout.trim();
   };
@@ -173,10 +210,8 @@ if (args[0] === 'release' && args[1] === 'view') {
   git(['add', 'later.txt']);
   git(['commit', '-qm', 'later main']);
   git(['init', '-q', '--bare', remote]);
-  git(['remote', 'add', 'origin', 'https://github.com/owner/repo.git']);
-  git(['config', 'url.file://' + remote + '.insteadOf', 'https://github.com/owner/repo.git']);
+  git(['remote', 'add', 'origin', pathToFileURL(remote).href]);
   git(['push', '-q', 'origin', 'main']);
-  if (options.pushUrl) git(['config', 'remote.origin.pushurl', options.pushUrl]);
   const assetName = 'cospace-browser-extension-v0.1.9.zip';
   const asset = Buffer.from('fixture release bytes');
   const sha = createHash('sha256').update(asset).digest('hex');
@@ -200,15 +235,22 @@ if (args[0] === 'release' && args[1] === 'view') {
     )}\n`,
   );
   const ghLog = path.join(root, 'gh.log');
+  const gitLog = path.join(root, 'git.log');
   const provenanceLog = path.join(root, 'provenance.log');
   writeFileSync(ghLog, '');
+  writeFileSync(gitLog, '');
   writeFileSync(provenanceLog, '');
   const env = {
     ...process.env,
-    PATH: `${bin}:${process.env.PATH}`,
+    COSPACE_RELEASE_TAG_GH_SCRIPT: ghScript,
+    COSPACE_RELEASE_TAG_GIT_SCRIPT: gitScript,
     GH_TOKEN: 'fixture-token',
+    REAL_GIT: realGitBinary(),
     FAKE_GH_LOG: ghLog,
+    FAKE_GIT_LOG: gitLog,
     FAKE_PROVENANCE_LOG: provenanceLog,
+    FAKE_GIT_FETCH_URLS: 'https://github.com/owner/repo.git',
+    FAKE_GIT_PUSH_URLS: options.pushUrls ?? 'https://github.com/owner/repo.git',
     FAKE_RELEASE_JSON: JSON.stringify({ isDraft: true, targetCommitish: candidate }),
     FAKE_RELEASE_DIR: release,
   };
@@ -219,10 +261,14 @@ if (args[0] === 'release' && args[1] === 'view') {
       encoding: 'utf8',
     });
   const tagExists = () =>
-    spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/tags/extension-v0.1.9'], {
-      cwd: repo,
-      encoding: 'utf8',
-    }).status === 0;
+    spawnSync(
+      process.env.REAL_GIT ?? 'git',
+      ['rev-parse', '--verify', '--quiet', 'refs/tags/extension-v0.1.9'],
+      {
+        cwd: repo,
+        encoding: 'utf8',
+      },
+    ).status === 0;
   const remoteTags = () => git(['ls-remote', '--tags', remote]);
   const localTagInfo = () => ({
     type: git(['cat-file', '-t', 'refs/tags/extension-v0.1.9']),
@@ -236,6 +282,7 @@ if (args[0] === 'release' && args[1] === 'view') {
     remoteTags,
     localTagInfo,
     readGhLog: () => readFileSync(ghLog, 'utf8'),
+    readGitLog: () => readFileSync(gitLog, 'utf8'),
     readProvenanceLog: () => readFileSync(provenanceLog, 'utf8'),
     git,
   };
@@ -265,14 +312,59 @@ test('release:tag rejects a candidate commit whose marker disagrees with the req
   assert.equal(fixture.readProvenanceLog(), '');
 });
 
-test('release:tag rejects mismatched Git fetch and push GitHub targets before any tag', (t) => {
-  const fixture = commandFixture(t, { pushUrl: 'https://github.com/other/repo.git' });
+test('release:tag rejects mismatched effective Git fetch and push GitHub targets before any tag', (t) => {
+  const fixture = commandFixture(t, { pushUrls: 'https://github.com/other/repo.git' });
   const result = fixture.run(['extension', '0.1.9']);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /fetch.*push|push.*fetch|mismatch/i);
   assert.equal(fixture.tagExists(), false);
   assert.equal(fixture.remoteTags(), '');
   assert.equal(fixture.readProvenanceLog(), '');
+  assert.equal(fixture.readGhLog(), '');
+});
+
+test('release:tag rejects real Git URL rewrites that resolve away from GitHub', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'release-tag-rewrite-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  const remote = path.join(root, 'remote.git');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(remote, { recursive: true });
+  copyTagScripts(repo);
+  const git = (args: string[]) => {
+    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git(['init', '-q', '-b', 'main']);
+  git(['config', 'user.email', 'release@example.test']);
+  git(['config', 'user.name', 'Release Test']);
+  writeFileSync(path.join(repo, 'file.txt'), 'fixture\n');
+  git(['add', '.']);
+  git(['commit', '-qm', 'fixture']);
+  git(['remote', 'add', 'origin', 'https://github.com/owner/repo.git']);
+  git([
+    'config',
+    `url.${pathToFileURL(remote).href}.insteadOf`,
+    'https://github.com/owner/repo.git',
+  ]);
+  const result = spawnSync(
+    process.execPath,
+    [path.join(repo, 'scripts/release-tag.mts'), 'extension', '0.1.9'],
+    {
+      cwd: repo,
+      env: { ...process.env, GH_TOKEN: 'fixture-token' },
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /GitHub repository/i);
+  assert.notEqual(
+    spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/tags/extension-v0.1.9'], {
+      cwd: repo,
+      encoding: 'utf8',
+    }).status,
+    0,
+  );
 });
 
 test('release:tag verifies the draft, creates an annotated local tag, and only pushes with --push', (t) => {
@@ -290,6 +382,8 @@ test('release:tag verifies the draft, creates an annotated local tag, and only p
     fixture.readGhLog(),
     /"release","download","extension-v0\.1\.9","--repo","owner\/repo"/,
   );
+  assert.match(fixture.readGitLog(), /"remote","get-url","--all","origin"/);
+  assert.match(fixture.readGitLog(), /"remote","get-url","--push","--all","origin"/);
   assert.match(
     fixture.readProvenanceLog(),
     /owner\/repo\|\.github\/workflows\/prepare-browser-extension\.yml\|refs\/heads\/main/,

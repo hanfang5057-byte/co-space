@@ -12,7 +12,7 @@
  * only after every check passes; pushing the protected tag remains an explicit
  * approval step.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -133,8 +133,24 @@ export function parseGitHubRepository(remote: string): string {
   return `${match[1]}/${match[2]}`;
 }
 
+function spawnCommand(
+  command: string,
+  args: readonly string[],
+  options: Parameters<typeof spawnSync>[2],
+): SpawnSyncReturns<string> {
+  if (command === 'gh' || command === 'git') {
+    const script =
+      process.env[
+        command === 'gh' ? 'COSPACE_RELEASE_TAG_GH_SCRIPT' : 'COSPACE_RELEASE_TAG_GIT_SCRIPT'
+      ];
+    if (script)
+      return spawnSync(process.execPath, [script, ...args], options) as SpawnSyncReturns<string>;
+  }
+  return spawnSync(command, args, options) as SpawnSyncReturns<string>;
+}
+
 function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv): string {
-  const result = spawnSync(command, args, {
+  const result = spawnCommand(command, args, {
     cwd: root,
     env,
     encoding: 'utf8',
@@ -153,36 +169,33 @@ function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv): 
 function ghToken(env: NodeJS.ProcessEnv): string {
   const configured = env.GH_TOKEN ?? env.GITHUB_TOKEN;
   if (configured) return configured;
-  const result = spawnSync('gh', ['auth', 'token'], { cwd: root, encoding: 'utf8' });
+  const result = spawnCommand('gh', ['auth', 'token'], { cwd: root, encoding: 'utf8' });
   if (result.status !== 0 || !result.stdout.trim())
     throw new Error('GitHub authentication is required; run `gh auth login` or set GH_TOKEN');
   return result.stdout.trim();
 }
 
-function gitConfigValues(key: string): string[] {
-  const result = spawnSync('git', ['config', '--get-all', key], { cwd: root, encoding: 'utf8' });
-  if (result.error) throw new Error(`git config failed: ${result.error.message}`);
-  if (result.status === 1) return [];
-  if (result.status !== 0) throw new Error(`git config could not read ${key}`);
-  return result.stdout
+function effectiveRemoteUrls(push: boolean): string[] {
+  const args = ['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin'];
+  return run('git', args, process.env)
     .split(/\r?\n/u)
     .map((value) => value.trim())
     .filter(Boolean);
 }
 
 function releaseRepository(): string {
-  const fetchUrls = gitConfigValues('remote.origin.url');
-  if (fetchUrls.length !== 1) throw new Error('Git remote origin must have exactly one fetch URL');
-  const fetchRepository = parseGitHubRepository(fetchUrls[0]!);
-  const configuredPushUrls = gitConfigValues('remote.origin.pushurl');
-  const pushRepositories = (configuredPushUrls.length > 0 ? configuredPushUrls : fetchUrls).map(
-    parseGitHubRepository,
-  );
-  if (pushRepositories.some((repository) => repository !== fetchRepository))
+  const fetchUrls = effectiveRemoteUrls(false);
+  const pushUrls = effectiveRemoteUrls(true);
+  if (fetchUrls.length === 0 || pushUrls.length === 0)
+    throw new Error('Git remote origin must have fetch and push URLs');
+  const fetchRepositories = fetchUrls.map(parseGitHubRepository);
+  const pushRepositories = pushUrls.map(parseGitHubRepository);
+  const repositories = new Set([...fetchRepositories, ...pushRepositories]);
+  if (repositories.size !== 1)
     throw new Error(
-      `Git fetch target ${fetchRepository} and push target(s) ${pushRepositories.join(', ')} mismatch`,
+      `Git effective fetch target(s) ${fetchRepositories.join(', ')} and push target(s) ${pushRepositories.join(', ')} mismatch`,
     );
-  return fetchRepository;
+  return [...repositories][0]!;
 }
 
 function releaseView(tag: string, repository: string, env: NodeJS.ProcessEnv) {
@@ -214,7 +227,10 @@ function releaseView(tag: string, repository: string, env: NodeJS.ProcessEnv) {
 }
 
 function commitFile(commit: string, file: string): string {
-  const result = spawnSync('git', ['show', `${commit}:${file}`], { cwd: root, encoding: 'utf8' });
+  const result = spawnCommand('git', ['show', `${commit}:${file}`], {
+    cwd: root,
+    encoding: 'utf8',
+  });
   if (result.error) throw new Error(`git show failed: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`Candidate commit ${commit} is missing ${file}`);
   return result.stdout;
@@ -277,10 +293,14 @@ function main(): void {
   const tag = releaseTag(args.product, version);
   const repository = releaseRepository();
   const baseEnv = { ...process.env, GH_TOKEN: ghToken(process.env) };
-  const existingLocal = spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`], {
-    cwd: root,
-    encoding: 'utf8',
-  });
+  const existingLocal = spawnCommand(
+    'git',
+    ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`],
+    {
+      cwd: root,
+      encoding: 'utf8',
+    },
+  );
   if (existingLocal.status === 0)
     throw new Error(`Refusing to overwrite existing local tag ${tag}`);
   const existingRemote = run(
@@ -293,7 +313,7 @@ function main(): void {
   const release = releaseView(tag, repository, baseEnv);
   const commit = release.targetCommitish;
   run('git', ['fetch', '--no-tags', 'origin', 'main'], process.env);
-  const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', commit, 'origin/main'], {
+  const ancestor = spawnCommand('git', ['merge-base', '--is-ancestor', commit, 'origin/main'], {
     cwd: root,
     encoding: 'utf8',
   });
