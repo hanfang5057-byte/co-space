@@ -95,10 +95,6 @@ export function rememberDocumentTitle(
   cacheFor(request).remember(docId, title);
 }
 
-export function loadDocumentTitles(request: ListDocuments | null | undefined): Promise<void> {
-  return cacheFor(request).load();
-}
-
 export function useDocumentTitle(
   docId: string | null | undefined,
   request: ListDocuments | null | undefined,
