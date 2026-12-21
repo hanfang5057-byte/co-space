@@ -57,6 +57,7 @@ export interface SiteCopy {
       readonly storesLabel: string;
       readonly chrome: string;
       readonly edge: string;
+      readonly available: string;
       readonly pending: string;
       readonly storeNote: string;
       readonly downloadLabel: string;
@@ -175,20 +176,23 @@ const ZH: SiteCopy = {
     },
     browser: {
       mark: '浏览器插件',
-      badge: '商店审核中',
+      badge: 'Chrome 应用商店已上架',
       title: 'CoSpace · AI 文档协作',
       lead: '独立的 Chromium 浏览器扩展。连接本机 Rust Companion 后，你配置的 AI 助手可以读取指定文档并提出修改建议；文档保存在当前浏览器中，扩展不读取当前网页，由你决定是否采纳。',
       steps: [
-        <>商店审核期间，先下载安装包并手动加载；审核通过后可直接从商店安装。</>,
+        <>
+          在 Chrome 应用商店安装扩展；Microsoft Edge Add-ons 仍在审核中，可先下载安装包手动加载。
+        </>,
         <>展开下面的 Agent 安装指引，复制后交给你的 AI 助手。</>,
         <>助手装好 Companion 并注册桥接后，重启助手，在扩展里做一次只读验收。</>,
       ],
       storesLabel: '商店安装',
       chrome: 'Chrome 应用商店',
       edge: 'Microsoft Edge 加载项',
+      available: '前往安装',
       pending: '审核中',
       storeNote:
-        '两个商店都在审核中，通过后这里会换成可直接安装的按钮。审核期间可以先下载安装包手动加载。',
+        'Chrome 应用商店已可直接安装；Microsoft Edge Add-ons 仍在审核中，通过后会换成可直接安装的按钮，期间可先下载安装包手动加载。',
       downloadLabel: '下载扩展安装包',
       extensionVersionLabel: '扩展版本',
       downloadMeta:
@@ -308,11 +312,14 @@ const EN: SiteCopy = {
     },
     browser: {
       mark: 'Browser extension',
-      badge: 'In store review',
+      badge: 'Available on Chrome Web Store',
       title: 'CoSpace · AI Document Workspace',
       lead: 'A standalone Chromium extension. After you connect the local Rust Companion, your AI assistant can read the documents you choose and propose edits. Documents stay in this browser, the extension never reads the active webpage, and you decide what to keep.',
       steps: [
-        <>While the stores review CoSpace, download the package and load it manually.</>,
+        <>
+          Install from the Chrome Web Store. Microsoft Edge Add-ons is still in review; until it
+          clears, download the package and load it manually.
+        </>,
         <>Expand the Agent install guide below and send it to your AI assistant.</>,
         <>
           After the assistant installs the Companion and registers the bridge, restart it and run a
@@ -322,9 +329,10 @@ const EN: SiteCopy = {
       storesLabel: 'Install from a store',
       chrome: 'Chrome Web Store',
       edge: 'Microsoft Edge Add-ons',
+      available: 'Install',
       pending: 'In review',
       storeNote:
-        'Both stores are still reviewing CoSpace. Once approved, these become install buttons; until then, download the package and load it manually.',
+        'The Chrome Web Store listing is live and ready to install. Microsoft Edge Add-ons is still in review and becomes an install button once approved; until then, download the package and load it manually.',
       downloadLabel: 'Download the extension package',
       extensionVersionLabel: 'Extension version',
       downloadMeta:
