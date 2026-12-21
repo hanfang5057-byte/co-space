@@ -708,7 +708,7 @@ function runRehearsalCommand(
   });
 }
 
-function runRehearsalInstaller(
+async function runRehearsalInstaller(
   script: string,
   platform: RehearsalPlatform,
   env: NodeJS.ProcessEnv,
@@ -732,7 +732,13 @@ function runRehearsalInstaller(
             ? ['--uninstall']
             : ['--version', options.version ?? '', '--extension-id', 'a'.repeat(32)]),
         ];
-  return runRehearsalCommand(platform.os === 'windows' ? 'powershell.exe' : 'sh', args, env);
+  if (platform.os !== 'windows') return runRehearsalCommand('sh', args, env);
+  const primary = await runRehearsalCommand('pwsh', args, env);
+  if (!(primary.status === null && /ENOENT/iu.test(primary.output))) return primary;
+  const fallbackEnv = { ...env };
+  delete fallbackEnv.PSModulePath;
+  delete fallbackEnv.psmodulepath;
+  return runRehearsalCommand('powershell.exe', args, fallbackEnv);
 }
 
 /**
