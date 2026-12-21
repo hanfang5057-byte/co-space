@@ -51,24 +51,8 @@
     "name": "review_collab_open",
     "placeholders": []
   },
-  "review.collab.globalOpen": {
-    "name": "review_collab_globalOpen",
-    "placeholders": []
-  },
-  "review.collab.title": {
-    "name": "review_collab_title",
-    "placeholders": []
-  },
-  "review.collab.globalTitle": {
-    "name": "review_collab_globalTitle",
-    "placeholders": []
-  },
   "review.collab.documentTitle": {
     "name": "review_collab_documentTitle",
-    "placeholders": []
-  },
-  "review.collab.close": {
-    "name": "review_collab_close",
     "placeholders": []
   },
   "review.collab.placeholder": {
@@ -99,24 +83,8 @@
     "name": "review_collab_backendOutdated",
     "placeholders": []
   },
-  "review.brand.name": {
-    "name": "review_brand_name",
-    "placeholders": []
-  },
-  "review.brand.nameEnglish": {
-    "name": "review_brand_nameEnglish",
-    "placeholders": []
-  },
-  "review.header.eyebrow": {
-    "name": "review_header_eyebrow",
-    "placeholders": []
-  },
   "review.header.untitled": {
     "name": "review_header_untitled",
-    "placeholders": []
-  },
-  "review.header.pick": {
-    "name": "review_header_pick",
     "placeholders": []
   },
   "review.edit.switchLabel": {
@@ -207,56 +175,8 @@
     "name": "review_status_retry",
     "placeholders": []
   },
-  "review.edit.editorNotReady": {
-    "name": "review_edit_editorNotReady",
-    "placeholders": []
-  },
-  "review.edit.toolbar": {
-    "name": "review_edit_toolbar",
-    "placeholders": []
-  },
   "review.edit.contentLabel": {
     "name": "review_edit_contentLabel",
-    "placeholders": []
-  },
-  "review.edit.bold": {
-    "name": "review_edit_bold",
-    "placeholders": []
-  },
-  "review.edit.italic": {
-    "name": "review_edit_italic",
-    "placeholders": []
-  },
-  "review.edit.heading1": {
-    "name": "review_edit_heading1",
-    "placeholders": []
-  },
-  "review.edit.heading2": {
-    "name": "review_edit_heading2",
-    "placeholders": []
-  },
-  "review.edit.strike": {
-    "name": "review_edit_strike",
-    "placeholders": []
-  },
-  "review.edit.bullets": {
-    "name": "review_edit_bullets",
-    "placeholders": []
-  },
-  "review.edit.numbered": {
-    "name": "review_edit_numbered",
-    "placeholders": []
-  },
-  "review.edit.quote": {
-    "name": "review_edit_quote",
-    "placeholders": []
-  },
-  "review.edit.link": {
-    "name": "review_edit_link",
-    "placeholders": []
-  },
-  "review.edit.code": {
-    "name": "review_edit_code",
     "placeholders": []
   },
   "review.edit.placeholder": {
@@ -266,26 +186,6 @@
   "review.home.eyebrow": {
     "name": "review_home_eyebrow",
     "placeholders": []
-  },
-  "review.home.title": {
-    "name": "review_home_title",
-    "placeholders": []
-  },
-  "review.home.description": {
-    "name": "review_home_description",
-    "placeholders": []
-  },
-  "review.home.documentCount": {
-    "name": "review_home_documentCount",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.home.pendingCount": {
-    "name": "review_home_pendingCount",
-    "placeholders": [
-      "count"
-    ]
   },
   "review.home.openDocument": {
     "name": "review_home_openDocument",
@@ -305,12 +205,6 @@
     "name": "review_home_back",
     "placeholders": []
   },
-  "review.home.updated": {
-    "name": "review_home_updated",
-    "placeholders": [
-      "time"
-    ]
-  },
   "review.home.titleHeading": {
     "name": "review_home_titleHeading",
     "placeholders": []
@@ -319,66 +213,16 @@
     "name": "review_home_updatedHeading",
     "placeholders": []
   },
-  "review.home.created": {
-    "name": "review_home_created",
-    "placeholders": [
-      "time"
-    ]
-  },
-  "review.home.timeUnknown": {
-    "name": "review_home_timeUnknown",
-    "placeholders": []
-  },
-  "review.home.noPending": {
-    "name": "review_home_noPending",
-    "placeholders": []
-  },
-  "review.home.search": {
-    "name": "review_home_search",
-    "placeholders": []
-  },
   "review.home.filter": {
     "name": "review_home_filter",
-    "placeholders": []
-  },
-  "review.home.filterAll": {
-    "name": "review_home_filterAll",
-    "placeholders": []
-  },
-  "review.home.filterPending": {
-    "name": "review_home_filterPending",
     "placeholders": []
   },
   "review.home.sort": {
     "name": "review_home_sort",
     "placeholders": []
   },
-  "review.home.sortRecent": {
-    "name": "review_home_sortRecent",
-    "placeholders": []
-  },
-  "review.home.sortTitle": {
-    "name": "review_home_sortTitle",
-    "placeholders": []
-  },
-  "review.home.sortedRecent": {
-    "name": "review_home_sortedRecent",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.home.sortedTitle": {
-    "name": "review_home_sortedTitle",
-    "placeholders": [
-      "count"
-    ]
-  },
   "review.home.noResults": {
     "name": "review_home_noResults",
-    "placeholders": []
-  },
-  "review.nav.aria": {
-    "name": "review_nav_aria",
     "placeholders": []
   },
   "review.nav.documents": {
@@ -387,10 +231,6 @@
   },
   "review.nav.newDocument": {
     "name": "review_nav_newDocument",
-    "placeholders": []
-  },
-  "review.nav.empty": {
-    "name": "review_nav_empty",
     "placeholders": []
   },
   "review.nav.deleteDocument": {
@@ -429,43 +269,8 @@
     "name": "review_empty_loading",
     "placeholders": []
   },
-  "review.empty.pick": {
-    "name": "review_empty_pick",
-    "placeholders": []
-  },
-  "review.review.aria": {
-    "name": "review_review_aria",
-    "placeholders": []
-  },
   "review.annotations.title": {
     "name": "review_annotations_title",
-    "placeholders": []
-  },
-  "review.annotations.counts": {
-    "name": "review_annotations_counts",
-    "placeholders": [
-      "suggestions",
-      "comments"
-    ]
-  },
-  "review.annotations.suggestions": {
-    "name": "review_annotations_suggestions",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.annotations.comments": {
-    "name": "review_annotations_comments",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.annotations.emptyTitle": {
-    "name": "review_annotations_emptyTitle",
-    "placeholders": []
-  },
-  "review.annotations.emptyHint": {
-    "name": "review_annotations_emptyHint",
     "placeholders": []
   },
   "review.zoom.label": {
@@ -492,44 +297,6 @@
     "name": "review_toolbar_openPage",
     "placeholders": []
   },
-  "review.suggestion.badge": {
-    "name": "review_suggestion_badge",
-    "placeholders": []
-  },
-  "review.review.suggestions": {
-    "name": "review_review_suggestions",
-    "placeholders": []
-  },
-  "review.review.comments": {
-    "name": "review_review_comments",
-    "placeholders": []
-  },
-  "review.review.noSuggestions": {
-    "name": "review_review_noSuggestions",
-    "placeholders": []
-  },
-  "review.review.noComments": {
-    "name": "review_review_noComments",
-    "placeholders": []
-  },
-  "review.review.commentCount": {
-    "name": "review_review_commentCount",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.review.toggleShow": {
-    "name": "review_review_toggleShow",
-    "placeholders": []
-  },
-  "review.review.toggleHide": {
-    "name": "review_review_toggleHide",
-    "placeholders": []
-  },
-  "review.review.refresh": {
-    "name": "review_review_refresh",
-    "placeholders": []
-  },
   "review.export.button": {
     "name": "review_export_button",
     "placeholders": []
@@ -540,14 +307,6 @@
   },
   "review.build.versionTitle": {
     "name": "review_build_versionTitle",
-    "placeholders": []
-  },
-  "review.export.busy": {
-    "name": "review_export_busy",
-    "placeholders": []
-  },
-  "review.export.note": {
-    "name": "review_export_note",
     "placeholders": []
   },
   "review.export.failed": {
@@ -628,40 +387,8 @@
     "name": "review_comment_staleStatus",
     "placeholders": []
   },
-  "review.suggestion.locate": {
-    "name": "review_suggestion_locate",
-    "placeholders": [
-      "id"
-    ]
-  },
-  "review.suggestion.locateCard": {
-    "name": "review_suggestion_locateCard",
-    "placeholders": [
-      "n"
-    ]
-  },
-  "review.suggestion.kind.delete": {
-    "name": "review_suggestion_kind_delete",
-    "placeholders": []
-  },
-  "review.suggestion.kind.insert": {
-    "name": "review_suggestion_kind_insert",
-    "placeholders": []
-  },
-  "review.suggestion.kind.replace": {
-    "name": "review_suggestion_kind_replace",
-    "placeholders": []
-  },
-  "review.suggestion.kind.unknown": {
-    "name": "review_suggestion_kind_unknown",
-    "placeholders": []
-  },
   "review.suggestion.conflicted": {
     "name": "review_suggestion_conflicted",
-    "placeholders": []
-  },
-  "review.suggestion.defaultAuthor": {
-    "name": "review_suggestion_defaultAuthor",
     "placeholders": []
   },
   "review.suggestion.noExplanation": {
@@ -694,30 +421,6 @@
   },
   "review.suggestion.unknownTime": {
     "name": "review_suggestion_unknownTime",
-    "placeholders": []
-  },
-  "review.suggestion.deletedOriginal": {
-    "name": "review_suggestion_deletedOriginal",
-    "placeholders": []
-  },
-  "review.suggestion.insertedContent": {
-    "name": "review_suggestion_insertedContent",
-    "placeholders": []
-  },
-  "review.suggestion.deletedLabel": {
-    "name": "review_suggestion_deletedLabel",
-    "placeholders": []
-  },
-  "review.suggestion.insertedLabel": {
-    "name": "review_suggestion_insertedLabel",
-    "placeholders": []
-  },
-  "review.suggestion.original": {
-    "name": "review_suggestion_original",
-    "placeholders": []
-  },
-  "review.suggestion.replacement": {
-    "name": "review_suggestion_replacement",
     "placeholders": []
   },
   "review.suggestion.unavailable": {
@@ -754,14 +457,6 @@
     "name": "review_action_reject",
     "placeholders": []
   },
-  "review.diff.before": {
-    "name": "review_diff_before",
-    "placeholders": []
-  },
-  "review.diff.none": {
-    "name": "review_diff_none",
-    "placeholders": []
-  },
   "review.status.pending": {
     "name": "review_status_pending",
     "placeholders": []
@@ -792,22 +487,6 @@
   },
   "review.send.buttonHint": {
     "name": "review_send_buttonHint",
-    "placeholders": []
-  },
-  "review.send.selected": {
-    "name": "review_send_selected",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.send.all": {
-    "name": "review_send_all",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.send.hint": {
-    "name": "review_send_hint",
     "placeholders": []
   },
   "review.send.chooseTitle": {
@@ -864,62 +543,20 @@
     "name": "review_send_copyOptionHint",
     "placeholders": []
   },
-  "review.send.confirmTitle": {
-    "name": "review_send_confirmTitle",
-    "placeholders": []
-  },
-  "review.send.confirmDescription": {
-    "name": "review_send_confirmDescription",
-    "placeholders": [
-      "count"
-    ]
-  },
   "review.send.confirm": {
     "name": "review_send_confirm",
     "placeholders": []
-  },
-  "review.send.copyConfirmTitle": {
-    "name": "review_send_copyConfirmTitle",
-    "placeholders": []
-  },
-  "review.send.copyConfirmDescription": {
-    "name": "review_send_copyConfirmDescription",
-    "placeholders": [
-      "count"
-    ]
   },
   "review.send.copyConfirm": {
     "name": "review_send_copyConfirm",
     "placeholders": []
   },
-  "review.send.newSessionTitle": {
-    "name": "review_send_newSessionTitle",
-    "placeholders": []
-  },
-  "review.send.newSessionDescription": {
-    "name": "review_send_newSessionDescription",
-    "placeholders": [
-      "count"
-    ]
-  },
   "review.send.newSessionConfirm": {
     "name": "review_send_newSessionConfirm",
     "placeholders": []
   },
-  "review.send.newSessionHint": {
-    "name": "review_send_newSessionHint",
-    "placeholders": []
-  },
   "review.send.createUnavailable": {
     "name": "review_send_createUnavailable",
-    "placeholders": []
-  },
-  "review.send.noSession": {
-    "name": "review_send_noSession",
-    "placeholders": []
-  },
-  "review.send.none": {
-    "name": "review_send_none",
     "placeholders": []
   },
   "review.send.copyHint": {
@@ -928,14 +565,6 @@
   },
   "review.send.copied": {
     "name": "review_send_copied",
-    "placeholders": []
-  },
-  "review.send.clipboardUnavailable": {
-    "name": "review_send_clipboardUnavailable",
-    "placeholders": []
-  },
-  "review.send.processingPrompt": {
-    "name": "review_send_processingPrompt",
     "placeholders": []
   },
   "review.error.generic": {
@@ -1021,24 +650,6 @@
     "placeholders": [
       "count"
     ]
-  },
-  "review.card.pendingBadge": {
-    "name": "review_card_pendingBadge",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.card.acceptedBadge": {
-    "name": "review_card_acceptedBadge",
-    "placeholders": []
-  },
-  "review.card.partialBadge": {
-    "name": "review_card_partialBadge",
-    "placeholders": []
-  },
-  "review.card.failedBadge": {
-    "name": "review_card_failedBadge",
-    "placeholders": []
   },
   "review.card.more": {
     "name": "review_card_more",
@@ -1189,34 +800,12 @@
     "name": "review_tool_insert",
     "placeholders": []
   },
-  "review.card.acceptAll": {
-    "name": "review_card_acceptAll",
-    "placeholders": []
-  },
   "review.card.accepting": {
     "name": "review_card_accepting",
     "placeholders": []
   },
-  "review.card.reviewEach": {
-    "name": "review_card_reviewEach",
-    "placeholders": []
-  },
-  "review.card.summary": {
-    "name": "review_card_summary",
-    "placeholders": [
-      "count"
-    ]
-  },
   "review.card.failed": {
     "name": "review_card_failed",
-    "placeholders": []
-  },
-  "review.card.accepted": {
-    "name": "review_card_accepted",
-    "placeholders": []
-  },
-  "review.card.partial": {
-    "name": "review_card_partial",
     "placeholders": []
   },
   "review.picker.title": {
@@ -1634,14 +1223,6 @@
     "name": "review_home_agentCreateDescription",
     "placeholders": []
   },
-  "review.home.folder": {
-    "name": "review_home_folder",
-    "placeholders": []
-  },
-  "review.home.document": {
-    "name": "review_home_document",
-    "placeholders": []
-  },
   "review.home.emptyFolderTitle": {
     "name": "review_home_emptyFolderTitle",
     "placeholders": []
@@ -1692,22 +1273,6 @@
     "name": "review_home_rootLocation",
     "placeholders": []
   },
-  "review.home.closeSidebar": {
-    "name": "review_home_closeSidebar",
-    "placeholders": []
-  },
-  "review.home.sidebarNavigation": {
-    "name": "review_home_sidebarNavigation",
-    "placeholders": []
-  },
-  "review.home.quickActions": {
-    "name": "review_home_quickActions",
-    "placeholders": []
-  },
-  "review.home.recentEyebrow": {
-    "name": "review_home_recentEyebrow",
-    "placeholders": []
-  },
   "review.home.sectionPending": {
     "name": "review_home_sectionPending",
     "placeholders": []
@@ -1719,12 +1284,6 @@
   "review.home.sectionDocuments": {
     "name": "review_home_sectionDocuments",
     "placeholders": []
-  },
-  "review.home.deleteFolder": {
-    "name": "review_home_deleteFolder",
-    "placeholders": [
-      "name"
-    ]
   },
   "review.edit.titleEmpty": {
     "name": "review_edit_titleEmpty",
