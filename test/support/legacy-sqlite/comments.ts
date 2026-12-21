@@ -1,6 +1,6 @@
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import path from 'node:path';
-import { migrateDatabase } from './migrations/index.ts';
+import { migrateDatabase } from '../../../packages/storage-sqlite/src/migrations/index.ts';
 import { createHash } from 'node:crypto';
 import { createId } from '@cospace/id';
 import { ReviewError } from './review-core.ts';

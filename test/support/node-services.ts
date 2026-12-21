@@ -2,7 +2,7 @@ import path from 'node:path';
 import { normalizeDocumentContent, ReviewKernel } from '../../packages/review-core/index.ts';
 import { ReviewChangeFeed } from '../../packages/transport-http/change-feed.ts';
 import { SqliteReviewStorage } from '../../packages/storage-sqlite/src/review-storage.ts';
-import { SpaceService } from '../../packages/storage-sqlite/src/space-service.ts';
+import { SpaceService } from './legacy-sqlite/space-service.ts';
 import { createKernelReviewToolService } from '../../packages/transport-mcp/kernel-service.ts';
 
 /**

@@ -6,9 +6,9 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { ReviewStore } from '../packages/storage-sqlite/src/review-core.ts';
-import { CommentStore } from '../packages/storage-sqlite/src/comments.ts';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
+import { ReviewStore } from './support/legacy-sqlite/review-core.ts';
+import { CommentStore } from './support/legacy-sqlite/comments.ts';
+import { SpaceService } from './support/legacy-sqlite/space-service.ts';
 
 test('v2 migration preserves comments and converts legacy processing rows', () => {
   const home = mkdtempSync(path.join(tmpdir(), 'cospace-schema-v2-'));
@@ -368,8 +368,7 @@ test('concurrent first opens serialize v2 migration and keep one verified backup
     store.db.prepare("UPDATE space_meta SET value='markdown-text-v2' WHERE key='schema'").run();
     store.close();
     store = null;
-    const moduleUrl = new URL('../packages/storage-sqlite/src/review-core.ts', import.meta.url)
-      .href;
+    const moduleUrl = new URL('./support/legacy-sqlite/review-core.ts', import.meta.url).href;
     const script = `import {ReviewStore} from ${JSON.stringify(moduleUrl)}; const store=new ReviewStore(process.argv[1]); if(store.readDocument('doc').content!=='body') process.exitCode=1; store.close();`;
     await Promise.all(
       Array.from({ length: 4 }, () =>
