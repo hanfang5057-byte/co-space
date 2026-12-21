@@ -276,8 +276,6 @@ const extension = await prepareExtensionDownload(output);
 const installerBase = await publishInstallers(output);
 const dshVersion = await resolveDshVersion();
 const companionDefine = {
-  __COSPACE_COMPANION_DOWNLOADS__: JSON.stringify(companion),
-  __COSPACE_EXTENSION_DOWNLOAD__: JSON.stringify(extension),
   __COSPACE_DSH_VERSION__: JSON.stringify(dshVersion),
 };
 for (const [entry, outfile] of [

@@ -165,10 +165,6 @@ export function parseSiteReleaseRecord(value: unknown): SiteReleaseRecord {
   };
 }
 
-function decodePathname(url: URL): string {
-  return decodeURIComponent(url.pathname).replace(/^\/+/u, '');
-}
-
 async function localSiteReader(outputDirectory: string): Promise<SiteFileReader> {
   const rootDirectory = path.resolve(outputDirectory);
   const resolvedRoot = rootDirectory + path.sep;
@@ -220,118 +216,6 @@ function remoteSiteReader(base: URL): SiteFileReader {
   };
 }
 
-export interface VerifiedSiteDownloads {
-  readonly manifestUrl?: string;
-  readonly files: readonly string[];
-}
-
-interface VerifiedSiteDownloadsWithPresence extends VerifiedSiteDownloads {
-  readonly extensionAdvertised: boolean;
-  readonly companionAdvertised: boolean;
-}
-
-async function verifySiteDownloadsWith(
-  html: string,
-  read: SiteFileReader,
-): Promise<VerifiedSiteDownloadsWithPresence> {
-  const anchors = [...html.matchAll(/<a\b[^>]*\bdownload(?:="")?[^>]*>/gu)].map(
-    (match) => match[0],
-  );
-  const hrefs = anchors
-    .map((tag) => /\bhref="([^"]+)"/u.exec(tag)?.[1])
-    .filter((href): href is string => typeof href === 'string');
-  const instruction = /<pre>([\s\S]*?)<\/pre>/u.exec(html)?.[1] ?? '';
-  const manifestUrl = /https?:\/\/[^\s<"']+\/manifest\.json/u.exec(instruction)?.[0];
-  const companionDownload = hrefs.some((href) => {
-    try {
-      return new URL(href).pathname.startsWith('/downloads/browser-companion/');
-    } catch {
-      return false;
-    }
-  });
-  const extensionAdvertised = hrefs.some((href) => {
-    try {
-      return new URL(href).pathname.startsWith('/downloads/browser-extension/');
-    } catch {
-      return false;
-    }
-  });
-  const companionAdvertised = Boolean(manifestUrl || companionDownload);
-  if (!manifestUrl && (instruction || companionDownload))
-    throw new Error('Built page advertises downloads without a version manifest');
-  if (!manifestUrl && hrefs.length === 0)
-    return { files: [], extensionAdvertised, companionAdvertised };
-  const manifest = manifestUrl ? new URL(manifestUrl) : undefined;
-  if (manifest && manifest.protocol !== 'https:' && manifest.protocol !== 'http:')
-    throw new Error('Site manifest URL must use http or https');
-  const canonicalHref = /<link\b(?=[^>]*\brel="canonical")[^>]*\bhref="([^"]+)"/u.exec(html)?.[1];
-  const origin = manifest?.origin ?? (canonicalHref ? new URL(canonicalHref).origin : undefined);
-  if (!origin) throw new Error('Built page advertises downloads without a site origin');
-  const files = new Set<string>();
-  for (const href of hrefs) {
-    let url: URL;
-    try {
-      url = new URL(href);
-    } catch {
-      throw new Error(`Site download link is invalid: ${href}`);
-    }
-    if (url.origin !== origin)
-      throw new Error(`Site download link uses an unexpected origin: ${url.origin}`);
-    if (!url.pathname.startsWith('/downloads/'))
-      throw new Error(`Site download link must point under /downloads/: ${url.pathname}`);
-    const relative = decodePathname(url);
-    await read(relative);
-    files.add(relative);
-  }
-  if (manifest) {
-    const manifestRelative = decodePathname(manifest);
-    const manifestData = JSON.parse(Buffer.from(await read(manifestRelative)).toString('utf8')) as {
-      assets?: Array<{ os?: unknown; arch?: unknown; file?: unknown }>;
-    };
-    if (!Array.isArray(manifestData.assets) || manifestData.assets.length === 0)
-      throw new Error('Site manifest must list downloadable assets');
-    for (const asset of manifestData.assets) {
-      if (
-        typeof asset.os !== 'string' ||
-        typeof asset.arch !== 'string' ||
-        typeof asset.file !== 'string' ||
-        !asset.file
-      )
-        throw new Error('Site manifest contains an invalid asset');
-      const assetUrl = new URL(asset.file, manifest);
-      if (!files.has(decodePathname(assetUrl)))
-        throw new Error(`Built page does not link manifest asset: ${asset.file}`);
-      const platform =
-        ({ darwin: 'macOS', linux: 'Linux', windows: 'Windows' } as Record<string, string>)[
-          asset.os
-        ] ?? asset.os;
-      if (!instruction.includes(`- ${platform} ${asset.arch}: ${asset.file}`))
-        throw new Error(`Agent instruction does not match manifest asset: ${asset.file}`);
-    }
-  }
-  return {
-    ...(manifestUrl ? { manifestUrl } : {}),
-    files: [...files].sort(),
-    extensionAdvertised,
-    companionAdvertised,
-  };
-}
-
-/**
- * Verify that every download advertised by a built page exists under its
- * output directory, shares the instruction's origin, and matches the manifest.
- */
-export async function verifySiteDownloads(
-  html: string,
-  outputDirectory: string,
-): Promise<VerifiedSiteDownloads> {
-  const verified = await verifySiteDownloadsWith(html, await localSiteReader(outputDirectory));
-  return {
-    ...(verified.manifestUrl ? { manifestUrl: verified.manifestUrl } : {}),
-    files: verified.files,
-  };
-}
-
 function expectedInstallerPins(manifest: CompanionManifest, version: string): string[] {
   const skill = manifest.skills.find(
     (entry) => entry.name === 'cospace-review' && entry.path === 'skills/cospace-review/SKILL.md',
@@ -380,7 +264,6 @@ async function verifySiteCore(
   read: SiteFileReader,
   options: {
     readonly waitForRegistry: boolean;
-    readonly strictComponents: boolean;
     readonly verifyCompanion: (version: string) => Promise<{ manifest: CompanionManifest }>;
     readonly report: (message: string) => void;
   },
@@ -389,33 +272,11 @@ async function verifySiteCore(
   const enVersion = validateStableSite(htmlEn);
   if (zhVersion !== enVersion)
     throw new Error(`Published pages disagree on the DSH pin: ${zhVersion}, ${enVersion}`);
-  const downloads = [
-    await verifySiteDownloadsWith(htmlZh, read),
-    await verifySiteDownloadsWith(htmlEn, read),
-  ];
-
   const record = parseSiteReleaseRecord(
     JSON.parse(Buffer.from(await read(RELEASE_RECORD)).toString('utf8')),
   );
   if (record.dshVersion !== zhVersion)
     throw new Error(`${RELEASE_RECORD} pins DSH ${record.dshVersion} but pages pin ${zhVersion}`);
-  if (options.strictComponents) {
-    for (const [label, component, advertised] of [
-      ['zh', 'companion', downloads[0]!.companionAdvertised],
-      ['zh', 'extension', downloads[0]!.extensionAdvertised],
-      ['en', 'companion', downloads[1]!.companionAdvertised],
-      ['en', 'extension', downloads[1]!.extensionAdvertised],
-    ] as const) {
-      const recorded = record[component] !== null;
-      if (recorded === advertised) continue;
-      throw new Error(
-        recorded
-          ? `${RELEASE_RECORD}.${component} records a release component but the ${label} page does not advertise its download`
-          : `${RELEASE_RECORD}.${component} is null but the ${label} page advertises a ${component} download`,
-      );
-    }
-  }
-
   const pageFiles: Record<string, Uint8Array> = {
     'index.html': Buffer.from(htmlZh),
     'en/index.html': Buffer.from(htmlEn),
@@ -510,7 +371,6 @@ export async function verifyBuiltSite(
   const htmlEn = Buffer.from(await read('en/index.html')).toString('utf8');
   return verifySiteCore(htmlZh, htmlEn, read, {
     waitForRegistry: options.waitForRegistry === true,
-    strictComponents: false,
     verifyCompanion: (version) =>
       verifyLocalCompanionDownloads(path.join(outputDirectory, 'downloads/browser-companion'), {
         version,
@@ -530,7 +390,6 @@ export async function verifyPublishedSite(
   const htmlEn = Buffer.from(await read('en/')).toString('utf8');
   return verifySiteCore(htmlZh, htmlEn, read, {
     waitForRegistry: options.waitForRegistry === true,
-    strictComponents: true,
     verifyCompanion: (version) =>
       verifyPublishedCompanionDownloads(new URL('downloads/browser-companion/', base).href, {
         version,
