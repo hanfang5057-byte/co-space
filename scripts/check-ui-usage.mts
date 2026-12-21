@@ -1,0 +1,198 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse, type DefaultTreeAdapterMap } from 'parse5';
+import postcss from 'postcss';
+import selectors from 'postcss-selector-parser';
+import ts from 'typescript';
+
+type Rule = 'css' | 'review' | 'extension';
+interface Definition {
+  rule: Rule;
+  path: string;
+  symbol: string;
+}
+const roots = ['packages/review-ui/src', 'apps/browser-extension', 'adapters/dsh', 'apps/site'];
+const production = (path: string) =>
+  roots.some((root) => path.startsWith(root + '/')) &&
+  !/(^|\/)(tests?|fixtures|dist|node_modules|scripts|_locales)\/|\.(test|spec|generated)\./.test(
+    path,
+  );
+const catalog = (rule: string) => 'packages/locales/' + rule + '/en.json';
+
+// Entire production tree, independent of which files changed. Findings are advisory.
+export function scanUsage(files: Map<string, string>) {
+  const definitions: Definition[] = [];
+  const used = new Set<string>();
+  const indirect = new Map<string, string>();
+  const dynamic = new Map<string, string>();
+  const mark = (rule: Rule, value: string) => {
+    for (const token of rule === 'css' ? value.split(/\s+/) : [value]) used.add(rule + ':' + token);
+  };
+  function html(node: DefaultTreeAdapterMap['node']) {
+    if ('attrs' in node)
+      for (const attr of node.attrs) if (attr.name === 'class') mark('css', attr.value);
+    if ('childNodes' in node) node.childNodes.forEach(html);
+    if ('content' in node) html(node.content);
+  }
+  function source(path: string, code: string) {
+    const tree = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true);
+    const namespace = path.startsWith('apps/browser-extension/') ? 'extension' : 'review';
+    const bindings = new Map<string, ts.Expression>();
+    const translators = new Map<string, Rule>([
+      ['t', namespace],
+      ['translateReview', 'review'],
+      ['translateExtension', 'extension'],
+    ]);
+    function bind(n: ts.Node) {
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer)
+        bindings.set(n.name.text, n.initializer);
+      if (ts.isImportSpecifier(n) && n.propertyName) {
+        const rule = translators.get(n.propertyName.text);
+        if (rule) translators.set(n.name.text, rule);
+      }
+      ts.forEachChild(n, bind);
+    }
+    bind(tree);
+    const seen = new Map<Rule, Set<ts.Node>>();
+    function consume(rule: Rule, n: ts.Node | undefined) {
+      if (!n || seen.get(rule)?.has(n)) return;
+      if (!seen.has(rule)) seen.set(rule, new Set());
+      seen.get(rule)?.add(n);
+      const read = (v: ts.Node | undefined) => consume(rule, v);
+      if (ts.isStringLiteralLike(n)) mark(rule, n.text);
+      else if (ts.isIdentifier(n)) read(bindings.get(n.text));
+      else if (ts.isConditionalExpression(n)) {
+        read(n.whenTrue);
+        read(n.whenFalse);
+      } else if (ts.isTemplateExpression(n)) {
+        for (const span of n.templateSpans) read(span.expression);
+        const pattern = [n.head.text, ...n.templateSpans.map((s) => s.literal.text)].join('*');
+        for (const token of rule === 'css' ? pattern.split(/\s+/) : [pattern]) {
+          if (!token.includes('*')) mark(rule, token);
+          else if (/[^*]/.test(token))
+            dynamic.set(
+              rule + ':' + token,
+              path + ':' + (tree.getLineAndCharacterOfPosition(n.getStart()).line + 1),
+            );
+        }
+      } else if (
+        ts.isElementAccessExpression(n) ||
+        ts.isPropertyAccessExpression(n) ||
+        ts.isAsExpression(n) ||
+        ts.isSatisfiesExpression(n) ||
+        ts.isParenthesizedExpression(n) ||
+        ts.isJsxExpression(n)
+      )
+        read(n.expression);
+      else if (ts.isObjectLiteralExpression(n))
+        n.properties.forEach((p) => {
+          if (ts.isPropertyAssignment(p)) read(p.initializer);
+        });
+      else if (ts.isArrayLiteralExpression(n)) n.elements.forEach(read);
+      else if (ts.isBinaryExpression(n)) {
+        read(n.left);
+        read(n.right);
+      } else if (ts.isCallExpression(n)) {
+        read(n.expression);
+        n.arguments.forEach(read);
+      }
+    }
+    function visit(n: ts.Node) {
+      // A literal in a separate module can flow through an imported map. It
+      // warrants review, but is not proof that a UI consumer still exists.
+      if (
+        ts.isStringLiteralLike(n) &&
+        (ts.isPropertyAssignment(n.parent) ||
+          ts.isArrayLiteralExpression(n.parent) ||
+          ts.isCallExpression(n.parent))
+      ) {
+        const location = path + ':' + (tree.getLineAndCharacterOfPosition(n.getStart()).line + 1);
+        indirect.set(namespace + ':' + n.text, location);
+        for (const token of n.text.split(/\s+/)) indirect.set('css:' + token, location);
+      }
+
+      if (ts.isJsxAttribute(n) && ['className', 'class'].includes(n.name.getText()))
+        consume('css', n.initializer);
+      if (ts.isPropertyAssignment(n) && n.name.getText() === 'className')
+        consume('css', n.initializer);
+      if (ts.isBinaryExpression(n) && n.left.getText().endsWith('.className'))
+        consume('css', n.right);
+      if (ts.isCallExpression(n)) {
+        const name = n.expression.getText();
+        const rule = translators.get(name.split('.').at(-1) ?? '');
+        if (rule) consume(rule, n.arguments[0]);
+        if (/\.classList\.(add|remove|replace|toggle|contains)$/.test(name))
+          n.arguments.forEach((a) => consume('css', a));
+        if (name.endsWith('.setAttribute') && n.arguments[0]?.getText().match(/^['"]class['"]$/))
+          consume('css', n.arguments[1]);
+        if (/\.(querySelector(All)?|closest|matches)$/.test(name)) {
+          const arg = n.arguments[0];
+          if (arg && ts.isStringLiteralLike(arg))
+            for (const m of arg.text.matchAll(/\.([\w-]+)/g)) mark('css', m[1] ?? '');
+        }
+      }
+      if (ts.isPropertyAssignment(n) && /Key$/.test(n.name.getText()))
+        consume(namespace, n.initializer);
+      ts.forEachChild(n, visit);
+    }
+    visit(tree);
+  }
+  for (const [path, code] of files) {
+    if (!production(path)) continue;
+    if (path.endsWith('.css')) {
+      const classes = new Set<string>();
+      postcss.parse(code, { from: path }).walkRules((r) => {
+        selectors((root) => {
+          root.walkClasses((c) => {
+            classes.add(c.value);
+          });
+        }).processSync(r.selector);
+      });
+      for (const symbol of classes) definitions.push({ rule: 'css', path, symbol });
+    } else if (path.endsWith('.html')) html(parse(code));
+    else if (/\.[cm]?[jt]sx?$/.test(path)) source(path, code);
+  }
+  const manifest = files.get('apps/browser-extension/manifest.json') ?? '';
+  for (const rule of ['review', 'extension'] as const) {
+    const path = catalog(rule);
+    for (const symbol of Object.keys(JSON.parse(files.get(path) ?? '{}'))) {
+      if (manifest.includes('__MSG_' + rule + '_' + symbol.replaceAll('.', '_') + '__'))
+        mark(rule, symbol);
+      definitions.push({ rule, path, symbol });
+    }
+  }
+  return definitions
+    .filter((d) => !used.has(d.rule + ':' + d.symbol))
+    .map((d) => {
+      if (d.rule === 'css' && /^(cm-|CodeMirror|milkdown|ProseMirror|ͼ)/.test(d.symbol))
+        return { ...d, kind: 'external', evidence: 'Editor DOM' };
+      if (d.rule === 'review' && d.symbol.startsWith('agent.'))
+        return { ...d, kind: 'dynamic', evidence: 'Agent display name lookup' };
+      const reference = indirect.get(d.rule + ':' + d.symbol);
+      if (reference) return { ...d, kind: 'dynamic', evidence: 'Indirect literal at ' + reference };
+      for (const [pattern, location] of dynamic) {
+        const [prefix, ...rest] = pattern.split('*');
+        if (
+          (d.rule + ':' + d.symbol).startsWith(prefix ?? '') &&
+          d.symbol.endsWith(rest.at(-1) ?? '')
+        )
+          return { ...d, kind: 'dynamic', evidence: location + ' ' + pattern };
+      }
+      return { ...d, kind: 'unused', evidence: 'No static production consumer found' };
+    });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const files = new Map<string, string>();
+  for (const folder of roots)
+    for (const entry of readdirSync(join(root, folder), { recursive: true, encoding: 'utf8' })) {
+      const path = folder + '/' + entry.split(sep).join('/');
+      if (production(path) && /\.(css|html|[cm]?[jt]sx?|json)$/.test(path))
+        files.set(path, readFileSync(join(root, path), 'utf8'));
+    }
+  for (const rule of ['review', 'extension'])
+    files.set(catalog(rule), readFileSync(join(root, catalog(rule)), 'utf8'));
+  console.log(JSON.stringify(scanUsage(files), null, 2));
+}
