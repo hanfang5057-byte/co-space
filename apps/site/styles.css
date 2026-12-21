@@ -540,6 +540,21 @@
     font-size: 0.75rem;
     font-weight: 650;
   }
+  .store-link {
+    border-style: solid;
+    border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: var(--accent-soft);
+  }
+  .store-link:hover {
+    border-color: var(--accent);
+  }
+  .store-link .store-state {
+    background: var(--accent);
+    color: #fff;
+  }
+  .store-link .store-state span {
+    margin-left: 0.1rem;
+  }
 
   .downloads {
     display: grid;

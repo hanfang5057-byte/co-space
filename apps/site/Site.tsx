@@ -18,6 +18,10 @@ declare global {
  */
 const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.7';
 
+/** Published Chrome Web Store listing for the browser extension. */
+const CHROME_WEB_STORE_URL =
+  'https://chromewebstore.google.com/detail/cospace-%C2%B7-ai-document-wor/jockepmekohomfpoeckifgcmigffigak';
+
 /** Version parsed from the fallback command, used when no build version is passed. */
 const DSH_PLUGIN_VERSION = /@([^\s]+)$/.exec(DSH_INSTALL_COMMAND)?.[1] ?? '0.3.3';
 
@@ -228,10 +232,18 @@ export function SiteApp({
               </ol>
               <p className="field-label">{t.install.browser.storesLabel}</p>
               <div className="stores">
-                <div className="store">
+                <a
+                  className="store store-link"
+                  href={CHROME_WEB_STORE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                >
                   <span className="store-name">{t.install.browser.chrome}</span>
-                  <span className="store-state">{t.install.browser.pending}</span>
-                </div>
+                  <span className="store-state">
+                    {t.install.browser.available}
+                    <span aria-hidden="true">&#8599;</span>
+                  </span>
+                </a>
                 <div className="store">
                   <span className="store-name">{t.install.browser.edge}</span>
                   <span className="store-state">{t.install.browser.pending}</span>

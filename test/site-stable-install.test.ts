@@ -259,6 +259,22 @@ test('the site publishes paired Chinese and English pages', async () => {
   assert.doesNotMatch(`${zh}${en}`, /preview-desktop/u);
 });
 
+test('site links the published Chrome Web Store listing in both languages', async () => {
+  const { html } = await ensureFixtureSite();
+  const storeUrl =
+    'https://chromewebstore.google.com/detail/cospace-%C2%B7-ai-document-wor/jockepmekohomfpoeckifgcmigffigak';
+  for (const page of Object.values(html)) {
+    const anchor = new RegExp(`<a[^>]*href="${storeUrl}"[^>]*>`).exec(page)?.[0];
+    assert.ok(anchor, 'Chrome Web Store link is missing');
+    assert.match(anchor, /class="store store-link"/u);
+    assert.match(anchor, /target="_blank"/u);
+    assert.match(anchor, /rel="noreferrer"/u);
+    assert.doesNotMatch(page, /两个商店都在审核中|Both stores are still reviewing/u);
+  }
+  assert.match(html.zh, /Chrome 应用商店已上架/u);
+  assert.match(html.en, /Available on Chrome Web Store/u);
+});
+
 test('built site release record binds commit, scripts, extension and Companion versions', async (t) => {
   const { directory } = await ensureFixtureSite();
   const copy = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-verify-'));
