@@ -116,8 +116,9 @@ function isProduction(pathname: string): boolean {
   );
 }
 
-function readUsageFiles(root: string): Map<string, string> {
+export function readUsageFiles(root: string): Map<string, string> {
   const files = new Map<string, string>();
+  let scannedFiles = 0;
   for (const folder of USAGE_ROOTS) {
     const absolute = path.join(root, folder);
     if (!existsSync(absolute) || !statSync(absolute).isDirectory())
@@ -130,10 +131,13 @@ function readUsageFiles(root: string): Map<string, string> {
     }
     for (const entry of entries) {
       const relative = `${folder}/${entry.split(path.sep).join('/')}`;
-      if (isProduction(relative) && /\.(css|html|[cm]?[jt]sx?|json)$/u.test(relative))
+      if (isProduction(relative) && /\.(css|html|[cm]?[jt]sx?|json)$/u.test(relative)) {
         files.set(relative, readFileSync(path.join(root, relative), 'utf8'));
+        scannedFiles += 1;
+      }
     }
   }
+  if (scannedFiles === 0) throw new ResidueScannerError('scan_returned_zero_files');
   for (const rule of ['review', 'extension'] as const) {
     const relative = `packages/locales/${rule}/en.json`;
     try {
@@ -142,7 +146,6 @@ function readUsageFiles(root: string): Map<string, string> {
       throw new ResidueScannerError(`missing_scan_catalog:${relative}`);
     }
   }
-  if (files.size === 0) throw new ResidueScannerError('scan_returned_zero_files');
   return files;
 }
 
@@ -153,36 +156,114 @@ function checkEntries(root: string): void {
   }
 }
 
-function knipFindings(root: string): ResidueFinding[] {
-  const binary = path.join(root, 'node_modules/.bin/knip');
-  if (!existsSync(binary)) throw new ResidueScannerError('knip_unavailable');
-  const result = spawnSync(binary, ['--reporter', 'json', '--no-exit-code'], {
+interface KnipItem {
+  readonly name: string;
+  readonly line?: number;
+}
+
+interface KnipIssue {
+  readonly file: string;
+  readonly dependencies: readonly KnipItem[];
+  readonly devDependencies: readonly KnipItem[];
+  readonly optionalPeerDependencies: readonly KnipItem[];
+  readonly unlisted: readonly KnipItem[];
+  readonly binaries: readonly KnipItem[];
+  readonly unresolved: readonly KnipItem[];
+  readonly exports: readonly KnipItem[];
+  readonly types: readonly KnipItem[];
+  readonly classMembers: Readonly<Record<string, readonly KnipItem[]>>;
+}
+
+export interface KnipReport {
+  readonly files: readonly string[];
+  readonly issues: readonly KnipIssue[];
+}
+
+function invalidKnipReport(): ResidueScannerError {
+  return new ResidueScannerError('knip_invalid_report');
+}
+
+function parseKnipItem(value: unknown): KnipItem {
+  if (!isRecord(value) || typeof value.name !== 'string' || value.name.length === 0)
+    throw invalidKnipReport();
+  if (value.line !== undefined && (typeof value.line !== 'number' || !Number.isFinite(value.line)))
+    throw invalidKnipReport();
+  return {
+    name: value.name,
+    ...(typeof value.line === 'number' ? { line: value.line } : {}),
+  };
+}
+
+function parseKnipItems(value: unknown): KnipItem[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw invalidKnipReport();
+  return value.map(parseKnipItem);
+}
+
+/** Validate the complete Knip JSON reporter contract before consuming findings. */
+export function parseKnipReport(value: unknown): KnipReport {
+  if (!isRecord(value) || !Array.isArray(value.files) || !Array.isArray(value.issues))
+    throw invalidKnipReport();
+  const files = value.files.map((file) => {
+    if (typeof file !== 'string' || file.length === 0) throw invalidKnipReport();
+    return file;
+  });
+  const issues = value.issues.map((issue): KnipIssue => {
+    if (!isRecord(issue) || typeof issue.file !== 'string' || issue.file.length === 0)
+      throw invalidKnipReport();
+    let classMembers: Record<string, KnipItem[]> = {};
+    if (issue.classMembers !== undefined) {
+      if (!isRecord(issue.classMembers)) throw invalidKnipReport();
+      classMembers = Object.fromEntries(
+        Object.entries(issue.classMembers).map(([owner, members]) => {
+          if (owner.length === 0) throw invalidKnipReport();
+          return [owner, parseKnipItems(members)];
+        }),
+      );
+    }
+    return {
+      file: issue.file,
+      dependencies: parseKnipItems(issue.dependencies),
+      devDependencies: parseKnipItems(issue.devDependencies),
+      optionalPeerDependencies: parseKnipItems(issue.optionalPeerDependencies),
+      unlisted: parseKnipItems(issue.unlisted),
+      binaries: parseKnipItems(issue.binaries),
+      unresolved: parseKnipItems(issue.unresolved),
+      exports: parseKnipItems(issue.exports),
+      types: parseKnipItems(issue.types),
+      classMembers,
+    };
+  });
+  return { files, issues };
+}
+
+export function knipFindings(root: string): ResidueFinding[] {
+  const cli = path.join(root, 'node_modules/knip/bin/knip.js');
+  if (!existsSync(cli)) throw new ResidueScannerError('knip_unavailable');
+  const result = spawnSync(process.execPath, [cli, '--reporter', 'json', '--no-exit-code'], {
     cwd: root,
     encoding: 'utf8',
     timeout: 120_000,
     maxBuffer: 16 * 1024 * 1024,
   });
-  if (result.error || result.status === null) throw new ResidueScannerError('knip_scan_failed');
-  let output: unknown;
+  if (result.error || result.status !== 0) throw new ResidueScannerError('knip_scan_failed');
+  let parsed: unknown;
   try {
-    output = JSON.parse(result.stdout);
+    parsed = JSON.parse(result.stdout);
   } catch {
     throw new ResidueScannerError('knip_invalid_json');
   }
-  if (!isRecord(output) || !Array.isArray(output.issues) || !Array.isArray(output.files))
-    throw new ResidueScannerError('knip_invalid_report');
+  const output = parseKnipReport(parsed);
   const findings: ResidueFinding[] = [];
   for (const file of output.files)
-    if (typeof file === 'string' && file)
-      findings.push({
-        rule: 'knip-file',
-        path: file,
-        symbol: file,
-        kind: 'blocking',
-        evidence: 'Unused file reported by Knip',
-      });
+    findings.push({
+      rule: 'knip-file',
+      path: file,
+      symbol: file,
+      kind: 'blocking',
+      evidence: 'Unused file reported by Knip',
+    });
   for (const issue of output.issues) {
-    if (!isRecord(issue) || typeof issue.file !== 'string') continue;
     const file = issue.file;
     const push = (rule: string, symbol: string, kind: ResidueFinding['kind'], line?: number) =>
       findings.push({
@@ -201,9 +282,7 @@ function knipFindings(root: string): ResidueFinding[] {
       'unlisted',
       'binaries',
     ] as const) {
-      if (!Array.isArray(issue[field])) continue;
       for (const item of issue[field]) {
-        if (!isRecord(item) || typeof item.name !== 'string') continue;
         const rule =
           field === 'dependencies'
             ? 'dependency'
@@ -220,33 +299,22 @@ function knipFindings(root: string): ResidueFinding[] {
           field === 'optionalPeerDependencies'
             ? 'blocking'
             : 'warning';
-        push(rule, item.name, kind, typeof item.line === 'number' ? item.line : undefined);
+        push(rule, item.name, kind, item.line);
       }
     }
     for (const field of ['exports', 'types'] as const) {
-      if (!Array.isArray(issue[field])) continue;
       for (const item of issue[field]) {
-        if (!isRecord(item) || typeof item.name !== 'string') continue;
         push(
           field === 'exports' ? 'export' : 'type-export',
           item.name,
           field === 'exports' ? 'blocking' : 'warning',
-          typeof item.line === 'number' ? item.line : undefined,
+          item.line,
         );
       }
     }
-    if (isRecord(issue.classMembers)) {
-      for (const [owner, members] of Object.entries(issue.classMembers)) {
-        if (!Array.isArray(members)) continue;
-        for (const member of members) {
-          if (!isRecord(member) || typeof member.name !== 'string') continue;
-          push(
-            'class-member',
-            `${owner}.${member.name}`,
-            'warning',
-            typeof member.line === 'number' ? member.line : undefined,
-          );
-        }
+    for (const [owner, members] of Object.entries(issue.classMembers)) {
+      for (const member of members) {
+        push('class-member', `${owner}.${member.name}`, 'warning', member.line);
       }
     }
   }

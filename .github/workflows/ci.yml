@@ -330,6 +330,9 @@ jobs:
       - name: Run installer regressions with PowerShell available
         shell: pwsh
         run: npm run check:scope -- installer
+      - name: Run residue scanner smoke on native Windows
+        if: runner.os == 'Windows'
+        run: npm run check:residue
       - name: Exercise isolated Windows registry uninstall
         if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
         run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manifest
