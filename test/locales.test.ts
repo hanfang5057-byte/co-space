@@ -12,7 +12,7 @@ test('canonical locale catalogs generate complete Chrome locales', () => {
   assert.equal(Object.keys(artifacts.messages.zh_CN).length, Object.keys(artifacts.map).length);
   assert.equal(artifacts.messages.en.extension_name?.message, extensionEn.name);
   assert.equal(artifacts.messages.zh_CN.extension_name?.message, extensionZh.name);
-  assert.equal(artifacts.messages.en.review_home_documentCount?.message, '$COUNT$ documents');
+  assert.equal(artifacts.messages.en.review_comment_selected?.message, 'Selected: $QUOTE$');
   assert.deepEqual(artifacts.map['extension.popup.prompt.text']?.placeholders, ['extensionId']);
 });
 
