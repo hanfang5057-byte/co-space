@@ -46,3 +46,5 @@ packages/agent-contract/  @hanfang5057-byte
 /test/agent-batch.test.ts  @hanfang5057-byte
 /test/agent-delivery.test.ts  @hanfang5057-byte
 /test/agent-approval.test.ts  @hanfang5057-byte
+/knip.json @hanfang5057-byte
+/scripts/residue-baseline.json @hanfang5057-byte

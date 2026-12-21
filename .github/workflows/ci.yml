@@ -19,6 +19,8 @@ on:
       - 'assets/**'
       - 'packages/**'
       - 'scripts/**'
+      - 'scripts/residue-baseline.json'
+      - 'knip.json'
       - 'test/**'
       - 'release/browser-extension-version.json'
       - 'release/agent-co-space-version.json'
@@ -106,6 +108,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-workspace-format-cache-node24-
       - run: node scripts/check-workspace.mts --stage static-checks
+        env:
+          COSPACE_RESIDUE_BASE: ${{ github.event.pull_request.base.sha }}
 
   static-types:
     name: TypeScript and lint checks
@@ -318,6 +322,8 @@ jobs:
     timeout-minutes: 10
     steps: &installer-steps
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
@@ -326,6 +332,9 @@ jobs:
       - name: Run installer regressions with PowerShell available
         shell: pwsh
         run: npm run check:scope -- installer
+      - name: Run residue scanner smoke on native Windows
+        if: runner.os == 'Windows'
+        run: npm run check:residue
       - name: Exercise isolated Windows registry uninstall
         if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
         run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manifest
