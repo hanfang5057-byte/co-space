@@ -48,8 +48,16 @@ jobs:
             echo "::error::release/browser-extension-version.json at $GITHUB_SHA is $marker, not $version."
             exit 1
           fi
-          if [ "$(git cat-file -t "refs/tags/$tag")" != "tag" ]; then
+          tag_ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
+          tag_type="$(node -e "const r=JSON.parse(process.argv[1]);process.stdout.write(String(r.object?.type))" "$tag_ref")"
+          if [ "$tag_type" != "tag" ]; then
             echo "::error::Release tag $tag must be an annotated tag."
+            exit 1
+          fi
+          tag_sha="$(node -e "const r=JSON.parse(process.argv[1]);process.stdout.write(String(r.object?.sha))" "$tag_ref")"
+          tag_target="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '.object.type + ":" + .object.sha')"
+          if [ "$tag_target" != "commit:$GITHUB_SHA" ]; then
+            echo "::error::Release tag $tag must point to commit $GITHUB_SHA."
             exit 1
           fi
           git fetch --no-tags origin main
