@@ -567,3 +567,61 @@ test('release CI uses one blocking runner and keeps platform checks separate', (
   assert.doesNotMatch(platformWorkflow, /continue-on-error|advisory/);
   assert.match(platformWorkflow, /node-version: 22\.22\.2/);
 });
+
+test('native rehearsal rejects prefixed and prerelease pointers before running the installer', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-pointer-'));
+  try {
+    for (const version of ['v0.3.7', '0.3.7-beta.1', '0.3.7\n0.3.8']) {
+      writeFileSync(path.join(directory, 'latest.txt'), version + '\n');
+      const result = spawnSync(
+        process.execPath,
+        ['scripts/rehearse-native-install.mts', directory],
+        { encoding: 'utf8' },
+      );
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /invalid stable pointer/);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('native upgrade rehearsal requires an independently rendered previous installer', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-upgrade-'));
+  try {
+    writeFileSync(path.join(directory, 'latest.txt'), '0.3.7\n');
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/rehearse-native-install.mts', directory, 'current.sh', '0.3.6'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /previous installer required/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('retained native installation must reject damaged bytes, altered host and broken MCP despite present files', async (t) => {
+  const { verifyNativeEntry } = await import('../scripts/rehearse-native-install.mts');
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-retained-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const entry = path.join(directory, 'cospace-companion');
+  const file = path.join(directory, 'host.json');
+  const expected = Buffer.from('#!/bin/sh\nexit 0\n');
+  const manifest = {
+    name: 'com.cospace.review_bridge',
+    type: 'stdio',
+    path: entry,
+    allowed_origins: ['chrome-extension://' + 'a'.repeat(32) + '/'],
+  };
+  const probe = () => verifyNativeEntry(entry, expected, [file], '0.3.7', process.env);
+  writeFileSync(entry, 'damaged', { mode: 0o700 });
+  writeFileSync(file, JSON.stringify(manifest));
+  assert.throws(probe, /entry differs/);
+  writeFileSync(entry, expected);
+  writeFileSync(file, JSON.stringify({ ...manifest, type: 'damaged' }));
+  assert.throws(probe, /registration mismatch/);
+  writeFileSync(file, JSON.stringify(manifest));
+  assert.throws(probe, /MCP initialization failed/);
+});
