@@ -293,7 +293,30 @@ impl Drop for Companion {
     }
 }
 
+const COMPANION_VERSION_PLACEHOLDER: &str = "<companion-version>";
+
 fn compare(label: &str, expected: &Value, actual: &Value) {
+    let mut normalized = expected.clone();
+    if label.starts_with("initialize") {
+        let actual_version = actual["result"]["serverInfo"]["version"]
+            .as_str()
+            .unwrap_or_default();
+        assert_eq!(
+            actual_version,
+            cospace_companion::version::COMPANION_VERSION,
+            "{label} must report the compiled Companion version"
+        );
+        let placeholder = normalized
+            .pointer_mut("/result/serverInfo/version")
+            .expect("initialize fixture has serverInfo.version");
+        assert_eq!(
+            placeholder,
+            &json!(COMPANION_VERSION_PLACEHOLDER),
+            "{label}"
+        );
+        *placeholder = json!(actual_version);
+    }
+    let expected = &normalized;
     if label == "error/invalid-args" {
         // Schema error text comes from the SDK's own formatter; agree on shape.
         assert_eq!(actual["result"]["isError"], json!(true), "{label}");

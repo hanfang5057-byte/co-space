@@ -75,6 +75,13 @@ The DSH host compatibility floor has its own commands:
 `npm run set:dsh-floor -- <version>` or `npm run set:dsh-floor -- --installed`,
 checked by `npm run check:dsh-floor`.
 
+The Companion bump updates the release marker, Cargo files, and a draft release
+intent; it deliberately leaves `contract/contract.json` at its
+`<companion-version>` placeholder for `initialize.serverInfo.version`.
+`npm run check:companion-contract` validates that placeholder and the marker,
+while the Rust contract replay requires the compiled Companion to report the
+marker version exactly.
+
 ## Required product acceptance
 
 Ordinary workspace tests may skip unavailable hosts. Read the skip reason. A

@@ -63,6 +63,7 @@ if (metadata.contract !== 'apps/cospace-companion/contract/mcp-contract.json')
 if ('reference' in fixture) fail('contract fixture must not carry a build reference');
 const version = expectString(marker.version, 'release marker version');
 if (!/^\d+\.\d+\.\d+$/.test(version)) fail('release marker version must be stable semver');
+const VERSION_PLACEHOLDER = '<companion-version>';
 
 const protocol = expectRecord(contract.protocol, 'MCP contract protocol');
 const supported = expectArray(protocol.supported, 'MCP contract protocol.supported').map(
@@ -114,14 +115,19 @@ for (const protocolVersion of supported) {
   if (init.protocolVersion !== protocolVersion)
     fail(`initialize/${protocolVersion} negotiated ${String(init.protocolVersion)}`);
   const serverInfo = expectRecord(init.serverInfo, `initialize/${protocolVersion}.serverInfo`);
-  if (serverInfo.name !== 'CoSpace' || serverInfo.version !== version)
-    fail(`initialize/${protocolVersion}.serverInfo does not match CoSpace ${version}`);
+  if (serverInfo.name !== 'CoSpace' || serverInfo.version !== VERSION_PLACEHOLDER)
+    fail(
+      `initialize/${protocolVersion}.serverInfo.version must be ${VERSION_PLACEHOLDER} (the Rust replay compares ${version} strictly)`,
+    );
 }
 const fallback = resultOf(`initialize/2099-01-01`);
 if (fallback.protocolVersion !== latest) fail(`initialize/2099-01-01 must fall back to ${latest}`);
 const init = resultOf('initialize');
 const initServerInfo = expectRecord(init.serverInfo, 'initialize.serverInfo');
-if (initServerInfo.version !== version) fail('initialize serverInfo version must match the marker');
+if (initServerInfo.version !== VERSION_PLACEHOLDER)
+  fail(
+    `initialize.serverInfo.version must be ${VERSION_PLACEHOLDER} (the Rust replay compares ${version} strictly)`,
+  );
 if (init.instructions !== catalog.instructions)
   fail('initialize instructions do not match mcp-contract.json');
 if (canonical(init.capabilities) !== canonical(catalog.capabilities))
@@ -178,5 +184,5 @@ if (bridgeFailure.isError !== true) fail('error/bridge-offline must be an MCP to
 const args = process.argv.slice(2);
 if (args.some((arg) => arg !== '--check')) fail(`unknown argument ${args.join(' ')}`);
 console.log(
-  `companion-contract: ${transcript.length} reviewed exchanges cover ${toolNames.length} tools, ${supported.length} protocol revisions, resources, input errors and bridge failures`,
+  `companion-contract: ${transcript.length} reviewed exchanges cover ${toolNames.length} tools, ${supported.length} protocol revisions, resources, input errors and bridge failures (native replay checks ${version})`,
 );

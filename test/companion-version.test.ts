@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { compareCompanionVersions } from '../apps/browser-extension/companion-version.ts';
+
+const root = path.resolve(import.meta.dirname, '..');
 
 test('companion versions compare stable numeric parts', () => {
   assert.equal(compareCompanionVersions('0.10.0', '0.9.9'), 1);
@@ -12,3 +18,71 @@ test('companion version comparison rejects prerelease and malformed values', () 
   assert.equal(compareCompanionVersions('1.2.3-rc.1', '1.2.3'), null);
   assert.equal(compareCompanionVersions('01.2.3', '1.2.3'), null);
 });
+
+test(
+  'bumping the Companion version keeps the fixed contract check and native replay valid',
+  { timeout: 300_000 },
+  async (t) => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), 'cospace-companion-bump-'));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    for (const relative of [
+      'scripts/compare-semver.mts',
+      'scripts/cospace-companion-release-intent.mts',
+      'scripts/companion-contract.mts',
+      'release/cospace-companion-version.json',
+      'apps/cospace-companion',
+    ]) {
+      const destination = path.join(workspace, relative);
+      await mkdir(path.dirname(destination), { recursive: true });
+      await cp(path.join(root, relative), destination, {
+        recursive: true,
+        filter: (source) => !source.split(path.sep).includes('target'),
+      });
+    }
+    const run = (
+      command: string,
+      args: readonly string[],
+      env: NodeJS.ProcessEnv = process.env,
+      timeout = 60_000,
+    ) =>
+      spawnSync(command, args, {
+        cwd: workspace,
+        encoding: 'utf8',
+        env,
+        timeout,
+      });
+    const fail = (label: string, result: ReturnType<typeof run>) => {
+      assert.equal(
+        result.status,
+        0,
+        `${label} failed:\n${result.stdout ?? ''}\n${result.stderr ?? ''}`,
+      );
+    };
+    fail('bump', run(process.execPath, ['scripts/cospace-companion-release-intent.mts', 'bump']));
+    const marker = JSON.parse(
+      await readFile(path.join(workspace, 'release/cospace-companion-version.json'), 'utf8'),
+    ) as { version: string };
+    assert.equal(marker.version, '0.3.8');
+    fail(
+      'version check',
+      run(process.execPath, ['scripts/cospace-companion-release-intent.mts', 'check']),
+    );
+    fail('contract check', run(process.execPath, ['scripts/companion-contract.mts', '--check']));
+    fail(
+      'Rust contract replay',
+      run(
+        'cargo',
+        [
+          'test',
+          '--locked',
+          '--manifest-path',
+          'apps/cospace-companion/Cargo.toml',
+          '--test',
+          'contract',
+        ],
+        { ...process.env, CARGO_TARGET_DIR: path.join(workspace, 'cargo-target') },
+        240_000,
+      ),
+    );
+  },
+);
