@@ -563,17 +563,28 @@ test('one-command installers install the Rust Companion without a Node runtime',
   }
 });
 
-test('market mirror checks stay out of the release path', () => {
-  const mirrorWorkflow = readFileSync(
-    path.join(root, '.github/workflows/verify-market-mirrors.yml'),
-    'utf8',
+test('successful product releases trigger the site deploy hook', () => {
+  const workflow = readFileSync(path.join(root, '.github/workflows/deploy-site.yml'), 'utf8');
+  assert.match(
+    workflow,
+    /on:\n  workflow_run:\n    workflows:\n      - ['"]Release: DSH plugin['"]\n      - ['"]Release: Browser extension['"]\n      - ['"]Release: Companion['"]\n    types: \[completed\]\n  workflow_dispatch:/u,
   );
-  assert.match(mirrorWorkflow, /scripts\/verify-market-mirrors\.mjs/);
-  // Retired GitHub Pages must not stay in the mirror list, or the check would
-  // keep probing a host that no longer serves the index.
-  const mirrorScript = readFileSync(path.join(root, 'scripts/verify-market-mirrors.mjs'), 'utf8');
-  assert.match(mirrorScript, /https:\/\/cospace\.hakov\.cn\/market\/index\.json/);
-  assert.doesNotMatch(mirrorScript, /github\.io/);
+  assert.match(workflow, /github\.event\.workflow_run\.conclusion == 'success'/u);
+  assert.match(workflow, /EDGEONE_DEPLOY_HOOK_URL: \$\{\{ secrets\.EDGEONE_DEPLOY_HOOK_URL \}\}/u);
+  assert.match(workflow, /method: "POST"/u);
+  assert.match(workflow, /permissions: \{\}/u);
+  assert.doesNotMatch(workflow, /console\.(?:log|error)\([^)]*\$\{url\}/u);
+  assert.doesNotMatch(
+    workflow,
+    /console\.(?:log|error)\([^)]*process\.env\.EDGEONE_DEPLOY_HOOK_URL/u,
+  );
+});
+
+test('DSH publishing no longer waits on the retired market workflow', () => {
+  const publish = readFileSync(path.join(root, '.github/workflows/publish-dsh.yml'), 'utf8');
+  assert.doesNotMatch(publish, /market/iu);
+  assert.doesNotMatch(publish, /COSPACE_RELEASE_APP/u);
+  assert.doesNotMatch(publish, /actions\/create-github-app-token/u);
 });
 
 test('release CI uses one blocking runner and keeps platform checks separate', () => {

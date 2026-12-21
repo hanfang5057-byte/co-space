@@ -45,7 +45,6 @@ async function buildFixtureSite(): Promise<string> {
     'apps/site',
     'packages/brand',
     'assets',
-    'market',
     'install',
     'release/npm-version.json',
     'release/browser-extension-version.json',

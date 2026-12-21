@@ -216,7 +216,6 @@ export function SiteApp({
               </div>
               <p className="note">{t.install.dsh.supportNote}</p>
               <p className="note">{t.install.dsh.runtimeNote}</p>
-              <p className="note">{t.install.dsh.marketNote}</p>
             </article>
             <article className="card" id="browser-extension">
               <div className="card-head">

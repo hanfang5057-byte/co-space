@@ -46,7 +46,6 @@ export interface SiteCopy {
       readonly commandLabel: string;
       readonly supportNote: ReactNode;
       readonly runtimeNote: ReactNode;
-      readonly marketNote: ReactNode;
     };
     readonly browser: {
       readonly mark: string;
@@ -94,8 +93,6 @@ export interface SiteCopy {
   };
   readonly copy: { readonly copy: string; readonly copied: string; readonly manual: string };
 }
-
-const MARKET_INDEX = 'https://cospace.hakov.cn/market/index.json';
 
 /** Operating-system labels shared by the page and the Agent instruction. */
 const OS_LABELS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', windows: 'Windows' };
@@ -160,19 +157,10 @@ const ZH: SiteCopy = {
           支持 DSH <code>0.2.3-alpha.2</code> 及以上（已实测 <code>0.2.3-alpha.2</code>–
           <code>0.3.0-rc.1</code>，后续版本同样加载）。从 0.3.x 之前的插件升级时，profile 里固定为{' '}
           <code>^0.1.9</code> 的声明不会解析到 0.3.x，需在该 profile 重新安装：
-          <code>dsh plugin --profile &lt;profile&gt; add dsh-plugin-space@0.3.4</code>。
+          <code>dsh plugin --profile &lt;profile&gt; add dsh-plugin-space@0.3.7</code>。
         </>
       ),
       runtimeNote: <>Node.js 24.x（≥24.22.3）或 ≥26.13.1，与宿主引擎范围一致。</>,
-      marketNote: (
-        <>
-          想从市场发现：在 <b>Experimental plugins</b> 开启 <b>Custom plugin indexes</b>，再添加
-          <a href={MARKET_INDEX} target="_blank" rel="noreferrer">
-            索引源<span aria-hidden="true">&#8599;</span>
-          </a>
-          。
-        </>
-      ),
     },
     browser: {
       mark: '浏览器插件',
@@ -295,20 +283,10 @@ const EN: SiteCopy = {
           Requires DSH <code>0.2.3-alpha.2</code> or later (verified on <code>0.2.3-alpha.2</code>–
           <code>0.3.0-rc.1</code>; later releases load as well). Upgrading from a plugin below 0.3.x
           needs a reinstall into that profile, because a pinned <code>^0.1.9</code> never resolves
-          to 0.3.x: <code>dsh plugin --profile &lt;profile&gt; add dsh-plugin-space@0.3.4</code>.
+          to 0.3.x: <code>dsh plugin --profile &lt;profile&gt; add dsh-plugin-space@0.3.7</code>.
         </>
       ),
       runtimeNote: <>Node.js 24.x (≥24.22.3) or ≥26.13.1, matching the host engine range.</>,
-      marketNote: (
-        <>
-          Prefer the market? Enable <b>Custom plugin indexes</b> under <b>Experimental plugins</b>,
-          then add the{' '}
-          <a href={MARKET_INDEX} target="_blank" rel="noreferrer">
-            index source<span aria-hidden="true">&#8599;</span>
-          </a>
-          .
-        </>
-      ),
     },
     browser: {
       mark: 'Browser extension',

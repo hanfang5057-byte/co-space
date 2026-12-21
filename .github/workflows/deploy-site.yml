@@ -1,0 +1,55 @@
+name: 'Deploy: Site'
+
+# EdgeOne Makers rebuilds on main pushes, but product releases publish npm/GitHub
+# assets after the version bump already landed on main. Rebuild after every
+# successful product publication so the site serves the released versions.
+on:
+  workflow_run:
+    workflows:
+      - 'Release: DSH plugin'
+      - 'Release: Browser extension'
+      - 'Release: Companion'
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  trigger:
+    name: Trigger EdgeOne Makers deployment
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: POST the EdgeOne Makers deploy hook
+        env:
+          EDGEONE_DEPLOY_HOOK_URL: ${{ secrets.EDGEONE_DEPLOY_HOOK_URL }}
+        run: |
+          node --input-type=module -e '
+          const url = process.env.EDGEONE_DEPLOY_HOOK_URL;
+          if (!url) {
+            console.error("::error::EDGEONE_DEPLOY_HOOK_URL repository secret is not configured.");
+            process.exit(1);
+          }
+          let response;
+          try {
+            response = await fetch(url, {
+              method: "POST",
+              signal: AbortSignal.timeout(30_000),
+            });
+          } catch {
+            console.error("::error::EdgeOne deploy hook request failed.");
+            process.exit(1);
+          }
+          if (!response.ok) {
+            console.error(`::error::EdgeOne deploy hook returned HTTP ${response.status}.`);
+            process.exit(1);
+          }
+          console.log("Triggered EdgeOne Makers deployment via deploy hook.");
+          '

@@ -53,6 +53,12 @@ from that Release in the Chrome Web Store Developer Dashboard. Store review and
 rollout remain controlled by Google; a public GitHub Release records the exact
 artifact, not store approval.
 
+When a product release workflow succeeds, `Deploy: Site` sends a POST request to
+the EdgeOne Makers deploy hook so the website rebuilds after the new npm version
+and Release assets are available. Configure the hook URL as the repository
+secret `EDGEONE_DEPLOY_HOOK_URL` and use `Deploy: Site` manual dispatch to retry
+a deployment; see [EdgeOne Makers deployment](edgeone-makers-deployment.md).
+
 After a candidate draft is prepared, maintainers can verify it and create the
 annotated local tag with:
 
@@ -123,7 +129,7 @@ actually completed for the candidate.
 DSH command responsibilities are intentionally separate:
 
 - `npm run check` is the full workspace gate. Its `precheck` lifecycle covers
-  generated outputs, install commands, Market Index validation, and architecture;
+  generated outputs, install commands, and architecture;
   its tests and coverage cover the package behavior.
 - `npm run verify:dsh-package` builds the DSH package and verifies the staged
   package contents and in-process lifecycle. It also accepts

@@ -10,7 +10,9 @@ Makers 使用 [fetch-companion-assets.mts](../scripts/fetch-companion-assets.mts
 
 ## 部署入口与平台配置核实
 
-仓库内没有 EdgeOne Makers 项目配置、部署凭据或自动部署 workflow，因此无法从代码读取并确认线上项目的关联分支、触发方式、构建镜像和缓存规则；这些平台配置标记为**待核实**，不得根据文件 `Last-Modified` 推断部署者。
+仓库内没有 EdgeOne Makers 项目配置或部署凭据，因此无法从代码读取并确认线上项目的关联分支、构建镜像和缓存规则；这些平台配置标记为**待核实**，不得根据文件 `Last-Modified` 推断部署者。
+
+仓库通过 `Deploy: Site` workflow 在 `Release: DSH plugin`、`Release: Browser extension` 或 `Release: Companion` 成功后，以及手动 `workflow_dispatch` 时，向 `EDGEONE_DEPLOY_HOOK_URL` 发送 POST 请求触发 Makers 部署，避免产品在 tag 上发布后官网仍停留在旧版本。首次配置需在 Makers 项目创建部署钩子，并把完整 URL 保存为 GitHub 仓库 secret `EDGEONE_DEPLOY_HOOK_URL`；secret 缺失时 workflow 会失败并明确报错。
 
 已明确的两种交付路径：
 
@@ -31,7 +33,7 @@ npm run check:site-base
 
 ## 3. 构建并发布站点
 
-Makers 连接 Git 仓库时，选择已经准备好对应 Release 的分支，设置 Node.js 24，执行下方构建命令，输出目录填写 `apps/site/dist`。静态托管模式在本地执行相同命令，再上传整个输出目录。
+Makers 连接 Git 仓库时，选择已经准备好对应 Release 的分支，设置 Node.js 24，执行下方构建命令，输出目录填写 `apps/site/dist`。日常 `main` 提交由平台自动部署；产品发布完成后的版本刷新由 `Deploy: Site` 调用 Makers 部署钩子触发。静态托管模式在本地执行相同命令，再上传整个输出目录。
 
 部署当前签名发行版时，将 `COSPACE_UPDATE_KEY_ID` 和
 `COSPACE_UPDATE_PUBLIC_KEY_HEX` 设置为与 Companion 发布工作流一致的公开值。签名私钥只配置在 GitHub Actions Secrets。完整设置见 [Companion 签名说明](../apps/cospace-companion/README.md#release-signing-configuration)。

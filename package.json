@@ -26,7 +26,7 @@
   "scripts": {
     "acceptance": "node scripts/acceptance.mts",
     "test": "node scripts/check-scope.mts scope node",
-    "precheck": "npm run check:agents && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && npm run check:mcp-contract && node scripts/sync-market.mts --check && node scripts/check-node-floor.mts && npm run verify:architecture",
+    "precheck": "npm run check:agents && npm run check:popup-tokens && npm run check:locales && npm run check:site-base && npm run check:companion-codes && npm run check:mcp-contract && node scripts/check-node-floor.mts && npm run verify:architecture",
     "check": "node scripts/check-workspace.mts",
     "check:scope": "node scripts/check-scope.mts scope",
     "check:case": "node scripts/check-scope.mts case",
@@ -42,7 +42,7 @@
     "check:residue": "node scripts/check-residue.mts",
     "check:knip": "knip --no-exit-code",
     "generate:locales": "node scripts/generate-locales.mjs",
-    "build:dsh": "npm run build:client && node scripts/build-dsh.mts && node scripts/build-market.mts",
+    "build:dsh": "npm run build:client && node scripts/build-dsh.mts",
     "dev:dsh": "node scripts/dev-dsh.mts",
     "dev:skill": "node scripts/dev-skill.mts",
     "build:site": "node scripts/build-site.mts",

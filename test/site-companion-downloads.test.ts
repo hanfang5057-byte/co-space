@@ -23,7 +23,6 @@ test('the site release requires a complete Companion tree and preserves the last
     'apps/site',
     'packages/brand',
     'assets',
-    'market',
     'install',
     'release/npm-version.json',
   ]) {

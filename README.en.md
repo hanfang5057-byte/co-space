@@ -21,7 +21,6 @@ CoSpace has two product entry points. Check the [website](https://cospace.hakov.
 
 Upgrading from a plugin release below 0.3.x: a 0.3.x host rejects a plugin whose `engines.dsh` does not accept the host version, and a profile pinned to `^0.1.9` never resolves to 0.3.x. The confirmable symptom is `dsh: skipping profile bundle "dsh-plugin-space": …` in the startup output, with the CoSpace panel missing or blank. Reinstall the current stable release into that profile with `dsh plugin --profile <profile> add dsh-plugin-space@<version>` (replace `<version>` with the published version).
 
-To discover the DSH plugin in a market, add [dsh.so](https://www.dsh.so/) (`https://cdn.dsh.so/market/index.json`) — broad coverage with install verification. This project also publishes [its own index](https://cospace.hakov.cn/market/index.json), refreshed on every release, which you can add alongside it for the newest version and metadata; both sources coexist and search merges them.
 
 In DSH, the same review looks like this:
 
