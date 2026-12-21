@@ -86,7 +86,9 @@
     "check:agents": "node scripts/generate-agents.mts --check",
     "generate:popup-tokens": "node scripts/generate-popup-tokens.mts",
     "check:popup-tokens": "node scripts/generate-popup-tokens.mts --check",
-    "e2e:companion": "node scripts/e2e-companion.mts"
+    "e2e:companion": "node scripts/e2e-companion.mts",
+    "check:theme": "node scripts/check-theme.mts",
+    "check:ui-usage": "node scripts/check-ui-usage.mts"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",
@@ -101,6 +103,9 @@
     "jsonc-parser": "^3.3.1",
     "knip": "5.88.1",
     "markdown-it": "^15.0.3",
+    "parse5": "^8.1.1",
+    "postcss": "^8.5.35",
+    "postcss-selector-parser": "^7.2.1",
     "prettier": "^3.10.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
