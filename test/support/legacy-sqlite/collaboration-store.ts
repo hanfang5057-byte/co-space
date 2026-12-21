@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { migrateDatabase } from './migrations/index.ts';
+import { migrateDatabase } from '../../../packages/storage-sqlite/src/migrations/index.ts';
 import { updateCollaborationInstructions } from '@cospace/review-core';
 import type { SaveInstructionsInput } from '@cospace/review-core';
 

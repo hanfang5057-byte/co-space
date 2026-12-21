@@ -95,6 +95,14 @@ test('PR paths select only the relevant native checks', () => {
     ...none,
     windowsUninstall: true,
   });
+  for (const path of [
+    'scripts/check-residue.mts',
+    'scripts/check-ui-usage.mts',
+    'scripts/residue-baseline.json',
+    'knip.json',
+    'test/check-residue.test.ts',
+  ])
+    assert.deepEqual(prChecks([path]), { ...none, windowsUninstall: true }, path);
   assert.deepEqual(prChecks(['install/install.ps1']), {
     ...extension,
     installer: true,
@@ -381,6 +389,10 @@ test('optional native jobs stay gated by scope and are checked by the protected 
   assert.ok(installerWindows.includes('if: ' + required));
   assert.ok(verify.includes('REQUIRED_INSTALLER_WINDOWS: ${{ ' + required + ' }}'));
   assert.match(installerWindows, /steps: \*installer-steps/u);
+  assert.match(
+    workflow,
+    /name: Run residue scanner smoke on native Windows\n\s+if: runner\.os == 'Windows'\n\s+run: npm run check:residue/u,
+  );
   assert.match(
     installerMacos,
     /check:case -- apps\/cospace-companion\/tests\/windows_uninstall.rs windows_uninstall_/u,

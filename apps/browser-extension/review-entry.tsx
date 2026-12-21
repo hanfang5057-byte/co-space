@@ -142,6 +142,35 @@ if (typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function')
 if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function')
   supports.push('clipboard.write');
 supports.push('documents.changes.subscribe');
+export function reviewDocumentIdFromUrl(href: string): string | null {
+  try {
+    const value = new URL(href).searchParams.get('id');
+    return typeof value === 'string' && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function reviewUrlForDocument(href: string, docId: string | null): string | null {
+  try {
+    const url = new URL(href);
+    if (typeof docId === 'string' && docId.length > 0) url.searchParams.set('id', docId);
+    else url.searchParams.delete('id');
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+const navigation = {
+  getDocumentId: () => reviewDocumentIdFromUrl(location.href),
+  setDocumentId: (id: string | null, { replace = false }: { replace?: boolean } = {}) => {
+    const next = reviewUrlForDocument(location.href, id);
+    if (!next) return;
+    history[replace ? 'replaceState' : 'pushState']({}, '', next);
+  },
+};
+export const browserExtensionNavigation = navigation;
 const adapter = {
   receiveChangesWhileHidden: true,
   reviewApi: createReviewApi({
@@ -269,15 +298,7 @@ const adapter = {
     },
   },
   clipboard: { writeText: (text: string) => navigator.clipboard.writeText(text) },
-  navigation: {
-    getDocumentId: () => new URL(location.href).searchParams.get('id'),
-    setDocumentId: (id: string | null, { replace = false }: { replace?: boolean } = {}) => {
-      const url = new URL(location.href);
-      if (id) url.searchParams.set('id', id);
-      else url.searchParams.delete('id');
-      history[replace ? 'replaceState' : 'pushState']({}, '', url);
-    },
-  },
+  navigation,
   capabilities: resolveAdapterCapabilities(
     {
       id: 'cospace-browser-extension',
