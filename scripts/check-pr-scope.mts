@@ -125,7 +125,6 @@ export function prChecks(files: readonly string[]) {
         'install/install.ps1',
         'scripts/check-residue.mts',
         'scripts/check-ui-usage.mts',
-        'scripts/residue-baseline.json',
         'knip.json',
         'test/check-residue.test.ts',
         'test/windows-release-install.test.ts',

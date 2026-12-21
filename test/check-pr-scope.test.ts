@@ -98,7 +98,6 @@ test('PR paths select only the relevant native checks', () => {
   for (const path of [
     'scripts/check-residue.mts',
     'scripts/check-ui-usage.mts',
-    'scripts/residue-baseline.json',
     'knip.json',
     'test/check-residue.test.ts',
   ])

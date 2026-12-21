@@ -1,18 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   ResidueScannerError,
-  evaluateLocal,
-  evaluatePullRequest,
-  loadBaseBaseline,
-  parseBaseline,
-  PROTECTED_RESIDUE_PATHS,
   collectResidue,
+  evaluateResidue,
+  findTestOnlyExports,
   knipFindings,
   parseKnipReport,
+  PROTECTED_RESIDUE_PATHS,
   readUsageFiles,
   type ResidueFinding,
 } from '../scripts/check-residue.mts';
@@ -25,102 +23,88 @@ const finding = (overrides: Partial<ResidueFinding> = {}): ResidueFinding => ({
   evidence: 'No static production consumer found',
   ...overrides,
 });
-const entry = (value: ResidueFinding = finding()) => ({
-  rule: value.rule,
-  path: value.path,
-  symbol: value.symbol,
-  reason: 'historical cleanup pending',
-  tracking: '#173',
+
+const knipFixture = (t: { after: (fn: () => void) => void }, script: string) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'residue-knip-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(path.join(directory, 'node_modules/knip/bin'), { recursive: true });
+  writeFileSync(path.join(directory, 'node_modules/knip/bin/knip.js'), script);
+  return directory;
+};
+
+test('strict residue evaluation rejects new blocking findings and keeps warnings advisory', () => {
+  const failed = evaluateResidue([finding(), finding({ kind: 'warning', symbol: 'dynamic' })]);
+  assert.equal(failed.ok, false);
+  assert.match(failed.problems[0] ?? '', /new css.*old-class/);
+  assert.equal(failed.warnings.length, 1);
+
+  const passed = evaluateResidue([finding({ kind: 'warning' })]);
+  assert.equal(passed.ok, true);
+  assert.equal(passed.problems.length, 0);
+  assert.equal(passed.warnings.length, 1);
 });
 
-test('local residue gate rejects new findings and forces resolved baseline entries to shrink', () => {
-  const current = finding();
-  const baseline = parseBaseline({ format: 1, entries: [entry(current)] });
-  const pass = evaluateLocal([current, finding({ kind: 'warning', symbol: 'dynamic' })], baseline);
-  assert.equal(pass.ok, true);
-  assert.equal(pass.retained.length, 1);
-  assert.equal(pass.warnings.length, 1);
-
-  const added = evaluateLocal([current, finding({ symbol: 'new-class' })], baseline);
-  assert.equal(added.ok, false);
-  assert.match(added.problems[0] ?? '', /new css.*new-class/);
-
-  const stale = evaluateLocal([], baseline);
-  assert.equal(stale.ok, false);
-  assert.match(stale.problems[0] ?? '', /resolved-baseline.*old-class/);
-
-  const replacement = evaluateLocal([finding({ symbol: 'replacement' })], baseline);
-  assert.equal(replacement.ok, false);
-  assert.equal(replacement.problems.length, 2);
+test('the cleared historical residue baseline file is gone', () => {
+  assert.equal(existsSync(new URL('../scripts/residue-baseline.json', import.meta.url)), false);
 });
 
-test('PR residue gate compares the trusted target baseline and rejects expansion or stale entries', () => {
-  const old = finding();
-  const base = parseBaseline({ format: 1, entries: [entry(old)] });
-  assert.equal(evaluatePullRequest([old], base, base).ok, true);
-
-  const shrunk = evaluatePullRequest([], parseBaseline({ format: 1, entries: [] }), base);
-  assert.equal(shrunk.ok, true);
-  assert.equal(shrunk.removed.length, 1);
-
-  const stale = evaluatePullRequest([], base, base);
-  assert.equal(stale.ok, false);
-  assert.match(stale.problems[0] ?? '', /resolved-baseline/);
-
-  const added = finding({ symbol: 'new-class' });
-  const expanded = parseBaseline({ format: 1, entries: [entry(old), entry(added)] });
-  const hidden = evaluatePullRequest([old, added], expanded, base);
-  assert.equal(hidden.ok, false);
-  assert.ok(hidden.problems.some((problem) => problem.includes('baseline-expanded')));
-  assert.ok(hidden.problems.some((problem) => problem.includes('new css')));
-
-  const missing = evaluatePullRequest([old], parseBaseline({ format: 1, entries: [] }), base);
-  assert.equal(missing.ok, false);
-  assert.ok(missing.problems.some((problem) => problem.includes('baseline-missing')));
+test('isolated Knip fixture blocks orphan exports and dependencies with locations', (t) => {
+  const report = JSON.stringify({
+    files: [],
+    issues: [
+      {
+        file: 'packages/review-ui/src/orphan.ts',
+        dependencies: [{ name: 'left-pad', line: 2 }],
+        exports: [{ name: 'orphanExport', line: 1 }],
+      },
+    ],
+  });
+  const directory = knipFixture(
+    t,
+    `process.stdout.write(${JSON.stringify(report)}); process.exit(0);\n`,
+  );
+  const findings = knipFindings(directory).sort((left, right) =>
+    `${left.rule}:${left.symbol}`.localeCompare(`${right.rule}:${right.symbol}`),
+  );
+  assert.deepEqual(
+    findings.map((item) => [item.rule, item.path, item.symbol, item.kind, item.line]),
+    [
+      ['dependency', 'packages/review-ui/src/orphan.ts', 'left-pad', 'blocking', 2],
+      ['export', 'packages/review-ui/src/orphan.ts', 'orphanExport', 'blocking', 1],
+    ],
+  );
+  assert.equal(evaluateResidue(findings).ok, false);
 });
 
-test('baseline validation rejects duplicate, unsafe and unreviewed entries', () => {
-  assert.throws(
-    () => parseBaseline({ format: 1, entries: [entry(), entry()] }),
-    /baseline repeats/,
+test('isolated fixture classifies test-only references as advisory warnings', () => {
+  const findings = findTestOnlyExports(
+    new Map([
+      [
+        'packages/review-ui/src/feature.ts',
+        'export function onlyInTests() { return 1; }\nexport function orphanWithoutConsumer() { return 2; }',
+      ],
+      ['test/feature.test.ts', 'onlyInTests();'],
+    ]),
   );
-  assert.throws(
-    () => parseBaseline({ format: 1, entries: [{ ...entry(), path: '../secret' }] }),
-    /safe relative path/,
+  assert.deepEqual(
+    findings.map((item) => [item.rule, item.path, item.symbol, item.kind]),
+    [['test-only-export', 'packages/review-ui/src/feature.ts', 'onlyInTests', 'warning']],
   );
-  assert.throws(
-    () => parseBaseline({ format: 1, entries: [{ ...entry(), reason: '' }] }),
-    /reason must be a non-empty string/,
-  );
-  assert.throws(
-    () => parseBaseline({ format: 1, entries: [{ ...entry(), tracking: 'later' }] }),
-    /tracking must name an issue/,
-  );
+  assert.equal(evaluateResidue(findings).ok, true);
 });
 
-test('scanner errors and missing base revisions fail closed separately', (t) => {
+test('scanner errors fail closed on missing expected entries', (t) => {
   const empty = mkdtempSync(path.join(tmpdir(), 'residue-empty-'));
   t.after(() => rmSync(empty, { recursive: true, force: true }));
   assert.throws(
     () => collectResidue(empty),
     (error: unknown) => error instanceof ResidueScannerError && /missing_entry/.test(error.message),
   );
-  assert.throws(
-    () => loadBaseBaseline(process.cwd(), 'missing'),
-    (error: unknown) =>
-      error instanceof ResidueScannerError && error.message === 'missing_base_sha',
-  );
-  assert.throws(
-    () => loadBaseBaseline(process.cwd(), '0'.repeat(40)),
-    (error: unknown) =>
-      error instanceof ResidueScannerError && /base_baseline_unavailable/.test(error.message),
-  );
 });
 
 test('protected residue inputs and discovery stay explicit', () => {
   for (const file of [
     'scripts/check-residue.mts',
-    'scripts/residue-baseline.json',
     'scripts/check-ui-usage.mts',
     'knip.json',
     'package.json',
@@ -130,22 +114,17 @@ test('protected residue inputs and discovery stay explicit', () => {
 });
 
 test('Knip reports reject nonzero status and malformed findings instead of treating them as empty', (t) => {
-  const fixture = (script: string) => {
-    const directory = mkdtempSync(path.join(tmpdir(), 'residue-knip-'));
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
-    mkdirSync(path.join(directory, 'node_modules/knip/bin'), { recursive: true });
-    writeFileSync(path.join(directory, 'node_modules/knip/bin/knip.js'), script);
-    return directory;
-  };
   const valid = '{"files":[],"issues":[]}';
   assert.throws(
     () =>
-      knipFindings(fixture(`process.stdout.write(${JSON.stringify(valid)}); process.exit(1);\n`)),
+      knipFindings(
+        knipFixture(t, `process.stdout.write(${JSON.stringify(valid)}); process.exit(1);\n`),
+      ),
     (error: unknown) =>
       error instanceof ResidueScannerError && error.message === 'knip_scan_failed',
   );
   assert.throws(
-    () => knipFindings(fixture('process.stdout.write("{broken json"); process.exit(0);\n')),
+    () => knipFindings(knipFixture(t, 'process.stdout.write("{broken json"); process.exit(0);\n')),
     (error: unknown) =>
       error instanceof ResidueScannerError && error.message === 'knip_invalid_json',
   );
@@ -166,7 +145,7 @@ test('Knip reports reject nonzero status and malformed findings instead of treat
     assert.throws(
       () =>
         knipFindings(
-          fixture(`process.stdout.write(${JSON.stringify(malformed)}); process.exit(0);\n`),
+          knipFixture(t, `process.stdout.write(${JSON.stringify(malformed)}); process.exit(0);\n`),
         ),
       (error: unknown) =>
         error instanceof ResidueScannerError && error.message === 'knip_invalid_report',

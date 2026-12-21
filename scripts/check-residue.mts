@@ -1,11 +1,11 @@
 /**
- * Report code residue against a reviewed, shrink-only baseline.
+ * Report blocking code residue and advisory findings.
  *
  * `scanUsage` supplies CSS class and bilingual key findings. Knip supplies
- * unused files, exports, dependencies and class members. Current blocking
- * findings must be recorded in `scripts/residue-baseline.json`; PR runs also
- * require the target branch baseline and reject baseline expansion, equal-size
- * replacement and stale entries for already resolved findings.
+ * unused files, exports, dependencies and class members. Blocking findings
+ * always fail; dynamically reachable and third-party DOM findings are
+ * reported as advisory warnings with their evidence. There is no historical
+ * baseline, so regressions cannot be hidden by expanding an allowlist.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -16,7 +16,6 @@ import ts from 'typescript';
 import { scanUsage } from './check-ui-usage.mts';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_BASELINE = 'scripts/residue-baseline.json';
 const EXPECTED_ENTRIES = [
   'adapters/dsh/index.ts',
   'adapters/dsh/client/index.tsx',
@@ -36,7 +35,6 @@ const EXPECTED_ENTRIES = [
 ] as const;
 export const PROTECTED_RESIDUE_PATHS = [
   'scripts/check-residue.mts',
-  'scripts/residue-baseline.json',
   'scripts/check-ui-usage.mts',
   'knip.json',
   'package.json',
@@ -58,19 +56,6 @@ export interface ResidueFinding {
   readonly line?: number;
 }
 
-export interface BaselineEntry {
-  readonly rule: string;
-  readonly path: string;
-  readonly symbol: string;
-  readonly reason: string;
-  readonly tracking: string;
-}
-
-export interface ResidueBaseline {
-  readonly format: 1;
-  readonly entries: readonly BaselineEntry[];
-}
-
 export class ResidueScannerError extends Error {}
 
 export const residueKey = (finding: Pick<ResidueFinding, 'rule' | 'path' | 'symbol'>) =>
@@ -78,33 +63,6 @@ export const residueKey = (finding: Pick<ResidueFinding, 'rule' | 'path' | 'symb
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-/** Parse and validate a reviewed baseline before it can suppress anything. */
-export function parseBaseline(value: unknown): ResidueBaseline {
-  if (!isRecord(value) || value.format !== 1 || !Array.isArray(value.entries))
-    throw new Error('baseline must be { "format": 1, "entries": [ ... ] }');
-  const seen = new Set<string>();
-  const entries: BaselineEntry[] = [];
-  for (const [index, raw] of value.entries.entries()) {
-    if (!isRecord(raw)) throw new Error(`baseline entry ${index} must be an object`);
-    for (const field of ['rule', 'path', 'symbol', 'reason', 'tracking'] as const) {
-      if (typeof raw[field] !== 'string' || raw[field].length === 0)
-        throw new Error(`baseline entry ${index}.${field} must be a non-empty string`);
-    }
-    const entry = raw as unknown as BaselineEntry;
-    if (!/^[a-z0-9-]+$/u.test(entry.rule))
-      throw new Error(`baseline entry ${index}.rule is invalid`);
-    if (path.isAbsolute(entry.path) || entry.path.split('/').includes('..'))
-      throw new Error(`baseline entry ${index}.path must be a safe relative path`);
-    if (!/^#[0-9]+$/u.test(entry.tracking))
-      throw new Error(`baseline entry ${index}.tracking must name an issue such as #176`);
-    const key = residueKey(entry);
-    if (seen.has(key)) throw new Error(`baseline repeats ${key}`);
-    seen.add(key);
-    entries.push({ ...entry });
-  }
-  return { format: 1, entries };
 }
 
 function isProduction(pathname: string): boolean {
@@ -412,152 +370,33 @@ export function collectResidue(root: string): ResidueFinding[] {
 export interface ResidueEvaluation {
   readonly ok: boolean;
   readonly problems: readonly string[];
+  readonly blocking: readonly ResidueFinding[];
   readonly warnings: readonly ResidueFinding[];
-  readonly added: readonly ResidueFinding[];
-  readonly retained: readonly ResidueFinding[];
-  readonly removed: readonly BaselineEntry[];
 }
 
-function describeFinding(finding: ResidueFinding, base?: string): string {
+function describeFinding(finding: ResidueFinding): string {
   return (
     `[new ${finding.rule}] ${finding.path}${finding.line ? `:${finding.line}` : ''} ${finding.symbol} — ${finding.evidence}` +
-    (base ? `; target baseline ${base}` : '') +
-    '; fix it or add a reviewed baseline entry with reason and tracking issue'
+    '; fix it or correct the scanner rule with a focused test fixture'
   );
 }
 
-/** Compare current findings and a reviewed baseline without allowing equal-size replacement. */
-export function evaluateLocal(
-  findings: readonly ResidueFinding[],
-  baseline: ResidueBaseline,
-): ResidueEvaluation {
+/** Strictly reject every blocking finding while keeping warnings advisory. */
+export function evaluateResidue(findings: readonly ResidueFinding[]): ResidueEvaluation {
   const blocking = findings.filter((finding) => finding.kind === 'blocking');
-  const byKey = new Map(blocking.map((finding) => [residueKey(finding), finding]));
-  const baselineKeys = new Set(baseline.entries.map((entry) => residueKey(entry)));
-  const added = blocking.filter((finding) => !baselineKeys.has(residueKey(finding)));
-  const removed = baseline.entries.filter((entry) => !byKey.has(residueKey(entry)));
-  const problems = [
-    ...added.map((finding) => describeFinding(finding)),
-    ...removed.map(
-      (entry) =>
-        `[resolved-baseline] ${entry.path} ${entry.rule} ${entry.symbol} no longer exists; remove its baseline entry`,
-    ),
-  ];
+  const problems = blocking.map((finding) => describeFinding(finding));
   return {
     ok: problems.length === 0,
     problems,
+    blocking,
     warnings: findings.filter((finding) => finding.kind === 'warning'),
-    added,
-    retained: blocking.filter((finding) => baselineKeys.has(residueKey(finding))),
-    removed,
   };
-}
-
-/** Compare a PR checkout against the target branch's reviewed baseline. */
-export function evaluatePullRequest(
-  findings: readonly ResidueFinding[],
-  currentBaseline: ResidueBaseline,
-  baseBaseline: ResidueBaseline,
-): ResidueEvaluation {
-  const blocking = findings.filter((finding) => finding.kind === 'blocking');
-  const byKey = new Map(blocking.map((finding) => [residueKey(finding), finding]));
-  const currentKeys = new Set(currentBaseline.entries.map((entry) => residueKey(entry)));
-  const baseKeys = new Set(baseBaseline.entries.map((entry) => residueKey(entry)));
-  const problems: string[] = [];
-  const added: ResidueFinding[] = [];
-  for (const finding of blocking) {
-    const key = residueKey(finding);
-    if (baseKeys.has(key)) continue;
-    added.push(finding);
-    problems.push(describeFinding(finding));
-  }
-  const expansion = currentBaseline.entries.filter((entry) => !baseKeys.has(residueKey(entry)));
-  for (const entry of expansion)
-    problems.push(
-      `[baseline-expanded] ${entry.path} ${entry.rule} ${entry.symbol} is not in the target baseline; cannot hide new findings by expanding the baseline`,
-    );
-  for (const entry of baseBaseline.entries) {
-    const key = residueKey(entry);
-    if (currentKeys.has(key) || !byKey.has(key)) continue;
-    problems.push(
-      `[baseline-missing] ${entry.path} ${entry.rule} ${entry.symbol} still exists but was removed from the baseline`,
-    );
-  }
-  const removed = baseBaseline.entries.filter((entry) => !currentKeys.has(residueKey(entry)));
-  for (const entry of removed) {
-    if (byKey.has(residueKey(entry))) continue;
-    // A resolved finding removed from both code and baseline is the intended shrink.
-  }
-  const stale = currentBaseline.entries.filter(
-    (entry) => baseKeys.has(residueKey(entry)) && !byKey.has(residueKey(entry)),
-  );
-  for (const entry of stale)
-    problems.push(
-      `[resolved-baseline] ${entry.path} ${entry.rule} ${entry.symbol} no longer exists; remove its baseline entry`,
-    );
-  return {
-    ok: problems.length === 0,
-    problems: [...new Set(problems)],
-    warnings: findings.filter((finding) => finding.kind === 'warning'),
-    added,
-    retained: blocking.filter((finding) => baseKeys.has(residueKey(finding))),
-    removed,
-  };
-}
-
-export function loadBaseline(root: string, relative = DEFAULT_BASELINE): ResidueBaseline {
-  const file = path.resolve(root, relative);
-  if (!file.startsWith(path.resolve(root) + path.sep))
-    throw new ResidueScannerError('baseline_outside_root');
-  return parseBaseline(JSON.parse(readFileSync(file, 'utf8')));
-}
-
-/** Read the target branch's trusted baseline from git without checking it out. */
-export function loadBaseBaseline(root: string, baseSha: string): ResidueBaseline | null {
-  if (!/^[a-f0-9]{40}$/u.test(baseSha)) throw new ResidueScannerError('missing_base_sha');
-  const git = spawnSync('git', ['-C', root, 'show', `${baseSha}:${DEFAULT_BASELINE}`], {
-    encoding: 'utf8',
-    timeout: 30_000,
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  if (git.error || git.status !== 0) {
-    const exists = spawnSync('git', ['-C', root, 'cat-file', '-e', `${baseSha}^{commit}`], {
-      encoding: 'utf8',
-      timeout: 10_000,
-    });
-    if (exists.status === 0 && /does not exist|exists on disk, but not in/u.test(git.stderr ?? ''))
-      return null;
-    throw new ResidueScannerError(`base_baseline_unavailable:${baseSha}`);
-  }
-  try {
-    return parseBaseline(JSON.parse(git.stdout));
-  } catch {
-    throw new ResidueScannerError(`base_baseline_invalid:${baseSha}`);
-  }
 }
 
 function warningsByModule(warnings: readonly ResidueFinding[]): Record<string, number> {
   const groups: Record<string, number> = {};
   for (const warning of warnings) groups[warning.path] = (groups[warning.path] ?? 0) + 1;
   return groups;
-}
-
-function baseShaFromEnvironment(): string | undefined {
-  const explicit = process.env.COSPACE_RESIDUE_BASE?.trim();
-  if (explicit) return explicit;
-  if (process.env.GITHUB_EVENT_NAME !== 'pull_request') return undefined;
-  const eventPath = process.env.GITHUB_EVENT_PATH;
-  if (eventPath) {
-    try {
-      const event = JSON.parse(readFileSync(eventPath, 'utf8')) as {
-        pull_request?: { base?: { sha?: unknown } };
-      };
-      if (typeof event.pull_request?.base?.sha === 'string') return event.pull_request.base.sha;
-    } catch {
-      /* fall through to explicit failure */
-    }
-  }
-  throw new ResidueScannerError('missing_base_sha');
 }
 
 function formatAnnotations(problems: readonly string[], warnings: readonly ResidueFinding[]) {
@@ -574,33 +413,20 @@ async function main() {
   const { values } = parseArgs({
     options: {
       root: { type: 'string' },
-      baseline: { type: 'string' },
-      base: { type: 'string' },
       json: { type: 'boolean' },
     },
     strict: true,
     allowPositionals: false,
   });
   const root = path.resolve(values.root ?? DEFAULT_ROOT);
-  const baseline = loadBaseline(root, values.baseline ?? DEFAULT_BASELINE);
-  const baseSha = values.base ?? baseShaFromEnvironment();
   const findings = collectResidue(root);
-  const baseBaseline = baseSha ? loadBaseBaseline(root, baseSha) : null;
-  const evaluation = baseBaseline
-    ? evaluatePullRequest(findings, baseline, baseBaseline)
-    : evaluateLocal(findings, baseline);
+  const evaluation = evaluateResidue(findings);
   const report = {
     schema: 1,
     root,
-    mode: baseSha && !baseBaseline ? 'initial_baseline' : baseSha ? 'pull_request' : 'local',
-    baseSha: baseSha ?? null,
     findings: findings.length,
-    blocking: findings.filter((finding) => finding.kind === 'blocking').length,
+    blocking: evaluation.blocking.length,
     warnings: evaluation.warnings.length,
-    baselineEntries: baseline.entries.length,
-    added: evaluation.added.length,
-    retained: evaluation.retained.length,
-    removed: evaluation.removed.length,
     warningModules: warningsByModule(evaluation.warnings),
     problems: evaluation.problems,
     ok: evaluation.ok,
@@ -612,8 +438,7 @@ async function main() {
     for (const [file, count] of Object.entries(report.warningModules))
       console.error(`residue-check: warning ${file}: ${count} advisory finding(s)`);
     console.log(
-      `residue-check: ${report.blocking} blocking finding(s), ${report.baselineEntries} baseline entries, ` +
-        `${report.added} added, ${report.retained} retained, ${report.removed} removed, ${report.warnings} advisory warning(s)`,
+      `residue-check: ${report.blocking} blocking finding(s), ${report.warnings} advisory warning(s)`,
     );
     console.log('Reproduce: npm run check:residue');
   }
@@ -624,8 +449,7 @@ async function main() {
         '',
         '### Residue check',
         '',
-        `- Mode: ${report.mode}`,
-        `- Blocking: ${report.blocking}; baseline: ${report.baselineEntries}; added: ${report.added}; retained: ${report.retained}; removed: ${report.removed}; warnings: ${report.warnings}`,
+        `- Blocking: ${report.blocking}; warnings: ${report.warnings}`,
         ...evaluation.problems.slice(0, 50).map((problem) => `- ${problem}`),
         '',
       ].join('\n');

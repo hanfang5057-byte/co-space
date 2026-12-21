@@ -11,6 +11,7 @@ interface Definition {
   rule: Rule;
   path: string;
   symbol: string;
+  external?: string;
 }
 const roots = ['packages/review-ui/src', 'apps/browser-extension', 'adapters/dsh', 'apps/site'];
 const production = (path: string) =>
@@ -164,7 +165,24 @@ export function scanUsage(files: Map<string, string>) {
         n.arguments.forEach(read);
       }
     }
+    function htmlClasses(n: ts.Node, raw: string) {
+      const location = path + ':' + (tree.getLineAndCharacterOfPosition(n.getStart()).line + 1);
+      for (const match of raw.matchAll(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/gu)) {
+        for (const token of (match[1] ?? match[2] ?? '').split(/\s+/u)) {
+          if (!token) continue;
+          if (!token.includes('*')) mark('css', token);
+          else if (/[^*]/u.test(token)) dynamic.set('css:' + token, location);
+        }
+      }
+    }
     function visit(n: ts.Node) {
+      if (ts.isStringLiteralLike(n)) htmlClasses(n, n.text);
+      else if (ts.isTemplateExpression(n)) {
+        htmlClasses(
+          n,
+          n.head.text + n.templateSpans.map((span) => '*' + span.literal.text).join(''),
+        );
+      }
       // A literal in a separate module can flow through an imported map. It
       // warrants review, but is not proof that a UI consumer still exists.
       if (
@@ -209,16 +227,47 @@ export function scanUsage(files: Map<string, string>) {
     if (!production(path)) continue;
     if (path.endsWith('.css')) {
       const classes = new Set<string>();
+      const externalClasses = new Set<string>();
       postcss.parse(code, { from: path }).walkRules((r) => {
         selectors((root) => {
-          root.walkClasses((c) => {
-            classes.add(c.value);
-          });
+          for (const selector of root.nodes) {
+            const values: string[] = [];
+            let editorScoped = false;
+            selector.walkClasses((c) => {
+              values.push(c.value);
+              classes.add(c.value);
+              if (/^(cm-|CodeMirror|milkdown|ProseMirror|ͼ)/u.test(c.value)) editorScoped = true;
+            });
+            if (editorScoped)
+              for (const value of values)
+                if (!value.startsWith('space-')) externalClasses.add(value);
+          }
         }).processSync(r.selector);
       });
-      for (const symbol of classes) definitions.push({ rule: 'css', path, symbol });
+      for (const symbol of classes)
+        definitions.push({
+          rule: 'css',
+          path,
+          symbol,
+          ...(externalClasses.has(symbol) ? { external: 'Editor DOM' } : {}),
+        });
     } else if (path.endsWith('.html')) html(parse(code));
     else if (/\.[cm]?[jt]sx?$/.test(path)) source(path, code);
+  }
+  const themeTokens = files.get('packages/review-ui/src/theme/tokens.json');
+  if (themeTokens) {
+    try {
+      const parsed: unknown = JSON.parse(themeTokens);
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        typeof (parsed as { rootClass?: unknown }).rootClass === 'string'
+      )
+        mark('css', (parsed as { rootClass: string }).rootClass);
+    } catch {
+      /* theme contract validation reports malformed tokens separately */
+    }
   }
   const manifest = files.get('apps/browser-extension/manifest.json') ?? '';
   for (const rule of ['review', 'extension'] as const) {
@@ -246,6 +295,7 @@ export function scanUsage(files: Map<string, string>) {
         )
           return { ...d, kind: 'dynamic', evidence: location + ' ' + pattern };
       }
+      if (d.external) return { ...d, kind: 'external', evidence: d.external };
       return { ...d, kind: 'unused', evidence: 'No static production consumer found' };
     });
 }

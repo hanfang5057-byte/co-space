@@ -714,6 +714,23 @@ test('release CLI rejects plain text, wrong packages and damaged entries without
   }
 });
 
+test('isolated host probe runs the acceptance module directly and reports safe failures', () => {
+  const result = spawnSync(
+    process.execPath,
+    [path.resolve(import.meta.dirname, '../scripts/lib/release-acceptance.mts')],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, COSPACE_ACCEPTANCE_OPTIONS: '{}' },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    ok: false,
+    reason: 'host_runtime_failed',
+    checks: [],
+  });
+});
+
 test('DSH release evidence requires all six seams and reports the digest only on success', () => {
   const source = readFileSync('test/dsh-seams.test.ts', 'utf8');
   const names = [...source.matchAll(/^test\('([^']+)'/gm)].map((match) => match[1]!);

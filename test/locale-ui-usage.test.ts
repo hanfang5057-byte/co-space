@@ -127,3 +127,48 @@ test('concatenated translation keys preserve static fragments and the translator
     /extension:popup\.\*/,
   );
 });
+
+test('third-party editor classes scoped under Milkdown stay advisory while orphan CoSpace classes block', () => {
+  const results = scanUsage(
+    new Map([
+      [
+        'packages/review-ui/src/space.css',
+        '.milkdown .milkdown-list-item-block > .list-item .bullet, .milkdown .children { color:red } .space-orphan { color:red }',
+      ],
+    ]),
+  );
+  assert.deepEqual(results.map((r) => [r.symbol, r.kind]).sort(), [
+    ['bullet', 'external'],
+    ['children', 'external'],
+    ['list-item', 'external'],
+    ['milkdown', 'external'],
+    ['milkdown-list-item-block', 'external'],
+    ['space-orphan', 'unused'],
+  ]);
+});
+
+test('runtime-emitted HTML classes and the theme root class count as production consumers', () => {
+  const results = scanUsage(
+    new Map([
+      [
+        'packages/review-ui/src/render.ts',
+        'export const html = `<pre class="space-code-block"><input class=\'space-task-checkbox\'></pre><code class="language-${lang} space-src">${body}</code>`;',
+      ],
+      ['packages/review-ui/src/theme/tokens.json', '{"rootClass":"cospace-theme"}'],
+      [
+        'packages/review-ui/src/theme/base.css',
+        ':where(.cospace-theme) { color:red } .space-code-block{} .space-task-checkbox{} .space-src{} .language-js{} .space-orphan{}',
+      ],
+    ]),
+  );
+  assert.deepEqual(
+    results
+      .filter((r) => r.rule === 'css')
+      .map((r) => [r.symbol, r.kind])
+      .sort(),
+    [
+      ['language-js', 'dynamic'],
+      ['space-orphan', 'unused'],
+    ],
+  );
+});
