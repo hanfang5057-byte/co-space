@@ -77,6 +77,7 @@ test('PR paths select only the relevant native checks', () => {
     'scripts/acceptance.mts',
     'scripts/lib/acceptance-page.mts',
     'scripts/lib/cdp-page.mts',
+    'scripts/e2e-profile-backup.mts',
     'scripts/lib/companion-e2e-report.mts',
     'scripts/verify-accepted-extension.mts',
   ])
@@ -302,6 +303,7 @@ test('the extension round trip is selected without duplicating workspace test sc
   assert.match(e2e, /uses: \.\/\.github\/actions\/companion-round-trip/u);
   assert.match(e2e, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
   assert.match(e2e, /Build extension and Companion in parallel/u);
+  assert.match(e2e, /node scripts\/e2e-profile-backup\.mts[\s\S]*actions\/upload-artifact/u);
   assert.match(e2e, /prebuilt: 'true'/u);
   assert.match(tests, /node scripts\/check-workspace\.mts --stage coverage/u);
   assert.match(architectureCore, /node scripts\/check-workspace\.mts --stage architecture-core/u);
@@ -428,6 +430,7 @@ test('extension acceptance covers push, pull request, manual prepare and reusabl
   assert.doesNotMatch(e2e, /if: github\.event_name == 'workflow_dispatch'/u);
   assert.match(e2e, /Build extension and Companion in parallel/u);
   assert.match(e2e, /cargo-cache/u);
+  assert.match(e2e, /node scripts\/e2e-profile-backup\.mts[\s\S]*actions\/upload-artifact/u);
   assert.match(e2e, /prebuilt: 'true'/u);
   assert.match(e2e, /permissions:\n  contents: read/u);
   assert.doesNotMatch(e2e, /CWS_|publish-chrome-web-store|contents: write/u);

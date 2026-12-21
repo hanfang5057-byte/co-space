@@ -51,6 +51,8 @@ jobs:
           prebuilt: 'true'
         env:
           COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
+      - name: Restore the packaged extension backup across disposable profiles
+        run: node scripts/e2e-profile-backup.mts
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: accepted-extension
