@@ -42,6 +42,8 @@ async function cargoVersion(): Promise<string> {
 async function plan(version: string): Promise<Edit[]> {
   const crateManifest = await read(cargoManifestPath);
   const crateLock = await read(cargoLockPath);
+  const lockEntry = /name = "cospace-companion"\r?\nversion = "[^"]+"/.exec(crateLock)?.[0] ?? '';
+  const lockNewline = lockEntry.includes('\r\n') ? '\r\n' : '\n';
   return [
     // The crate version is the Companion's user-visible version, so it follows
     // the marker too; `check:companion-skill` compares the two.
@@ -58,8 +60,8 @@ async function plan(version: string): Promise<Edit[]> {
       cargoLockPath,
       replaceOnce(
         crateLock,
-        /name = "cospace-companion"\nversion = "[^"]+"/.exec(crateLock)?.[0] ?? '',
-        `name = "cospace-companion"\nversion = "${version}"`,
+        lockEntry,
+        `name = "cospace-companion"${lockNewline}version = "${version}"`,
         cargoLockPath,
       ),
     ],

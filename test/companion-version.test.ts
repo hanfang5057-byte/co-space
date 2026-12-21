@@ -46,6 +46,11 @@ for (const startVersion of ['0.3.7', '0.3.8'] as const) {
         path.join(workspace, 'release/cospace-companion-version.json'),
         `${JSON.stringify({ version: startVersion }, null, 2)}\n`,
       );
+      if (startVersion === '0.3.8') {
+        const lockPath = path.join(workspace, 'apps/cospace-companion/Cargo.lock');
+        const lock = await readFile(lockPath, 'utf8');
+        await writeFile(lockPath, lock.replace(/\r?\n/g, '\r\n'));
+      }
       const run = (
         command: string,
         args: readonly string[],
