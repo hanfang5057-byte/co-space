@@ -1,5 +1,9 @@
 /** Verify built or published site pages, installers, versions and downloads. */
-import { readFile, stat } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { CompanionManifest } from './build-companion-assets.mts';
@@ -221,10 +225,15 @@ export interface VerifiedSiteDownloads {
   readonly files: readonly string[];
 }
 
+interface VerifiedSiteDownloadsWithPresence extends VerifiedSiteDownloads {
+  readonly extensionAdvertised: boolean;
+  readonly companionAdvertised: boolean;
+}
+
 async function verifySiteDownloadsWith(
   html: string,
   read: SiteFileReader,
-): Promise<VerifiedSiteDownloads> {
+): Promise<VerifiedSiteDownloadsWithPresence> {
   const anchors = [...html.matchAll(/<a\b[^>]*\bdownload(?:="")?[^>]*>/gu)].map(
     (match) => match[0],
   );
@@ -240,9 +249,18 @@ async function verifySiteDownloadsWith(
       return false;
     }
   });
+  const extensionAdvertised = hrefs.some((href) => {
+    try {
+      return new URL(href).pathname.startsWith('/downloads/browser-extension/');
+    } catch {
+      return false;
+    }
+  });
+  const companionAdvertised = Boolean(manifestUrl || companionDownload);
   if (!manifestUrl && (instruction || companionDownload))
     throw new Error('Built page advertises downloads without a version manifest');
-  if (!manifestUrl && hrefs.length === 0) return { files: [] };
+  if (!manifestUrl && hrefs.length === 0)
+    return { files: [], extensionAdvertised, companionAdvertised };
   const manifest = manifestUrl ? new URL(manifestUrl) : undefined;
   if (manifest && manifest.protocol !== 'https:' && manifest.protocol !== 'http:')
     throw new Error('Site manifest URL must use http or https');
@@ -291,7 +309,12 @@ async function verifySiteDownloadsWith(
         throw new Error(`Agent instruction does not match manifest asset: ${asset.file}`);
     }
   }
-  return { ...(manifestUrl ? { manifestUrl } : {}), files: [...files].sort() };
+  return {
+    ...(manifestUrl ? { manifestUrl } : {}),
+    files: [...files].sort(),
+    extensionAdvertised,
+    companionAdvertised,
+  };
 }
 
 /**
@@ -302,7 +325,11 @@ export async function verifySiteDownloads(
   html: string,
   outputDirectory: string,
 ): Promise<VerifiedSiteDownloads> {
-  return verifySiteDownloadsWith(html, await localSiteReader(outputDirectory));
+  const verified = await verifySiteDownloadsWith(html, await localSiteReader(outputDirectory));
+  return {
+    ...(verified.manifestUrl ? { manifestUrl: verified.manifestUrl } : {}),
+    files: verified.files,
+  };
 }
 
 function expectedInstallerPins(manifest: CompanionManifest, version: string): string[] {
@@ -353,6 +380,7 @@ async function verifySiteCore(
   read: SiteFileReader,
   options: {
     readonly waitForRegistry: boolean;
+    readonly strictComponents: boolean;
     readonly verifyCompanion: (version: string) => Promise<{ manifest: CompanionManifest }>;
     readonly report: (message: string) => void;
   },
@@ -361,13 +389,32 @@ async function verifySiteCore(
   const enVersion = validateStableSite(htmlEn);
   if (zhVersion !== enVersion)
     throw new Error(`Published pages disagree on the DSH pin: ${zhVersion}, ${enVersion}`);
-  for (const html of [htmlZh, htmlEn]) await verifySiteDownloadsWith(html, read);
+  const downloads = [
+    await verifySiteDownloadsWith(htmlZh, read),
+    await verifySiteDownloadsWith(htmlEn, read),
+  ];
 
   const record = parseSiteReleaseRecord(
     JSON.parse(Buffer.from(await read(RELEASE_RECORD)).toString('utf8')),
   );
   if (record.dshVersion !== zhVersion)
     throw new Error(`${RELEASE_RECORD} pins DSH ${record.dshVersion} but pages pin ${zhVersion}`);
+  if (options.strictComponents) {
+    for (const [label, component, advertised] of [
+      ['zh', 'companion', downloads[0]!.companionAdvertised],
+      ['zh', 'extension', downloads[0]!.extensionAdvertised],
+      ['en', 'companion', downloads[1]!.companionAdvertised],
+      ['en', 'extension', downloads[1]!.extensionAdvertised],
+    ] as const) {
+      const recorded = record[component] !== null;
+      if (recorded === advertised) continue;
+      throw new Error(
+        recorded
+          ? `${RELEASE_RECORD}.${component} records a release component but the ${label} page does not advertise its download`
+          : `${RELEASE_RECORD}.${component} is null but the ${label} page advertises a ${component} download`,
+      );
+    }
+  }
 
   const pageFiles: Record<string, Uint8Array> = {
     'index.html': Buffer.from(htmlZh),
@@ -463,6 +510,7 @@ export async function verifyBuiltSite(
   const htmlEn = Buffer.from(await read('en/index.html')).toString('utf8');
   return verifySiteCore(htmlZh, htmlEn, read, {
     waitForRegistry: options.waitForRegistry === true,
+    strictComponents: false,
     verifyCompanion: (version) =>
       verifyLocalCompanionDownloads(path.join(outputDirectory, 'downloads/browser-companion'), {
         version,
@@ -482,6 +530,7 @@ export async function verifyPublishedSite(
   const htmlEn = Buffer.from(await read('en/')).toString('utf8');
   return verifySiteCore(htmlZh, htmlEn, read, {
     waitForRegistry: options.waitForRegistry === true,
+    strictComponents: true,
     verifyCompanion: (version) =>
       verifyPublishedCompanionDownloads(new URL('downloads/browser-companion/', base).href, {
         version,
@@ -491,24 +540,347 @@ export async function verifyPublishedSite(
   });
 }
 
+interface RehearsalPlatform {
+  readonly os: 'darwin' | 'linux' | 'windows';
+  readonly arch: 'arm64' | 'x64';
+  readonly archive: string;
+  readonly binary: string;
+}
+
+function rehearsalPlatform(): RehearsalPlatform {
+  const osName =
+    process.platform === 'win32'
+      ? 'windows'
+      : process.platform === 'darwin'
+        ? 'darwin'
+        : process.platform === 'linux'
+          ? 'linux'
+          : null;
+  const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : null;
+  if (!osName || !arch || (osName === 'windows' && arch !== 'x64'))
+    throw new Error(
+      `Site installer rehearsal is unsupported on ${process.platform}-${process.arch}`,
+    );
+  return {
+    os: osName,
+    arch,
+    archive: `cospace-companion-${osName}-${arch}.${osName === 'windows' ? 'zip' : 'tar.gz'}`,
+    binary: osName === 'windows' ? 'cospace-companion.exe' : 'cospace-companion',
+  };
+}
+
+type RehearsalFault = 'none' | 'missing' | 'bad-digest' | 'version-mismatch';
+
+async function rehearsalServer(
+  siteDirectory: string,
+  versions: { readonly expected: string; readonly wrong: string },
+  platform: RehearsalPlatform,
+) {
+  let fault: RehearsalFault = 'none';
+  const root = path.resolve(siteDirectory);
+  const expectedArchive = `downloads/browser-companion/${versions.expected}/${platform.archive}`;
+  const wrongPrefix = `downloads/browser-companion/${versions.wrong}/`;
+  const expectedPrefix = `downloads/browser-companion/${versions.expected}/`;
+  const server = createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      let relative = decodeURIComponent(url.pathname).replace(/^\/+/u, '');
+      if (fault === 'version-mismatch' && relative.startsWith(wrongPrefix))
+        relative = expectedPrefix + relative.slice(wrongPrefix.length);
+      if (fault === 'missing' && relative === expectedArchive) throw new Error('missing');
+      const target = path.resolve(root, ...relative.split('/'));
+      if (!target.startsWith(root + path.sep)) throw new Error('outside');
+      let bytes = await readFile(target);
+      if (fault === 'bad-digest' && relative === expectedArchive)
+        bytes = Buffer.concat([bytes, Buffer.of(0)]);
+      response.writeHead(200, { 'content-length': String(bytes.length) });
+      response.end(bytes);
+    } catch {
+      response.writeHead(404);
+      response.end('not found');
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address !== 'object') throw new Error('Rehearsal server did not start');
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    setFault(next: RehearsalFault) {
+      fault = next;
+    },
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function isolatedRehearsalHome(
+  root: string,
+  name: string,
+  platform: RehearsalPlatform,
+): Promise<{ readonly home: string; readonly env: NodeJS.ProcessEnv; readonly entry: string }> {
+  const home = path.join(root, name, 'home');
+  const temporary = path.join(root, name, 'tmp');
+  const config = path.join(home, '.config');
+  const data = path.join(home, '.local', 'share');
+  const localAppData = path.join(home, 'AppData', 'Local');
+  const appData = path.join(home, 'AppData', 'Roaming');
+  for (const directory of [home, temporary, config, data, localAppData, appData])
+    await mkdir(directory, { recursive: true });
+  if (platform.os === 'darwin')
+    await mkdir(path.join(home, 'Library', 'Application Support', 'Google', 'Chrome'), {
+      recursive: true,
+    });
+  else if (platform.os === 'linux')
+    await mkdir(path.join(config, 'google-chrome'), { recursive: true });
+  else {
+    const chrome = path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe');
+    await mkdir(path.dirname(chrome), { recursive: true });
+    await (await import('node:fs/promises')).writeFile(chrome, '');
+  }
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: localAppData,
+    APPDATA: appData,
+    XDG_CONFIG_HOME: config,
+    XDG_DATA_HOME: data,
+    XDG_RUNTIME_DIR: path.join(root, name, 'run'),
+    TMPDIR: temporary,
+    TEMP: temporary,
+    TMP: temporary,
+    COSPACE_SITE_BASE: '',
+    NO_PROXY: '127.0.0.1,localhost',
+    no_proxy: '127.0.0.1,localhost',
+  };
+  const entry =
+    platform.os === 'windows'
+      ? path.join(localAppData, 'CoSpace', 'companion', 'bin', 'cospace-companion.exe')
+      : platform.os === 'darwin'
+        ? path.join(home, '.cospace-companion', 'bin', 'cospace-companion')
+        : path.join(data, 'cospace-companion', 'bin', 'cospace-companion');
+  return { home, env, entry };
+}
+
+interface RehearsalProcessResult {
+  readonly status: number | null;
+  readonly output: string;
+}
+
+function runRehearsalCommand(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs = 60_000,
+): Promise<RehearsalProcessResult> {
+  return new Promise((resolve) => {
+    let output = '';
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const finish = (status: number | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ status, output });
+    };
+    const child = spawn(command, args, {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(null);
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      output += String(chunk);
+    });
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      output += String(chunk);
+    });
+    child.once('error', (error) => {
+      output += error.message;
+      finish(null);
+    });
+    child.once('close', (code, signal) => finish(code ?? (signal ? 1 : null)));
+  });
+}
+
+function runRehearsalInstaller(
+  script: string,
+  platform: RehearsalPlatform,
+  env: NodeJS.ProcessEnv,
+  options: { readonly version?: string; readonly uninstall?: boolean },
+): Promise<RehearsalProcessResult> {
+  const args =
+    platform.os === 'windows'
+      ? [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          script,
+          ...(options.uninstall
+            ? ['-Uninstall']
+            : ['-Version', options.version ?? '', '-ExtensionId', 'a'.repeat(32)]),
+        ]
+      : [
+          script,
+          ...(options.uninstall
+            ? ['--uninstall']
+            : ['--version', options.version ?? '', '--extension-id', 'a'.repeat(32)]),
+        ];
+  return runRehearsalCommand(platform.os === 'windows' ? 'powershell.exe' : 'sh', args, env);
+}
+
+/**
+ * Run the rendered installer from the final site output against its served
+ * candidate downloads in an isolated home. The positive install must report the
+ * recorded Companion version, and a wrong version, missing archive or altered
+ * digest must each fail without leaving an installed entry behind.
+ */
+export async function rehearseSiteInstallation(
+  outputDirectory: string,
+  options: { readonly report?: (message: string) => void } = {},
+): Promise<{ readonly version: string; readonly blocked: readonly string[] }> {
+  const directory = path.resolve(outputDirectory);
+  const verified = await verifyBuiltSite(directory, { report: () => {} });
+  if (!verified.record.companion)
+    throw new Error('Site installer rehearsal requires a recorded Companion download');
+  const version = verified.record.companion.version;
+  const platform = rehearsalPlatform();
+  const wrongVersion = version === '0.0.1' ? '0.0.2' : '0.0.1';
+  const script = path.join(
+    directory,
+    'install',
+    platform.os === 'windows' ? 'install.ps1' : 'install.sh',
+  );
+  const scriptInfo = await stat(script).catch(() => null);
+  if (!scriptInfo?.isFile()) throw new Error(`Built site installer is missing: ${script}`);
+  const server = await rehearsalServer(
+    directory,
+    { expected: version, wrong: wrongVersion },
+    platform,
+  );
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-rehearsal-'));
+  const report = options.report ?? (() => {});
+  const blocked: string[] = [];
+  try {
+    const positive = await isolatedRehearsalHome(root, 'positive', platform);
+    server.setFault('none');
+    const install = await runRehearsalInstaller(
+      script,
+      platform,
+      {
+        ...positive.env,
+        COSPACE_SITE_BASE: server.base,
+      },
+      { version },
+    );
+    try {
+      if (install.status !== 0)
+        throw new Error(`Built site installer failed: ${install.output.trim()}`);
+      if (!existsSync(positive.entry))
+        throw new Error(`Built site installer did not create ${positive.entry}`);
+      const reported = await runRehearsalCommand(
+        positive.entry,
+        ['--version'],
+        { ...positive.env, COSPACE_SITE_BASE: server.base },
+        15_000,
+      );
+      if (reported.status !== 0 || reported.output.trim() !== version)
+        throw new Error(
+          `Installed Companion reported version ${JSON.stringify(reported.output.trim())}; expected ${version}`,
+        );
+      report(`Rehearsed built site installer with Companion ${version}`);
+    } finally {
+      await runRehearsalInstaller(
+        script,
+        platform,
+        {
+          ...positive.env,
+          COSPACE_SITE_BASE: server.base,
+        },
+        { uninstall: true },
+      );
+    }
+
+    const scenarios = [
+      {
+        name: 'missing',
+        fault: 'missing' as const,
+        version,
+        reason: /could not download/iu,
+      },
+      {
+        name: 'bad-digest',
+        fault: 'bad-digest' as const,
+        version,
+        reason: /checksum mismatch/iu,
+      },
+      {
+        name: 'version-mismatch',
+        fault: 'version-mismatch' as const,
+        version: wrongVersion,
+        reason: /trusted installer manifest/iu,
+      },
+    ];
+    for (const scenario of scenarios) {
+      const isolated = await isolatedRehearsalHome(root, scenario.name, platform);
+      server.setFault(scenario.fault);
+      const result = await runRehearsalInstaller(
+        script,
+        platform,
+        { ...isolated.env, COSPACE_SITE_BASE: server.base },
+        { version: scenario.version },
+      );
+      if (result.status === 0)
+        throw new Error(`Built site installer did not block ${scenario.name}`);
+      if (!scenario.reason.test(result.output))
+        throw new Error(
+          `Built site installer failed ${scenario.name} for an unexpected reason: ${result.output.trim()}`,
+        );
+      if (existsSync(isolated.entry))
+        throw new Error(`Built site installer leaked an entry after ${scenario.name}`);
+      blocked.push(scenario.name);
+    }
+    return { version, blocked };
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
       built: { type: 'boolean' },
       base: { type: 'string' },
       'wait-for-registry': { type: 'boolean' },
+      rehearse: { type: 'boolean' },
     },
     strict: true,
     allowPositionals: false,
   });
   if (values.built && values.base !== undefined)
     throw new Error('pass either --built or --base, not both');
+  if (values.rehearse && !values.built)
+    throw new Error('--rehearse requires --built so it can run the rendered site scripts');
   const waitForRegistry = values['wait-for-registry'] === true;
   if (values.built) {
-    await verifyBuiltSite(path.join(root, 'apps/site/dist'), {
+    const outputDirectory = path.join(root, 'apps/site/dist');
+    await verifyBuiltSite(outputDirectory, {
       waitForRegistry,
       report: console.log,
     });
+    if (values.rehearse) {
+      const rehearsal = await rehearseSiteInstallation(outputDirectory, { report: console.log });
+      console.log(
+        `Rehearsed isolated install for Companion ${rehearsal.version}; blocked ${rehearsal.blocked.join(', ')}.`,
+      );
+    }
     return;
   }
   if (values.base !== undefined) {

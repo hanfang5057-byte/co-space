@@ -406,8 +406,9 @@ test('CI gates the site command on the published version', () => {
   // The built page must be pinned to the registry's stable latest version,
   // independently from an in-progress release candidate.
   const workflow = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(workflow, /npm run build:site -- --registry-latest/);
-  assert.match(workflow, /verify-site-install-command\.mts --built --wait-for-registry/);
+  assert.match(workflow, /fetch-companion-assets\.mts/);
+  assert.match(workflow, /npm run build:site:release -- --registry-latest/);
+  assert.match(workflow, /verify-site-install-command\.mts --built --wait-for-registry --rehearse/);
 });
 
 test('main is the single candidate source and a protected product tag publishes exact bytes', () => {

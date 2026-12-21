@@ -283,8 +283,17 @@ jobs:
       - name: Build legacy contract reference
         run: npm run build:browser-companion
       - run: npm run check:companion-contract
-      - run: npm run build:site -- --registry-latest
-      - run: node scripts/verify-site-install-command.mts --built --wait-for-registry
+      - name: Fetch published Companion candidate for the site build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+        run: node scripts/fetch-companion-assets.mts
+      - run: npm run build:site:release -- --registry-latest
+        env:
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+      - run: node scripts/verify-site-install-command.mts --built --wait-for-registry --rehearse
       - name: Verify built site copy and downloads in Chromium
         run: npm run check:case -- test/site-stable-install.test.ts
         env:
@@ -326,6 +335,19 @@ jobs:
       - name: Run installer regressions with PowerShell available
         shell: pwsh
         run: npm run check:scope -- installer
+      - name: Fetch Companion candidate for native site install rehearsal
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+        run: node scripts/fetch-companion-assets.mts
+      - name: Build release site for native install rehearsal
+        env:
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+        run: npm run build:site:release -- --offline
+      - name: Rehearse isolated install from the built site scripts
+        run: node scripts/verify-site-install-command.mts --built --rehearse
       - name: Exercise isolated Windows registry uninstall
         if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
         run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manifest

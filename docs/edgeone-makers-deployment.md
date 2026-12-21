@@ -42,16 +42,16 @@ node scripts/fetch-companion-assets.mts
 npm run build:browser-extension
 npm run build:site:release -- --base-url https://<最终域名>/
 node scripts/verify-companion-assets.mts --dir apps/site/dist/downloads/browser-companion
-node scripts/verify-site-install-command.mts --built --wait-for-registry
+node scripts/verify-site-install-command.mts --built --wait-for-registry --rehearse
 ```
 
-发布构建写入 `site-release.json`，绑定来源提交、DSH 版本、扩展版本与 ZIP 摘要、Companion 版本及 `manifest.json`/`latest.json` 摘要、两种安装脚本摘要和两份页面摘要；发布构建要求完整 40 位提交（Git 检出自动读取，离线环境可用 `COSPACE_SITE_COMMIT` 显式指定）。发布构建在替换 `apps/site/dist` 前验证五个平台归档、校验文件、版本指针和 skill。脚本单改后也必须重新走候选包构建与摘要绑定；构建或 `verify-site-install-command.mts --built` 会在安装脚本摘要、版本或内嵌的归档/Skill 摘要不匹配时阻断。开发预览用 `npm run build:site`，没有下载目录时可以生成待发布页面。站点默认从 npm 获取 `dsh-plugin-space` 的稳定版本，用于中英文安装命令。仅本地离线检查时可传 `--offline`，用仓库版本标记生成。扩展构建提供站点使用的 ZIP，缺少 ZIP 时站点显示从源码构建的入口。
+发布构建写入 `site-release.json`，绑定来源提交、DSH 版本、扩展版本与 ZIP 摘要、Companion 版本及 `manifest.json`/`latest.json` 摘要、两种安装脚本摘要和两份页面摘要；发布构建要求完整 40 位提交（Git 检出自动读取，离线环境可用 `COSPACE_SITE_COMMIT` 显式指定）。发布构建在替换 `apps/site/dist` 前验证五个平台归档、校验文件、版本指针和 skill。脚本单改后也必须重新走候选包构建与摘要绑定；构建或 `verify-site-install-command.mts --built` 会在安装脚本摘要、版本或内嵌的归档/Skill 摘要不匹配时阻断。`--rehearse` 会在隔离用户目录中直接执行最终 `apps/site/dist/install/` 里的安装脚本，从本地只读服务安装同一份候选包并核对已安装版本，同时确认版本不符、缺少归档和损坏摘要都在写入前阻断；这台机器没有可用候选包或安装器失败时必须在上线前修复。开发预览用 `npm run build:site`，没有下载目录时可以生成待发布页面。站点默认从 npm 获取 `dsh-plugin-space` 的稳定版本，用于中英文安装命令。仅本地离线检查时可传 `--offline`，用仓库版本标记生成。扩展构建提供站点使用的 ZIP，缺少 ZIP 时站点显示从源码构建的入口。
 
 部署时原样保留 `apps/site/dist/downloads/` 下的归档、校验文件、JSON、签名及 skill。保持同一版本路径的资产内容不可变。Makers 的文件大小、文件数、响应头和缓存行为以实际部署验收为准。
 
 ## 4. 验收部署
 
-将 `BASE` 设为实际发布地址，只执行只读 GET 核对最终页面、双语入口、版本指针、安装脚本摘要和 Companion 资产；以下命令不会修改生产配置或重发历史资产。
+上线前已在第 3 节用最终站点目录里的脚本和同一份候选包完成隔离安装；部署后将 `BASE` 设为实际发布地址，只执行只读 GET 核对最终页面、双语入口、版本指针、安装脚本摘要和 Companion 资产；以下命令不会修改生产配置或重发历史资产。
 
 ```sh
 BASE=https://<最终域名>
@@ -64,9 +64,9 @@ curl -fsSI "$BASE/install/install.sh"
 curl -fsSI "$BASE/install/install.ps1"
 ```
 
-`verify-site-install-command.mts --base` 会读取实际服务的 `/` 与 `/en/`、`site-release.json`、两种安装脚本和全部下载链接，并把摘要、DSH/扩展/Companion 版本和 `latest.txt`/`latest.json` 指针逐项对齐；出现缓存混版时会指出具体路径与期望/实际值。保存 `site-release.json` 中的 `sourceCommit` 作为上线回读记录。
+`verify-site-install-command.mts --base` 会读取实际服务的 `/` 与 `/en/`、`site-release.json`、两种安装脚本和全部下载链接，并把摘要、DSH/扩展/Companion 版本和 `latest.txt`/`latest.json` 指针逐项对齐；出现缓存混版时会指出具体路径与期望/实际值。发布校验还要求记录里的 Companion 和扩展版本与页面实际下载入口同时存在或同时缺席，记录缺失却仍展示下载入口会立即失败。保存 `site-release.json` 中的 `sourceCommit` 作为上线回读记录。
 
-打开站点的中文和英文入口，检查 DSH 安装命令、扩展下载和 Agent 安装说明。再在干净浏览器配置中走一次 [Rust Companion 安装流程](../apps/cospace-companion/README.md#install)，用 `cospace-companion doctor --json` 核对注册状态，并在扩展弹窗验证桥接可用。商店扩展 ID 可用后，按 [Companion 命令与浏览器注册说明](../apps/cospace-companion/README.md#commands)维护。
+打开站点的中文和英文入口，核对 DSH 安装命令、扩展下载和 Agent 安装说明文本。浏览器扩展如果走商店分发，另外在干净浏览器配置中验证扩展安装与弹窗桥接状态；Companion 安装本身不再留到上线后补验。商店扩展 ID 可用后，按 [Companion 命令与浏览器注册说明](../apps/cospace-companion/README.md#commands)维护。
 
 ### 缓存混版与回退演练
 

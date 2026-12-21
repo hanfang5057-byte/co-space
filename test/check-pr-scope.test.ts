@@ -110,6 +110,11 @@ test('PR paths select only the relevant native checks', () => {
     'test/install-concurrency.test.ts',
     'test/install-skill-update.test.ts',
     'test/release-install.test.ts',
+    'scripts/build-site.mts',
+    'scripts/fetch-companion-assets.mts',
+    'scripts/verify-companion-assets.mts',
+    'scripts/verify-site-install-command.mts',
+    'test/site-stable-install.test.ts',
   ])
     assert.deepEqual(prChecks([path]), { ...none, installer: true }, path);
 });
@@ -490,4 +495,18 @@ test('packaged popup clipboard verification uses the installed browser before re
   const gate = action.indexOf('check-scope.mts release extension');
   assert.ok(install >= 0 && install < popup && popup < gate);
   assert.match(action.slice(install, popup), /COSPACE_E2E_EXTENSION/u);
+});
+
+test('release site builds fetch the Companion candidate and rehearse the built installers natively', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const builds = /^  builds:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(ci)?.[1];
+  assert.ok(builds);
+  assert.match(builds, /fetch-companion-assets\.mts/u);
+  assert.match(builds, /npm run build:site:release -- --registry-latest/u);
+  assert.match(builds, /verify-site-install-command\.mts --built --wait-for-registry --rehearse/u);
+  const installerSteps = /steps: &installer-steps\n([\s\S]*?)(?=^  [\w-]+:)/mu.exec(ci)?.[1];
+  assert.ok(installerSteps);
+  assert.match(installerSteps, /fetch-companion-assets\.mts/u);
+  assert.match(installerSteps, /npm run build:site:release -- --offline/u);
+  assert.match(installerSteps, /verify-site-install-command\.mts --built --rehearse/u);
 });
