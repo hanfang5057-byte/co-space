@@ -1749,6 +1749,10 @@
       "extensionId"
     ]
   },
+  "extension.popup.prompt.developmentConfigureText": {
+    "name": "extension_popup_prompt_developmentConfigureText",
+    "placeholders": []
+  },
   "extension.popup.copy.configurePromptCopied": {
     "name": "extension_popup_copy_configurePromptCopied",
     "placeholders": []

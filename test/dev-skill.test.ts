@@ -361,6 +361,7 @@ test(
       ) as { name?: unknown };
       assert.equal(hostManifest.name, DEBUG_NATIVE_HOST_NAME);
       const launcher = await readFile(path.join(dir, 'companion'), 'utf8');
+      assert.ok(launcher.includes(`COSPACE_AGENT_HOME='${home}'`));
       assert.ok(launcher.includes('COSPACE_DEV_SESSION='));
       assert.ok(launcher.includes(extensionDevSessionPath(home)));
       assert.equal(await readFile(config, 'utf8'), initial);

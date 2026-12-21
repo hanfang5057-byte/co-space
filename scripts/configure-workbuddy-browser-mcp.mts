@@ -113,7 +113,9 @@ async function prepareDevelopmentHome(id: string) {
   await mkdir(skills, { recursive: true, mode: 0o700 });
   await writeFile(
     launcher,
-    '#!/bin/sh\nexport HOME=' +
+    '#!/bin/sh\nexport COSPACE_AGENT_HOME=' +
+      quote(os.homedir()) +
+      '\nexport HOME=' +
       quote(home) +
       '\nexport XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" COSPACE_BROWSER_PROFILE=dev ' +
       DEV_SESSION_ENV +

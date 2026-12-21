@@ -96,6 +96,7 @@
   "popup.settings.hoursAgo": "{count} 小时前",
   "popup.settings.daysAgo": "{count} 天前",
   "popup.prompt.configureText": "CoSpace 连接器已经在这台电脑上运行，不需要重新下载或安装，也不需要 Node.js。\n\n现在只差一步：把这个助手接入它的 MCP 配置。合并之前，助手仍未配置。\n\n1. 找到可执行文件：运行 `cospace-companion doctor`，输出里的 executable 就是完整路径（命令已在 PATH 里就可以直接用 `cospace-companion`）。\n2. 注册浏览器桥接并打印配置（不下载，不会修改现有的 mcp.json，可重复执行）：\n   <executable> install-host --extension-id {extensionId} --agent <你的名字>\n3. 把打印出的 mcpServers 配置合并到你自己的 MCP 设置里，保留其他服务器。\n4. 重启助手，然后打开 CoSpace 弹窗，确认「AI 助手」显示在线。",
+  "popup.prompt.developmentConfigureText": "CoSpace 正在以开发模式运行，开发用的连接器和浏览器桥接已经由 dev:browser-extension 启动。不要运行 install-host，也不要重新下载或安装连接器。\n\n请把这个助手接入开发用 CoSpace MCP 配置，保留现有的其他服务器和正式 CoSpace 条目：\n- 服务器名称：cospace-browser-test\n- command：<executable>\n- args：[\"mcp\", \"--agent\", \"<你的名字>\"]\n\n把这个服务器加入当前助手的 mcpServers 配置（如果已有 cospace-browser-test，就更新成上面的值），完成后重启助手，再打开 CoSpace 调试弹窗确认该 Agent 显示在线。",
   "popup.copy.configurePromptCopied": "接入步骤已复制",
   "popup.module.activeAgents": "{count} 个 Agent 活跃",
   "popup.settings.agents": "本机 Agent",

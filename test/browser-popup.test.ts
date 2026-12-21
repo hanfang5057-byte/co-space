@@ -44,6 +44,22 @@ async function expectedPrompt(
     .replaceAll('<your-name>', agent ?? '<your-name>');
 }
 
+async function expectedDevelopmentPrompt(
+  language: 'en' | 'zh',
+  agent: string | null = null,
+): Promise<string> {
+  const catalog = JSON.parse(
+    await readFile(`packages/locales/extension/${language}.json`, 'utf8'),
+  ) as Record<string, string>;
+  const prompt = catalog['popup.prompt.developmentConfigureText'];
+  if (typeof prompt !== 'string')
+    throw new Error(`missing popup.prompt.developmentConfigureText in ${language}`);
+  return prompt
+    .replaceAll('<executable>', TEST_EXECUTABLE)
+    .replaceAll('<你的名字>', agent ?? '<你的名字>')
+    .replaceAll('<your-name>', agent ?? '<your-name>');
+}
+
 function assertPromptContract(
   language: 'en' | 'zh',
   kind: keyof typeof PROMPT_KEYS,
@@ -639,9 +655,22 @@ describe('browser popup', { concurrency: 4 }, () => {
           );
           await expectView(
             page,
-            ['.settings-summary'],
-            ['.agent-copy', '.agent-other', '.copy-prompt-button'],
+            ['.settings-summary', '.agent-copy', '.agent-other'],
+            ['.copy-prompt-button', '.settings-first-run', '.agent-prompt'],
           );
+          await run('document.querySelector(".agent-copy").click()');
+          await until(() => run('!!window.copied'), 'copied dev agent prompt');
+          const agentText = await run('window.copied');
+          if (typeof agentText !== 'string') throw new Error('expected copied dev prompt');
+          assert.equal(agentText, await expectedDevelopmentPrompt(language, 'workbuddy'));
+          assert.equal(
+            agentText.includes('install-host --extension-id'),
+            false,
+            'the development prompt must not register the release Host',
+          );
+          await run('window.copied = undefined; document.querySelector(".agent-other").click()');
+          await until(() => run('!!window.copied'), 'copied dev generic prompt');
+          assert.equal(await run('window.copied'), await expectedDevelopmentPrompt(language));
         });
       },
     );

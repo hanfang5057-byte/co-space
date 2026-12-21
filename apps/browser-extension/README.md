@@ -128,9 +128,11 @@ later release after the compatibility window.
 
 The unpacked build identifies itself by its development manifest key. Its
 popup shows connection diagnostics and retry controls without offering the
-production installer, updater or Agent configuration prompts. Loading it into
-your regular browser uses the watcher-managed debug Host instead of the
-release Host registration.
+production installer, updater or production Agent configuration prompts. An
+unconfigured Agent instead copies a development-only prompt that points at the
+watcher-managed launcher. Loading the unpacked extension into your regular
+browser uses the watcher-managed debug Host instead of the release Host
+registration.
 
 Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,
@@ -163,8 +165,12 @@ HOME="$DEV_HOME" "$CHROME" --user-data-dir="$DEV_HOME/chrome" --load-extension="
 ```
 
 The Host and test MCP launcher share an isolated IPC endpoint. The test config
-and Skill live under `$DEV_HOME/.workbuddy`. Reload the extension and restart
-the test MCP after rebuilding.
+and Skill live under `$DEV_HOME/.workbuddy`. The popup's Agent inventory reads
+the real home's configuration read-only through the launcher's
+`COSPACE_AGENT_HOME` and counts only entries that point at this session's
+development launcher, so release-only entries and the generated test fixture do
+not appear as configured. Reload the extension and restart the test MCP after
+rebuilding.
 
 The watcher owns the debug session lifecycle: it writes a heartbeat lease, and
 the generated Host/MCP launchers require that lease. A debug extension accepts
