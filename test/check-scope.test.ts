@@ -10,6 +10,7 @@ import {
   ciReleaseGate,
   validateDshClientBoundaryState,
   validateDshClientLoad,
+  verifyCompanionEvidence,
   verifyDshEvidence,
   writeDshEvidence,
 } from '../scripts/lib/release-acceptance.mts';
@@ -158,6 +159,9 @@ test('release evidence requires a complete run of exactly the selected product',
     'candidate_reports_version',
     'candidate_initializes_mcp',
     'candidate_doctor_matches',
+    'candidate_native_install',
+    'candidate_bridge_readback',
+    'candidate_native_cleanup',
   ]
     .map((name) => 'test ' + name + ' ... ok')
     .join('\n');
@@ -237,6 +241,42 @@ test('Companion release gate requires a complete successful CI run for the exact
   assert.throws(() => ciReleaseGate([run()], { commit: 'short' }), /invalid_ci_expected/);
 });
 
+test('Companion evidence requires candidate-bound native install and bridge checks', () => {
+  const evidence = {
+    schemaVersion: 1,
+    product: 'companion',
+    passed: true,
+    platform: 'linux-x64',
+    version: '1.2.3',
+    artifactSha256: 'b'.repeat(64),
+    checks: [
+      'candidate_reports_version',
+      'candidate_initializes_mcp',
+      'candidate_doctor_matches',
+      'candidate_native_install',
+      'candidate_bridge_readback',
+      'candidate_native_cleanup',
+    ],
+  };
+  const expected = { platform: 'linux-x64', version: '1.2.3', artifactSha256: 'b'.repeat(64) };
+  assert.equal(verifyCompanionEvidence(evidence, expected).platform, 'linux-x64');
+  for (const mutate of [
+    (value: Record<string, unknown>) => (value.artifactSha256 = 'c'.repeat(64)),
+    (value: Record<string, unknown>) => (value.platform = 'windows-x64'),
+    (value: Record<string, unknown>) => (value.version = '1.2.4'),
+    (value: Record<string, unknown>) => (value.passed = false),
+    (value: Record<string, unknown>) =>
+      (value.checks = (value.checks as string[]).filter(
+        (name) => name !== 'candidate_bridge_readback',
+      )),
+    (value: Record<string, unknown>) => delete value.checks,
+  ]) {
+    const copy = { ...evidence, checks: [...evidence.checks] };
+    mutate(copy);
+    assert.throws(() => verifyCompanionEvidence(copy, expected), /invalid_companion_evidence/);
+  }
+});
+
 test(
   'Companion release acceptance executes the candidate binary for version, MCP and doctor',
   { skip: process.platform === 'win32' },
@@ -266,6 +306,142 @@ test(
       writeFileSync(file, '#!/bin/sh\nset -eu\n' + body, { mode: 0o755 });
       return file;
     };
+    const fakeCompanion = (name: string, options: { changed?: boolean } = {}) => {
+      const file = path.join(cwd, name);
+      const source = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const net = require('node:net');
+const version = ${JSON.stringify(version)};
+const changed = ${JSON.stringify(options.changed === true)};
+const self = fs.realpathSync(process.argv[1]);
+if (changed) fs.appendFileSync(self, '\\n// replaced during acceptance\\n');
+const args = process.argv.slice(2);
+const home = process.env.HOME;
+const configHome = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+const manifest = process.platform === 'darwin'
+  ? path.join(home, 'Library/Application Support/Google/Chrome/NativeMessagingHosts', 'com.cospace.review_bridge.json')
+  : path.join(configHome, 'google-chrome', 'NativeMessagingHosts', 'com.cospace.review_bridge.json');
+const profile = process.env.COSPACE_BROWSER_PROFILE || 'default';
+const socket = path.join(home, '.cospace-browser-bridge', profile, 'bridge.sock');
+function doctor(ready) {
+  return { platform: process.platform, architecture: process.arch, version, bridgeEndpoint: socket, executable: self, ready, runtime: { state: 'host-offline', connected: false }, browsers: [] };
+}
+if (args[0] === 'version') { console.log(version); process.exit(0); }
+if (args[0] === 'doctor') {
+  const report = doctor(fs.existsSync(manifest));
+  console.log(JSON.stringify(report));
+  process.exit(report.ready ? 0 : 1);
+}
+if (args[0] === 'install-host') {
+  const id = args[args.indexOf('--extension-id') + 1];
+  fs.mkdirSync(path.dirname(manifest), { recursive: true });
+  fs.writeFileSync(manifest, JSON.stringify({ name: 'com.cospace.review_bridge', description: 'fixture', path: self, type: 'stdio', allowed_origins: ['chrome-extension://' + id + '/'] }));
+  process.exit(0);
+}
+if (args[0] === 'uninstall-host') {
+  try { fs.unlinkSync(manifest); } catch {}
+  process.exit(0);
+}
+if (args[0] === 'mcp') {
+  let buffer = '';
+  let pending = 0;
+  const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buffer += chunk;
+    for (;;) {
+      const end = buffer.indexOf('\\n');
+      if (end < 0) break;
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (!line) continue;
+      const message = JSON.parse(line);
+      if (message.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2024-11-05', serverInfo: { name: 'CoSpace', version }, capabilities: {} } });
+      } else if (message.method === 'tools/call' && message.params && message.params.name === 'space_document_read') {
+        pending++;
+        const client = net.connect(socket, () => {
+          client.write(JSON.stringify({ id: 'AbCdEf01234567', method: 'readReviewDocument', args: { kernelBridgeVersion: 1, kernelArguments: ['doc-readback'] } }) + '\\n');
+        });
+        let reply = '';
+        client.setEncoding('utf8');
+        client.on('data', (chunk) => {
+          reply += chunk;
+          const end = reply.indexOf('\\n');
+          if (end < 0) return;
+          client.end();
+          const parsed = JSON.parse(reply.slice(0, end));
+          send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: JSON.stringify(parsed.result) }], isError: false } });
+          pending--;
+        });
+        client.on('error', () => { pending--; process.exit(1); });
+      }
+    }
+  });
+  process.stdin.on('end', () => { if (pending === 0) process.exit(0); });
+  return;
+}
+if (args[0] && args[0].startsWith('chrome-extension://')) {
+  const origin = args[0];
+  const pendingClients = new Map();
+  try { fs.mkdirSync(path.dirname(socket), { recursive: true }); } catch {}
+  try { fs.unlinkSync(socket); } catch {}
+  const server = net.createServer((connection) => {
+    let data = '';
+    connection.setEncoding('utf8');
+    connection.on('data', (chunk) => {
+      data += chunk;
+      for (;;) {
+        const end = data.indexOf('\\n');
+        if (end < 0) break;
+        const line = data.slice(0, end).trim();
+        data = data.slice(end + 1);
+        if (!line) continue;
+        const request = JSON.parse(line);
+        pendingClients.set(request.id, connection);
+        const body = Buffer.from(JSON.stringify({ id: request.id, kind: 'mcp-request', method: request.method, args: request.args }));
+        const header = Buffer.alloc(4);
+        header.writeUInt32LE(body.length, 0);
+        process.stdout.write(Buffer.concat([header, body]));
+      }
+    });
+    connection.on('error', () => {});
+  });
+  server.listen(socket);
+  const writeFrame = (message) => {
+    const body = Buffer.from(JSON.stringify(message));
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(body.length, 0);
+    process.stdout.write(Buffer.concat([header, body]));
+  };
+  let framing = Buffer.alloc(0);
+  process.stdin.on('data', (chunk) => {
+    framing = Buffer.concat([framing, chunk]);
+    while (framing.length >= 4) {
+      const length = framing.readUInt32LE(0);
+      if (framing.length < 4 + length) break;
+      const message = JSON.parse(framing.subarray(4, 4 + length).toString('utf8'));
+      framing = framing.subarray(4 + length);
+      if (message.method === 'ping') {
+        writeFrame({ id: message.id, result: { companionVersion: version, protocolVersion: 1, negotiatedProtocolVersion: 1, minSupportedProtocolVersion: 1, maxSupportedProtocolVersion: 1, extensionOrigin: origin, exclusiveAccess: true, profile, buildKind: 'release' } });
+      } else {
+        const connection = pendingClients.get(message.id);
+        if (connection) {
+          pendingClients.delete(message.id);
+          connection.write(JSON.stringify({ id: message.id, result: message.result }) + '\\n');
+        }
+      }
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+  return;
+}
+process.exit(2);
+`;
+      writeFileSync(file, source, { mode: 0o755 });
+      return file;
+    };
     const mcpReply = JSON.stringify({
       jsonrpc: '2.0',
       id: 1,
@@ -286,25 +462,36 @@ test(
         runtime: { state: 'host_offline', connected: false },
         browsers: [],
       });
-    const valid = script(
-      'valid-companion',
-      `case "$1" in
-  version) printf '%s\\n' '${version}' ;;
-  mcp) cat >/dev/null; printf '%s\\n' '${mcpReply}' ;;
-  doctor) printf '%s\\n' '${doctorReply(path.join(cwd, 'valid-companion'))}' ;;
-  *) exit 2 ;;
-esac
-`,
-    );
+    const valid = fakeCompanion('valid-companion');
     writeFileSync(output, '');
     const passed = run(valid);
     assert.equal(passed.status, 0, passed.stdout + passed.stderr);
     const passedReport = reportOf(passed);
     assert.equal(passedReport.product, 'companion');
     assert.equal(passedReport.passed, true);
+    assert.equal(
+      passedReport.platform,
+      `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`,
+    );
+    assert.deepEqual(passedReport.checks, [
+      'candidate_reports_version',
+      'candidate_initializes_mcp',
+      'candidate_doctor_matches',
+      'candidate_native_install',
+      'candidate_bridge_readback',
+      'candidate_native_cleanup',
+    ]);
     const digest = createHash('sha256').update(readFileSync(valid)).digest('hex');
     assert.equal(passedReport.artifactSha256, digest);
     assert.match(readFileSync(output, 'utf8'), new RegExp(`^artifact=${digest}$`, 'm'));
+    assert.equal(
+      verifyCompanionEvidence(passedReport, {
+        platform: String(passedReport.platform),
+        artifactSha256: digest,
+        version,
+      }).artifactSha256,
+      digest,
+    );
 
     const bin = path.join(cwd, 'bin');
     const cargoMarker = path.join(cwd, 'cargo-called');
@@ -342,14 +529,9 @@ esac
         'candidate_doctor_failed',
       ],
       [
-        'changed-candidate',
-        `printf '\\n# replaced during acceptance\\n' >> "$0"
-case "$1" in
-  version) printf '%s\\n' '${version}' ;;
-  mcp) cat >/dev/null; printf '%s\\n' '${mcpReply}' ;;
-  doctor) printf '%s\\n' '${doctorReply(path.join(cwd, 'changed-candidate'))}' ;;
-esac`,
-        'artifact_changed',
+        'missing-install',
+        `if [ "$1" = mcp ]; then cat >/dev/null; printf '%s\\n' '${mcpReply}'; elif [ "$1" = doctor ]; then printf '%s\\n' '${doctorReply(path.join(cwd, 'missing-install'))}'; elif [ "$1" = version ]; then printf '%s\\n' '${version}'; else exit 2; fi`,
+        'candidate_native_install',
       ],
     ];
     for (const [name, body, reason] of cases) {
@@ -361,6 +543,12 @@ esac`,
       assert.match(result.stdout, new RegExp(`"reason":"${reason}"`), name);
       assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m, name);
     }
+    const changed = fakeCompanion('changed-candidate', { changed: true });
+    writeFileSync(output, '');
+    const changedResult = run(changed);
+    assert.equal(changedResult.status, 1, changedResult.stdout);
+    assert.match(changedResult.stdout, /"reason":"artifact_changed"/);
+    assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m);
   },
 );
 
@@ -1004,15 +1192,12 @@ test('product publishers bind required checks to their own artifacts', () => {
   );
   assert.match(
     buildCompanion,
-    /if: matrix\.platform != 'linux-arm64'[\s\S]+id: native[\s\S]+check-scope\.mts release companion[\s\S]+accepted\.sha256/,
+    /id: native[\s\S]+check-scope\.mts release companion[\s\S]+native-evidence\.json/,
   );
+  assert.match(buildCompanion, /if: matrix\.platform != 'linux-arm64'[\s\S]+accepted\.sha256/);
   assert.match(
     buildCompanion,
-    /steps\.native\.outputs\.artifact[\s\S]+echo "\$ACCEPTED_SHA" > "artifacts\/companion\/\${{ matrix\.platform }}\/accepted\.sha256"[\s\S]+upload-artifact/,
-  );
-  assert.match(
-    buildCompanion,
-    /accepted=0[\s\S]+test "\$accepted" -eq 4[\s\S]+companion-round-trip[\s\S]+companion: \$\{\{ github\.workspace \}\}\/artifacts\/companion\/linux-x64\/cospace-companion[\s\S]+build-companion-assets[\s\S]+release-manifest\.mts create[\s\S]+gh release create "\$TAG" --draft/,
+    /accepted=0[\s\S]+linux-arm64 cross-built only; no native evidence claimed[\s\S]+verifyCompanionEvidence[\s\S]+chmod \+x "\$binary"[\s\S]+companion-round-trip[\s\S]+companion: \$\{\{ github\.workspace \}\}\/artifacts\/companion\/linux-x64\/cospace-companion[\s\S]+build-companion-assets[\s\S]+while IFS= read -r line; do args\+=\(--check "\$line"\); done[\s\S]+release-manifest\.mts create[\s\S]+gh release create "\$TAG" --draft/,
   );
   assert.match(
     workflow('publish-companion'),
