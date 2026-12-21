@@ -1,8 +1,8 @@
-import { safeErrorCode, safeFaultDomain } from '../../diagnostics/src/index.ts';
+import { safeErrorCode, safeFaultDomain } from '../../../packages/diagnostics/src/index.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { migrateDatabase } from './migrations/index.ts';
+import { migrateDatabase } from '../../../packages/storage-sqlite/src/migrations/index.ts';
 import {
   applySuggestionDecision,
   proposeSuggestion,

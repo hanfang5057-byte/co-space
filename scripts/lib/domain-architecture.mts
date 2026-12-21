@@ -35,13 +35,8 @@ export const DOMAIN_STORAGE_BOUNDARY_FILES = [
   'packages/storage-indexeddb/placements.ts',
 ] as const;
 
-/** Retired SQLite relational services, kept only for migration fixtures. */
+/** Legacy SQLite migration modules still used to convert historical databases. */
 export const LEGACY_DOMAIN_STORAGE_FILES = [
-  'packages/storage-sqlite/src/collaboration-store.ts',
-  'packages/storage-sqlite/src/comments.ts',
-  'packages/storage-sqlite/src/review-core.ts',
-  'packages/storage-sqlite/src/space-repository.ts',
-  'packages/storage-sqlite/src/space-service.ts',
   'packages/storage-sqlite/src/migrations/backup.ts',
   'packages/storage-sqlite/src/migrations/collaboration.ts',
   'packages/storage-sqlite/src/migrations/index.ts',

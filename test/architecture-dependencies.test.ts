@@ -46,7 +46,7 @@ const imports = [
   },
   {
     file: 'apps/site/architecture-probe.ts',
-    source: `import { SpaceService } from '../../packages/storage-sqlite/src/space-service.ts'; export const value = SpaceService;`,
+    source: `import { hasKernelRows } from '../../packages/storage-sqlite/src/kernel-state.ts'; export const value = hasKernelRows;`,
     reason: /public entry point.*@cospace\/storage-sqlite/u,
   },
 ];

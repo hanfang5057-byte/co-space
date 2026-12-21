@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ReviewStore } from '../packages/storage-sqlite/src/review-core.ts';
+import { ReviewStore } from './support/legacy-sqlite/review-core.ts';
 import { renderMarkdown } from '../packages/review-ui/src/markdown.ts';
 import {
   createServices,

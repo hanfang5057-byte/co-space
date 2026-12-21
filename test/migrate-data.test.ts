@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
+import { SpaceService } from './support/legacy-sqlite/space-service.ts';
 import { acquireProfileOwnership } from '../packages/profile/index.ts';
 
 test('DSH import preserves source, merges non-conflicting rows, and rolls back ID collisions', () => {
