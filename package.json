@@ -70,6 +70,7 @@
     "sync:install-commands": "node scripts/sync-install-commands.mts",
     "check:install-commands": "node scripts/sync-install-commands.mts --check",
     "pack:dsh": "node scripts/pack-dsh.mts",
+    "release:tag": "node scripts/release-tag.mts",
     "version:dsh": "node scripts/dsh-release-intent.mts set",
     "bump:dsh": "node scripts/dsh-release-intent.mts bump",
     "sync:dsh-version": "node scripts/dsh-release-intent.mts sync",
