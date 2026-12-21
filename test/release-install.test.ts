@@ -594,3 +594,27 @@ test('native upgrade rehearsal requires an independently rendered previous insta
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('retained native installation must reject damaged bytes, altered host and broken MCP despite present files', async (t) => {
+  const { verifyNativeEntry } = await import('../scripts/rehearse-native-install.mts');
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-retained-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const entry = path.join(directory, 'cospace-companion');
+  const file = path.join(directory, 'host.json');
+  const expected = Buffer.from('#!/bin/sh\nexit 0\n');
+  const manifest = {
+    name: 'com.cospace.review_bridge',
+    type: 'stdio',
+    path: entry,
+    allowed_origins: ['chrome-extension://' + 'a'.repeat(32) + '/'],
+  };
+  const probe = () => verifyNativeEntry(entry, expected, [file], '0.3.7', process.env);
+  writeFileSync(entry, 'damaged', { mode: 0o700 });
+  writeFileSync(file, JSON.stringify(manifest));
+  assert.throws(probe, /entry differs/);
+  writeFileSync(entry, expected);
+  writeFileSync(file, JSON.stringify({ ...manifest, type: 'damaged' }));
+  assert.throws(probe, /registration mismatch/);
+  writeFileSync(file, JSON.stringify(manifest));
+  assert.throws(probe, /MCP initialization failed/);
+});

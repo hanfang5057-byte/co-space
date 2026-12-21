@@ -15,6 +15,7 @@ import {
 import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import { assertCompanionVersion, readCompanionArchiveBinary } from './build-companion-assets.mts';
 
@@ -31,6 +32,49 @@ const binary = 'cospace-companion' + (win ? '.exe' : '');
 const skill = 'skills/cospace-review/SKILL.md';
 const id = 'a'.repeat(32);
 const host = 'com.cospace.review_bridge';
+
+export function verifyNativeEntry(
+  entry: string,
+  expected: Uint8Array,
+  manifests: readonly string[],
+  version: string,
+  env: NodeJS.ProcessEnv,
+) {
+  check(digest(readFileSync(entry)) === digest(expected), 'entry differs from archive');
+  for (const file of manifests) {
+    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+    check(
+      manifest.name === host &&
+        manifest.type === 'stdio' &&
+        Array.isArray(manifest.allowed_origins) &&
+        manifest.allowed_origins.includes('chrome-extension://' + id + '/') &&
+        realpathSync(manifest.path) === realpathSync(entry),
+      'registration mismatch',
+    );
+  }
+  const init = {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2024-11-05',
+      clientInfo: { name: 'native-probe', version: '1' },
+      capabilities: {},
+    },
+  };
+  const result = spawnSync(entry, ['mcp'], {
+    env,
+    input: JSON.stringify(init) + '\n',
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  check(
+    result.status === 0 &&
+      result.stdout.trim() !== '' &&
+      JSON.parse(result.stdout)?.result?.serverInfo?.version === version,
+    'MCP initialization failed',
+  );
+}
 
 async function main() {
   const [, , directory, script, previous, previousScript] = process.argv;
@@ -187,44 +231,15 @@ async function main() {
         file: archive,
         format: win ? 'zip' : 'tar.gz',
       });
-      check(digest(readFileSync(entry)) === digest(expected), 'entry differs from archive');
       check(
         digest(readFileSync(join(home, '.agents', skill))) ===
           digest(files.get(prefix + version + '/' + skill)!),
         'skill mismatch',
       );
-      for (const file of manifests) {
-        const manifest = JSON.parse(readFileSync(file, 'utf8'));
-        check(
-          manifest.name === host &&
-            manifest.allowed_origins.includes('chrome-extension://' + id + '/') &&
-            realpathSync(manifest.path) === realpathSync(entry),
-          'registration mismatch',
-        );
-      }
       if (win)
         for (const key of keys)
           check(registry(key).stdout.includes(manifests[0]!), 'registry mismatch');
-      const init = {
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2024-11-05',
-          clientInfo: { name: 'native-probe', version: '1' },
-          capabilities: {},
-        },
-      };
-      const result = spawnSync(entry, ['mcp'], {
-        env,
-        input: JSON.stringify(init) + '\n',
-        encoding: 'utf8',
-        timeout: 10000,
-      });
-      check(
-        result.status === 0 && JSON.parse(result.stdout).result.serverInfo.version === version,
-        'MCP initialization failed',
-      );
+      verifyNativeEntry(entry, expected, manifests, version, env);
       console.log(
         JSON.stringify({
           version,
@@ -289,6 +304,21 @@ fi
     await run(latest);
     if (win) {
       const key = keys[0]!;
+      const installedManifest = readFileSync(conflict);
+      const bytes = files.get(prefix + latest + '/' + archive)!;
+      const expected = readCompanionArchiveBinary(bytes, { binary, file: archive, format: 'zip' });
+      function verifyRetained(scenario: 'extra-value' | 'subkey' | 'read-denied') {
+        // Edge may have been removed independently. Chrome must retain a working shared host.
+        check(
+          registry(key).stdout.includes(conflict) &&
+            installedManifest.equals(readFileSync(conflict)),
+          'retained registration changed',
+        );
+        verifyNativeEntry(entry, expected, manifests, latest, env);
+        console.log(
+          JSON.stringify({ scenario, version: latest, platform, browsers: ['chrome'], mcp: true }),
+        );
+      }
       const subkey = key + '\\probe';
       for (const child of [false, true]) {
         const target = child ? subkey : key;
@@ -299,12 +329,10 @@ fi
         );
         await run('', true);
         check(
-          reg('query', target, '/v', 'probe').stdout.includes('untouched') &&
-            registry(key).stdout.includes(conflict) &&
-            existsSync(conflict) &&
-            existsSync(entry),
+          reg('query', target, '/v', 'probe').stdout.includes('untouched'),
           'foreign registration lost',
         );
+        verifyRetained(child ? 'subkey' : 'extra-value');
         check(
           reg('delete', target, ...(child ? [] : ['/v', 'probe']), '/f').status === 0,
           'registry fixture cleanup failed',
@@ -346,10 +374,7 @@ fi
         denied.status === 0,
         'registry read-denial exercise failed (' + String(denied.status) + ')',
       );
-      check(
-        registry(key).stdout.includes(conflict) && existsSync(conflict) && existsSync(entry),
-        'unreadable registration lost',
-      );
+      verifyRetained('read-denied');
     }
     await run('');
     checkRegistryEmpty();
@@ -367,7 +392,8 @@ fi
     rmSync(home, { recursive: true, force: true });
   }
 }
-main().catch((error: unknown) => {
-  console.error(error instanceof ProbeError ? error.message : 'native rehearsal failed');
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  main().catch((error: unknown) => {
+    console.error(error instanceof ProbeError ? error.message : 'native rehearsal failed');
+    process.exitCode = 1;
+  });
