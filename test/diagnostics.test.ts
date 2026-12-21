@@ -367,7 +367,7 @@ test('debug events require an unexpired explicit deadline', () => {
 });
 
 test('schema migration records backup phases without recording its path or contents', async (t) => {
-  const { ReviewStore } = await import('../packages/storage-sqlite/src/review-core.ts');
+  const { ReviewStore } = await import('./support/legacy-sqlite/review-core.ts');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diag-backup-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const file = path.join(home, 'review.sqlite');
@@ -420,7 +420,7 @@ test('DSH native tools emit only safe operation metadata', async () => {
 });
 
 test('database lock contention receives a stable SQLite error code', async (t) => {
-  const { ReviewStore } = await import('../packages/storage-sqlite/src/review-core.ts');
+  const { ReviewStore } = await import('./support/legacy-sqlite/review-core.ts');
   const home = await mkdtemp(path.join(tmpdir(), 'cospace-diag-lock-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const file = path.join(home, 'review.sqlite');

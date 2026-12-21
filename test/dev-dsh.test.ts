@@ -46,7 +46,7 @@ function inspectionFor(
 test('dev watcher rebuilds for plugin sources and copied resources', () => {
   assert.equal(shouldRebuild('packages/review-ui/src/SpaceApp.tsx'), true);
   assert.equal(shouldRebuild('packages/review-ui/src/space.css'), true);
-  assert.equal(shouldRebuild('packages/storage-sqlite/src/review-core.ts'), true);
+  assert.equal(shouldRebuild('packages/storage-sqlite/src/review-storage.ts'), true);
   assert.equal(shouldRebuild('./adapters/dsh/client/index.tsx'), true);
   assert.equal(shouldRebuild('adapters/dsh/package.json'), true);
   assert.equal(shouldRebuild('assets/cospace-icon.svg'), true);
