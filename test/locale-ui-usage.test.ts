@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { scanUsage } from '../scripts/check-ui-usage.mts';
@@ -67,4 +68,62 @@ test('keys passed through helper functions are review candidates', () => {
     ]),
   );
   assert.equal(results[0]?.kind, 'dynamic');
+});
+
+test('real preview, popup and conflict entries use their bound translator, even for overlapping keys', () => {
+  const files = new Map<string, string>();
+  for (const entry of ['preview-entry', 'popup-entry', 'conflict-page']) {
+    const path = 'apps/browser-extension/' + entry + '.tsx';
+    files.set(path, readFileSync(new URL('../' + path, import.meta.url), 'utf8'));
+  }
+  const keys = JSON.stringify({
+    'empty.loading': '',
+    'popup.bridge.forbidden': '',
+    'popup.conflict.stepOne': '',
+  });
+  for (const name of ['review', 'extension'])
+    files.set('packages/locales/' + name + '/en.json', keys);
+  assert.deepEqual(
+    scanUsage(files).map((r) => [r.rule, r.symbol, r.kind]),
+    [
+      ['review', 'popup.bridge.forbidden', 'unused'],
+      ['review', 'popup.conflict.stepOne', 'unused'],
+      ['extension', 'empty.loading', 'unused'],
+    ],
+  );
+});
+
+test('concatenated translation keys preserve static fragments and the translator namespace', () => {
+  const files = new Map([
+    [
+      'apps/browser-extension/labels.ts',
+      `
+      import {translateExtension as t, translateReview as shared} from './i18n.ts';
+      t('popup.' + mode);
+      const label = shared;
+      label('panel.' + state + '.title');
+      t('always.' + 'known');
+    `,
+    ],
+    ['packages/locales/extension/en.json', '{"popup.dark":"","other.dark":"","always.known":""}'],
+    [
+      'packages/locales/review/en.json',
+      '{"popup.dark":"","panel.open.title":"","panel.open.body":""}',
+    ],
+  ]);
+  const findings = scanUsage(files);
+  assert.deepEqual(
+    findings.map((r) => [r.rule, r.symbol, r.kind]),
+    [
+      ['review', 'popup.dark', 'unused'],
+      ['review', 'panel.open.title', 'dynamic'],
+      ['review', 'panel.open.body', 'unused'],
+      ['extension', 'popup.dark', 'dynamic'],
+      ['extension', 'other.dark', 'unused'],
+    ],
+  );
+  assert.match(
+    findings.find((r) => r.symbol === 'popup.dark' && r.rule === 'extension')?.evidence ?? '',
+    /extension:popup\.\*/,
+  );
 });

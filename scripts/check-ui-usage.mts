@@ -39,21 +39,78 @@ export function scanUsage(files: Map<string, string>) {
     const tree = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true);
     const namespace = path.startsWith('apps/browser-extension/') ? 'extension' : 'review';
     const bindings = new Map<string, ts.Expression>();
-    const translators = new Map<string, Rule>([
-      ['t', namespace],
-      ['translateReview', 'review'],
-      ['translateExtension', 'extension'],
-    ]);
+    interface Translator {
+      rule: Rule;
+      keyIndex: number;
+    }
+    const translators = new Map<string, Translator>();
     function bind(n: ts.Node) {
       if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer)
         bindings.set(n.name.text, n.initializer);
-      if (ts.isImportSpecifier(n) && n.propertyName) {
-        const rule = translators.get(n.propertyName.text);
-        if (rule) translators.set(n.name.text, rule);
+      if (ts.isImportSpecifier(n)) {
+        const imported = (n.propertyName ?? n.name).text;
+        const source = n.parent.parent.parent.moduleSpecifier;
+        if (imported === 'translateReview' || imported === 'translateExtension')
+          translators.set(n.name.text, {
+            rule: imported === 'translateReview' ? 'review' : 'extension',
+            keyIndex: 0,
+          });
+        if (
+          imported === 'translate' &&
+          ts.isStringLiteral(source) &&
+          source.text.endsWith('/review-ui/src/locale.ts')
+        )
+          translators.set(n.name.text, { rule: 'review', keyIndex: 1 });
       }
       ts.forEachChild(n, bind);
     }
     bind(tree);
+    // A wrapper such as key => translate(dictionary, key) changes the key argument.
+    function resolveTranslator(name: string, visited = new Set<string>()): Translator | undefined {
+      if (visited.has(name)) return;
+      visited.add(name);
+      const imported = translators.get(name);
+      if (imported) return imported;
+      const value = bindings.get(name);
+      if (!value) return;
+      if (ts.isIdentifier(value)) return resolveTranslator(value.text, visited);
+      if (
+        ts.isArrowFunction(value) &&
+        ts.isCallExpression(value.body) &&
+        ts.isIdentifier(value.body.expression)
+      ) {
+        const inner = resolveTranslator(value.body.expression.text, visited);
+        if (!inner) return;
+        const arg = value.body.arguments[inner.keyIndex];
+        if (!arg || !ts.isIdentifier(arg)) return;
+        const keyIndex = value.parameters.findIndex(
+          (p) => ts.isIdentifier(p.name) && p.name.text === arg.text,
+        );
+        if (keyIndex >= 0) return { rule: inner.rule, keyIndex };
+      }
+    }
+    // Unbound component props and the DSH host translator use the host default.
+    const defaultTranslator: Translator = resolveTranslator('t') ?? {
+      rule: namespace,
+      keyIndex: 0,
+    };
+    function translatorFor(call: ts.CallExpression): Translator | undefined {
+      const target = call.expression;
+      if (ts.isIdentifier(target))
+        return target.text === 't' ? defaultTranslator : resolveTranslator(target.text);
+      if (ts.isPropertyAccessExpression(target)) {
+        if (target.name.text === 't') return { rule: namespace, keyIndex: 0 };
+        if (target.name.text === 'translateReview') return { rule: 'review', keyIndex: 0 };
+        if (target.name.text === 'translateExtension') return { rule: 'extension', keyIndex: 0 };
+      }
+    }
+    function concatenation(n: ts.Expression): string {
+      if (ts.isStringLiteralLike(n)) return n.text;
+      if (ts.isParenthesizedExpression(n)) return concatenation(n.expression);
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken)
+        return concatenation(n.left) + concatenation(n.right);
+      return '*';
+    }
     const seen = new Map<Rule, Set<ts.Node>>();
     function consume(rule: Rule, n: ts.Node | undefined) {
       if (!n || seen.get(rule)?.has(n)) return;
@@ -65,9 +122,18 @@ export function scanUsage(files: Map<string, string>) {
       else if (ts.isConditionalExpression(n)) {
         read(n.whenTrue);
         read(n.whenFalse);
-      } else if (ts.isTemplateExpression(n)) {
-        for (const span of n.templateSpans) read(span.expression);
-        const pattern = [n.head.text, ...n.templateSpans.map((s) => s.literal.text)].join('*');
+      } else if (
+        ts.isTemplateExpression(n) ||
+        (rule !== 'css' &&
+          ts.isBinaryExpression(n) &&
+          n.operatorToken.kind === ts.SyntaxKind.PlusToken)
+      ) {
+        if (ts.isTemplateExpression(n)) {
+          for (const span of n.templateSpans) read(span.expression);
+        }
+        const pattern = ts.isTemplateExpression(n)
+          ? [n.head.text, ...n.templateSpans.map((s) => s.literal.text)].join('*')
+          : concatenation(n);
         for (const token of rule === 'css' ? pattern.split(/\s+/) : [pattern]) {
           if (!token.includes('*')) mark(rule, token);
           else if (/[^*]/.test(token))
@@ -108,7 +174,8 @@ export function scanUsage(files: Map<string, string>) {
           ts.isCallExpression(n.parent))
       ) {
         const location = path + ':' + (tree.getLineAndCharacterOfPosition(n.getStart()).line + 1);
-        indirect.set(namespace + ':' + n.text, location);
+        const translator = ts.isCallExpression(n.parent) ? translatorFor(n.parent) : undefined;
+        if (!translator) indirect.set(defaultTranslator.rule + ':' + n.text, location);
         for (const token of n.text.split(/\s+/)) indirect.set('css:' + token, location);
       }
 
@@ -120,8 +187,8 @@ export function scanUsage(files: Map<string, string>) {
         consume('css', n.right);
       if (ts.isCallExpression(n)) {
         const name = n.expression.getText();
-        const rule = translators.get(name.split('.').at(-1) ?? '');
-        if (rule) consume(rule, n.arguments[0]);
+        const translator = translatorFor(n);
+        if (translator) consume(translator.rule, n.arguments[translator.keyIndex]);
         if (/\.classList\.(add|remove|replace|toggle|contains)$/.test(name))
           n.arguments.forEach((a) => consume('css', a));
         if (name.endsWith('.setAttribute') && n.arguments[0]?.getText().match(/^['"]class['"]$/))
