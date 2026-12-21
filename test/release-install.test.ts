@@ -455,21 +455,22 @@ test('main is the single candidate source and a protected product tag publishes 
   assert.match(extensionCandidate, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/);
   assert.match(extensionCandidate, /needs: preflight/);
   assert.match(extensionCandidate, /gh release create "\$TAG" --draft/);
-  assert.doesNotMatch(extensionCandidate, /publish-chrome-web-store\.mts publish/);
+  assert.doesNotMatch(extensionCandidate, /publish-chrome-web-store|CWS_/);
 
   const extensionPublisher = readFileSync(
     path.join(root, '.github/workflows/publish-browser-extension.yml'),
     'utf8',
   );
-  assert.match(extensionPublisher, /workflow_dispatch:/);
-  assert.match(extensionPublisher, /inputs:\s*\n\s*tag:/);
-  assert.match(extensionPublisher, /environment: chrome-web-store/);
+  assert.match(extensionPublisher, /tags:\s*\n\s*\s*- 'extension-v\*'/);
+  assert.doesNotMatch(extensionPublisher, /workflow_dispatch:/);
+  assert.doesNotMatch(extensionPublisher, /environment: chrome-web-store/);
+  assert.doesNotMatch(extensionPublisher, /publish-chrome-web-store|CWS_/);
   assert.match(extensionPublisher, /release-manifest\.mts verify/);
-  assert.match(extensionPublisher, /publish-chrome-web-store\.mts validate/);
-  assert.match(extensionPublisher, /publish-chrome-web-store\.mts publish/);
+  assert.match(extensionPublisher, /verify-release-provenance\.mts/);
+  assert.match(extensionPublisher, /-F draft=false/);
   assert.doesNotMatch(extensionPublisher, /npm run build:browser-extension/);
-  assert.doesNotMatch(extensionPublisher, /^\s{2}push:/m);
   assert.doesNotMatch(extensionPublisher, /smoke:browser-companion|agent-co-space/);
+  assert.equal(existsSync(path.join(root, 'scripts/publish-chrome-web-store.mts')), false);
   const companionAcceptance = readFileSync(
     path.join(root, '.github/workflows/e2e-companion.yml'),
     'utf8',

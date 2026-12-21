@@ -13,7 +13,7 @@ Updated December 13, 2026 for the 0.1.6 release candidate. Confirm the data-use 
 - Support URL: `https://github.com/hanfang5057-byte/co-space/issues`
 - Privacy policy URL: `https://cospace.hakov.cn/privacy/browser-extension/`
 - English privacy section: `https://cospace.hakov.cn/privacy/browser-extension/#privacy-en`
-- Extension ID: fill from the Chrome Web Store listing after it is created.
+- Extension ID: `jockepmekohomfpoeckifgcmigffigak`
 
 ## Full description
 
@@ -92,7 +92,7 @@ Dashboard justification for `storage` (plain text, paste as one block; the field
 
 - Disclose that document text, comments, suggestions, review decisions and the last assistant session are handled locally. CoSpace does not upload this data to its servers. When a user asks a connected assistant to work on a document, that assistant and its provider may process the content under their own privacy terms.
 - Confirm the `storage` justification still matches the code before each submission: `storage.local` holds the `cospace.lastSession` record and `storage.session` the update reconnect timestamp, `storage.sync` is unused, and no document or page content enters `chrome.storage`.
-- The publishing workflow requires the Rust Companion and extension end-to-end check in Chrome for Testing, then verifies the store ZIP before submission.
+- The candidate preparation workflow requires the Rust Companion and extension end-to-end check in Chrome for Testing, then verifies the store ZIP before storing the release candidate.
 - Confirm the public privacy notice URL (https://cospace.hakov.cn/privacy/browser-extension/) loads after the site deployment.
 - Review the final listing, data-use declarations, icon, screenshots, support route, and availability region before submission.
 
@@ -102,4 +102,4 @@ Dashboard justification for `storage` (plain text, paste as one block; the field
 | --- | --- | --- | --- |
 | 0.1.6 | 2026-12-13 | Live review in a compatible assistant sidebar, synchronized workbench edits, and clearer connection status; adds the `storage` permission for local connection status. | Draft |
 
-The last automated submission attempt failed at Chrome Web Store OAuth token exchange. Confirm the current item status and highest uploaded version in the Dashboard before submitting 0.1.6. Revalidate the OAuth configuration before relying on automated submissions.
+Chrome Web Store submission is manual: download `cospace-browser-extension-v<version>.zip` from the public GitHub Release and upload it in the Chrome Web Store Developer Dashboard. Confirm the current item status and highest uploaded version before submitting.

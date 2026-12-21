@@ -72,27 +72,19 @@ development build keeps the manifest key for a stable local extension ID; the
 upload archive removes that key because the Chrome Web Store rejects it. The ZIP
 uses normalized timestamps so the same source produces the same archive bytes
 on release reruns.
-Run `.github/workflows/publish-browser-extension.yml` from `main` to publish.
-Its acceptance job runs the extension and Rust Companion together in Chrome for
-Testing. After acceptance, the workflow verifies the store ZIP and publishes
-the ZIP and its SHA-256 sidecar in an extension-specific GitHub Release.
+The release workflow prepares an extension candidate after running the
+extension and Rust Companion together in Chrome for Testing, verifies the store
+ZIP and records its SHA-256 sidecar and provenance in a draft GitHub Release.
+Push the protected `extension-v<version>` tag to approve that candidate; the
+release workflow verifies the tag, marker, manifest and asset attestations,
+then makes the existing draft GitHub Release public without rebuilding it.
 
-The extension workflow submits updates to an existing Chrome Web Store listing
-using the Chrome Web Store API v2. Create the listing and complete its first
-submission from the Chrome Web Store Developer Dashboard; the API workflow is
-for subsequent releases. Before enabling automated updates, configure the
-`chrome-web-store` GitHub Environment with these Actions secrets:
-`CWS_PUBLISHER_ID`, `CWS_EXTENSION_ID`, `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`,
-and `CWS_REFRESH_TOKEN`. The OAuth client must have Chrome Web Store API access
-and be authorized by the same publisher account that owns the listing, with
-the `https://www.googleapis.com/auth/chromewebstore` OAuth scope. Add
-required reviewers to the GitHub Environment so a release is approved before
-the workflow can use these credentials. Each approved release uploads the ZIP
-and submits it for Chrome Web Store review; store review and rollout are still
-controlled by Google. The GitHub Release remains a separate artifact record.
-Set each automated extension version higher than the version already submitted
-to the store. To build the first Dashboard upload from this workspace, run
-`npm run build:browser-extension`; the ZIP path is shown above.
+Chrome Web Store submission is manual: upload the exact
+`cospace-browser-extension-v<version>.zip` from that public GitHub Release in
+the Chrome Web Store Developer Dashboard. Store review and rollout are
+controlled by Google. Set each extension version higher than the version
+already submitted to the store. To build a local Dashboard upload from this
+workspace, run `npm run build:browser-extension`; the ZIP path is shown above.
 
 The extension has its own version intent, independent from both DSH and the
 MCP Companion: `release/browser-extension-version.json`. After the first
@@ -102,11 +94,12 @@ the marker and synchronizes the extension manifest, private package metadata
 and generated runtime module. Later, run `npm run bump:browser-extension` to
 advance its patch version, or use the version command to set it explicitly.
 Check it with `npm run check:browser-extension-version`. The marker on `main`
-selects the version built by the manual candidate-preparation workflow. Creating
-the protected `extension-v<version>` tag approves that exact prepared ZIP; a
-separate manual release run submits it to Chrome Web Store. The Companion has a
-separate version marker at `release/cospace-companion-version.json` and uses the
-same candidate-then-tag flow for its GitHub Release binaries. See the
+selects the version built by the manual candidate-preparation workflow. Pushing
+the protected `extension-v<version>` tag approves that exact prepared ZIP and
+publishes its GitHub Release; upload the ZIP to Chrome Web Store manually. The
+Companion has a separate version marker at
+`release/cospace-companion-version.json` and uses the same candidate-then-tag
+flow for its GitHub Release binaries. See the
 [release runbook](../../docs/releasing.md).
 
 ### Upgrade compatibility

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -459,11 +459,18 @@ test('extension acceptance covers push, pull request, manual prepare and reusabl
   assert.match(prepare, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/u);
   assert.match(prepare, /ACCEPTED_SHA/u);
   assert.match(prepare, /sha256sum "\$archive"/u);
-  assert.match(publish, /workflow_dispatch:/u);
-  assert.match(publish, /inputs:\s*\n\s*tag:/u);
-  assert.doesNotMatch(publish, /^  push:/mu);
+  assert.match(publish, /tags:\s*\n\s*\s*- 'extension-v\*'/u);
+  assert.doesNotMatch(publish, /workflow_dispatch:/u);
   assert.doesNotMatch(publish, /^  pull_request:/mu);
-  assert.match(publish, /environment: chrome-web-store/u);
+  assert.doesNotMatch(publish, /environment: chrome-web-store/u);
+  assert.doesNotMatch(publish, /CWS_|publish-chrome-web-store/u);
+  assert.match(publish, /release-manifest\.mts verify/u);
+  assert.match(publish, /verify-release-provenance\.mts/u);
+  assert.match(publish, /-F draft=false/u);
+  assert.equal(
+    existsSync(new URL('../scripts/publish-chrome-web-store.mts', import.meta.url)),
+    false,
+  );
   assert.deepEqual(prChecks(['README.md', 'docs/acceptance.md']), {
     extension: false,
     browserDev: false,

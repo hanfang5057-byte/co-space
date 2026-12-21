@@ -1,30 +1,25 @@
 name: "Release: Browser extension"
 
-# A protected extension-v* tag approves an already prepared candidate. Store
-# submission remains manual because the listing is still in its first review and
-# a second upload of a pending version would collide.
+# A protected extension-v* tag approves an already prepared candidate. This
+# workflow verifies and makes the GitHub Release public; uploading the exact ZIP
+# to Chrome Web Store remains a manual step in the Developer Dashboard.
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing protected extension-v<version> tag to submit
-        required: true
-        type: string
+  push:
+    tags:
+      - 'extension-v*'
 
 permissions:
   contents: write
   attestations: read
 
 concurrency:
-  group: submit-browser-extension
+  group: publish-browser-extension-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  submit:
-    name: Submit the approved extension candidate
-    if: github.ref == 'refs/heads/main'
+  publish:
+    name: Publish the verified Browser extension candidate
     runs-on: ubuntu-latest
-    environment: chrome-web-store
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -34,14 +29,13 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Verify the protected approval tag and release marker
+      - name: Verify the protected tag and release marker
         id: version
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          tag="$REQUESTED_TAG"
+          tag="$GITHUB_REF_NAME"
           parsed="$(node scripts/release-manifest.mts parse-tag "$tag")"
           product="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).product)" "$parsed")"
           version="$(node -e "process.stdout.write(JSON.parse(process.argv[1]).version)" "$parsed")"
@@ -51,29 +45,26 @@ jobs:
           fi
           marker="$(node -p "require('./release/browser-extension-version.json').version")"
           if [ "$marker" != "$version" ]; then
-            echo "::error::release/browser-extension-version.json is $marker, not $version."
+            echo "::error::release/browser-extension-version.json at $GITHUB_SHA is $marker, not $version."
             exit 1
           fi
-          if [ "$(git cat-file -t "refs/tags/$tag" 2>/dev/null)" != "tag" ]; then
-            echo "::error::Approval tag $tag does not exist as an annotated tag. Prepare, review, and push the protected tag first."
+          if [ "$(git cat-file -t "refs/tags/$tag")" != "tag" ]; then
+            echo "::error::Release tag $tag must be an annotated tag."
             exit 1
           fi
-          commit="$(git rev-parse "$tag^{commit}")"
           git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "$commit" origin/main; then
-            echo "::error::$tag points to $commit, which is not reachable from main."
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$tag points to $GITHUB_SHA, which is not reachable from main."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-      - name: Download the approved ZIP and verify its bytes and provenance
+      - name: Download the prepared candidate and verify its bytes and provenance
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
-          RELEASE_COMMIT: ${{ steps.version.outputs.commit }}
         run: |
           candidate="$RUNNER_TEMP/extension-candidate"
           rm -rf "$candidate"
@@ -81,61 +72,15 @@ jobs:
           gh release download "$TAG" --dir "$candidate" --clobber
           node scripts/release-manifest.mts verify \
             --manifest "$candidate/release-candidate.json" --assets-dir "$candidate" \
-            --product extension --version "$VERSION" --tag "$TAG" --commit "$RELEASE_COMMIT"
+            --product extension --version "$VERSION" --tag "$TAG" --commit "$GITHUB_SHA"
           node -e 'const m=require(process.argv[1]);for(const a of m.assets)console.log(a.name)' \
             "$candidate/release-candidate.json" > "$RUNNER_TEMP/extension-assets.txt"
           while IFS= read -r asset; do
             node scripts/verify-release-provenance.mts "$candidate/$asset" \
               "$GITHUB_REPOSITORY" .github/workflows/prepare-browser-extension.yml \
-              refs/heads/main "$RELEASE_COMMIT"
+              refs/heads/main "$GITHUB_SHA"
           done < "$RUNNER_TEMP/extension-assets.txt"
-      - name: Check whether this approved candidate was already submitted
-        id: release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          release="$(gh release view "$TAG" --json isDraft,assets)"
-          draft="$(node -e "const r=JSON.parse(process.argv[1]);process.stdout.write(String(r.isDraft))" "$release")"
-          receipt="$(node -e "const r=JSON.parse(process.argv[1]);process.stdout.write(String(r.assets.some(a=>a.name==='store-submission.json')))" "$release")"
-          pending=false
-          if [ "$draft" = "true" ] && [ "$receipt" != "true" ]; then pending=true; fi
-          echo "draft=$draft" >> "$GITHUB_OUTPUT"
-          echo "pending=$pending" >> "$GITHUB_OUTPUT"
-      - name: Validate Chrome Web Store configuration
-        if: steps.release.outputs.pending == 'true'
-        env:
-          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
-          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
-          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
-          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
-          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
-        run: node scripts/publish-chrome-web-store.mts validate
-      - name: Submit the exact approved ZIP to Chrome Web Store
-        if: steps.release.outputs.pending == 'true'
-        env:
-          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
-          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
-          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
-          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
-          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: node scripts/publish-chrome-web-store.mts publish "$RUNNER_TEMP/extension-candidate/cospace-browser-extension-v$VERSION.zip"
-      - name: Record the successful store submission on the draft Release
-        if: steps.release.outputs.pending == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          receipt="$RUNNER_TEMP/store-submission.json"
-          zip="$RUNNER_TEMP/extension-candidate/cospace-browser-extension-v$VERSION.zip"
-          node -e "const fs=require('fs');fs.writeFileSync(process.argv[1],JSON.stringify({tag:process.argv[2],version:process.argv[3],zipSha256:process.argv[4],submittedAt:new Date().toISOString()},null,2)+'\\n')" \
-            "$receipt" "$TAG" "$VERSION" "$(sha256sum "$zip" | cut -d' ' -f1)"
-          gh release upload "$TAG" "$receipt"
-      - name: Publish the existing draft Release after store submission
+      - name: Publish the existing draft Release without changing its assets
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -157,4 +102,5 @@ jobs:
             echo "::error::GitHub Release $TAG did not become public."
             exit 1
           fi
-          echo "Submitted the approved extension and published https://github.com/$REPOSITORY/releases/tag/$TAG"
+          echo "Published https://github.com/$REPOSITORY/releases/tag/$TAG"
+          echo "Upload cospace-browser-extension-v$VERSION.zip from this Release to Chrome Web Store manually."
