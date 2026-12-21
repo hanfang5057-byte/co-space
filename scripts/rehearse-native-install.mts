@@ -319,8 +319,9 @@ fi
           '-Command',
           String.raw`
         $ErrorActionPreference='Stop'
+        trap {exit (100 + $_.InvocationInfo.ScriptLineNumber)}
         $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Google\Chrome\NativeMessagingHosts\com.cospace.review_bridge',[Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,[System.Security.AccessControl.RegistryRights]::FullControl)
-        $original=$key.GetAccessControl()
+        $original=$key.GetAccessControl().GetSecurityDescriptorBinaryForm()
         $acl=$key.GetAccessControl()
         $acl.AddAccessRule([System.Security.AccessControl.RegistryAccessRule]::new([System.Security.Principal.WindowsIdentity]::GetCurrent().User,'QueryValues','Deny'))
         try {
@@ -331,17 +332,22 @@ fi
           if ($LASTEXITCODE -eq 0) { exit 2 }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File $env:PROBE_SCRIPT -Uninstall
           if ($LASTEXITCODE -ne 1) { exit 3 }
-        } finally { $key.SetAccessControl($original); $key.Dispose() }
+        } finally {
+          $acl.SetSecurityDescriptorBinaryForm($original,[System.Security.AccessControl.AccessControlSections]::Access)
+          $key.SetAccessControl($acl)
+          $key.Dispose()
+        }
         exit 0
       `,
         ],
         { env: { ...env, PROBE_SCRIPT: scriptPath }, timeout: 90000 },
       );
       check(
-        denied.status === 0 &&
-          registry(key).stdout.includes(conflict) &&
-          existsSync(conflict) &&
-          existsSync(entry),
+        denied.status === 0,
+        'registry read-denial exercise failed (' + String(denied.status) + ')',
+      );
+      check(
+        registry(key).stdout.includes(conflict) && existsSync(conflict) && existsSync(entry),
         'unreadable registration lost',
       );
     }
