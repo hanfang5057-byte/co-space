@@ -53,6 +53,14 @@ from that Release in the Chrome Web Store Developer Dashboard. Store review and
 rollout remain controlled by Google; a public GitHub Release records the exact
 artifact, not store approval.
 
+A draft extension candidate is only compatible with the tag-triggered publisher
+when the tag points to a commit that contains `.github/workflows/publish-browser-extension.yml`'s `extension-v*` trigger, and when the draft's `targetCommitish`, `release-candidate.json` `commit`, and provenance all equal that same commit. A draft prepared before that workflow reached `main` (including the unreleased `extension-v0.1.9` draft from `8cf0db27`) cannot be approved by tagging its old commit or by pointing the tag at a newer commit:
+
+- Confirm no protected tag exists first (`git ls-remote --tags origin extension-v<version>` is empty).
+- To replace the unreleased draft, delete it with `gh release delete extension-v<version> --yes`, run `Prepare: Browser extension candidate` from current `main`, then verify its draft target, manifest commit, and provenance match the commit to tag before pushing `extension-v<version>`.
+- Otherwise advance the extension version and prepare a new candidate from current `main`.
+- Never move or delete a protected tag, rewrite a candidate manifest SHA, or weaken provenance verification.
+
 Historical releases keep their existing names (`v*`, `browser-companion-v*`, and
 `browser-extension-v*`). Do not move or delete those tags. New releases use the
 three product-scoped prefixes above. The site asset fetch accepts legacy

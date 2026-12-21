@@ -56,7 +56,7 @@ jobs:
           is_draft="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(String(r.isDraft))" "$release")"
           target="$(node -e "const r=JSON.parse(process.argv[1]); process.stdout.write(r.targetCommitish)" "$release")"
           if [ "$is_draft" != "true" ] || [ "$target" != "$GITHUB_SHA" ]; then
-            echo "::error::Release $tag already exists but is not a draft for $GITHUB_SHA."
+            echo "::error::Release $tag already exists but is not a draft for $GITHUB_SHA. If no protected tag exists, remove the stale unreleased draft before preparing from current main; otherwise advance the version."
             exit 1
           fi
           verify="$RUNNER_TEMP/existing-extension-candidate"
