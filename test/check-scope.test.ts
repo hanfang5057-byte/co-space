@@ -1142,12 +1142,17 @@ test('product publishers bind required checks to their own artifacts', () => {
     workflow('prepare-dsh'),
     /check-scope\.mts release dsh "\$NPM_TARBALL"[\s\S]+release-manifest\.mts create[\s\S]+release dsh[\s\S]+attest-build-provenance/,
   );
+  const candidateJob = dsh.slice(dsh.indexOf('\n  candidate:'), dsh.indexOf('\n  verify:'));
   const verifyJob = dsh.slice(dsh.indexOf('\n  verify:'), dsh.indexOf('\n  publish:'));
   const publishJob = dsh.slice(dsh.indexOf('\n  publish:'));
   assert.match(
-    verifyJob,
-    /permissions:\n\s+actions: read\n\s+attestations: read\n\s+contents: read\n\s+steps:/,
+    candidateJob,
+    /name: Fetch and verify the DSH candidate[\s\S]+permissions:\n\s+actions: read\n\s+attestations: read\n\s+contents: write\n\s+outputs:/,
   );
+  assert.match(candidateJob, /gh release download "\$TAG"/);
+  assert.match(verifyJob, /needs: candidate\n/);
+  assert.match(verifyJob, /permissions:\n\s+actions: read\n\s+contents: read\n\s+steps:/);
+  assert.doesNotMatch(verifyJob, /gh release download/);
   assert.doesNotMatch(verifyJob, /id-token:\s*write|contents:\s*write|npm publish/);
   assert.match(verifyJob, /check-scope\.mts release dsh "\$NPM_TARBALL"/);
   assert.match(verifyJob, /COSPACE_DSH_RUNTIME_REQUIRED: '1'/);

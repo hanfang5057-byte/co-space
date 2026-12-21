@@ -430,6 +430,17 @@ test('main is the single candidate source and a protected product tag publishes 
   assert.doesNotMatch(publishDsh, /npm run pack:dsh/);
   assert.doesNotMatch(publishDsh, /git tag -a/);
 
+  const dshCandidateJob = /^  candidate:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(publishDsh)?.[1];
+  assert.ok(dshCandidateJob, 'DSH publish workflow must fetch drafts in a dedicated job');
+  assert.match(dshCandidateJob, /contents: write/u);
+  assert.match(dshCandidateJob, /gh release download/u);
+  const dshVerifyJob = /^  verify:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(publishDsh)?.[1];
+  assert.ok(dshVerifyJob);
+  assert.match(dshVerifyJob, /needs: candidate/u);
+  assert.match(dshVerifyJob, /download-artifact/u);
+  assert.doesNotMatch(dshVerifyJob, /contents: write/u);
+  assert.doesNotMatch(dshVerifyJob, /gh release download/u);
+
   const companionCandidate = readFileSync(
     path.join(root, '.github/workflows/build-companion.yml'),
     'utf8',
