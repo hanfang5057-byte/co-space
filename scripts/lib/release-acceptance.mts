@@ -1484,7 +1484,7 @@ interface HostProbeOptions {
 }
 
 /** Boot one real DSH host against an isolated profile containing the candidate tarball. */
-export async function isolatedHostAcceptance(options: HostProbeOptions) {
+async function isolatedHostAcceptance(options: HostProbeOptions) {
   const checks: string[] = [];
   try {
     const home = path.join(options.isolationRoot, 'home');
@@ -1766,24 +1766,21 @@ function runIsolatedHostProbe(
       packageVersion,
       runtime,
     };
-    const script =
-      "const fs = await import('node:fs');" +
-      'const mod = await import(process.env.COSPACE_ACCEPTANCE_MODULE);' +
-      'const result = await mod.isolatedHostAcceptance(JSON.parse(process.env.COSPACE_ACCEPTANCE_OPTIONS));' +
-      'fs.writeSync(1, JSON.stringify(result));' +
-      'process.exit(0);';
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 180000,
-      killSignal: 'SIGKILL',
-      maxBuffer: 16 * 1024 * 1024,
-      env: {
-        ...process.env,
-        COSPACE_ACCEPTANCE_MODULE: import.meta.url,
-        COSPACE_ACCEPTANCE_OPTIONS: JSON.stringify(options),
+    const result = spawnSync(
+      process.execPath,
+      [path.join(root, 'scripts/lib/release-acceptance.mts')],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 180000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 16 * 1024 * 1024,
+        env: {
+          ...process.env,
+          COSPACE_ACCEPTANCE_OPTIONS: JSON.stringify(options),
+        },
       },
-    });
+    );
     const text = (result.stdout ?? '').trim();
     if (result.error || result.status !== 0 || !text) {
       return { ok: false, reason: 'host_runtime_failed', checks: [] };
@@ -2809,4 +2806,11 @@ export function verifyDshEvidence(env: NodeJS.ProcessEnv = process.env) {
     candidate,
     hosts,
   };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const raw = process.env.COSPACE_ACCEPTANCE_OPTIONS;
+  if (raw === undefined) throw new Error('missing_acceptance_options');
+  const result = await isolatedHostAcceptance(JSON.parse(raw));
+  process.stdout.write(JSON.stringify(result));
 }

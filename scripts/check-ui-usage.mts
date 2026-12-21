@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse, type DefaultTreeAdapterMap } from 'parse5';
+import { parse, parseFragment, type DefaultTreeAdapterMap } from 'parse5';
 import postcss from 'postcss';
 import selectors from 'postcss-selector-parser';
 import ts from 'typescript';
@@ -11,8 +11,22 @@ interface Definition {
   rule: Rule;
   path: string;
   symbol: string;
+  external?: string;
 }
 const roots = ['packages/review-ui/src', 'apps/browser-extension', 'adapters/dsh', 'apps/site'];
+// Third-party Milkdown Crepe list-item DOM classes and the exact reviewed
+// selector branches in packages/review-ui/src/space.css that style them.
+const MILKDOWN_COMPATIBILITY_CLASSES = new Set(['bullet', 'children', 'list-item']);
+const REVIEWED_MILKDOWN_SELECTORS = new Set([
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block > .list-item',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet svg',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet::before',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children > p',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > p',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ul',
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ol',
+]);
 const production = (path: string) =>
   roots.some((root) => path.startsWith(root + '/')) &&
   !/(^|\/)(tests?|fixtures|dist|node_modules|scripts|_locales)\/|\.(test|spec|generated)\./.test(
@@ -164,7 +178,33 @@ export function scanUsage(files: Map<string, string>) {
         n.arguments.forEach(read);
       }
     }
+    function markClassValue(value: string, location: string) {
+      for (const token of value.split(/\s+/u)) {
+        if (!token) continue;
+        if (!token.includes('*')) mark('css', token);
+        else if (/[^*]/u.test(token)) dynamic.set('css:' + token, location);
+      }
+    }
+    function htmlClasses(n: ts.Node, raw: string) {
+      if (!raw.includes('<') || !/class/iu.test(raw)) return;
+      const location = path + ':' + (tree.getLineAndCharacterOfPosition(n.getStart()).line + 1);
+      const walk = (node: DefaultTreeAdapterMap['node']) => {
+        if ('attrs' in node)
+          for (const attr of node.attrs)
+            if (attr.name === 'class' && attr.value) markClassValue(attr.value, location);
+        if ('childNodes' in node) node.childNodes.forEach(walk);
+        if ('content' in node) walk(node.content);
+      };
+      walk(parseFragment(raw));
+    }
     function visit(n: ts.Node) {
+      if (ts.isStringLiteralLike(n)) htmlClasses(n, n.text);
+      else if (ts.isTemplateExpression(n)) {
+        htmlClasses(
+          n,
+          n.head.text + n.templateSpans.map((span) => '*' + span.literal.text).join(''),
+        );
+      }
       // A literal in a separate module can flow through an imported map. It
       // warrants review, but is not proof that a UI consumer still exists.
       if (
@@ -209,16 +249,52 @@ export function scanUsage(files: Map<string, string>) {
     if (!production(path)) continue;
     if (path.endsWith('.css')) {
       const classes = new Set<string>();
+      const externalClasses = new Set<string>();
+      const unscopedClasses = new Set<string>();
       postcss.parse(code, { from: path }).walkRules((r) => {
         selectors((root) => {
-          root.walkClasses((c) => {
-            classes.add(c.value);
-          });
+          for (const selector of root.nodes) {
+            const normalized = selector.toString().replace(/\s+/gu, ' ').trim();
+            const reviewed = REVIEWED_MILKDOWN_SELECTORS.has(normalized);
+            const selectorClasses = new Set<string>();
+            selector.walkClasses((c) => {
+              classes.add(c.value);
+              selectorClasses.add(c.value);
+            });
+            for (const value of selectorClasses) {
+              if (!MILKDOWN_COMPATIBILITY_CLASSES.has(value)) continue;
+              if (reviewed) externalClasses.add(value);
+              else unscopedClasses.add(value);
+            }
+          }
         }).processSync(r.selector);
       });
-      for (const symbol of classes) definitions.push({ rule: 'css', path, symbol });
+      for (const symbol of classes) {
+        const external = externalClasses.has(symbol) && !unscopedClasses.has(symbol);
+        definitions.push({
+          rule: 'css',
+          path,
+          symbol,
+          ...(external ? { external: 'Editor DOM' } : {}),
+        });
+      }
     } else if (path.endsWith('.html')) html(parse(code));
     else if (/\.[cm]?[jt]sx?$/.test(path)) source(path, code);
+  }
+  const themeTokens = files.get('packages/review-ui/src/theme/tokens.json');
+  if (themeTokens) {
+    try {
+      const parsed: unknown = JSON.parse(themeTokens);
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        typeof (parsed as { rootClass?: unknown }).rootClass === 'string'
+      )
+        mark('css', (parsed as { rootClass: string }).rootClass);
+    } catch {
+      /* theme contract validation reports malformed tokens separately */
+    }
   }
   const manifest = files.get('apps/browser-extension/manifest.json') ?? '';
   for (const rule of ['review', 'extension'] as const) {
@@ -246,6 +322,7 @@ export function scanUsage(files: Map<string, string>) {
         )
           return { ...d, kind: 'dynamic', evidence: location + ' ' + pattern };
       }
+      if (d.external) return { ...d, kind: 'external', evidence: d.external };
       return { ...d, kind: 'unused', evidence: 'No static production consumer found' };
     });
 }

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { scanUsage } from '../scripts/check-ui-usage.mts';
+import { evaluateResidue, type ResidueFinding } from '../scripts/check-residue.mts';
 
 test('removing the final production consumer reports unchanged definitions in their own namespace', () => {
   const files = new Map([
@@ -127,3 +128,126 @@ test('concatenated translation keys preserve static fragments and the translator
     /extension:popup\.\*/,
   );
 });
+
+const MILKDOWN_BULLET_BRANCH =
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet svg';
+const MILKDOWN_CHILDREN_BRANCH =
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children';
+const MILKDOWN_LIST_ITEM_BRANCH =
+  '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block > .list-item';
+
+const residueGate = (files: Map<string, string>) =>
+  evaluateResidue(
+    scanUsage(files).map((item): ResidueFinding => ({
+      rule: item.rule,
+      path: item.path,
+      symbol: item.symbol,
+      kind: item.kind === 'unused' ? 'blocking' : 'warning',
+      evidence: item.evidence,
+    })),
+  );
+
+test('reviewed Milkdown branches stay advisory while orphan CoSpace classes block', () => {
+  const files = new Map([
+    [
+      'packages/review-ui/src/space.css',
+      `${MILKDOWN_BULLET_BRANCH} {} ${MILKDOWN_CHILDREN_BRANCH} {} ${MILKDOWN_LIST_ITEM_BRANCH} {} .space-orphan {}`,
+    ],
+  ]);
+  const results = scanUsage(files);
+  assert.deepEqual(
+    results
+      .filter((item) => ['bullet', 'children', 'list-item'].includes(item.symbol))
+      .map((item) => [item.symbol, item.kind])
+      .sort(),
+    [
+      ['bullet', 'external'],
+      ['children', 'external'],
+      ['list-item', 'external'],
+    ],
+  );
+  const gate = residueGate(files);
+  assert.equal(gate.ok, false);
+  assert.ok(gate.problems.some((problem) => problem.includes('space-orphan')));
+});
+
+test('runtime-emitted HTML classes and the theme root class count as production consumers', () => {
+  const results = scanUsage(
+    new Map([
+      [
+        'packages/review-ui/src/render.ts',
+        'export const html = `<pre class="space-code-block"><input class=\'space-task-checkbox\'></pre><code class="language-${lang} space-src">${body}</code>`;',
+      ],
+      ['packages/review-ui/src/theme/tokens.json', '{"rootClass":"cospace-theme"}'],
+      [
+        'packages/review-ui/src/theme/base.css',
+        ':where(.cospace-theme) { color:red } .space-code-block{} .space-task-checkbox{} .space-src{} .language-js{} .space-orphan{}',
+      ],
+    ]),
+  );
+  assert.deepEqual(
+    results
+      .filter((r) => r.rule === 'css')
+      .map((r) => [r.symbol, r.kind])
+      .sort(),
+    [
+      ['language-js', 'dynamic'],
+      ['space-orphan', 'unused'],
+    ],
+  );
+});
+
+test('data-class and plain text lookalikes do not count as HTML consumers', () => {
+  const results = scanUsage(
+    new Map([
+      [
+        'packages/review-ui/src/render.ts',
+        `export const markup = \`<div data-class="space-orphan" class="space-real">class="space-quoted"</div>\`;
+         export const shadow = '<span data-class="space-orphan"></span>';
+         export const text = 'class="space-quoted"';`,
+      ],
+      [
+        'packages/review-ui/src/space.css',
+        '.space-orphan { color:red } .space-quoted { color:blue } .space-real { color:green }',
+      ],
+    ]),
+  );
+  assert.deepEqual(results.map((item) => [item.symbol, item.kind]).sort(), [
+    ['space-orphan', 'unused'],
+    ['space-quoted', 'unused'],
+  ]);
+});
+
+const unreviewedMilkdownCases: ReadonlyArray<readonly [string, string, string]> = [
+  ['global same-name rule', `${MILKDOWN_BULLET_BRANCH} {} .bullet {}`, 'bullet'],
+  ['comma branch', `${MILKDOWN_BULLET_BRANCH}, .bullet { color:red }`, 'bullet'],
+  ['sibling combinator', '.milkdown + .bullet { color:red }', 'bullet'],
+  ['negated editor marker', ':not(.milkdown) .bullet { color:red }', 'bullet'],
+  [':is() nested occurrence', `${MILKDOWN_BULLET_BRANCH} {} :is(.bullet) { color:red }`, 'bullet'],
+  [
+    ':where() nested occurrence',
+    `${MILKDOWN_BULLET_BRANCH} {} :where(.milkdown .bullet) { color:red }`,
+    'bullet',
+  ],
+  [
+    'outside editor ancestor',
+    `${MILKDOWN_BULLET_BRANCH} {} .orphan .milkdown .bullet { color:red }`,
+    'bullet',
+  ],
+  [
+    'mixed reviewed and unreviewed rules',
+    `${MILKDOWN_CHILDREN_BRANCH} {} .children { color:red }`,
+    'children',
+  ],
+];
+
+for (const [label, css, symbol] of unreviewedMilkdownCases) {
+  test(`unreviewed Milkdown-like rule fails the final residue gate: ${label}`, () => {
+    const gate = residueGate(new Map([['packages/review-ui/src/space.css', css]]));
+    assert.equal(gate.ok, false);
+    assert.ok(
+      gate.problems.some((problem) => problem.includes(symbol)),
+      JSON.stringify(gate.problems),
+    );
+  });
+}

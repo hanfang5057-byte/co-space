@@ -10,8 +10,6 @@
     "./change-feed": "./change-feed.ts"
   },
   "dependencies": {
-    "@cospace/adapter-contract": "0.0.0",
-    "@cospace/diagnostics": "0.0.0",
     "@cospace/id": "0.0.0"
   }
 }
