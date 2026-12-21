@@ -129,3 +129,17 @@ JSON 记录 SHA、宿主版本和各阶段断言，不记录登录链接、Cooki
 缺少宿主、版本不符或同一运行正在执行会返回 blocked。正常退出自动回收。
 强制中断后用 `npm run -s acceptance -- cleanup-dsh 184 "$sha" smoke-1` 清理，
 若返回 host_busy，等待宿主退出后重试。为其他宿主场景选用不同的运行 ID。
+
+## 扩展备份跨档案验收
+
+配置上述 `COSPACE_E2E_CHROME` 并确保有 `unzip`，在仓库根目录运行
+
+```sh
+npm run build:browser-extension
+node scripts/e2e-profile-backup.mts
+```
+
+脚本从构建的 ZIP 加载扩展，用临时源档案生成含 Unicode 正文、文件夹和批注的文档，
+从界面下载后通过目标档案的文件选择控件恢复。单文件场景只选择唯一的数据文件，
+多分片场景连同清单逆序选择。脚本对比重启前后的全部备份存储内容，验证重复导入被拒绝，
+并检查缺块、同长度篡改和收到首块后中断均未写入。任一场景失败时返回非零。
