@@ -1753,6 +1753,10 @@
     "name": "extension_popup_prompt_developmentConfigureText",
     "placeholders": []
   },
+  "extension.popup.prompt.developmentConfigureCodexText": {
+    "name": "extension_popup_prompt_developmentConfigureCodexText",
+    "placeholders": []
+  },
   "extension.popup.copy.configurePromptCopied": {
     "name": "extension_popup_copy_configurePromptCopied",
     "placeholders": []

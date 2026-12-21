@@ -34,6 +34,15 @@ import {
 } from '../scripts/lib/browser-extension-dev-session.mts';
 import { browserHostLocations } from '../scripts/lib/browser-extension-dev-host.mts';
 import { DEBUG_NATIVE_HOST_NAME } from '../apps/browser-extension/native-host-config.ts';
+import {
+  DEV_AGENT_IDS,
+  DEV_SERVER_NAME,
+  agentConfigPath,
+  configureDailyAgent,
+  prepareIsolatedAgentConfigs,
+  restoreDailyAgent,
+} from '../scripts/lib/browser-extension-dev-agent-mcp.mts';
+import { parse as parseToml } from 'smol-toml';
 
 const desired = cospaceReviewSkill();
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -296,6 +305,7 @@ test(
       await mkdir(path.dirname(file), { recursive: true });
     await copyFile('scripts/configure-workbuddy-browser-mcp.mts', script);
     await mkdir(path.join(home, 'scripts/lib'), { recursive: true });
+    await symlink(path.resolve('node_modules'), path.join(home, 'node_modules'));
     await copyFile(
       'scripts/lib/browser-extension-dev-session.mts',
       path.join(home, 'scripts/lib/browser-extension-dev-session.mts'),
@@ -303,6 +313,10 @@ test(
     await copyFile(
       'scripts/lib/browser-extension-dev-host.mts',
       path.join(home, 'scripts/lib/browser-extension-dev-host.mts'),
+    );
+    await copyFile(
+      'scripts/lib/browser-extension-dev-agent-mcp.mts',
+      path.join(home, 'scripts/lib/browser-extension-dev-agent-mcp.mts'),
     );
     await symlink(path.resolve('packages'), path.join(home, 'packages'));
     await symlink(
@@ -348,11 +362,19 @@ test(
       );
       for (const relative of [
         '.workbuddy/mcp.json',
+        '.claude.json',
+        '.cursor/mcp.json',
+        '.codex/config.toml',
         `chrome/NativeMessagingHosts/${DEBUG_NATIVE_HOST_NAME}.json`,
       ])
         assert.ok(
           (await readFile(path.join(dir, relative), 'utf8')).includes(path.join(dir, 'companion')),
         );
+      assert.ok(
+        (await readFile(path.join(dir, '.codex/config.toml'), 'utf8')).includes(
+          '[mcp_servers."cospace-browser-test"]',
+        ),
+      );
       const hostManifest = JSON.parse(
         await readFile(
           path.join(dir, 'chrome/NativeMessagingHosts', `${DEBUG_NATIVE_HOST_NAME}.json`),
@@ -362,6 +384,7 @@ test(
       assert.equal(hostManifest.name, DEBUG_NATIVE_HOST_NAME);
       const launcher = await readFile(path.join(dir, 'companion'), 'utf8');
       assert.ok(launcher.includes(`COSPACE_AGENT_HOME='${home}'`));
+      assert.ok(launcher.includes(`COSPACE_DEV_CONFIGURE_SCRIPT='${script}'`));
       assert.ok(launcher.includes('COSPACE_DEV_SESSION='));
       assert.ok(launcher.includes(extensionDevSessionPath(home)));
       assert.equal(await readFile(config, 'utf8'), initial);
@@ -403,6 +426,20 @@ test(
       ),
     ) as { path?: unknown };
     assert.equal(registeredHost.path, configured.mcpServers?.['cospace-browser-test']?.command);
+    // The generic agent flag uses the same backup/restore flow for Codex TOML.
+    const codexConfig = path.join(home, '.codex/config.toml');
+    const codexInitial =
+      '# keep this comment\n[mcp_servers.cospace]\ncommand = "/opt/cospace-companion"\nargs = ["mcp", "--agent", "codex"]\n\n[mcp_servers.other]\ncommand = "/opt/other"\n';
+    await mkdir(path.dirname(codexConfig), { recursive: true });
+    await writeFile(codexConfig, codexInitial);
+    assert.equal(run('--agent', 'codex').status, 0);
+    const codexConfigured = await readFile(codexConfig, 'utf8');
+    assert.ok(codexConfigured.startsWith(codexInitial));
+    assert.ok(codexConfigured.includes('[mcp_servers."cospace-browser-test"]'));
+    assert.ok(codexConfigured.includes(path.join(devHome, 'companion')));
+    assert.notEqual(run('--agent', 'codex').status, 0);
+    assert.equal(run('--restore', '--agent', 'codex').status, 0);
+    assert.equal(await readFile(codexConfig, 'utf8'), codexInitial);
     // Re-running setup (as on a watcher restart) keeps the same stable HOME
     // and launcher, so the configured WorkBuddy command stays aligned.
     const launcherBefore = await readFile(path.join(devHome, 'companion'), 'utf8');
@@ -419,5 +456,67 @@ test(
     assert.equal(await readFile(config, 'utf8'), 'user edit');
     assert.equal(await readFile(host, 'utf8'), 'managed');
     assert.equal(await readFile(skill, 'utf8'), 'edited');
+  },
+);
+
+test(
+  'development agent setup restores daily configs and preserves concurrent edits',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const devHome = await mkdtemp(path.join(tempRoot, 'cospace-dev-agent-home-'));
+    const realHome = await mkdtemp(path.join(tempRoot, 'cospace-real-agent-home-'));
+    t.after(() => rm(devHome, { recursive: true, force: true }));
+    t.after(() => rm(realHome, { recursive: true, force: true }));
+    const launcher = path.join(devHome, 'companion');
+    await writeFile(launcher, '#!/bin/sh\n', { mode: 0o700 });
+    await prepareIsolatedAgentConfigs(devHome, launcher);
+    for (const agent of DEV_AGENT_IDS) {
+      const isolated = await readFile(agentConfigPath(devHome, agent), 'utf8');
+      assert.ok(isolated.includes(launcher));
+      assert.ok(isolated.includes(DEV_SERVER_NAME));
+    }
+    const codexConfig = agentConfigPath(realHome, 'codex');
+    await mkdir(path.dirname(codexConfig), { recursive: true });
+    const codexOriginal =
+      '# keep this comment\n[mcp_servers.cospace]\ncommand = "/opt/cospace-companion"\nargs = ["mcp", "--agent", "codex"]\n\n[mcp_servers.other]\ncommand = "/opt/other"\n';
+    await writeFile(codexConfig, codexOriginal);
+    const workbuddyConfig = agentConfigPath(realHome, 'workbuddy');
+    await mkdir(path.dirname(workbuddyConfig), { recursive: true });
+    const workbuddyOriginal =
+      '{\n  "mcpServers": {\n    "cospace": { "command": "/opt/cospace-companion", "args": ["mcp", "--agent", "workbuddy"] },\n    "other": { "command": "/opt/other" }\n  }\n}\n';
+    await writeFile(workbuddyConfig, workbuddyOriginal);
+
+    await configureDailyAgent({ home: realHome, agent: 'codex', launcher });
+    const codexParsed = parseToml(await readFile(codexConfig, 'utf8')) as {
+      mcp_servers: Record<string, { command: string; args: string[] }>;
+    };
+    assert.equal(codexParsed.mcp_servers[DEV_SERVER_NAME]?.command, launcher);
+    assert.deepEqual(codexParsed.mcp_servers[DEV_SERVER_NAME]?.args, ['mcp', '--agent', 'codex']);
+    assert.equal(codexParsed.mcp_servers.cospace?.command, '/opt/cospace-companion');
+    assert.equal(codexParsed.mcp_servers.other?.command, '/opt/other');
+    await configureDailyAgent({ home: realHome, agent: 'workbuddy', launcher });
+    const workbuddyParsed = JSON.parse(await readFile(workbuddyConfig, 'utf8')) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    assert.equal(workbuddyParsed.mcpServers[DEV_SERVER_NAME]?.command, launcher);
+    assert.equal(workbuddyParsed.mcpServers.cospace?.command, '/opt/cospace-companion');
+    assert.equal(workbuddyParsed.mcpServers.other?.command, '/opt/other');
+    await assert.rejects(configureDailyAgent({ home: realHome, agent: 'codex', launcher }));
+
+    // Stopping the watcher removes the launcher; restore still brings back the original bytes.
+    await rm(launcher);
+    await restoreDailyAgent({ home: realHome, agent: 'codex' });
+    await restoreDailyAgent({ home: realHome, agent: 'workbuddy' });
+    assert.equal(await readFile(codexConfig, 'utf8'), codexOriginal);
+    assert.equal(await readFile(workbuddyConfig, 'utf8'), workbuddyOriginal);
+    await assert.rejects(stat(`${codexConfig}.cospace-debug`));
+    await assert.rejects(stat(`${workbuddyConfig}.cospace-debug`));
+
+    // A concurrent edit is never overwritten; the backup remains for manual removal.
+    await configureDailyAgent({ home: realHome, agent: 'codex', launcher });
+    await writeFile(codexConfig, (await readFile(codexConfig, 'utf8')) + '# parallel edit\n');
+    await assert.rejects(restoreDailyAgent({ home: realHome, agent: 'codex' }), /changed/);
+    assert.ok((await readFile(codexConfig, 'utf8')).includes('# parallel edit'));
+    assert.equal(await readFile(`${codexConfig}.cospace-debug/original`, 'utf8'), codexOriginal);
   },
 );

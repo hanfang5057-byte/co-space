@@ -68,18 +68,27 @@ const promptCopiedKey: Record<PromptKind, string> = {
  */
 const agentPrompt = (kind: PromptKind, agent: string | null = null): string => {
   const executable = companionExecutable ?? '<executable>';
+  const script = developmentConfigureScript ?? '<configure-script>';
+  const home = developmentHome ?? '<dev-home>';
   const key =
     development && kind === 'configure'
-      ? 'popup.prompt.developmentConfigureText'
+      ? agent === 'codex'
+        ? 'popup.prompt.developmentConfigureCodexText'
+        : 'popup.prompt.developmentConfigureText'
       : promptTextKey[kind];
   return t(key, { extensionId })
     .replaceAll('<executable>', executable)
+    .replaceAll('<configure-script>', script)
+    .replaceAll('<dev-home>', home)
     .replaceAll('<你的名字>', agent ?? '<你的名字>')
     .replaceAll('<your-name>', agent ?? '<your-name>');
 };
 
 /** Connector path reported by the host, used to fill `<executable>` in prompts. */
 let companionExecutable: string | null = null;
+/** Development helper script and isolated home reported by the host. */
+let developmentConfigureScript: string | null = null;
+let developmentHome: string | null = null;
 
 function connectionHint(code: string | undefined): string {
   switch (code) {
@@ -427,6 +436,14 @@ function PopupApp() {
       companionExecutable =
         isRecord(raw) && isRecord(raw.result) && typeof raw.result.executable === 'string'
           ? raw.result.executable
+          : null;
+      developmentConfigureScript =
+        isRecord(raw) && isRecord(raw.result) && typeof raw.result.configureScript === 'string'
+          ? raw.result.configureScript
+          : null;
+      developmentHome =
+        isRecord(raw) && isRecord(raw.result) && typeof raw.result.developmentHome === 'string'
+          ? raw.result.developmentHome
           : null;
       // A request the worker does not answer arrives as `undefined`; that is a
       // failure, not an empty inventory.
