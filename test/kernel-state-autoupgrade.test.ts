@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { SpaceService } from '../packages/storage-sqlite/src/space-service.ts';
+import { SpaceService } from './support/legacy-sqlite/space-service.ts';
 import { SqliteReviewStorage } from '../packages/storage-sqlite/src/review-storage.ts';
 import { readDataState } from '../packages/storage-sqlite/src/data-state.ts';
 import { ReviewKernel } from '../packages/review-core/index.ts';
