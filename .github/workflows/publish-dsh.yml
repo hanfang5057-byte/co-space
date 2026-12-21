@@ -14,13 +14,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify the DSH candidate on isolated hosts
+  candidate:
+    # Draft releases are visible only to tokens with repository write access.
+    # This job only downloads and checks candidate bytes; it does not execute them.
+    name: Fetch and verify the DSH candidate
     runs-on: ubuntu-latest
     permissions:
       actions: read
       attestations: read
-      contents: read
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -90,8 +95,33 @@ jobs:
               "$GITHUB_REPOSITORY" .github/workflows/prepare-dsh.yml \
               refs/heads/main "$GITHUB_SHA"
           done < "$RUNNER_TEMP/dsh-assets.txt"
-          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
-        id: candidate
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: dsh-candidate
+          path: ${{ runner.temp }}/dsh-candidate/*
+          if-no-files-found: error
+          retention-days: 1
+  verify:
+    name: Verify the DSH candidate on isolated hosts
+    needs: candidate
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: dsh-candidate
+          path: ${{ runner.temp }}/dsh-candidate
       - name: Resolve the supported DSH hosts for candidate verification
         id: hosts
         shell: bash
@@ -218,9 +248,9 @@ jobs:
           COSPACE_DSH_DEPENDENCY_ROOT: ${{ runner.temp }}/dsh-plugin-deps
           COSPACE_DSH_SHA: ${{ steps.host-runtimes.outputs.floor_sha }}
           COSPACE_DSH_ROLE: minimum
-          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          COSPACE_RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ runner.temp }}/dsh-candidate/dsh-plugin-space-v${{ needs.candidate.outputs.version }}.tgz
         run: |
           node scripts/check-scope.mts release dsh "$NPM_TARBALL" > "$RUNNER_TEMP/dsh-floor-report.json"
           cat "$RUNNER_TEMP/dsh-floor-report.json"
@@ -237,20 +267,20 @@ jobs:
           COSPACE_DSH_DEPENDENCY_ROOT: ${{ runner.temp }}/dsh-plugin-deps
           COSPACE_DSH_SHA: ${{ steps.host-runtimes.outputs.current_sha }}
           COSPACE_DSH_ROLE: current
-          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          COSPACE_RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
+          NPM_TARBALL: ${{ runner.temp }}/dsh-candidate/dsh-plugin-space-v${{ needs.candidate.outputs.version }}.tgz
         run: |
           node scripts/check-scope.mts release dsh "$NPM_TARBALL" > "$RUNNER_TEMP/dsh-current-report.json"
           cat "$RUNNER_TEMP/dsh-current-report.json"
       - name: Bind both host acceptances to the exact candidate bytes
         shell: bash
         env:
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
-          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          COSPACE_RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          NPM_TARBALL: ${{ runner.temp }}/dsh-candidate/dsh-plugin-space-v${{ needs.candidate.outputs.version }}.tgz
+          COSPACE_RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
+          COSPACE_RELEASE_TAG: ${{ needs.candidate.outputs.tag }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate }}/release-candidate.json
+          COSPACE_RELEASE_MANIFEST: ${{ runner.temp }}/dsh-candidate/release-candidate.json
           COSPACE_DSH_FLOOR_REPORT: ${{ runner.temp }}/dsh-floor-report.json
           COSPACE_DSH_CURRENT_REPORT: ${{ runner.temp }}/dsh-current-report.json
           COSPACE_DSH_EVIDENCE_OUTPUT: ${{ runner.temp }}/dsh-evidence.json
@@ -261,11 +291,11 @@ jobs:
       - name: Verify the bound host evidence against the exact candidate bytes
         shell: bash
         env:
-          NPM_TARBALL: ${{ steps.candidate.outputs.candidate }}/dsh-plugin-space-v${{ steps.version.outputs.version }}.tgz
-          COSPACE_RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          COSPACE_RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          NPM_TARBALL: ${{ runner.temp }}/dsh-candidate/dsh-plugin-space-v${{ needs.candidate.outputs.version }}.tgz
+          COSPACE_RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
+          COSPACE_RELEASE_TAG: ${{ needs.candidate.outputs.tag }}
           COSPACE_RELEASE_COMMIT: ${{ github.sha }}
-          COSPACE_RELEASE_MANIFEST: ${{ steps.candidate.outputs.candidate }}/release-candidate.json
+          COSPACE_RELEASE_MANIFEST: ${{ runner.temp }}/dsh-candidate/release-candidate.json
           COSPACE_DSH_EVIDENCE: ${{ runner.temp }}/dsh-evidence.json
         run: node --input-type=module -e "import { verifyDshEvidence } from './scripts/lib/release-acceptance.mts'; verifyDshEvidence();"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
