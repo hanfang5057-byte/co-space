@@ -18,6 +18,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+/// Environment variable naming the real user home for a debug Host's inventory.
+pub const AGENT_HOME_ENV: &str = "COSPACE_AGENT_HOME";
+
+/// Environment variable naming the development Agent configuration helper script.
+pub const CONFIGURE_SCRIPT_ENV: &str = "COSPACE_DEV_CONFIGURE_SCRIPT";
+
 /// Upper bound for one configuration file read.
 ///
 /// Real files are a few kilobytes; the cap keeps a runaway file from turning a
@@ -77,34 +83,94 @@ const TARGETS: [Target; 4] = [
 struct Observed {
     /// The Agent's directory or configuration exists.
     installed: bool,
-    /// Its MCP configuration carries a `cospace` server.
+    /// Its MCP configuration carries a `cospace` server for this environment.
     configured: bool,
     /// That entry passes `--agent`, so the session will have a label.
     labelled: bool,
+}
+
+/// Which CoSpace environment an Agent entry must target.
+#[derive(Clone, Copy)]
+enum Flavor<'a> {
+    /// An installed release build; entries pointing at a dev launcher do not count.
+    Release,
+    /// A development Host; only entries pointing at this session's launcher count.
+    Development { launcher: Option<&'a Path> },
 }
 
 /// Report every known Agent as `{ id, installed, configured, labelled }`.
 ///
 /// Returns an empty list when the home directory cannot be resolved: the popup
 /// then falls back to its session history instead of inventing results.
-pub fn report() -> Value {
-    let agents = crate::paths::home_directory()
-        .map(|home| report_from(&home))
+pub fn report(development: bool) -> Value {
+    let launcher = if development {
+        crate::paths::home_directory().map(|home| home.join("companion"))
+    } else {
+        None
+    };
+    let flavor = if development {
+        Flavor::Development {
+            launcher: launcher.as_deref(),
+        }
+    } else {
+        Flavor::Release
+    };
+    let agents = inventory_home(development)
+        .map(|home| report_from(&home, flavor))
         .unwrap_or_default();
-    // The popup pastes this path into the setup text, so the Agent does not have
-    // to search for the binary.
-    let executable = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.to_str().map(str::to_owned));
-    json!({ "agents": agents, "executable": executable })
+    // A development Host must advertise its launcher, which carries the isolated
+    // HOME and session lease, instead of the raw debug binary behind it.
+    let executable = if development {
+        launcher.and_then(|path| path.to_str().map(str::to_owned))
+    } else {
+        std::env::current_exe()
+            .ok()
+            .and_then(|path| path.to_str().map(str::to_owned))
+    };
+    let configure_script = if development {
+        std::env::var_os(CONFIGURE_SCRIPT_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .and_then(|path| path.to_str().map(str::to_owned))
+    } else {
+        None
+    };
+    let development_home = if development {
+        crate::paths::home_directory().and_then(|path| path.to_str().map(str::to_owned))
+    } else {
+        None
+    };
+    json!({
+        "agents": agents,
+        "executable": executable,
+        "configureScript": configure_script,
+        "developmentHome": development_home,
+    })
+}
+
+/// Pick the home whose Agent configuration files should be read.
+///
+/// A development Host runs with an isolated HOME so it never touches release
+/// paths, but its popup still describes the Agents the user actually runs.
+fn inventory_home(development: bool) -> Option<PathBuf> {
+    let real_home = if development {
+        std::env::var_os(AGENT_HOME_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    } else {
+        None
+    };
+    real_home.or_else(crate::paths::home_directory)
 }
 
 /// Report every known Agent for an explicit home directory.
-fn report_from(home: &Path) -> Vec<Value> {
+fn report_from(home: &Path, flavor: Flavor<'_>) -> Vec<Value> {
     TARGETS
         .iter()
         .map(|target| {
-            let observed = observe(home, target);
+            let observed = observe(home, target, flavor);
             json!({
                 "id": target.id,
                 "installed": observed.installed,
@@ -116,13 +182,13 @@ fn report_from(home: &Path) -> Vec<Value> {
 }
 
 /// Observe one Agent without exposing anything it stores.
-fn observe(home: &Path, target: &Target) -> Observed {
+fn observe(home: &Path, target: &Target, flavor: Flavor<'_>) -> Observed {
     let config_path: PathBuf = home.join(target.config);
     let installed = home.join(target.home).exists() || config_path.exists();
     let text = read_bounded(&config_path);
     let entry = text.as_deref().and_then(|source| match target.kind {
-        ConfigKind::Json => json_entry(source),
-        ConfigKind::Toml => toml_entry(source),
+        ConfigKind::Json => json_entry(source, flavor),
+        ConfigKind::Toml => toml_entry(source, flavor),
     });
     Observed {
         installed,
@@ -148,75 +214,76 @@ fn is_cospace_server(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("cospace")
 }
 
-/// The CoSpace entry of a JSON configuration's `mcpServers`.
-fn json_entry(source: &str) -> Option<Value> {
+/// The CoSpace entry of a JSON configuration's `mcpServers` for this environment.
+fn json_entry(source: &str, flavor: Flavor<'_>) -> Option<Value> {
     let document: Value = serde_json::from_str(source).ok()?;
     let servers = document.get("mcpServers")?.as_object()?;
     servers
         .iter()
-        .find(|(name, _)| is_cospace_server(name))
-        .map(|(_, entry)| entry.clone())
+        .filter(|(name, _)| is_cospace_server(name))
+        .map(|(_, entry)| entry)
+        .find(|entry| entry_matches_flavor(entry, flavor))
+        .cloned()
 }
 
-/// The `[mcp_servers.<name>]` table of a TOML configuration.
+/// Whether one parsed entry targets the environment being inspected.
+fn entry_matches_flavor(entry: &Value, flavor: Flavor<'_>) -> bool {
+    entry
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|command| command_matches_flavor(command, flavor))
+}
+
+/// Match an entry command against the current build's installation path.
+fn command_matches_flavor(command: &str, flavor: Flavor<'_>) -> bool {
+    match flavor {
+        Flavor::Release => !is_development_launcher(command),
+        Flavor::Development {
+            launcher: Some(launcher),
+        } => Path::new(command) == launcher,
+        Flavor::Development { launcher: None } => false,
+    }
+}
+
+/// Whether a command points at the generated development launcher.
+fn is_development_launcher(command: &str) -> bool {
+    let path = Path::new(command);
+    path.file_name().and_then(|name| name.to_str()) == Some("companion")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("cospace-dev-"))
+}
+
+/// The CoSpace table of a TOML configuration for this environment.
 ///
-/// This is a section scan rather than a TOML parse: the report only needs the
-/// entry's `args`, and a full parser would be a dependency for one question.
-fn toml_entry(source: &str) -> Option<Value> {
-    let mut inside = false;
-    let mut args: Option<Vec<String>> = None;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            inside = trimmed
-                .strip_prefix("[mcp_servers.")
-                .and_then(|rest| rest.split(']').next())
-                .is_some_and(is_cospace_server);
-            if !inside && args.is_some() {
-                break;
+/// A real TOML parser handles quoted table names and string escapes without
+/// guessing at the surrounding file.
+fn toml_entry(source: &str, flavor: Flavor<'_>) -> Option<Value> {
+    let document: toml::Value = toml::from_str(source).ok()?;
+    let servers = document.get("mcp_servers")?.as_table()?;
+    servers
+        .iter()
+        .filter(|(name, _)| is_cospace_server(name))
+        .find_map(|(_, server)| {
+            let table = server.as_table()?;
+            let command = table.get("command")?.as_str()?;
+            if !command_matches_flavor(command, flavor) {
+                return None;
             }
-            continue;
-        }
-        if !inside {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("args") {
-            let Some(rest) = rest.trim_start().strip_prefix('=') else {
-                continue;
-            };
-            args = Some(toml_strings(rest));
-        }
-    }
-    args.map(|values| json!({ "args": values }))
-}
-
-/// Extract the string literals of one TOML array, stopping at the closing bracket.
-fn toml_strings(source: &str) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut current: Option<String> = None;
-    let mut quote: Option<char> = None;
-    for character in source.chars() {
-        match (quote, character) {
-            (None, '"' | '\'') => {
-                quote = Some(character);
-                current = Some(String::new());
+            let mut value = serde_json::Map::new();
+            value.insert("command".into(), Value::String(command.to_string()));
+            if let Some(args) = table.get("args").and_then(toml::Value::as_array) {
+                let args: Vec<String> = args
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                value.insert("args".into(), json!(args));
             }
-            (Some(open), close) if open == close => {
-                quote = None;
-                if let Some(value) = current.take() {
-                    values.push(value);
-                }
-            }
-            (Some(_), other) => {
-                if let Some(value) = current.as_mut() {
-                    value.push(other);
-                }
-            }
-            (None, ']') => break,
-            (None, _) => {}
-        }
-    }
-    values
+            Some(Value::Object(value))
+        })
 }
 
 /// Whether a server entry passes the `--agent` label.
@@ -264,7 +331,7 @@ mod tests {
             ".claude.json",
             r#"{"mcpServers":{"cospace":{"command":"x","args":["mcp","--agent","claude-code"]}}}"#,
         );
-        let report = report_from(&home);
+        let report = report_from(&home, Flavor::Release);
         assert!(field(&report, "claude-code", "installed"));
         assert!(field(&report, "claude-code", "configured"));
         assert!(field(&report, "claude-code", "labelled"));
@@ -280,7 +347,7 @@ mod tests {
             ".workbuddy/mcp.json",
             r#"{"mcpServers":{"cospace":{"command":"x","args":["mcp"]}}}"#,
         );
-        let report = report_from(&home);
+        let report = report_from(&home, Flavor::Release);
         assert!(field(&report, "workbuddy", "configured"));
         assert!(!field(&report, "workbuddy", "labelled"));
     }
@@ -293,7 +360,7 @@ mod tests {
             ".workbuddy/mcp.json",
             r#"{"mcpServers":{"cospace-browser-test":{"command":"x","args":["mcp","--agent","workbuddy"]}}}"#,
         );
-        let report = report_from(&home);
+        let report = report_from(&home, Flavor::Release);
         assert!(field(&report, "workbuddy", "configured"));
         assert!(field(&report, "workbuddy", "labelled"));
     }
@@ -306,7 +373,7 @@ mod tests {
             ".cursor/mcp.json",
             r#"{"mcpServers":{"other":{"command":"x","args":["--agent","cursor"]}}}"#,
         );
-        let report = report_from(&home);
+        let report = report_from(&home, Flavor::Release);
         assert!(field(&report, "cursor", "installed"));
         assert!(!field(&report, "cursor", "configured"));
     }
@@ -319,7 +386,7 @@ mod tests {
             ".codex/config.toml",
             "[mcp_servers.cospace]\ncommand = \"x\"\nargs = [\"mcp\", \"--agent\", \"codex\"]\n\n[mcp_servers.cospace.env]\nKEY = \"value\"\n",
         );
-        let report = report_from(&home);
+        let report = report_from(&home, Flavor::Release);
         assert!(field(&report, "codex", "configured"));
         assert!(field(&report, "codex", "labelled"));
     }
@@ -328,7 +395,7 @@ mod tests {
     fn an_unreadable_config_is_not_reported_as_configured() {
         let home = home("broken");
         write(&home, ".claude.json", "{ not json");
-        let report = report_from(&home);
+        let report = report_from(&home, Flavor::Release);
         assert!(field(&report, "claude-code", "installed"));
         assert!(!field(&report, "claude-code", "configured"));
     }
@@ -341,7 +408,7 @@ mod tests {
             ".claude.json",
             r#"{"mcpServers":{"cospace":{"command":"secret","args":["mcp"],"env":{"TOKEN":"hunter2"}}}}"#,
         );
-        let report = report_from(&home);
+        let report = report_from(&home, Flavor::Release);
         let claude = report
             .iter()
             .find(|agent| agent["id"] == "claude-code")
@@ -353,7 +420,89 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, ["id", "installed", "configured", "labelled"]);
-        assert!(report_from(&home).len() == 4);
+        assert!(report_from(&home, Flavor::Release).len() == 4);
         assert!(!claude.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn development_counts_only_entries_for_its_launcher() {
+        let home = home("dev-flavor");
+        let launcher = PathBuf::from("/tmp/cospace-dev-0123456789abcdef/companion");
+        write(
+            &home,
+            ".workbuddy/mcp.json",
+            r#"{"mcpServers":{"cospace":{"command":"/Users/person/.cospace-companion/bin/cospace-companion","args":["mcp","--agent","workbuddy"]}}}"#,
+        );
+        let release_only = report_from(
+            &home,
+            Flavor::Development {
+                launcher: Some(&launcher),
+            },
+        );
+        assert!(!field(&release_only, "workbuddy", "configured"));
+
+        write(
+            &home,
+            ".workbuddy/mcp.json",
+            r#"{"mcpServers":{"cospace":{"command":"/Users/person/.cospace-companion/bin/cospace-companion","args":["mcp","--agent","workbuddy"]},"cospace-browser-test":{"command":"/tmp/cospace-dev-0123456789abcdef/companion","args":["mcp","--agent","workbuddy"]}}}"#,
+        );
+        let configured = report_from(
+            &home,
+            Flavor::Development {
+                launcher: Some(&launcher),
+            },
+        );
+        assert!(field(&configured, "workbuddy", "configured"));
+        assert!(field(&configured, "workbuddy", "labelled"));
+    }
+
+    #[test]
+    fn release_ignores_development_launcher_entries() {
+        let home = home("release-flavor");
+        write(
+            &home,
+            ".codex/config.toml",
+            "[mcp_servers.\"cospace-browser-test\"]\ncommand = \"/tmp/cospace-dev-0123456789abcdef/companion\"\nargs = [\"mcp\", \"--agent\", \"codex\"]\n",
+        );
+        let dev_only = report_from(&home, Flavor::Release);
+        assert!(!field(&dev_only, "codex", "configured"));
+
+        write(
+            &home,
+            ".codex/config.toml",
+            "[mcp_servers.\"cospace-browser-test\"]\ncommand = \"/tmp/cospace-dev-0123456789abcdef/companion\"\nargs = [\"mcp\", \"--agent\", \"codex\"]\n\n[mcp_servers.cospace]\ncommand = \"/Users/person/.cospace-companion/bin/cospace-companion\"\nargs = [\"mcp\", \"--agent\", \"codex\"]\n",
+        );
+        let configured = report_from(&home, Flavor::Release);
+        assert!(field(&configured, "codex", "configured"));
+        assert!(field(&configured, "codex", "labelled"));
+    }
+
+    #[test]
+    fn development_and_release_read_their_own_toml_entries_from_one_document() {
+        let home = home("toml-flavors");
+        let launcher = PathBuf::from("/tmp/cospace-dev-0123456789abcdef/companion");
+        write(
+            &home,
+            ".codex/config.toml",
+            "[mcp_servers.cospace]\ncommand = \"/Users/person/.cospace-companion/bin/cospace-companion\"\nargs = [\"mcp\", \"--agent\", \"codex\"]\n\n[mcp_servers.\"cospace-browser-test\"]\ncommand = \"/tmp/cospace-dev-0123456789abcdef/companion\"\nargs = [\"mcp\", \"--agent\", \"codex\"]\n",
+        );
+        let dev = report_from(
+            &home,
+            Flavor::Development {
+                launcher: Some(&launcher),
+            },
+        );
+        assert!(field(&dev, "codex", "configured"));
+        assert!(field(&dev, "codex", "labelled"));
+        let release = report_from(&home, Flavor::Release);
+        assert!(field(&release, "codex", "configured"));
+        assert!(field(&release, "codex", "labelled"));
+
+        write(&home, ".codex/config.toml", "not = [valid");
+        assert!(!field(
+            &report_from(&home, Flavor::Release),
+            "codex",
+            "configured"
+        ));
     }
 }

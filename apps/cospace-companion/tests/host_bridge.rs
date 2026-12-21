@@ -384,8 +384,38 @@ fn host_relays_mcp_requests_to_the_browser_and_back() {
 #[test]
 fn debug_host_rejects_release_extensions_and_exits_with_its_session() {
     let home = home().with_file_name(format!("cospace-host-dev-{}", std::process::id()));
+    let real_home = home.with_file_name(format!("cospace-host-dev-real-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).expect("temp home");
+    let _ = std::fs::remove_dir_all(&real_home);
+    std::fs::create_dir_all(home.join(".workbuddy")).expect("temp dev home");
+    std::fs::create_dir_all(real_home.join(".workbuddy")).expect("temp real home");
+    let launcher = home.join("companion");
+    // The development HOME carries a generated WorkBuddy test entry. It must not
+    // make the debug Host claim WorkBuddy is configured on this computer.
+    std::fs::write(
+        home.join(".workbuddy/mcp.json"),
+        serde_json::to_vec(&json!({
+            "mcpServers": {
+                "cospace-browser-test": {
+                    "command": launcher.to_string_lossy(),
+                    "args": ["mcp", "--agent", "workbuddy"],
+                },
+            },
+        }))
+        .expect("dev WorkBuddy fixture"),
+    )
+    .expect("write dev WorkBuddy config");
+    // The real home has only the release MCP entry.
+    std::fs::write(
+        real_home.join(".workbuddy/mcp.json"),
+        r#"{"mcpServers":{"cospace":{"command":"/Applications/CoSpace/cospace-companion","args":["mcp","--agent","workbuddy"]}}}"#,
+    )
+    .expect("write real WorkBuddy config");
+    let mut configure_script = real_home.join("configure-workbuddy-browser-mcp.mts");
+    // Keep the real Agent home outside the development HOME.
+    std::fs::write(&configure_script, "# test configure script\n").expect("write configure script");
+    configure_script =
+        std::fs::canonicalize(&configure_script).expect("canonical configure script path");
     let session_path = home.join("dev-session.json");
     let write_session = |heartbeat: u64| {
         std::fs::write(
@@ -417,6 +447,8 @@ fn debug_host_rejects_release_extensions_and_exits_with_its_session() {
             .env_remove("XDG_DATA_HOME")
             .env("COSPACE_BROWSER_PROFILE", profile)
             .env("COSPACE_DEV_SESSION", session)
+            .env("COSPACE_AGENT_HOME", &real_home)
+            .env("COSPACE_DEV_CONFIGURE_SCRIPT", &configure_script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -467,6 +499,107 @@ fn debug_host_rejects_release_extensions_and_exits_with_its_session() {
     let accepted = host.read_frame();
     assert_eq!(accepted["result"]["buildKind"], "debug");
 
+    // Detection ignores the isolated test entry and release-only real entries.
+    host.frame(&json!({ "id": "agents-release-only", "method": "agents" }));
+    let agents = host.read_frame();
+    let workbuddy = agents["result"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|agent| agent["id"] == "workbuddy")
+        .expect("workbuddy entry");
+    assert_eq!(workbuddy["configured"], false);
+    assert_eq!(
+        agents["result"]["executable"],
+        launcher.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        agents["result"]["configureScript"],
+        configure_script.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        agents["result"]["developmentHome"],
+        home.to_string_lossy().as_ref()
+    );
+
+    // A real Codex home keeps release and third-party entries usable while the
+    // quoted development table is added and then removed.
+    let codex_config = real_home.join(".codex/config.toml");
+    std::fs::create_dir_all(codex_config.parent().expect("codex parent"))
+        .expect("create codex dir");
+    let codex_original = "# keep\n[mcp_servers.cospace]\ncommand = \"/Applications/CoSpace/cospace-companion\"\nargs = [\"mcp\", \"--agent\", \"codex\"]\n\n[mcp_servers.other]\ncommand = \"/opt/other\"\n";
+    std::fs::write(&codex_config, codex_original).expect("write original codex config");
+    host.frame(&json!({ "id": "agents-codex-release-only", "method": "agents" }));
+    let agents = host.read_frame();
+    let codex = agents["result"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|agent| agent["id"] == "codex")
+        .expect("codex entry");
+    assert_eq!(codex["configured"], false);
+    std::fs::write(
+        &codex_config,
+        format!(
+            "{codex_original}\n[mcp_servers.\"cospace-browser-test\"]\ncommand = {:?}\nargs = [\"mcp\", \"--agent\", \"codex\"]\n",
+            launcher.to_string_lossy()
+        ),
+    )
+    .expect("add development codex table");
+    host.frame(&json!({ "id": "agents-codex-dev", "method": "agents" }));
+    let agents = host.read_frame();
+    let codex = agents["result"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|agent| agent["id"] == "codex")
+        .expect("codex entry");
+    assert_eq!(codex["configured"], true);
+    assert_eq!(codex["labelled"], true);
+    std::fs::write(&codex_config, codex_original).expect("restore original codex config");
+    host.frame(&json!({ "id": "agents-codex-restored", "method": "agents" }));
+    let agents = host.read_frame();
+    let codex = agents["result"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|agent| agent["id"] == "codex")
+        .expect("codex entry");
+    assert_eq!(codex["configured"], false);
+    assert_eq!(
+        std::fs::read_to_string(&codex_config).expect("read codex config"),
+        codex_original
+    );
+
+    // Explicitly adding the development entry to the real config makes it visible.
+    std::fs::write(
+        real_home.join(".workbuddy/mcp.json"),
+        serde_json::to_vec(&json!({
+            "mcpServers": {
+                "cospace": {
+                    "command": "/Applications/CoSpace/cospace-companion",
+                    "args": ["mcp", "--agent", "workbuddy"],
+                },
+                "cospace-browser-test": {
+                    "command": launcher.to_string_lossy(),
+                    "args": ["mcp", "--agent", "workbuddy"],
+                },
+            },
+        }))
+        .expect("real WorkBuddy fixture"),
+    )
+    .expect("write real WorkBuddy config");
+    host.frame(&json!({ "id": "agents-dev-entry", "method": "agents" }));
+    let agents = host.read_frame();
+    let workbuddy = agents["result"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|agent| agent["id"] == "workbuddy")
+        .expect("workbuddy entry");
+    assert_eq!(workbuddy["configured"], true);
+    assert_eq!(workbuddy["labelled"], true);
+
     // The development command removes the lease on exit; the Host follows it.
     std::fs::remove_file(&session_path).expect("remove session");
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -482,4 +615,5 @@ fn debug_host_rejects_release_extensions_and_exits_with_its_session() {
     };
     assert!(exited.success(), "debug host exit status {exited:?}");
     let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&real_home);
 }

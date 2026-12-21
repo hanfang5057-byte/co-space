@@ -341,22 +341,37 @@ async function rememberSession(status: McpRuntimeStatus): Promise<void> {
 async function queryAgents(): Promise<{
   agents: unknown[];
   executable: string | null;
+  configureScript: string | null;
+  developmentHome: string | null;
   failed: boolean;
 }> {
-  if (environmentMismatch) return { agents: [], executable: null, failed: true };
+  const empty = {
+    agents: [],
+    executable: null,
+    configureScript: null,
+    developmentHome: null,
+    failed: true,
+  };
+  if (environmentMismatch) return empty;
   try {
     const reply = (await hostRequest('agents', {}, 1800)) as {
       agents?: unknown;
       executable?: unknown;
+      configureScript?: unknown;
+      developmentHome?: unknown;
     } | null;
     const agents = reply?.agents;
-    if (!Array.isArray(agents)) return { agents: [], executable: null, failed: true };
+    if (!Array.isArray(agents)) return empty;
     const executable = typeof reply?.executable === 'string' ? reply.executable : null;
-    return { agents, executable, failed: false };
+    const configureScript =
+      typeof reply?.configureScript === 'string' ? reply.configureScript : null;
+    const developmentHome =
+      typeof reply?.developmentHome === 'string' ? reply.developmentHome : null;
+    return { agents, executable, configureScript, developmentHome, failed: false };
   } catch {
     // An older Companion answers this method with an error; say so instead of
     // pretending the computer has no Agents.
-    return { agents: [], executable: null, failed: true };
+    return empty;
   }
 }
 
