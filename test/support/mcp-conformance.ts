@@ -19,7 +19,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { isCoSpaceId } from '@cospace/id';
 import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
-import { AGENT_CO_SPACE_VERSION } from '../../apps/agent-co-space/version.ts';
+import companionRelease from '../../release/cospace-companion-version.json' with { type: 'json' };
 import { cospaceReviewSkill } from '../../packages/agent-contract/src/index.ts';
 import { ReviewKernel } from '../../packages/review-core/index.ts';
 import { SqliteReviewStorage } from '../../packages/storage-sqlite/src/review-storage.ts';
@@ -421,7 +421,7 @@ class TsHarness {
       memorySkillFiles({ 'cospace-review/SKILL.md': cospaceReviewSkill() }),
     );
     const server = createMcpServer(service, {
-      serverVersion: AGENT_CO_SPACE_VERSION,
+      serverVersion: companionRelease.version,
       skillCatalog,
       sessionIdentity: true,
     });
@@ -1329,7 +1329,7 @@ export async function inspectProtocolNegotiation(requested: readonly string[]): 
     memorySkillFiles({ 'cospace-review/SKILL.md': cospaceReviewSkill() }),
   );
   const server = createMcpServer(unusedToolService, {
-    serverVersion: AGENT_CO_SPACE_VERSION,
+    serverVersion: companionRelease.version,
     skillCatalog,
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

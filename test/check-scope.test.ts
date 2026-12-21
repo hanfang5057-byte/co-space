@@ -285,7 +285,7 @@ test(
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const output = path.join(cwd, 'github-output');
     writeFileSync(output, '');
-    const version = JSON.parse(readFileSync('release/agent-co-space-version.json', 'utf8'))
+    const version = JSON.parse(readFileSync('release/cospace-companion-version.json', 'utf8'))
       .version as string;
     const env: NodeJS.ProcessEnv = {
       ...process.env,

@@ -24,7 +24,7 @@ const run = (candidate: string, current: string) => {
 };
 
 test('a release outranks its own prerelease', () => {
-  // The regression that blocked promoting agent-co-space from 0.2.3-rc.1 to
+  // The regression that blocked promoting the legacy server from 0.2.3-rc.1 to
   // 0.2.3: `sort -V` ordered the prerelease last.
   assert.equal(compareVersions('0.2.3', '0.2.3-rc.1'), 1);
   assert.equal(compareVersions('0.2.3-rc.1', '0.2.3'), -1);

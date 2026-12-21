@@ -430,48 +430,6 @@
     },
     {
       "rule": "dependency",
-      "path": "apps/agent-co-space/package.json",
-      "symbol": "@modelcontextprotocol/sdk",
-      "reason": "历史未用或待迁移依赖，保留至收尾复扫确认",
-      "tracking": "#176"
-    },
-    {
-      "rule": "dependency",
-      "path": "apps/agent-co-space/package.json",
-      "symbol": "@modelcontextprotocol/server",
-      "reason": "历史未用或待迁移依赖，保留至收尾复扫确认",
-      "tracking": "#176"
-    },
-    {
-      "rule": "dependency",
-      "path": "apps/agent-co-space/package.json",
-      "symbol": "jsonc-parser",
-      "reason": "历史未用或待迁移依赖，保留至收尾复扫确认",
-      "tracking": "#176"
-    },
-    {
-      "rule": "dependency",
-      "path": "apps/agent-co-space/package.json",
-      "symbol": "markdown-it",
-      "reason": "历史未用或待迁移依赖，保留至收尾复扫确认",
-      "tracking": "#176"
-    },
-    {
-      "rule": "dependency",
-      "path": "apps/agent-co-space/package.json",
-      "symbol": "smol-toml",
-      "reason": "历史未用或待迁移依赖，保留至收尾复扫确认",
-      "tracking": "#176"
-    },
-    {
-      "rule": "dependency",
-      "path": "apps/agent-co-space/package.json",
-      "symbol": "zod",
-      "reason": "历史未用或待迁移依赖，保留至收尾复扫确认",
-      "tracking": "#176"
-    },
-    {
-      "rule": "dependency",
       "path": "packages/review-ui/package.json",
       "symbol": "@cospace/diagnostics",
       "reason": "历史未用或待迁移依赖，保留至收尾复扫确认",

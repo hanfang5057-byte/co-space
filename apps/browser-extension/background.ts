@@ -15,7 +15,7 @@ import {
   BRIDGE_PROTOCOL_VERSION,
   NATIVE_HOST_REQUEST_ID_PATTERN,
   nativeHostNameFor,
-} from '../agent-co-space/native-host-config.ts';
+} from './native-host-config.ts';
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
 import { agentLabelPattern } from '../../packages/agents/label.generated.ts';
 import { ReviewKernel } from '../../packages/review-core/index.ts';

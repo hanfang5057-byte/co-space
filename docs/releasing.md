@@ -45,7 +45,7 @@ are awaited until the step timeout.
 | --- | --- | --- | --- |
 | DSH plugin | `release/npm-version.json` | `Prepare: DSH candidate` | Push `dsh-v<version>`. `Release: DSH plugin` publishes the exact tarball through npm Trusted Publishing and then makes the prepared GitHub Release public. |
 | Browser extension | `release/browser-extension-version.json` | `Prepare: Browser extension candidate` | Push `extension-v<version>` to approve it. Then manually run `Release: Browser extension` with that tag. It submits the exact ZIP to Chrome Web Store and only then makes the prepared GitHub Release public. |
-| Rust Companion | `release/agent-co-space-version.json` | `Prepare: Companion candidate` | Push `companion-v<version>`. `Release: Companion` makes the prepared, signed draft Release public without recompiling or re-signing. |
+| Rust Companion | `release/cospace-companion-version.json` | `Prepare: Companion candidate` | Push `companion-v<version>`. `Release: Companion` makes the prepared, signed draft Release public without recompiling or re-signing. |
 
 The browser extension store submission remains manual while its first listing is
 under Google review. Store review and rollout are still controlled by Google; a

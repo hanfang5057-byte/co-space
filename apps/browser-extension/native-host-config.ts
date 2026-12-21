@@ -1,15 +1,15 @@
+import companionRelease from '../../release/cospace-companion-version.json' with { type: 'json' };
+
 // Shared with the browser extension's Native Messaging connection.
+export const COMPANION_VERSION = companionRelease.version;
 export const NATIVE_HOST_NAME = 'com.cospace.review_bridge';
 /** Debug builds use a separate host name so they never reach the release Host. */
 export const DEBUG_NATIVE_HOST_NAME = 'com.cospace.review_bridge.dev';
-export const MCP_STATUS_METHOD = 'cospace.runtime_status';
 
 /** Select the Native Messaging host name for the extension build flavor. */
 export function nativeHostNameFor(debug: boolean): string {
   return debug ? DEBUG_NATIVE_HOST_NAME : NATIVE_HOST_NAME;
 }
-export const COMPANION_UPDATE_MANIFEST_URL =
-  'https://hanfang5057-byte.github.io/co-space/install/latest.json';
 export const BRIDGE_PROTOCOL_VERSION = 1;
 export const BRIDGE_PROTOCOL_MIN_SUPPORTED = 1;
 export const BRIDGE_PROTOCOL_MAX_SUPPORTED = 1;

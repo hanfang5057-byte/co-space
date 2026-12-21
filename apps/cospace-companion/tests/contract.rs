@@ -1,10 +1,10 @@
-//! Contract test: the Rust Companion must answer exactly like the reference.
+//! Contract test: the Rust Companion must answer like the reviewed fixed fixture.
 //!
-//! `scripts/companion-contract.mts` records every exchange of the TypeScript
-//! companion against a stub browser bridge. This test replays the same requests
-//! through the Rust binary, with the same stub, and compares the public payloads
-//! field by field. Any schema, validation, paging or result-shaping drift fails
-//! here instead of in a user's Agent.
+//! `contract/contract.json` is a checked-in wire transcript covering protocol
+//! initialization, the tool catalog, resources, successful calls, input errors and
+//! bridge failures. This test replays every request through the Rust binary with
+//! a stub browser bridge and compares the public payloads field by field without
+//! building or executing the retired Node.js Companion.
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -41,6 +41,12 @@ fn suggestion(id: &str) -> Value {
 /// Stub browser bridge returning the same payloads the capture used.
 fn bridge_result(method: &str, arguments: &[Value]) -> Result<Value, (String, String)> {
     let first = arguments.first().cloned().unwrap_or(Value::Null);
+    if method == "readReviewDocument" && first.as_str() == Some("bridge-offline") {
+        return Err((
+            "EXTENSION_OFFLINE".to_string(),
+            "Bridge unavailable for contract test".to_string(),
+        ));
+    }
     match method {
         "readInstructions" => {
             let scope = first.as_str().unwrap_or("global");

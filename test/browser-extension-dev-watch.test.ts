@@ -82,7 +82,10 @@ test(
     );
     for (const helper of ['browser-extension-dev-session.mts', 'browser-extension-dev-host.mts'])
       await copyFile(`scripts/lib/${helper}`, path.join(root, 'scripts/lib', helper));
-    await symlink(path.resolve('apps/agent-co-space'), path.join(root, 'apps/agent-co-space'));
+    await symlink(
+      path.resolve('apps/browser-extension/native-host-config.ts'),
+      path.join(root, 'apps/browser-extension/native-host-config.ts'),
+    );
 
     const started = path.join(root, 'build-started');
     await writeFile(
@@ -155,7 +158,10 @@ test(
       path.resolve('packages/agent-contract'),
       path.join(root, 'packages/agent-contract'),
     );
-    await symlink(path.resolve('apps/agent-co-space'), path.join(root, 'apps/agent-co-space'));
+    await symlink(
+      path.resolve('apps/browser-extension/native-host-config.ts'),
+      path.join(root, 'apps/browser-extension/native-host-config.ts'),
+    );
     await mkdir(path.join(root, 'scripts/lib'), { recursive: true });
     await mkdir(path.join(root, 'apps/browser-extension/scripts'), { recursive: true });
     for (const script of ['dev-browser-extension.mts', 'configure-workbuddy-browser-mcp.mts'])

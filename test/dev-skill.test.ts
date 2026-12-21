@@ -33,7 +33,7 @@ import {
   writeActiveExtensionDevHome,
 } from '../scripts/lib/browser-extension-dev-session.mts';
 import { browserHostLocations } from '../scripts/lib/browser-extension-dev-host.mts';
-import { DEBUG_NATIVE_HOST_NAME } from '../apps/agent-co-space/native-host-config.ts';
+import { DEBUG_NATIVE_HOST_NAME } from '../apps/browser-extension/native-host-config.ts';
 
 const desired = cospaceReviewSkill();
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -309,7 +309,6 @@ test(
       path.resolve('apps/browser-extension'),
       path.join(home, 'apps/browser-extension'),
     );
-    await symlink(path.resolve('apps/agent-co-space'), path.join(home, 'apps/agent-co-space'));
     const initial = '{"mcpServers":{"cospace":{"args":["custom"]}}}';
     await writeFile(config, initial);
     await writeFile(host, 'managed');

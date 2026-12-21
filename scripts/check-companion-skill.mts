@@ -3,7 +3,7 @@
  *
  * The Rust binary embeds two generated artefacts: the CoSpace review skill and
  * its release version. Both are produced elsewhere (the shared Agent contract
- * and `release/agent-co-space-version.json`), so they must be copied rather than
+ * and `release/cospace-companion-version.json`), so they must be copied rather than
  * maintained by hand:
  *
  *   node scripts/check-companion-skill.mts           # verify
@@ -17,7 +17,7 @@ import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skillPath = path.join(root, 'apps/cospace-companion/skill/cospace-review/SKILL.md');
 const cargoPath = path.join(root, 'apps/cospace-companion/Cargo.toml');
-const markerPath = path.join(root, 'release/agent-co-space-version.json');
+const markerPath = path.join(root, 'release/cospace-companion-version.json');
 
 const problems: string[] = [];
 
@@ -40,7 +40,7 @@ const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { version?: unk
 const cargo = await readFile(cargoPath, 'utf8');
 const declared = /^version\s*=\s*"([^"]+)"/m.exec(cargo)?.[1];
 if (typeof marker.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(marker.version)) {
-  problems.push('release/agent-co-space-version.json does not declare a stable version');
+  problems.push('release/cospace-companion-version.json does not declare a stable version');
 } else if (declared !== marker.version) {
   problems.push(
     `apps/cospace-companion/Cargo.toml declares ${JSON.stringify(declared)} but the release marker is ${marker.version}; run \`npm run sync:browser-companion-version\``,

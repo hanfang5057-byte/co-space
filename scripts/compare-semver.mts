@@ -4,7 +4,7 @@
  * The publish workflows used to ask `sort -V` which of the tag's current version
  * and the new version is greater. Version sort is not SemVer: it compares a
  * release against its own prerelease as plain strings, so `0.2.3-rc.1` sorts
- * after `0.2.3`. Promoting `agent-co-space` from `0.2.3-rc.1` to `0.2.3` was
+ * after `0.2.3`. Promoting the legacy server from `0.2.3-rc.1` to `0.2.3` was
  * therefore rejected as "moving the latest dist-tag backwards", which is the
  * exact promotion the release process needs. BSD `sort` does not even accept
  * `-V`, so the check also could not run off Linux.

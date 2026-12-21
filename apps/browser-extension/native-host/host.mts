@@ -3,14 +3,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdir, chmod, rm } from 'node:fs/promises';
-import { AGENT_CO_SPACE_VERSION } from '../../agent-co-space/version.ts';
 import {
   BRIDGE_PROTOCOL_MAX_SUPPORTED,
   BRIDGE_PROTOCOL_MIN_SUPPORTED,
   BRIDGE_PROTOCOL_VERSION,
   NATIVE_HOST_REQUEST_ID_PATTERN,
   negotiateBridgeProtocol,
-} from '../../agent-co-space/native-host-config.ts';
+  COMPANION_VERSION,
+} from '../native-host-config.ts';
 
 const extensionOrigin = process.argv[2];
 if (!/^chrome-extension:\/\/[a-p]{32}\/$/.test(extensionOrigin || '')) process.exit(2);
@@ -208,7 +208,7 @@ process.stdin.on('data', (chunk) => {
         write({
           id: request.id,
           result: {
-            companionVersion: AGENT_CO_SPACE_VERSION,
+            companionVersion: COMPANION_VERSION,
             protocolVersion: BRIDGE_PROTOCOL_VERSION,
             negotiatedProtocolVersion: negotiation.protocolVersion,
             minSupportedProtocolVersion: BRIDGE_PROTOCOL_MIN_SUPPORTED,

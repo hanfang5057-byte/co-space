@@ -14,7 +14,7 @@
  *   node scripts/fetch-companion-assets.mts --check         # report availability only
  *   node scripts/fetch-companion-assets.mts --tag companion-v0.3.8
  *   node scripts/fetch-companion-assets.mts --base https://mirror.example/companion/v0.3.4
- *   node scripts/fetch-companion-assets.mts --skills apps/agent-co-space/dist/skills
+ *   node scripts/fetch-companion-assets.mts --skills apps/cospace-companion/skill
  *
  * The download source must be reachable from the build environment. When
  * GitHub is not reachable (or is rate limited), pass `--base` with a flat
