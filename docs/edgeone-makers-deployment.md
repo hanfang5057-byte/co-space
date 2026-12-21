@@ -54,3 +54,19 @@ node scripts/verify-companion-assets.mts --base "$BASE/downloads/browser-compani
 ```
 
 打开站点的中文和英文入口，检查 DSH 安装命令、扩展下载和 Agent 安装说明。再在干净浏览器配置中走一次 [Rust Companion 安装流程](../apps/cospace-companion/README.md#install)，用 `cospace-companion doctor --json` 核对注册状态，并在扩展弹窗验证桥接可用。商店扩展 ID 可用后，按 [Companion 命令与浏览器注册说明](../apps/cospace-companion/README.md#commands)维护。
+
+## 首装信任边界与离线复验
+
+发布任务以 Ed25519 对原始 `manifest.json` 字节签名，生成 64 字节的 `manifest.sig`。它覆盖版本、平台、归档及 Skill 摘要。用于自动更新的 `update.json` 没有 Skill 摘要，不能代替首装清单。
+
+从独立可信的仓库检出版本获取验证器和公钥，使用 Node.js 22.22.2 或更高版本及已安装的项目依赖。在断网环境中，把下列参数换为本地镜像目录及独立确认的版本号。
+
+```sh
+node scripts/verify-companion-assets.mts --dir "$MIRROR" --version "$VERSION"
+```
+
+站点构建也执行验签，将已验证的版本、归档名、归档和 Skill 摘要写入两份安装脚本。客户端只需系统 SHA-256 工具，Unix 还需要 curl、tar、awk。脚本先核对归档再解包执行，Skill 在写入前单独核对。Skill 校验失败不会撤销已完成的二进制安装。缺工具、缺签名、未知公钥或摘要不符均不能凭同源校验文件放行。未经构建的脚本模板不含可信摘要，不能用于安装。
+
+远程执行命令仍信任站点提供的脚本。脚本本身被替换或整套旧脚本与资产被回放时，这层保护无效。需要独立核验时，从可信检出版本用本地镜像构建站点，使用本地生成的脚本并显式指定版本。更换下载镜像不会更换脚本内的可信摘要。
+
+兼容例外只限已发布的 0.3.7，验证器固定其原始清单的 SHA-256。其他未签名版本拒绝安装。旧版本必须使用匹配版本的可信脚本。轮换前独立核对新公钥，评审更新验证器内置公钥，协调更新发布与部署环境的 `COSPACE_UPDATE_PUBLIC_KEY_HEX`、密钥 ID 和签名端私钥。环境公钥覆盖默认值，只能由可信维护者配置，不能从镜像自动导入。先用隔离测试密钥演练新密钥通过、旧密钥拒绝，再切换并重新生成安装入口。历史验证按版本保留对应可信检出和公钥，不修改既有发行资产。

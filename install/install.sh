@@ -10,8 +10,8 @@
 #   sh install.sh --extension-id <id> [--browser chrome,edge] [--version <ver>]
 #   sh install.sh --uninstall
 #
-# Every download is pinned to an explicit version and verified against the
-# published SHA-256 sidecar before anything is executed.
+# Use the rendered installer matching the release. The site build authenticates
+# the manifest and pins archive and skill digests independently of sidecars.
 set -eu
 
 SITE_BASE="${COSPACE_SITE_BASE:-__COSPACE_SITE_BASE__}"
@@ -37,7 +37,7 @@ Options:
   --agent <id>          Label this assistant in the popup (for example claude-code).
                         Only a display name; it grants nothing.
   --browser <list>      chrome,edge,brave,chromium or all (default: detected).
-  --version <version>   Install a specific version instead of the latest.
+  --version <version>   Require the version pinned by this installer.
   --uninstall           Remove the Companion and its browser registration.
   -h, --help            Show this help.
 
@@ -331,6 +331,11 @@ fi
 if [ "$EXPECTED" != "$ACTUAL" ]; then
   fail "checksum mismatch for $ARCHIVE; the download was rejected"
 fi
+
+# The trusted site build authenticates the manifest before embedding these pins.
+PINNED_SKILL=$(printf '%s\n' '__COSPACE_INSTALL_PINS__' |
+  awk -F '[|]' -v v="$VERSION" -v f="$ARCHIVE" -v d="$ACTUAL" '$1 == v && $2 == f && ("x" $3) == ("x" d) { print $4 }')
+[ -n "$PINNED_SKILL" ] || fail 'archive does not match the trusted installer manifest'
 
 ARCHIVE_ENTRIES=$(LC_ALL=C tar -tzf "$TEMP_DIR/$ARCHIVE" 2>/dev/null) ||
   fail "could not inspect $ARCHIVE"
@@ -635,7 +640,7 @@ install_skill() {
     print_skill_summary
     return 1
   fi
-  if [ "$EXPECTED_SKILL" != "$ACTUAL_SKILL" ]; then
+  if [ "$EXPECTED_SKILL" != "$ACTUAL_SKILL" ] || [ "$PINNED_SKILL" != "$ACTUAL_SKILL" ]; then
     echo '  The CoSpace skill checksum does not match the downloaded file; the skill was not installed.' >&2
     SKILL_SOURCE_FAILED=1
     SKILL_FAILED=$((SKILL_FAILED + 1))

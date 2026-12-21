@@ -9,8 +9,8 @@
 #   .\install.ps1 -ExtensionId abc... [-Browser chrome,edge] [-Version 0.3.4] [-Agent claude-code]
 #   .\install.ps1 -Uninstall
 #
-# Every download is pinned to an explicit version and verified against the
-# published SHA-256 sidecar before anything is executed.
+# Use the rendered installer matching the release. The site build authenticates
+# the manifest and pins archive and skill digests independently of sidecars.
 param(
   [string[]]$ExtensionId = @(),
   [string]$Browser,
@@ -371,6 +371,12 @@ try {
   if ($expected -ne $actual) {
     throw "Checksum mismatch for $archive; the download was rejected."
   }
+  # Only accept digests authenticated by the trusted site build.
+  $pins = '__COSPACE_INSTALL_PINS__' -split '\r?\n'
+  $prefix = "$versionValue|$archive|$actual|"
+  $match = @($pins | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) })
+  if ($match.Count -ne 1) { throw 'Archive does not match the trusted installer manifest.' }
+  $pinnedSkill = $match[0].Substring($prefix.Length).Trim()
   Assert-CompanionArchive -ArchivePath $zip -BinaryName 'cospace-companion.exe'
   $stage = Join-Path $temp 'stage'
   Expand-Archive -LiteralPath $zip -DestinationPath $stage
@@ -569,7 +575,7 @@ function Install-Skill {
       $script:SkillFailed += 1
       return
     }
-    if ($expected -ne $actual) {
+    if ($expected -ne $actual -or $pinnedSkill -cne $actual) {
       Write-Warning 'The CoSpace skill checksum does not match the downloaded file; the skill was not installed.'
       $script:SkillSourceFailed = $true
       $script:SkillFailed += 1

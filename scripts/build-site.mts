@@ -62,6 +62,7 @@ async function fileExists(target: string): Promise<boolean> {
 }
 
 /** Validate downloads before replacing the existing site output. */
+let installerPins = '';
 async function prepareCompanionDownloads(): Promise<CompanionDownloads | null> {
   const companionDirectory = path.join(downloads, 'browser-companion');
   const requireAllPlatforms = process.argv.includes('--require-companion-downloads');
@@ -81,6 +82,17 @@ async function prepareCompanionDownloads(): Promise<CompanionDownloads | null> {
       { cause: error },
     );
   });
+  const skill = published.manifest.skills.find(
+    (s) => s.name === 'cospace-review' && s.path === 'skills/cospace-review/SKILL.md',
+  );
+  if (!skill) throw new Error('missing installer skill');
+  installerPins = published.manifest.assets
+    .map((asset) => {
+      if (asset.file !== `cospace-companion-${asset.os}-${asset.arch}.${asset.format}`)
+        throw new Error('unexpected installer filename');
+      return [published.version, asset.file, asset.sha256, skill.sha256].join('|');
+    })
+    .join('\n');
   const versionDirectory = `downloads/browser-companion/${published.version}/`;
   const base = siteBaseUrl();
   return {
@@ -209,7 +221,10 @@ async function publishInstallers(outputDirectory: string): Promise<string> {
       index < 0
         ? text
         : `${text.slice(0, index)}${base}${text.slice(index + SITE_BASE_TOKEN.length)}`;
-    await writeFile(path.join(directory, destination), rendered);
+    await writeFile(
+      path.join(directory, destination),
+      rendered.replace('__COSPACE_INSTALL_PINS__', installerPins),
+    );
     await chmod(path.join(directory, destination), mode);
   }
   return base;
