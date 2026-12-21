@@ -34,6 +34,15 @@ import {
 } from '../scripts/lib/browser-extension-dev-session.mts';
 import { browserHostLocations } from '../scripts/lib/browser-extension-dev-host.mts';
 import { DEBUG_NATIVE_HOST_NAME } from '../apps/browser-extension/native-host-config.ts';
+import {
+  DEV_AGENT_IDS,
+  DEV_SERVER_NAME,
+  agentConfigPath,
+  configureDailyAgent,
+  prepareIsolatedAgentConfigs,
+  restoreDailyAgent,
+} from '../scripts/lib/browser-extension-dev-agent-mcp.mts';
+import { parse as parseToml } from 'smol-toml';
 
 const desired = cospaceReviewSkill();
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -296,6 +305,7 @@ test(
       await mkdir(path.dirname(file), { recursive: true });
     await copyFile('scripts/configure-workbuddy-browser-mcp.mts', script);
     await mkdir(path.join(home, 'scripts/lib'), { recursive: true });
+    await symlink(path.resolve('node_modules'), path.join(home, 'node_modules'));
     await copyFile(
       'scripts/lib/browser-extension-dev-session.mts',
       path.join(home, 'scripts/lib/browser-extension-dev-session.mts'),
@@ -303,6 +313,10 @@ test(
     await copyFile(
       'scripts/lib/browser-extension-dev-host.mts',
       path.join(home, 'scripts/lib/browser-extension-dev-host.mts'),
+    );
+    await copyFile(
+      'scripts/lib/browser-extension-dev-agent-mcp.mts',
+      path.join(home, 'scripts/lib/browser-extension-dev-agent-mcp.mts'),
     );
     await symlink(path.resolve('packages'), path.join(home, 'packages'));
     await symlink(
@@ -348,11 +362,19 @@ test(
       );
       for (const relative of [
         '.workbuddy/mcp.json',
+        '.claude.json',
+        '.cursor/mcp.json',
+        '.codex/config.toml',
         `chrome/NativeMessagingHosts/${DEBUG_NATIVE_HOST_NAME}.json`,
       ])
         assert.ok(
           (await readFile(path.join(dir, relative), 'utf8')).includes(path.join(dir, 'companion')),
         );
+      assert.ok(
+        (await readFile(path.join(dir, '.codex/config.toml'), 'utf8')).includes(
+          '[mcp_servers."cospace-browser-test"]',
+        ),
+      );
       const hostManifest = JSON.parse(
         await readFile(
           path.join(dir, 'chrome/NativeMessagingHosts', `${DEBUG_NATIVE_HOST_NAME}.json`),
@@ -361,6 +383,8 @@ test(
       ) as { name?: unknown };
       assert.equal(hostManifest.name, DEBUG_NATIVE_HOST_NAME);
       const launcher = await readFile(path.join(dir, 'companion'), 'utf8');
+      assert.ok(launcher.includes(`COSPACE_AGENT_HOME='${home}'`));
+      assert.ok(launcher.includes(`COSPACE_DEV_CONFIGURE_SCRIPT='${script}'`));
       assert.ok(launcher.includes('COSPACE_DEV_SESSION='));
       assert.ok(launcher.includes(extensionDevSessionPath(home)));
       assert.equal(await readFile(config, 'utf8'), initial);
@@ -402,6 +426,20 @@ test(
       ),
     ) as { path?: unknown };
     assert.equal(registeredHost.path, configured.mcpServers?.['cospace-browser-test']?.command);
+    // The generic agent flag uses the same backup/restore flow for Codex TOML.
+    const codexConfig = path.join(home, '.codex/config.toml');
+    const codexInitial =
+      '# keep this comment\n[mcp_servers.cospace]\ncommand = "/opt/cospace-companion"\nargs = ["mcp", "--agent", "codex"]\n\n[mcp_servers.other]\ncommand = "/opt/other"\n';
+    await mkdir(path.dirname(codexConfig), { recursive: true });
+    await writeFile(codexConfig, codexInitial);
+    assert.equal(run('--agent', 'codex').status, 0);
+    const codexConfigured = await readFile(codexConfig, 'utf8');
+    assert.ok(codexConfigured.startsWith(codexInitial));
+    assert.ok(codexConfigured.includes('[mcp_servers."cospace-browser-test"]'));
+    assert.ok(codexConfigured.includes(path.join(devHome, 'companion')));
+    assert.notEqual(run('--agent', 'codex').status, 0);
+    assert.equal(run('--restore', '--agent', 'codex').status, 0);
+    assert.equal(await readFile(codexConfig, 'utf8'), codexInitial);
     // Re-running setup (as on a watcher restart) keeps the same stable HOME
     // and launcher, so the configured WorkBuddy command stays aligned.
     const launcherBefore = await readFile(path.join(devHome, 'companion'), 'utf8');
@@ -418,5 +456,178 @@ test(
     assert.equal(await readFile(config, 'utf8'), 'user edit');
     assert.equal(await readFile(host, 'utf8'), 'managed');
     assert.equal(await readFile(skill, 'utf8'), 'edited');
+  },
+);
+
+test(
+  'isolated rebuild updates only managed development fields for JSON and TOML',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const devHome = await mkdtemp(path.join(tempRoot, 'cospace-dev-field-owner-'));
+    t.after(() => rm(devHome, { recursive: true, force: true }));
+    const launcherA = path.join(devHome, 'companion-a');
+    const launcherB = path.join(devHome, 'companion-b');
+    await prepareIsolatedAgentConfigs(devHome, launcherA);
+    const claudePath = agentConfigPath(devHome, 'claude-code');
+    const claude = JSON.parse(await readFile(claudePath, 'utf8')) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    const claudeEntryFixture = claude.mcpServers[DEV_SERVER_NAME];
+    assert.ok(claudeEntryFixture);
+    claudeEntryFixture.env = { CLIENT_SETTING: 'keep' };
+    await writeFile(claudePath, JSON.stringify(claude, null, 2) + '\n');
+    const claudeBytes = await readFile(claudePath, 'utf8');
+
+    const codexPath = agentConfigPath(devHome, 'codex');
+    const codexBytes = (await readFile(codexPath, 'utf8')) + 'env = { CLIENT_SETTING = "keep" }\n';
+    await writeFile(codexPath, codexBytes);
+    parseToml(codexBytes);
+
+    // Same launcher: leave both files untouched, including client options inside the entry.
+    await prepareIsolatedAgentConfigs(devHome, launcherA);
+    assert.equal(await readFile(claudePath, 'utf8'), claudeBytes);
+    assert.equal(await readFile(codexPath, 'utf8'), codexBytes);
+
+    // New launcher: update only command/args and keep the client option.
+    await prepareIsolatedAgentConfigs(devHome, launcherB);
+    const updatedClaude = JSON.parse(await readFile(claudePath, 'utf8')) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    const claudeEntry = updatedClaude.mcpServers[DEV_SERVER_NAME];
+    assert.ok(claudeEntry);
+    assert.equal(claudeEntry.command, launcherB);
+    assert.deepEqual(claudeEntry.args, ['mcp', '--agent', 'claude-code']);
+    assert.deepEqual(claudeEntry.env, { CLIENT_SETTING: 'keep' });
+    const updatedCodex = parseToml(await readFile(codexPath, 'utf8')) as {
+      mcp_servers: Record<string, Record<string, unknown>>;
+    };
+    const codexEntry = updatedCodex.mcp_servers[DEV_SERVER_NAME];
+    assert.ok(codexEntry);
+    assert.equal(codexEntry.command, launcherB);
+    assert.deepEqual(codexEntry.args, ['mcp', '--agent', 'codex']);
+    assert.equal(JSON.stringify(codexEntry.env), JSON.stringify({ CLIENT_SETTING: 'keep' }));
+  },
+);
+
+test(
+  'development agent setup restores daily configs and preserves concurrent edits',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const devHome = await mkdtemp(path.join(tempRoot, 'cospace-dev-agent-home-'));
+    const realHome = await mkdtemp(path.join(tempRoot, 'cospace-real-agent-home-'));
+    t.after(() => rm(devHome, { recursive: true, force: true }));
+    t.after(() => rm(realHome, { recursive: true, force: true }));
+    const launcher = path.join(devHome, 'companion');
+    await writeFile(launcher, '#!/bin/sh\n', { mode: 0o700 });
+    await prepareIsolatedAgentConfigs(devHome, launcher);
+    for (const agent of DEV_AGENT_IDS) {
+      const isolated = await readFile(agentConfigPath(devHome, agent), 'utf8');
+      assert.ok(isolated.includes(launcher));
+      assert.ok(isolated.includes(DEV_SERVER_NAME));
+    }
+    // Client settings written to the isolated profile survive watcher rebuilds.
+    const isolatedClaude = agentConfigPath(devHome, 'claude-code');
+    const claudeSettings = JSON.parse(await readFile(isolatedClaude, 'utf8')) as {
+      theme?: string;
+      mcpServers: Record<string, unknown>;
+    };
+    await writeFile(
+      isolatedClaude,
+      JSON.stringify(
+        {
+          ...claudeSettings,
+          theme: 'dark',
+          mcpServers: { ...claudeSettings.mcpServers, thirdParty: { command: '/opt/third' } },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    const isolatedCodex = agentConfigPath(devHome, 'codex');
+    const codexWithClient = `${await readFile(isolatedCodex, 'utf8')}\n[client]\ntheme = "dark"\n`;
+    await writeFile(isolatedCodex, codexWithClient);
+    await prepareIsolatedAgentConfigs(devHome, launcher);
+    const rebuiltClaude = JSON.parse(await readFile(isolatedClaude, 'utf8')) as {
+      theme?: string;
+      mcpServers: Record<string, { command?: string }>;
+    };
+    assert.equal(rebuiltClaude.theme, 'dark');
+    assert.equal(rebuiltClaude.mcpServers.thirdParty?.command, '/opt/third');
+    assert.equal(rebuiltClaude.mcpServers[DEV_SERVER_NAME]?.command, launcher);
+    assert.equal(await readFile(isolatedCodex, 'utf8'), codexWithClient);
+    // A stale owned TOML entry is updated without dropping client settings.
+    await writeFile(isolatedCodex, codexWithClient.replace(launcher, '/tmp/old-dev/companion'));
+    await prepareIsolatedAgentConfigs(devHome, launcher);
+    const rebuiltCodex = await readFile(isolatedCodex, 'utf8');
+    assert.ok(rebuiltCodex.includes(launcher));
+    assert.ok(rebuiltCodex.includes('[client]\ntheme = "dark"'));
+
+    // Existing daily configs keep their exact bytes through backup and restore.
+    const codexConfig = agentConfigPath(realHome, 'codex');
+    await mkdir(path.dirname(codexConfig), { recursive: true });
+    const codexOriginal =
+      '# keep this comment\n[mcp_servers.cospace]\ncommand = "/opt/cospace-companion"\nargs = ["mcp", "--agent", "codex"]\n\n[mcp_servers.other]\ncommand = "/opt/other"\n';
+    await writeFile(codexConfig, codexOriginal);
+    const workbuddyConfig = agentConfigPath(realHome, 'workbuddy');
+    await mkdir(path.dirname(workbuddyConfig), { recursive: true });
+    const workbuddyOriginal =
+      '{\n  "mcpServers": {\n    "cospace": { "command": "/opt/cospace-companion", "args": ["mcp", "--agent", "workbuddy"] },\n    "other": { "command": "/opt/other" }\n  }\n}\n';
+    await writeFile(workbuddyConfig, workbuddyOriginal);
+
+    await configureDailyAgent({ home: realHome, agent: 'codex', launcher });
+    const codexParsed = parseToml(await readFile(codexConfig, 'utf8')) as {
+      mcp_servers: Record<string, { command: string; args: string[] }>;
+    };
+    assert.equal(codexParsed.mcp_servers[DEV_SERVER_NAME]?.command, launcher);
+    assert.deepEqual(codexParsed.mcp_servers[DEV_SERVER_NAME]?.args, ['mcp', '--agent', 'codex']);
+    assert.equal(codexParsed.mcp_servers.cospace?.command, '/opt/cospace-companion');
+    assert.equal(codexParsed.mcp_servers.other?.command, '/opt/other');
+    await configureDailyAgent({ home: realHome, agent: 'workbuddy', launcher });
+    const workbuddyParsed = JSON.parse(await readFile(workbuddyConfig, 'utf8')) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    assert.equal(workbuddyParsed.mcpServers[DEV_SERVER_NAME]?.command, launcher);
+    assert.equal(workbuddyParsed.mcpServers.cospace?.command, '/opt/cospace-companion');
+    assert.equal(workbuddyParsed.mcpServers.other?.command, '/opt/other');
+    await assert.rejects(configureDailyAgent({ home: realHome, agent: 'codex', launcher }));
+
+    // Stopping the watcher removes the launcher; restore still brings back the original bytes.
+    await rm(launcher);
+    await restoreDailyAgent({ home: realHome, agent: 'codex' });
+    await restoreDailyAgent({ home: realHome, agent: 'workbuddy' });
+    assert.equal(await readFile(codexConfig, 'utf8'), codexOriginal);
+    assert.equal(await readFile(workbuddyConfig, 'utf8'), workbuddyOriginal);
+    await assert.rejects(stat(`${codexConfig}.cospace-debug`));
+    await assert.rejects(stat(`${workbuddyConfig}.cospace-debug`));
+
+    // A missing original config can be added and then restored to absence.
+    const cursorConfig = agentConfigPath(realHome, 'cursor');
+    await assert.rejects(stat(cursorConfig));
+    await configureDailyAgent({ home: realHome, agent: 'cursor', launcher });
+    const cursorParsed = JSON.parse(await readFile(cursorConfig, 'utf8')) as {
+      mcpServers: Record<string, { command?: string }>;
+    };
+    assert.equal(cursorParsed.mcpServers[DEV_SERVER_NAME]?.command, launcher);
+    await restoreDailyAgent({ home: realHome, agent: 'cursor' });
+    await assert.rejects(stat(cursorConfig));
+    await assert.rejects(stat(`${cursorConfig}.cospace-debug`));
+
+    // An inline TOML table cannot safely take an appended subtable; reject it
+    // without changing the file or leaving a blocking backup directory.
+    const inlineToml =
+      'mcp_servers = { cospace = { command = "/opt/cospace-companion", args = ["mcp", "--agent", "codex"] }, other = { command = "/opt/other" } }\n';
+    parseToml(inlineToml);
+    await writeFile(codexConfig, inlineToml);
+    await assert.rejects(configureDailyAgent({ home: realHome, agent: 'codex', launcher }), /TOML/);
+    assert.equal(await readFile(codexConfig, 'utf8'), inlineToml);
+    await assert.rejects(stat(`${codexConfig}.cospace-debug`));
+    await writeFile(codexConfig, codexOriginal);
+
+    // A concurrent edit is never overwritten; the backup remains for manual removal.
+    await configureDailyAgent({ home: realHome, agent: 'codex', launcher });
+    await writeFile(codexConfig, (await readFile(codexConfig, 'utf8')) + '# parallel edit\n');
+    await assert.rejects(restoreDailyAgent({ home: realHome, agent: 'codex' }), /changed/);
+    assert.ok((await readFile(codexConfig, 'utf8')).includes('# parallel edit'));
+    assert.equal(await readFile(`${codexConfig}.cospace-debug/original`, 'utf8'), codexOriginal);
   },
 );

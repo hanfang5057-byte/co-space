@@ -92,6 +92,36 @@ test('the summary counts the same rows when a live session conflicts with the in
   assert.deepEqual(agentSummary(rows), { total: 2, active: 1, unconfigured: 1 });
 });
 
+test('development prompts explain TOML, isolated profile and restore in both languages', async () => {
+  for (const language of ['en', 'zh'] as const) {
+    const catalog = JSON.parse(
+      await readFile(`packages/locales/extension/${language}.json`, 'utf8'),
+    ) as Record<string, string>;
+    const generic = catalog['popup.prompt.developmentConfigureText'] ?? '';
+    const codex = catalog['popup.prompt.developmentConfigureCodexText'] ?? '';
+    for (const text of [generic, codex])
+      for (const fragment of [
+        '<dev-home>',
+        '<configure-script>',
+        '--restore',
+        'cospace-browser-test',
+      ])
+        assert.ok(text.includes(fragment), `${language} development prompt is missing ${fragment}`);
+    for (const fragment of ['TOML', 'mcpServers', '--agent', '<executable>'])
+      assert.ok(
+        generic.includes(fragment),
+        `${language} generic dev prompt is missing ${fragment}`,
+      );
+    for (const fragment of [
+      '[mcp_servers."cospace-browser-test"]',
+      'command = "<executable>"',
+      'args = ["mcp", "--agent", "codex"]',
+      '--agent codex',
+    ])
+      assert.ok(codex.includes(fragment), `${language} Codex dev prompt is missing ${fragment}`);
+  }
+});
+
 test('install, update and configure prompts keep the full MCP handoff in both languages', async () => {
   const requiredFragments = {
     en: [

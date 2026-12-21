@@ -128,9 +128,11 @@ later release after the compatibility window.
 
 The unpacked build identifies itself by its development manifest key. Its
 popup shows connection diagnostics and retry controls without offering the
-production installer, updater or Agent configuration prompts. Loading it into
-your regular browser uses the watcher-managed debug Host instead of the
-release Host registration.
+production installer, updater or production Agent configuration prompts. An
+unconfigured Agent instead copies a development-only prompt that points at the
+watcher-managed launcher. Loading the unpacked extension into your regular
+browser uses the watcher-managed debug Host instead of the release Host
+registration.
 
 Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,
@@ -162,9 +164,22 @@ CHROME=/path/to/chrome
 HOME="$DEV_HOME" "$CHROME" --user-data-dir="$DEV_HOME/chrome" --load-extension="$PWD/apps/browser-extension/dist/dev-unpacked"
 ```
 
-The Host and test MCP launcher share an isolated IPC endpoint. The test config
-and Skill live under `$DEV_HOME/.workbuddy`. Reload the extension and restart
-the test MCP after rebuilding.
+The Host and test MCP launcher share an isolated IPC endpoint. The watcher
+prepares isolated development MCP configuration for all four known Agents under
+`$DEV_HOME` (`.claude.json`, `.codex/config.toml`, `.cursor/mcp.json`,
+`.workbuddy/mcp.json`) and the Skill under `$DEV_HOME/.workbuddy`; running a test
+Agent with `HOME=$DEV_HOME` uses those files without touching daily
+configuration. Rebuilds only add or refresh the owned `cospace-browser-test`
+entry and keep other settings the test client writes to those files. A TOML
+layout that cannot safely take an appended table (for example an inline
+`mcp_servers` table) is rejected with guidance to use the isolated profile. The
+popup prompt prefers that isolated profile.
+
+The popup's Agent inventory reads the real home's configuration read-only
+through the launcher's `COSPACE_AGENT_HOME` and counts only entries that point
+at this session's development launcher, so release-only entries and the
+generated isolated fixtures do not appear as configured. Reload the extension
+and restart the test MCP after rebuilding.
 
 The watcher owns the debug session lifecycle: it writes a heartbeat lease, and
 the generated Host/MCP launchers require that lease. A debug extension accepts
@@ -176,19 +191,24 @@ never stops other Hosts, modifies the release Host registration, or edits
 personal MCP settings or Skills. If isolation fails, stop and fix the error.
 Windows automatic setup is unavailable.
 
-To connect a real WorkBuddy client, close it and run
-`node scripts/configure-workbuddy-browser-mcp.mts --workbuddy` while the watcher
-is ready; it reuses the stable development HOME and refuses to touch personal
+To connect a daily Agent profile instead, close it and run
+`node scripts/configure-workbuddy-browser-mcp.mts --agent <claude-code|codex|cursor|workbuddy>`
+while the watcher is ready. The `--workbuddy` flag remains as an alias. The
+command reuses the stable development HOME and refuses to touch personal
 configuration until the current watcher session has registered its Host and
-published that session. This adds
-only `cospace-browser-test` to an existing mcpServers object and refuses a name
-collision; run `--restore` first before rebinding an existing entry.
-Close WorkBuddy before running
-`node scripts/configure-workbuddy-browser-mcp.mts --restore`.
-If either file changed, reconcile manually using
-`~/.workbuddy/mcp.json.cospace-debug/original`. Keep the private directory
-until both clients have stopped and restoration is complete, then remove
-only that run's printed directory.
+published that session. It backs up the target config beside itself as
+`<config>.cospace-debug/original`, adds only `cospace-browser-test`, preserves
+release and third-party entries, and refuses a name collision. Restart the
+Agent and confirm it appears online in the debug popup.
+
+Stop the Agent, then run the matching
+`node scripts/configure-workbuddy-browser-mcp.mts --agent <id> --restore`
+(or legacy `--restore` for WorkBuddy). It verifies the config was not edited
+concurrently and restores the original file, removing a file it created. If
+either side changed, it refuses to overwrite and keeps the backup; remove only
+the `cospace-browser-test` entry pointing at the printed launcher, preserve
+release and third-party entries, then delete the backup directory after
+verification.
 
 ### Trace a runtime failure
 

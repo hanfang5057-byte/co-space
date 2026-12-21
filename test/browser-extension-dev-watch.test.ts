@@ -166,8 +166,13 @@ test(
     await mkdir(path.join(root, 'apps/browser-extension/scripts'), { recursive: true });
     for (const script of ['dev-browser-extension.mts', 'configure-workbuddy-browser-mcp.mts'])
       await copyFile(`scripts/${script}`, path.join(root, 'scripts', script));
-    for (const helper of ['browser-extension-dev-session.mts', 'browser-extension-dev-host.mts'])
+    for (const helper of [
+      'browser-extension-dev-session.mts',
+      'browser-extension-dev-host.mts',
+      'browser-extension-dev-agent-mcp.mts',
+    ])
       await copyFile(`scripts/lib/${helper}`, path.join(root, 'scripts/lib', helper));
+    await symlink(path.resolve('node_modules'), path.join(root, 'node_modules'));
     await copyFile(
       'apps/browser-extension/manifest.json',
       path.join(root, 'apps/browser-extension/manifest.json'),
