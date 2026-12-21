@@ -25,6 +25,7 @@ test('the site release requires a complete Companion tree and preserves the last
     'assets',
     'install',
     'release/npm-version.json',
+    'release/browser-extension-version.json',
   ]) {
     const destination = path.join(fixture, relative);
     await mkdir(path.dirname(destination), { recursive: true });

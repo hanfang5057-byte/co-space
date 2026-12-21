@@ -85,6 +85,15 @@ async function fileExists(target: string): Promise<boolean> {
   );
 }
 
+async function resolveExtensionVersion(): Promise<string> {
+  const marker = JSON.parse(
+    await readFile(path.join(root, 'release/browser-extension-version.json'), 'utf8'),
+  ) as { version?: unknown };
+  if (typeof marker.version !== 'string' || !STABLE.test(marker.version))
+    throw new Error('release/browser-extension-version.json does not contain a stable version');
+  return marker.version;
+}
+
 /** Validate downloads before replacing the existing site output. */
 let installerPins = '';
 async function prepareCompanionDownloads(): Promise<CompanionDownloads | null> {
@@ -275,8 +284,10 @@ if (companion) await cp(downloads, path.join(output, 'downloads'), { recursive: 
 const extension = await prepareExtensionDownload(output);
 const installerBase = await publishInstallers(output);
 const dshVersion = await resolveDshVersion();
+const extensionVersion = await resolveExtensionVersion();
 const companionDefine = {
   __COSPACE_DSH_VERSION__: JSON.stringify(dshVersion),
+  __COSPACE_EXTENSION_VERSION__: JSON.stringify(extensionVersion),
 };
 for (const [entry, outfile] of [
   ['site-entry.tsx', 'site.js'],

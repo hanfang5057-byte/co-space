@@ -570,14 +570,11 @@ test('successful product releases trigger the site deploy hook', () => {
     /on:\n  workflow_run:\n    workflows:\n      - ['"]Release: DSH plugin['"]\n      - ['"]Release: Browser extension['"]\n      - ['"]Release: Companion['"]\n    types: \[completed\]\n  workflow_dispatch:/u,
   );
   assert.match(workflow, /github\.event\.workflow_run\.conclusion == 'success'/u);
+  assert.match(workflow, /permissions:\n  contents: read/u);
+  assert.match(workflow, /persist-credentials: false/u);
   assert.match(workflow, /EDGEONE_DEPLOY_HOOK_URL: \$\{\{ secrets\.EDGEONE_DEPLOY_HOOK_URL \}\}/u);
-  assert.match(workflow, /method: "POST"/u);
-  assert.match(workflow, /permissions: \{\}/u);
-  assert.doesNotMatch(workflow, /console\.(?:log|error)\([^)]*\$\{url\}/u);
-  assert.doesNotMatch(
-    workflow,
-    /console\.(?:log|error)\([^)]*process\.env\.EDGEONE_DEPLOY_HOOK_URL/u,
-  );
+  assert.match(workflow, /node scripts\/trigger-site-deploy\.mts/u);
+  assert.doesNotMatch(workflow, /method: ["']POST["']/u);
 });
 
 test('DSH publishing no longer waits on the retired market workflow', () => {

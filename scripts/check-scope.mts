@@ -174,6 +174,7 @@ const toolingBTests = new Set([
   'test/semver-order',
   'test/send-target',
   'test/service-state',
+  'test/site-deploy-trigger',
   'test/site-stable-install',
   'test/theme-contract',
 ]);

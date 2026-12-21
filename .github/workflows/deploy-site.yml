@@ -12,7 +12,8 @@ on:
     types: [completed]
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: deploy-site
@@ -27,29 +28,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: POST the EdgeOne Makers deploy hook
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Validate trigger and POST the EdgeOne Makers deploy hook
         env:
           EDGEONE_DEPLOY_HOOK_URL: ${{ secrets.EDGEONE_DEPLOY_HOOK_URL }}
-        run: |
-          node --input-type=module -e '
-          const url = process.env.EDGEONE_DEPLOY_HOOK_URL;
-          if (!url) {
-            console.error("::error::EDGEONE_DEPLOY_HOOK_URL repository secret is not configured.");
-            process.exit(1);
-          }
-          let response;
-          try {
-            response = await fetch(url, {
-              method: "POST",
-              signal: AbortSignal.timeout(30_000),
-            });
-          } catch {
-            console.error("::error::EdgeOne deploy hook request failed.");
-            process.exit(1);
-          }
-          if (!response.ok) {
-            console.error(`::error::EdgeOne deploy hook returned HTTP ${response.status}.`);
-            process.exit(1);
-          }
-          console.log("Triggered EdgeOne Makers deployment via deploy hook.");
-          '
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/trigger-site-deploy.mts

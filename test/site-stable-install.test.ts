@@ -378,7 +378,7 @@ async function withSiteBrowser(base: string, run: (port: number) => Promise<void
 }
 
 test(
-  'built site copies bilingual DSH commands and links the extension store in Chromium',
+  'built site copies bilingual DSH commands and links the extension store and ZIP fallback in Chromium',
   {
     skip: siteChrome
       ? false
@@ -388,6 +388,14 @@ test(
   async () => {
     if (!siteChrome) throw new Error('A Chromium executable is unavailable');
     const { version } = await ensureBuiltSite();
+    const extensionVersion = (
+      JSON.parse(
+        await readFile(path.join(root, 'release/browser-extension-version.json'), 'utf8'),
+      ) as {
+        version: string;
+      }
+    ).version;
+    const expectedZipUrl = `https://github.com/hanfang5057-byte/co-space/releases/download/extension-v${extensionVersion}/cospace-browser-extension-v${extensionVersion}.zip`;
     await withStaticSite((await ensureBuiltSite()).directory, async (base) => {
       await withSiteBrowser(base, async (browserPort) => {
         const port = String(browserPort);
@@ -463,14 +471,17 @@ test(
                 JSON.stringify((() => {
                   const card = document.querySelector('#browser-extension');
                   const link = card?.querySelector('.store-btn');
+                  const zip = card?.querySelector('.zip-fallback a');
                   if (!card || !link) return null;
                   return {
                     href: link.href,
                     target: link.target,
                     rel: link.rel,
                     text: link.textContent?.trim() ?? '',
+                    zipHref: zip?.href ?? '',
+                    zipText: zip?.textContent?.trim() ?? '',
                     mark: card.querySelector('.mark')?.textContent ?? '',
-                    steps: card.querySelectorAll('.steps, .guide, a[download]').length,
+                    steps: card.querySelectorAll('.steps, .guide, pre').length,
                   };
                 })())
               `),
@@ -479,6 +490,8 @@ test(
               target: string;
               rel: string;
               text: string;
+              zipHref: string;
+              zipText: string;
               mark: string;
               steps: number;
             } | null;
@@ -494,6 +507,11 @@ test(
               browserCard.text,
               language === 'zh' ? /从 Chrome 应用商店安装/u : /Install from Chrome Web Store/u,
             );
+            assert.equal(browserCard.zipHref, expectedZipUrl);
+            assert.match(
+              browserCard.zipText,
+              language === 'zh' ? /下载 ZIP 手动安装/u : /Download ZIP for manual install/u,
+            );
             assert.equal(browserCard.steps, 0, `${language} browser card still has manual steps`);
           } finally {
             releaseFocus();
@@ -506,10 +524,22 @@ test(
 
 test('offline fixture site keeps published downloads without rendering manual install steps', async () => {
   const { directory, html } = await ensureFixtureSite();
+  const extensionVersion = (
+    JSON.parse(
+      await readFile(path.join(root, 'release/browser-extension-version.json'), 'utf8'),
+    ) as {
+      version: string;
+    }
+  ).version;
   for (const page of Object.values(html)) {
     assert.doesNotMatch(page, /<pre>/u);
     assert.doesNotMatch(page, /downloads\/browser-(?:companion|extension)/u);
     assert.doesNotMatch(page, /class="[^"]*(?:guide|downloads|store-link)[^"]*"/u);
+    assert.ok(
+      page.includes(
+        `https://github.com/hanfang5057-byte/co-space/releases/download/extension-v${extensionVersion}/cospace-browser-extension-v${extensionVersion}.zip`,
+      ),
+    );
   }
   assert.ok(
     existsSync(

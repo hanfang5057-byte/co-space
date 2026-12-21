@@ -6,6 +6,8 @@ import type { Lang } from './copy.tsx';
 declare global {
   /** Replaced by the site build with the published DSH version. */
   var __COSPACE_DSH_VERSION__: string | undefined;
+  /** Replaced by the site build with the current browser-extension version. */
+  var __COSPACE_EXTENSION_VERSION__: string | undefined;
 }
 
 /**
@@ -20,6 +22,11 @@ const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.7';
 /** Published Chrome Web Store listing for the browser extension. */
 const CHROME_WEB_STORE_URL =
   'https://chromewebstore.google.com/detail/cospace-%C2%B7-ai-document-wor/jockepmekohomfpoeckifgcmigffigak';
+const EXTENSION_VERSION =
+  typeof __COSPACE_EXTENSION_VERSION__ === 'undefined' ? '' : __COSPACE_EXTENSION_VERSION__;
+const EXTENSION_ZIP_URL = EXTENSION_VERSION
+  ? `https://github.com/hanfang5057-byte/co-space/releases/download/extension-v${EXTENSION_VERSION}/cospace-browser-extension-v${EXTENSION_VERSION}.zip`
+  : 'https://github.com/hanfang5057-byte/co-space/releases';
 
 /** Version parsed from the fallback command, used when no build version is passed. */
 const DSH_PLUGIN_VERSION = /@([^\s]+)$/.exec(DSH_INSTALL_COMMAND)?.[1] ?? '0.3.3';
@@ -224,6 +231,11 @@ export function SiteApp({
                 <span aria-hidden="true">&#8599;</span>
               </a>
               <p className="note">{t.install.browser.installNote}</p>
+              <p className="note zip-fallback">
+                <a href={EXTENSION_ZIP_URL} target="_blank" rel="noreferrer">
+                  {t.install.browser.zipLabel}
+                </a>
+              </p>
             </article>
           </div>
         </section>
