@@ -488,6 +488,19 @@ test('main is the single candidate source and a protected product tag publishes 
     /cargo build --locked --manifest-path apps\/cospace-companion\/Cargo\.toml/,
   );
   assert.match(roundTrip, /check-scope\.mts release extension/);
+  for (const [name, workflow] of [
+    ['dsh', publishDsh],
+    ['companion', companionPublisher],
+    ['extension', extensionPublisher],
+  ] as const) {
+    assert.doesNotMatch(
+      workflow,
+      /git cat-file -t/,
+      `${name} must not rely on the checkout action's rewritten tag ref`,
+    );
+    assert.match(workflow, /git\/ref\/tags\/\$tag/, `${name} must verify the remote tag object`);
+    assert.match(workflow, /git\/tags\/\$tag_sha/, `${name} must verify the annotated tag target`);
+  }
   // The Node MCP Companion is no longer an npm product: the Rust binary ships as
   // GitHub Release assets, so the retired publisher must stay gone.
   assert.doesNotMatch(publishDsh, /agent-co-space|publish-local-server/);
