@@ -11,7 +11,6 @@ on:
       - '.github/workflows/publish-*.yml'
       - '.github/actions/**'
       - 'adapters/**'
-      - 'apps/agent-co-space/**'
       - 'apps/cospace-companion/**'
       - 'apps/browser-extension/**'
       - 'apps/site/**'
@@ -23,7 +22,7 @@ on:
       - 'knip.json'
       - 'test/**'
       - 'release/browser-extension-version.json'
-      - 'release/agent-co-space-version.json'
+      - 'release/cospace-companion-version.json'
       - 'release/npm-version.json'
       - 'market/**'
       - 'types/**'
@@ -265,7 +264,7 @@ jobs:
         shell: bash
         run: |
           echo "extension=$([ -f release/browser-extension-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "companion=$([ -f release/agent-co-space-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "companion=$([ -f release/cospace-companion-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - run: npm run check:browser-extension-version
         if: steps.intents.outputs.extension == 'true'
       - run: npm run check:browser-companion-version
@@ -281,11 +280,9 @@ jobs:
           node scripts/verify-extension-package.mts "$package_dir" --store
       # The Rust Companion re-implements the MCP surface, so its inputs are
       # generated from the TypeScript sources and must be regenerated whenever
-      # those change: the error-code tables, the embedded skill, and the recorded
-      # contract the crate replays.
+      # those change: the error-code tables, the embedded skill, and the reviewed
+      # fixed contract fixture the crate replays.
       - run: npm run check:companion-skill
-      - name: Build legacy contract reference
-        run: npm run build:browser-companion
       - run: npm run check:companion-contract
       - name: Fetch published Companion candidate for the site build
         env:

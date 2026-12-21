@@ -80,7 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="$(node -p "require('./release/agent-co-space-version.json').version")"
+          version="$(node -p "require('./release/cospace-companion-version.json').version")"
           tag="$(node scripts/release-manifest.mts tag companion "$version")"
           if git tag --list "$tag" "browser-companion-v$version" | grep -q .; then
             echo "::error::Version $version already has a release tag; advance the version before preparing."
@@ -242,7 +242,7 @@ jobs:
       - name: Require matching native acceptance before packaging
         shell: bash
         run: |
-          version="$(node -p "require('./release/agent-co-space-version.json').version")"
+          version="$(node -p "require('./release/cospace-companion-version.json').version")"
           checks="$RUNNER_TEMP/native-acceptance-checks.txt"
           : > "$checks"
           accepted=0
@@ -313,7 +313,7 @@ jobs:
             echo '::error::Configure the Companion signing key and public trust variables before preparing.'
             exit 1
           fi
-          version="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; process.stdout.write(JSON.parse(readFileSync('release/agent-co-space-version.json', 'utf8')).version)")"
+          version="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; process.stdout.write(JSON.parse(readFileSync('release/cospace-companion-version.json', 'utf8')).version)")"
           expires="$(node -p 'Math.floor(Date.now()/1000)+180*24*60*60')"
           keyfile="$(mktemp "$RUNNER_TEMP/cospace-signing-key.XXXXXX")"
           trap 'rm -f "$keyfile"' EXIT

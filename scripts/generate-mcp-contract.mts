@@ -21,7 +21,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { AGENT_CO_SPACE_VERSION } from '../apps/agent-co-space/version.ts';
+import companionRelease from '../release/cospace-companion-version.json' with { type: 'json' };
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
 import { REVIEW_ERROR_CODES } from '../packages/diagnostics/src/index.ts';
 import {
@@ -75,7 +75,7 @@ async function captureCatalog() {
     memorySkillFiles({ 'cospace-review/SKILL.md': cospaceReviewSkill() }),
   );
   const server = createMcpServer(service, {
-    serverVersion: AGENT_CO_SPACE_VERSION,
+    serverVersion: companionRelease.version,
     skillCatalog,
   });
   const client = new Client({ name: 'mcp-contract-generator', version: '1.0.0' });

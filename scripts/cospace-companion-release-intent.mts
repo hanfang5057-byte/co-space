@@ -5,11 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { compareVersions, nextPatchVersion } from './compare-semver.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const markerPath = 'release/agent-co-space-version.json';
+const markerPath = 'release/cospace-companion-version.json';
 const cargoManifestPath = 'apps/cospace-companion/Cargo.toml';
 const cargoLockPath = 'apps/cospace-companion/Cargo.lock';
-const packagePath = 'apps/agent-co-space/package.json';
-const versionModulePath = 'apps/agent-co-space/version.ts';
 const read = (relative: string): Promise<string> => readFile(path.join(root, relative), 'utf8');
 type Edit = [relative: string, contents: string];
 
@@ -36,32 +34,17 @@ function isMissingFile(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
 }
 
-async function packagedVersion(): Promise<string> {
-  const parsed: unknown = JSON.parse(await read(packagePath));
-  if (parsed === null || typeof parsed !== 'object' || !('version' in parsed)) {
-    throw new Error(`${packagePath}: expected a version field`);
-  }
-  return validVersion(parsed.version);
+async function cargoVersion(): Promise<string> {
+  const manifest = await read(cargoManifestPath);
+  return validVersion(/^version\s*=\s*"([^"]+)"/m.exec(manifest)?.[1]);
 }
 
 async function plan(version: string): Promise<Edit[]> {
-  const packageJson = await read(packagePath);
   const crateManifest = await read(cargoManifestPath);
   const crateLock = await read(cargoLockPath);
+  const lockEntry = /name = "cospace-companion"\r?\nversion = "[^"]+"/.exec(crateLock)?.[0] ?? '';
+  const lockNewline = lockEntry.includes('\r\n') ? '\r\n' : '\n';
   return [
-    [
-      packagePath,
-      replaceOnce(
-        packageJson,
-        /"version": "[^"]+"/.exec(packageJson)?.[0] ?? '',
-        `"version": "${version}"`,
-        packagePath,
-      ),
-    ],
-    [
-      versionModulePath,
-      `// Generated from ${markerPath} by the release intent script.\nexport const AGENT_CO_SPACE_VERSION = '${version}';\n`,
-    ],
     // The crate version is the Companion's user-visible version, so it follows
     // the marker too; `check:companion-skill` compares the two.
     [
@@ -77,8 +60,8 @@ async function plan(version: string): Promise<Edit[]> {
       cargoLockPath,
       replaceOnce(
         crateLock,
-        /name = "cospace-companion"\nversion = "[^"]+"/.exec(crateLock)?.[0] ?? '',
-        `name = "cospace-companion"\nversion = "${version}"`,
+        lockEntry,
+        `name = "cospace-companion"${lockNewline}version = "${version}"`,
         cargoLockPath,
       ),
     ],
@@ -92,13 +75,13 @@ async function check() {
     if ((await read(relative)) !== expected) problems.push(relative);
   }
   if (problems.length) {
-    console.error(`MCP Companion version surfaces disagree with ${markerPath} (${version}):`);
+    console.error(`Companion version surfaces disagree with ${markerPath} (${version}):`);
     for (const file of problems) console.error(`  - ${file}`);
     console.error('\nRun: npm run sync:browser-companion-version');
     process.exitCode = 1;
     return;
   }
-  console.log(`MCP Companion release intent: ${version}; all version surfaces agree.`);
+  console.log(`Companion release intent: ${version}; all version surfaces agree.`);
 }
 
 async function setVersion(next: string): Promise<void> {
@@ -109,12 +92,12 @@ async function setVersion(next: string): Promise<void> {
     current = await marker();
   } catch (error: unknown) {
     if (!isMissingFile(error)) throw error;
-    current = await packagedVersion();
+    current = await cargoVersion();
     initializing = true;
   }
   if (compareVersions(next, current) < 0) {
     throw new Error(
-      `refusing to move the MCP Companion release intent backwards from ${current} to ${next}`,
+      `refusing to move the Companion release intent backwards from ${current} to ${next}`,
     );
   }
   const nextMarker = `${JSON.stringify({ version: next }, null, 2)}\n`;
@@ -125,10 +108,10 @@ async function setVersion(next: string): Promise<void> {
   }
   console.log(
     initializing
-      ? `MCP Companion release intent initialized at ${next}; package surfaces synchronized.`
+      ? `Companion release intent initialized at ${next}; crate surfaces synchronized.`
       : next === current
-        ? `MCP Companion release intent remains ${next}; package surfaces synchronized.`
-        : `MCP Companion release intent ${current} -> ${next}; package surfaces synchronized.`,
+        ? `Companion release intent remains ${next}; crate surfaces synchronized.`
+        : `Companion release intent ${current} -> ${next}; crate surfaces synchronized.`,
   );
 }
 
@@ -140,7 +123,7 @@ async function sync() {
       console.log(`Updated ${relative}`);
     }
   }
-  console.log(`Synchronized MCP Companion version ${version}.`);
+  console.log(`Synchronized Companion version ${version}.`);
 }
 
 try {
@@ -153,11 +136,11 @@ try {
     await setVersion(nextPatchVersion(await marker()));
   else
     throw new Error(
-      'usage: node scripts/agent-co-space-release-intent.mts <check|sync|bump|set VERSION>',
+      'usage: node scripts/cospace-companion-release-intent.mts <check|sync|bump|set VERSION>',
     );
 } catch (error: unknown) {
   console.error(
-    `agent-co-space release intent: ${error instanceof Error ? error.message : 'unexpected failure'}`,
+    `cospace-companion release intent: ${error instanceof Error ? error.message : 'unexpected failure'}`,
   );
   process.exitCode = 1;
 }

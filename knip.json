@@ -1,9 +1,7 @@
 {
   "$schema": "./node_modules/knip/schema.json",
   "ignoreExportsUsedInFile": true,
-  "include": [
-    "classMembers"
-  ],
+  "include": ["classMembers"],
   "workspaces": {
     ".": {
       "entry": [
@@ -25,9 +23,7 @@
       ]
     },
     "packages/*": {
-      "entry": [
-        "test/**/*.test.{ts,tsx,mts}"
-      ],
+      "entry": ["test/**/*.test.{ts,tsx,mts}"],
       "project": [
         "**/*.{ts,tsx,mts,cts,js,mjs,cjs}!",
         "test/**/*.{ts,tsx,mts}",
@@ -36,10 +32,7 @@
       ]
     },
     "adapters/dsh": {
-      "entry": [
-        "index.ts!",
-        "client/index.tsx!"
-      ],
+      "entry": ["index.ts!", "client/index.tsx!"],
       "project": [
         "**/*.{ts,tsx,mts,cts,js,mjs,cjs}!",
         "!**/node_modules/**",
@@ -53,19 +46,7 @@
         "popup-entry.tsx!",
         "review-entry.tsx!",
         "preview-entry.tsx!",
-        "mcp-entry.mts!",
         "native-host/host.mts!",
-        "scripts/*.mts"
-      ],
-      "project": [
-        "**/*.{ts,tsx,mts,cts,js,mjs,cjs}!",
-        "scripts/**/*",
-        "!**/node_modules/**",
-        "!**/dist/**"
-      ]
-    },
-    "apps/agent-co-space": {
-      "entry": [
         "scripts/*.mts"
       ],
       "project": [

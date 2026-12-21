@@ -179,6 +179,25 @@ export async function verifyAdapterBoundaries(
   assert.match(sqliteStorage, /assertReviewStorage\(this\)/);
   assert.match(indexedDbStorage, /transactDocument/);
   assert.match(await readText('packages/adapter-contract/src/review-api.ts'), /REVIEW_API_METHODS/);
+  // The retired Node Companion reference, its build entry and its capture-only
+  // adapters must not return to product source.
+  for (const retired of [
+    'apps/agent-co-space',
+    'apps/browser-extension/mcp-entry.mts',
+    'apps/browser-extension/mcp-service.ts',
+  ]) {
+    assert.equal(
+      existsSync(path.join(root, retired)),
+      false,
+      `retired Node Companion path must not remain: ${retired}`,
+    );
+  }
+  if (existsSync(path.join(root, 'test')))
+    assert.doesNotMatch(
+      await readText('apps/cospace-companion/contract/contract.json'),
+      /apps\/agent-co-space|dist\/mcp-entry/,
+      'fixed Companion contract fixture must not reference the removed Node build',
+    );
   // Retired relational services live only in test support; product packages and
   // published entries must never import or ship those historical fixtures.
   const legacyFixtures = [
@@ -210,7 +229,6 @@ export async function verifyAdapterBoundaries(
     'adapters/dsh/index.ts',
     'adapters/dsh/server/local-space.ts',
     'apps/browser-extension/background.ts',
-    'apps/browser-extension/mcp-entry.mts',
   ]) {
     assert.doesNotMatch(
       await readText(file),

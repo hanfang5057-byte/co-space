@@ -1,6 +1,6 @@
 //! Build-time facts for the Companion binary.
 //!
-//! The release version lives in `release/agent-co-space-version.json` so the Rust
+//! The release version lives in `release/cospace-companion-version.json` so the Rust
 //! binary and the remaining TypeScript package cannot drift apart. The build
 //! script fails when that marker is missing or malformed, which keeps a broken
 //! version out of a published asset.
@@ -39,9 +39,9 @@ fn main() {
         }
         _ => panic!("update key ID and public key must be configured together"),
     }
-    println!("cargo:rerun-if-changed=../../release/agent-co-space-version.json");
-    let marker =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../release/agent-co-space-version.json");
+    println!("cargo:rerun-if-changed=../../release/cospace-companion-version.json");
+    let marker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../release/cospace-companion-version.json");
     let source = std::fs::read_to_string(&marker)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", marker.display()));
     let value: serde_json::Value = serde_json::from_str(&source)

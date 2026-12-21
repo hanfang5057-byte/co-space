@@ -6,7 +6,6 @@ import {
   packKernelArguments,
   unpackKernelArguments,
 } from '../packages/transport-mcp/kernel-bridge.ts';
-import { createKernelBridgeReviewToolService } from '../apps/browser-extension/mcp-service.ts';
 import { createHarness } from './support/storage.ts';
 
 test('the MCP kernel bridge accepts only versioned, bounded argument envelopes', () => {
@@ -57,23 +56,27 @@ test('the MCP kernel bridge dispatches review aliases and refuses operations out
   assert.equal((await kernel.readReviewDocument(document.id))?.id, document.id);
 });
 
-test('the browser bridge adapter exposes the complete typed service port over the real kernel', async (t) => {
+test('the MCP kernel bridge dispatches the complete operation set over the real kernel', async (t) => {
   const { harness, dispose } = createHarness('SQLite');
   t.after(() => {
     harness.close();
     dispose();
   });
   const { kernel } = harness;
-  const service = createKernelBridgeReviewToolService(async (method, args) =>
-    dispatchKernelBridgeCall(kernel, method, unpackKernelArguments(packKernelArguments(args))),
-  );
+  const call = async <T = unknown>(method: string, args: unknown[]): Promise<T> =>
+    dispatchKernelBridgeCall(
+      kernel,
+      method,
+      unpackKernelArguments(packKernelArguments(args)),
+    ) as Promise<T>;
 
-  const created = await service.createDocument({
-    content: '# Bridge\n\nbody',
-    operationId: 'bridge-create',
-  });
-  const read = await service.readDocument(created.id);
-  assert.ok(read);
+  const created = await call<{ id: string }>('createDocument', [
+    { content: '# Bridge\n\nbody', operationId: 'bridge-create' },
+  ]);
+  const read = await call<{ id: string; content: string; version: number }>('readReviewDocument', [
+    created.id,
+  ]);
+  assert.equal(read.id, created.id);
   const start = read.content.indexOf('body');
   const comment = await kernel.createComment({
     docId: created.id,
@@ -82,50 +85,61 @@ test('the browser bridge adapter exposes the complete typed service port over th
     anchor: { from: start, to: start + 4, version: read.version },
     operationId: 'bridge-comment',
   });
-  const proposal = await service.propose({
-    docId: created.id,
-    baseVersion: read.version,
-    from: start,
-    to: start + 4,
-    expected: 'body',
-    replacement: 'text',
-    operationId: 'bridge-propose',
-    commentId: comment.id,
-  });
+  const proposal = await call<{ suggestion: { expected: string }; revision: number }>(
+    'proposeWithComment',
+    [
+      {
+        docId: created.id,
+        baseVersion: read.version,
+        from: start,
+        to: start + 4,
+        expected: 'body',
+        replacement: 'text',
+        operationId: 'bridge-propose',
+        commentId: comment.id,
+      },
+    ],
+  );
   assert.equal(proposal.suggestion.expected, 'body');
   assert.deepEqual(Object.keys(proposal), ['docId', 'id', 'version', 'suggestion', 'revision']);
   assert.equal(typeof proposal.revision, 'number');
-  const history = await service.listSuggestions(created.id, 'pending');
-  assert.equal(history?.suggestions.length, 1);
+  const history = await call<{ suggestions: unknown[] }>('listSuggestions', [
+    created.id,
+    'pending',
+  ]);
+  assert.equal(history.suggestions.length, 1);
 
-  const batchDocument = await service.createDocument({
-    content: '# Batch\n\none two',
-    operationId: 'bridge-batch-create',
-  });
-  const batchRead = await service.readDocument(batchDocument.id);
-  assert.ok(batchRead);
+  const batchDocument = await call<{ id: string }>('createDocument', [
+    { content: '# Batch\n\none two', operationId: 'bridge-batch-create' },
+  ]);
+  const batchRead = await call<{ id: string; content: string; version: number }>(
+    'readReviewDocument',
+    [batchDocument.id],
+  );
   const one = batchRead.content.indexOf('one');
   const two = batchRead.content.indexOf('two');
-  const batch = await service.proposeBatch({
-    docId: batchDocument.id,
-    baseVersion: batchRead.version,
-    suggestions: [
-      {
-        from: one,
-        to: one + 3,
-        expected: 'one',
-        replacement: 'ONE',
-        operationId: 'bridge-batch-one',
-      },
-      {
-        from: two,
-        to: two + 3,
-        expected: 'two',
-        replacement: 'TWO',
-        operationId: 'bridge-batch-two',
-      },
-    ],
-  });
+  const batch = await call<{ results: unknown[]; revision: number }>('proposeBatchWithComment', [
+    {
+      docId: batchDocument.id,
+      baseVersion: batchRead.version,
+      suggestions: [
+        {
+          from: one,
+          to: one + 3,
+          expected: 'one',
+          replacement: 'ONE',
+          operationId: 'bridge-batch-one',
+        },
+        {
+          from: two,
+          to: two + 3,
+          expected: 'two',
+          replacement: 'TWO',
+          operationId: 'bridge-batch-two',
+        },
+      ],
+    },
+  ]);
   assert.equal(batch.results.length, 2);
   assert.deepEqual(Object.keys(batch), ['docId', 'baseVersion', 'results', 'revision']);
   assert.equal(typeof batch.revision, 'number');
@@ -136,18 +150,17 @@ test('the browser bridge adapter exposes the complete typed service port over th
     baseVersion: 0,
     operationId: 'bridge-instructions',
   });
-  const collaboration = await service.readCollaboration(created.id);
-  assert.equal(collaboration.global?.content, 'Be concise');
-  assert.equal(collaboration.document, null);
+  const global = await call<{ content: string } | null>('readInstructions', ['global']);
+  const document = await call<unknown>('readInstructions', ['document', created.id]);
+  assert.equal(global?.content, 'Be concise');
+  assert.equal(document, null);
 
-  const tree = await service.getTreeSnapshot();
+  const tree = await call<{ documents: unknown[] }>('getTreeSnapshot', []);
   assert.equal(tree.documents.length, 2);
   await assert.rejects(
-    service.createDocument({
-      content: '# Too late',
-      baseTreeRevision: 0,
-      operationId: 'bridge-conflict',
-    }),
+    call('createDocument', [
+      { content: '# Too late', baseTreeRevision: 0, operationId: 'bridge-conflict' },
+    ]),
     { code: 'TREE_CONFLICT' },
   );
 });

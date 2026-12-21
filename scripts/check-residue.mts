@@ -24,7 +24,7 @@ const EXPECTED_ENTRIES = [
   'apps/browser-extension/popup-entry.tsx',
   'apps/browser-extension/review-entry.tsx',
   'apps/browser-extension/preview-entry.tsx',
-  'apps/browser-extension/mcp-entry.mts',
+  'apps/browser-extension/native-host-config.ts',
   'apps/site/site-entry.tsx',
   'apps/site/index.html',
   'apps/site/render-entry.tsx',

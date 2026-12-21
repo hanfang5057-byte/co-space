@@ -81,9 +81,9 @@ jobs:
             echo "::error::$tag is not a Companion release tag."
             exit 1
           fi
-          marker="$(node -p "require('./release/agent-co-space-version.json').version")"
+          marker="$(node -p "require('./release/cospace-companion-version.json').version")"
           if [ "$marker" != "$version" ]; then
-            echo "::error::release/agent-co-space-version.json at $GITHUB_SHA is $marker, not $version."
+            echo "::error::release/cospace-companion-version.json at $GITHUB_SHA is $marker, not $version."
             exit 1
           fi
           if [ "$(git cat-file -t "refs/tags/$tag")" != "tag" ]; then

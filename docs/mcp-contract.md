@@ -11,12 +11,10 @@
   versioned private bridge envelope to the browser extension process, where the
   same shared `ReviewKernel` runs on IndexedDB. The binary has no Node.js
   runtime and never opens a second kernel.
-- **`createMcpServer` and `apps/agent-co-space/`:** the TypeScript MCP facade
-  and the minimal legacy Node.js capture harness remain only for wire-contract
-  capture and tests. The directory also holds the shared companion version and
-  native-host constants imported by the browser extension. They consume the
-  same tool contract, ship no user installer or runtime, and are not a second
-  authoritative business implementation.
+- **`createMcpServer` and TypeScript contract tests:** the TypeScript MCP facade
+  remains for cross-language contract generation and conformance tests only.
+  There is no Node.js Companion runtime or installer. Shared browser/companion
+  constants live in `apps/browser-extension/native-host-config.ts`.
 - **DSH native tools:** `adapters/dsh/server/native-tools.ts` registers each
   shared tool from `createToolSpecs`. The shared spec wrapper validates the
   canonical Zod object before any tool body, so DSH does not rely on the host
@@ -32,17 +30,17 @@
 
 ## Authoritative and derived files
 
-| Kind                             | Path                                                   | Role                                                                                                                  |
-| -------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| Authoritative                    | `packages/agent-contract/src/index.ts`                 | Tool names, shared guidance and Skill source                                                                          |
-| Authoritative                    | `packages/transport-mcp/tool-contract.ts`              | Public MCP input schemas, descriptions, defaults, bounds, output shapes, annotations and session-author normalization |
-| Authoritative                    | `packages/transport-mcp/kernel-bridge.ts`              | Bridge version, positional argument bound and accepted method list                                                    |
-| Authoritative                    | `packages/diagnostics/src/index.ts`                    | Safe error codes and fault domains                                                                                    |
-| Derived, committed               | `apps/cospace-companion/contract/mcp-contract.json`    | Protocol revisions, initialized catalog, behavior metadata, bridge contract and output schemas                        |
-| Derived, committed               | `apps/cospace-companion/src/mcp_contract_generated.rs` | Rust constants embedded by the Companion (protocols, defaults, bounds, bridge version, tool names)                    |
-| Derived, committed               | `apps/cospace-companion/contract/error-codes.json`     | Rust error-code safety tables                                                                                         |
-| Historical compatibility fixture | `apps/cospace-companion/contract/contract.json`        | Transcript captured from the built TypeScript reference Companion and replayed by `tests/contract.rs`                 |
-| Shared conformance data          | `apps/cospace-companion/contract/conformance/*.json`   | Language-neutral seeded scenarios and independent expectations                                                        |
+| Kind                        | Path                                                   | Role                                                                                                                                      |
+| --------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Authoritative               | `packages/agent-contract/src/index.ts`                 | Tool names, shared guidance and Skill source                                                                                              |
+| Authoritative               | `packages/transport-mcp/tool-contract.ts`              | Public MCP input schemas, descriptions, defaults, bounds, output shapes, annotations and session-author normalization                     |
+| Authoritative               | `packages/transport-mcp/kernel-bridge.ts`              | Bridge version, positional argument bound and accepted method list                                                                        |
+| Authoritative               | `packages/diagnostics/src/index.ts`                    | Safe error codes and fault domains                                                                                                        |
+| Derived, committed          | `apps/cospace-companion/contract/mcp-contract.json`    | Protocol revisions, initialized catalog, behavior metadata, bridge contract and output schemas                                            |
+| Derived, committed          | `apps/cospace-companion/src/mcp_contract_generated.rs` | Rust constants embedded by the Companion (protocols, defaults, bounds, bridge version, tool names)                                        |
+| Derived, committed          | `apps/cospace-companion/contract/error-codes.json`     | Rust error-code safety tables                                                                                                             |
+| Reviewed fixed wire fixture | `apps/cospace-companion/contract/contract.json`        | Reviewed MCP transcript covering initialize, tools, resources, success, input errors and bridge failures; replayed by `tests/contract.rs` |
+| Shared conformance data     | `apps/cospace-companion/contract/conformance/*.json`   | Language-neutral seeded scenarios and independent expectations                                                                            |
 
 `npm run generate:mcp-contract` deterministically renders both derived MCP
 contract files from the TypeScript authority and the live TypeScript server

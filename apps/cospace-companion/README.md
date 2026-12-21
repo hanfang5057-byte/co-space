@@ -75,15 +75,15 @@ capabilities to show the actions available on that installation.
 
 ## Commands
 
-| Command | Purpose |
-| --- | --- |
-| `cospace-companion mcp` | Run the MCP stdio server. |
-| `cospace-companion host <origin>` | Run the browser Native Messaging Host (normally started by the browser). |
-| `cospace-companion install-host [--browser list] [--extension-id id]...` | Register the host with installed browsers and print the MCP snippet. |
-| `cospace-companion uninstall-host [--browser list]` | Remove only CoSpace-owned registrations. |
-| `cospace-companion doctor [--json]` | Report installed browsers, manifests, launcher path, bridge endpoint and, when a host answers, its version, protocol, extension handshake state and update state. Exit 1 when nothing is registered. |
-| `cospace-companion show-skill` | Print the bundled CoSpace review skill. |
-| `cospace-companion version` | Print the version. |
+| Command                                                                  | Purpose                                                                                                                                                                                              |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cospace-companion mcp`                                                  | Run the MCP stdio server.                                                                                                                                                                            |
+| `cospace-companion host <origin>`                                        | Run the browser Native Messaging Host (normally started by the browser).                                                                                                                             |
+| `cospace-companion install-host [--browser list] [--extension-id id]...` | Register the host with installed browsers and print the MCP snippet.                                                                                                                                 |
+| `cospace-companion uninstall-host [--browser list]`                      | Remove only CoSpace-owned registrations.                                                                                                                                                             |
+| `cospace-companion doctor [--json]`                                      | Report installed browsers, manifests, launcher path, bridge endpoint and, when a host answers, its version, protocol, extension handshake state and update state. Exit 1 when nothing is registered. |
+| `cospace-companion show-skill`                                           | Print the bundled CoSpace review skill.                                                                                                                                                              |
+| `cospace-companion version`                                              | Print the version.                                                                                                                                                                                   |
 
 `doctor --json` reports `runtime.state`, which distinguishes `host-offline`, `timeout`,
 `protocol-mismatch`, `extension-offline`, `extension-protocol-mismatch`, `extension-error`,
@@ -92,11 +92,11 @@ probe; `runtime.extensionErrorCode` records a failed extension handshake.
 
 `install-host` registers only browsers it can detect:
 
-| Platform | Detection | Manifest |
-| --- | --- | --- |
-| macOS | `/Applications/<Browser>.app`, `~/Applications`, browser support directory | `~/Library/Application Support/<Browser>/NativeMessagingHosts/com.cospace.review_bridge.json` |
-| Linux | `$XDG_CONFIG_HOME/<browser>` or the browser executable on `PATH` | `$XDG_CONFIG_HOME/<browser>/NativeMessagingHosts/com.cospace.review_bridge.json` |
-| Windows | `%LOCALAPPDATA%`/`%PROGRAMFILES%` executable or the browser's `HKCU` key | `%LOCALAPPDATA%\CoSpace\NativeMessagingHosts\com.cospace.review_bridge.json` plus `HKCU\Software\<Vendor>\<Browser>\NativeMessagingHosts\com.cospace.review_bridge` |
+| Platform | Detection                                                                  | Manifest                                                                                                                                                            |
+| -------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS    | `/Applications/<Browser>.app`, `~/Applications`, browser support directory | `~/Library/Application Support/<Browser>/NativeMessagingHosts/com.cospace.review_bridge.json`                                                                       |
+| Linux    | `$XDG_CONFIG_HOME/<browser>` or the browser executable on `PATH`           | `$XDG_CONFIG_HOME/<browser>/NativeMessagingHosts/com.cospace.review_bridge.json`                                                                                    |
+| Windows  | `%LOCALAPPDATA%`/`%PROGRAMFILES%` executable or the browser's `HKCU` key   | `%LOCALAPPDATA%\CoSpace\NativeMessagingHosts\com.cospace.review_bridge.json` plus `HKCU\Software\<Vendor>\<Browser>\NativeMessagingHosts\com.cospace.review_bridge` |
 
 Store extension ids are not published yet, so `--extension-id` is required; the
 list lives in `install::STORE_EXTENSION_IDS` and can be filled once the store
@@ -132,8 +132,10 @@ and `src/mcp_contract_generated.rs` are generated by
 `npm run generate:mcp-contract` from `packages/transport-mcp/tool-contract.ts`;
 do not edit them by hand. `contract/conformance/` holds shared scenarios run by
 `npm run check:scope -- transport-mcp` against both the real TypeScript and Rust
-MCP paths. `contract/contract.json` remains the captured historical wire
-contract replayed by `tests/contract.rs`.
+MCP paths. `contract/contract.json` is the reviewed fixed wire-contract fixture
+replayed by `tests/contract.rs`; it covers initialize, tools/list, resources,
+successful responses, input errors and bridge failures without building or
+executing a Node Companion.
 
 ## Bridge protocol
 
@@ -184,15 +186,16 @@ Requires Rust 1.85 or newer.
 npm run build:companion    # cargo build --release --manifest-path apps/cospace-companion/Cargo.toml
 npm run test:companion     # cargo test --manifest-path apps/cospace-companion/Cargo.toml
 npm run check:companion-skill       # embedded skill + version match the repo markers
-npm run check:companion-contract    # captured reference contract is current
+npm run check:companion-contract    # reviewed wire fixture is valid and current
 npm run check:mcp-contract          # generated cross-language contract is current
 ```
 
 Tests cover:
 
-- `tests/contract.rs` — replays all recorded reference exchanges against the Rust
-  binary with a stub browser and compares every public payload, including paging
-  cursors, version conflicts, validation errors and the skill resources.
+- `tests/contract.rs` — replays all reviewed fixed fixture exchanges against the
+  Rust binary with a stub browser and compares every public payload, including
+  paging cursors, version conflicts, validation errors, skill resources and
+  bridge failures.
 - `tests/host_bridge.rs` — plays the browser: Native Messaging framing,
   handshake, a relayed kernel call, session announcements, and clean shutdown.
 - `tests/cli.rs` — isolated-HOME install/doctor/uninstall round trip.
@@ -226,7 +229,7 @@ apps/cospace-companion/
   src/install.rs     browser detection, manifests, Windows registry
   src/doctor.rs      local diagnostics
   src/error.rs       public error envelope and fault domains
-  contract/          captured reference contract (generated)
+  contract/          reviewed fixed wire fixture and generated contract
   contract/conformance/ shared cross-language behavior scenarios
   skill/             embedded CoSpace skill (generated)
   tests/             contract, host relay, CLI

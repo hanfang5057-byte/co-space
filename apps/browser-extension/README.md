@@ -105,7 +105,7 @@ Check it with `npm run check:browser-extension-version`. The marker on `main`
 selects the version built by the manual candidate-preparation workflow. Creating
 the protected `extension-v<version>` tag approves that exact prepared ZIP; a
 separate manual release run submits it to Chrome Web Store. The Companion has a
-separate version marker at `release/agent-co-space-version.json` and uses the
+separate version marker at `release/cospace-companion-version.json` and uses the
 same candidate-then-tag flow for its GitHub Release binaries. See the
 [release runbook](../../docs/releasing.md).
 

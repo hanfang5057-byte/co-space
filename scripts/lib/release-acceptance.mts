@@ -1825,7 +1825,7 @@ function expectedCompanionVersion(): string {
   }
   try {
     const marker: unknown = JSON.parse(
-      readFileSync(path.join(root, 'release/agent-co-space-version.json'), 'utf8'),
+      readFileSync(path.join(root, 'release/cospace-companion-version.json'), 'utf8'),
     );
     if (
       isRecord(marker) &&

@@ -26,11 +26,10 @@ scripts/lib/                       @hanfang5057-byte
 /test/check-coverage.test.ts      @hanfang5057-byte
 /test/check-pr-scope.test.ts       @hanfang5057-byte
 apps/cospace-companion/src/update/  @hanfang5057-byte
-apps/agent-co-space/installer/  @hanfang5057-byte
 packages/skill-install/  @hanfang5057-byte
 packages/agent-contract/  @hanfang5057-byte
 /apps/cospace-companion/src/install.rs  @hanfang5057-byte
-/apps/agent-co-space/native-host-config.ts  @hanfang5057-byte
+/apps/browser-extension/native-host-config.ts  @hanfang5057-byte
 /scripts/sign-companion-update.mts  @hanfang5057-byte
 /scripts/companion-contract.mts  @hanfang5057-byte
 /scripts/site-install-policy.mts  @hanfang5057-byte

@@ -45,7 +45,7 @@ are awaited until the step timeout.
 | --- | --- | --- | --- |
 | DSH plugin | `release/npm-version.json` | `Prepare: DSH candidate` | Push `dsh-v<version>`. `Release: DSH plugin` publishes the exact tarball through npm Trusted Publishing and then makes the prepared GitHub Release public. |
 | Browser extension | `release/browser-extension-version.json` | `Prepare: Browser extension candidate` | Push `extension-v<version>` to approve it. Then manually run `Release: Browser extension` with that tag. It submits the exact ZIP to Chrome Web Store and only then makes the prepared GitHub Release public. |
-| Rust Companion | `release/agent-co-space-version.json` | `Prepare: Companion candidate` | Push `companion-v<version>`. `Release: Companion` makes the prepared, signed draft Release public without recompiling or re-signing. |
+| Rust Companion | `release/cospace-companion-version.json` | `Prepare: Companion candidate` | Push `companion-v<version>`. `Release: Companion` makes the prepared, signed draft Release public without recompiling or re-signing. |
 
 The browser extension store submission remains manual while its first listing is
 under Google review. Store review and rollout are still controlled by Google; a
@@ -74,6 +74,13 @@ Choose the product-specific version command and open a normal PR to `main`:
 The DSH host compatibility floor has its own commands:
 `npm run set:dsh-floor -- <version>` or `npm run set:dsh-floor -- --installed`,
 checked by `npm run check:dsh-floor`.
+
+The Companion bump updates the release marker, Cargo files, and a draft release
+intent; it deliberately leaves `contract/contract.json` at its
+`<companion-version>` placeholder for `initialize.serverInfo.version`.
+`npm run check:companion-contract` validates that placeholder and the marker,
+while the Rust contract replay requires the compiled Companion to report the
+marker version exactly.
 
 ## Required product acceptance
 

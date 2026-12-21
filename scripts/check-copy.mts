@@ -442,10 +442,10 @@ async function collectVersions(): Promise<Finding[]> {
       },
     ]),
   );
-  const companion = await readVersionField('release/agent-co-space-version.json');
+  const companion = await readVersionField('release/cospace-companion-version.json');
   found.push(
     ...compareChain('companion', [
-      { file: 'release/agent-co-space-version.json', version: companion },
+      { file: 'release/cospace-companion-version.json', version: companion },
       {
         file: 'apps/cospace-companion/Cargo.toml',
         version: await readCargoVersion('apps/cospace-companion/Cargo.toml'),
@@ -572,7 +572,7 @@ async function main(): Promise<void> {
   console.log(
     `copy-check: ${findings.length} finding(s), ${suppressed} reviewed drift, ${entries.length} entries`,
   );
-  const note = await stagingNote(await readVersionField('release/agent-co-space-version.json'));
+  const note = await stagingNote(await readVersionField('release/cospace-companion-version.json'));
   if (note) console.warn(`copy-check: note: ${note}`);
 }
 
