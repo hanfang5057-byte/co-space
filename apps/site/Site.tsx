@@ -16,7 +16,7 @@ declare global {
  * version, and `scripts/build-site.mts` replaces it with the latest published
  * version at build time. It exists so the source is valid without a network.
  */
-const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.6';
+const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.7';
 
 /** Published Chrome Web Store listing for the browser extension. */
 const CHROME_WEB_STORE_URL =
