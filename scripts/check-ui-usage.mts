@@ -244,17 +244,32 @@ export function scanUsage(files: Map<string, string>) {
       postcss.parse(code, { from: path }).walkRules((r) => {
         selectors((root) => {
           for (const selector of root.nodes) {
-            let editorMarkerSeen = false;
             selector.walkClasses((c) => {
               classes.add(c.value);
-              if (/^(cm-|CodeMirror|milkdown|ProseMirror|ͼ)/u.test(c.value)) {
-                editorMarkerSeen = true;
-                return;
-              }
-              if (editorMarkerSeen && MILKDOWN_LIST_ITEM_CLASSES.has(c.value))
-                externalClasses.add(c.value);
-              else unscopedClasses.add(c.value);
             });
+            let editorAncestor = false;
+            let compoundHasMarker = false;
+            for (const node of selector.nodes) {
+              if (node.type === 'combinator') {
+                const combinator = node.value.trim();
+                if (combinator === '' || combinator === '>') {
+                  if (compoundHasMarker) editorAncestor = true;
+                } else {
+                  editorAncestor = false;
+                }
+                compoundHasMarker = false;
+                continue;
+              }
+              if (node.type !== 'class') continue;
+              const value = node.value;
+              if (/^(cm-|CodeMirror|milkdown|ProseMirror|ͼ)/u.test(value)) {
+                compoundHasMarker = true;
+                continue;
+              }
+              if (editorAncestor && MILKDOWN_LIST_ITEM_CLASSES.has(value))
+                externalClasses.add(value);
+              else unscopedClasses.add(value);
+            }
           }
         }).processSync(r.selector);
       });

@@ -210,3 +210,20 @@ test('editor exemptions stay scoped to source-backed Milkdown classes and descen
     ['unrelated', 'unused'],
   ]);
 });
+
+test('editor exemptions require a positive descendant or child combinator from a real marker', () => {
+  const results = scanUsage(
+    new Map([
+      [
+        'packages/review-ui/src/space.css',
+        '.milkdown + .bullet { color:red } :not(.milkdown) .children { color:blue } .milkdown .list-item { color:green }',
+      ],
+    ]),
+  );
+  assert.deepEqual(results.map((item) => [item.symbol, item.kind]).sort(), [
+    ['bullet', 'unused'],
+    ['children', 'unused'],
+    ['list-item', 'external'],
+    ['milkdown', 'external'],
+  ]);
+});
