@@ -163,7 +163,7 @@ if (args[0] === 'release' && args[1] === 'view') {
     assert.equal(result.status, 0, `${args.join(' ')}\n${result.stderr}`);
     return result.stdout.trim();
   };
-  git(['init', '-q']);
+  git(['init', '-q', '-b', 'main']);
   git(['config', 'user.email', 'release@example.test']);
   git(['config', 'user.name', 'Release Test']);
   git(['add', '.']);
