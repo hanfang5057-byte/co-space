@@ -509,7 +509,7 @@ if (import.meta.main) {
   const [mode, selected, name, ...extra] = process.argv.slice(2);
   try {
     if (mode === 'release' && selected && name && !extra.length) {
-      process.exitCode = releaseAcceptance(selected, name);
+      process.exitCode = await releaseAcceptance(selected, name);
     } else if (mode === 'coverage' && selected === undefined) {
       process.exitCode = await runNodeChecks(
         globSync(scopes.node ?? [])

@@ -6,6 +6,7 @@ on:
       - 'companion-v*'
 
 permissions:
+  actions: read
   contents: write
   attestations: read
 
@@ -26,6 +27,46 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Wait for complete CI on this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_COMMIT: ${{ github.sha }}
+          CI_BRANCH: main
+        run: |
+          runs="$RUNNER_TEMP/ci-runs.json"
+          deadline=$((SECONDS + 1800))
+          while true; do
+            gh run list --workflow ci.yml --commit "$CI_COMMIT" --branch "$CI_BRANCH" \
+              --limit 50 --json databaseId,headSha,headBranch,status,conclusion,url > "$runs"
+            CI_RUNS="$runs" node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { ciReleaseGate } from "./scripts/lib/release-acceptance.mts";
+              const gate = ciReleaseGate(JSON.parse(readFileSync(process.env.CI_RUNS, "utf8")), {
+                commit: process.env.CI_COMMIT,
+                branch: process.env.CI_BRANCH,
+              });
+              console.log(gate.ready ? "ready" : gate.pending ? "pending" : gate.reason);
+            ' > "$RUNNER_TEMP/ci-gate.txt"
+            gate="$(cat "$RUNNER_TEMP/ci-gate.txt")"
+            case "$gate" in
+              ready)
+                echo "Complete CI verified for $CI_COMMIT."
+                break
+                ;;
+              pending)
+                if [ "$SECONDS" -ge "$deadline" ]; then
+                  echo "::error::CI for $CI_COMMIT did not complete before timeout."
+                  exit 1
+                fi
+                sleep 15
+                ;;
+              *)
+                echo "::error::CI for $CI_COMMIT is not a completed success ($gate)."
+                exit 1
+                ;;
+            esac
+          done
       - name: Verify the protected tag and release marker
         id: version
         shell: bash
