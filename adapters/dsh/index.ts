@@ -18,6 +18,7 @@ import { createSendTargetResolver } from './server/send-target.ts';
 import { createUserResolver } from './server/user.ts';
 import { registerReviewCard } from './server/review-card.ts';
 import type { ReviewCardScope } from './server/review-card.ts';
+import { isOwnerPeer } from './server/peer.ts';
 import { toToolDefinition } from './server/native-tools.ts';
 import { createDshLocalSpace } from './server/local-space.ts';
 import { describeDataHome, resolveDshDataHomeDetails } from '../../packages/profile/index.ts';
@@ -51,7 +52,7 @@ interface WebScope {
 }
 export interface DshContext {
   logger?: Record<string, ((message: string) => void) | undefined>;
-  get?(
+  get(
     name: string,
   ): { prompt(request: unknown, signal: AbortSignal): Promise<{ accepted?: boolean }> } | undefined;
   effect(callback: () => void | (() => void), label: string): void;
@@ -59,27 +60,6 @@ export interface DshContext {
   inject(names: ['systemPrompt'], callback: (scope: PromptScope) => void): void;
   inject(names: ['webServer'], callback: (scope: WebScope) => void): void;
   inject(names: ['actionCards'], callback: (scope: ReviewCardScope) => void): void;
-}
-
-/**
- * Whether the Host-admitted peer may use the owner-scoped review profile.
- *
- * DSH fixes a peer's identity when it creates the connection, and the stock
- * web, desktop, and remote connections are owners. A carrier without host
- * admission passes no peer; an admitted non-owner peer must not read or change
- * the local owner's documents.
- * @param peer - trailing argument the Host passes to a `webServer.register` handler.
- * @returns Whether the request may use the review profile.
- */
-function mayUseOwnerProfile(peer: unknown): boolean {
-  if (peer === null || typeof peer !== 'object' || !('principal' in peer)) return true;
-  const principal = (peer as { principal?: unknown }).principal;
-  return (
-    principal !== null &&
-    typeof principal === 'object' &&
-    'kind' in principal &&
-    principal.kind === 'owner'
-  );
 }
 
 /** DSH is the runtime owner. Activation only registers host surfaces; storage opens on first use. */
@@ -127,7 +107,7 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
   const runtime = createDshLocalSpace({
     home,
     prompt: (request) => {
-      const controller = ctx.get?.('sessionController');
+      const controller = ctx.get('sessionController');
       if (!controller)
         throw Object.assign(new Error('Session controller unavailable'), {
           code: 'SESSION_UNAVAILABLE',
@@ -172,7 +152,7 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
       dispatchRaw: (method: unknown, args?: unknown, peer?: unknown) => {
         // Account reads degrade to `null` for a non-owner peer; every other
         // method reads or changes the owner's review profile.
-        if (method !== 'getUser' && !mayUseOwnerProfile(peer))
+        if (method !== 'getUser' && !isOwnerPeer(peer))
           return Promise.reject(
             Object.assign(new Error('Forbidden'), { code: 'FORBIDDEN', faultDomain: 'edge' }),
           );
@@ -202,7 +182,7 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
         path: COSPACE_EVENTS_PATH,
         auth: 'required',
         handler: async (req: ChangeStreamRequest, res: ChangeStreamResponse, peer?: unknown) => {
-          if (!mayUseOwnerProfile(peer)) {
+          if (!isOwnerPeer(peer)) {
             forbidden(res);
             return;
           }
