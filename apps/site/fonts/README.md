@@ -11,5 +11,19 @@ Google Fonts families:
 
 The subset covers the characters used by the current Chinese and English site
 copy. The license texts in this directory are the upstream SIL Open Font License
-files. If site copy changes, regenerate the subsets from the upstream variable
-fonts before shipping so no glyph falls back to a system font.
+files.
+
+## Rebuild
+
+The rebuild script downloads the upstream variable fonts, subsets them to the
+characters in `apps/site/copy.tsx` and `apps/site/Site.tsx`, verifies glyph
+coverage, and writes `coverage.json`:
+
+```sh
+python3 -m pip install fonttools brotli
+python3 apps/site/fonts/rebuild.py
+```
+
+`coverage.json` is checked by the site test suite, so copy changes that add a
+character require a rebuild before the fonts can ship. Do not hand-edit the
+WOFF2 files or the coverage manifest.

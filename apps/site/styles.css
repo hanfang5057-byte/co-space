@@ -76,7 +76,7 @@
     --navy-2: #0f1a30;
     --ink: #0e172a;
     --body: #54617a;
-    --muted: #6f7d95;
+    --muted: #5f6d84;
     --blue: #2448c5;
     --blue-light: #6c8cff;
     --blue-deep: #1c39a5;
@@ -124,6 +124,9 @@
     outline: 3px solid var(--blue);
     outline-offset: 3px;
     border-radius: 2px;
+  }
+  :where(.site-header, .hero__cta, .install-card--dark, .final-cta, .site-footer) :focus-visible {
+    outline-color: var(--on-dark);
   }
   ::selection {
     background: var(--blue);
@@ -397,7 +400,7 @@
   .hero__trust li + li::before {
     content: '/';
     margin-inline: 0.6rem;
-    color: var(--muted);
+    color: var(--on-dark-soft);
   }
   .ticker {
     background: var(--blue);
@@ -950,6 +953,15 @@
   .note code {
     font-family: var(--font-mono);
     font-size: 0.92em;
+  }
+  .install-next {
+    color: var(--on-dark-muted);
+    font-size: 0.8125rem;
+    line-height: 1.538;
+    text-wrap: pretty;
+  }
+  .install-card--light .install-next {
+    color: var(--body);
   }
   .badge {
     flex: none;
@@ -1562,13 +1574,8 @@
     flex-wrap: wrap;
     gap: 2rem 3rem;
   }
-}
-
-@media (max-width: 40rem) {
   .site-header__inner {
     grid-template-columns: 1fr auto;
-    min-height: 4.5rem;
-    gap: 1rem;
   }
   .site-nav {
     display: none;
@@ -1577,14 +1584,38 @@
   .site-header__cta {
     display: none;
   }
-  .site-header__actions {
-    gap: 0.875rem;
-  }
   .site-header__install {
     display: inline-flex;
   }
   .site-menu {
     display: block;
+  }
+  .ticker__desktop {
+    display: none;
+  }
+  .ticker__mobile {
+    display: flex;
+    justify-content: center;
+    gap: 0.75rem;
+    min-height: 2.75rem;
+  }
+  .ticker__mobile .ticker__item {
+    font-size: 0.75rem;
+    letter-spacing: 0.04em;
+  }
+  .ticker__mobile .ticker__dot {
+    width: 0.25rem;
+    height: 0.25rem;
+  }
+}
+
+@media (max-width: 40rem) {
+  .site-header__inner {
+    min-height: 4.5rem;
+    gap: 1rem;
+  }
+  .site-header__actions {
+    gap: 0.875rem;
   }
   .brand {
     gap: 0.5625rem;
@@ -1607,6 +1638,8 @@
     gap: 0.5625rem;
     font-size: 0.75rem;
     letter-spacing: 0.08em;
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
   }
   .signal-dot {
     width: 0.4375rem;
@@ -1616,7 +1649,7 @@
     font-size: 0.65625rem;
   }
   .hero__title {
-    font-size: 4.25rem;
+    font-size: clamp(3.25rem, 17.2vw, 4.25rem);
     line-height: 1.147;
   }
   .hero__lead {
@@ -1729,23 +1762,6 @@
     width: 0.75rem;
     height: 0.75rem;
   }
-  .ticker__desktop {
-    display: none;
-  }
-  .ticker__mobile {
-    display: flex;
-    justify-content: center;
-    gap: 0.75rem;
-    min-height: 2.75rem;
-  }
-  .ticker__mobile .ticker__item {
-    font-size: 0.75rem;
-    letter-spacing: 0.04em;
-  }
-  .ticker__mobile .ticker__dot {
-    width: 0.25rem;
-    height: 0.25rem;
-  }
   .values {
     padding-block: 4.5rem;
   }
@@ -1762,7 +1778,7 @@
     line-height: 1rem;
   }
   .values__title {
-    font-size: 2.625rem;
+    font-size: clamp(2.25rem, 10.77vw, 2.625rem);
     line-height: 1.19;
   }
   .values__intro {
@@ -1787,7 +1803,7 @@
   }
   .pillar__title {
     gap: 0.5rem;
-    font-size: 3.5rem;
+    font-size: clamp(2.5rem, calc(20vw - 1.375rem), 3.5rem);
     line-height: 1.143;
   }
   .pillar__body {
@@ -1934,7 +1950,8 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    overflow: visible;
+    overflow-x: auto;
+    overflow-y: hidden;
     white-space: normal;
   }
   .command code span {
@@ -2026,7 +2043,7 @@
     letter-spacing: 0.13em;
   }
   .final-cta__title {
-    font-size: 2.625rem;
+    font-size: clamp(2.25rem, 10.77vw, 2.625rem);
     line-height: 1.19;
   }
   .final-cta__sub {
@@ -2095,7 +2112,7 @@
     line-height: 1.684;
   }
   .site-footer__ghost {
-    font-size: 4.75rem;
+    font-size: clamp(3.75rem, 18.75vw, 4.75rem);
     line-height: 1.053;
   }
   .privacy-page {
@@ -2114,6 +2131,19 @@
   }
   .privacy-page .tag {
     font-size: 0.75rem;
+  }
+}
+
+@media (max-width: 23.5rem) {
+  .command {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .command code {
+    width: 100%;
+  }
+  .command .copy {
+    align-self: flex-end;
   }
 }
 
@@ -2169,4 +2199,22 @@
 
 :lang(en) .faq__title {
   font-size: clamp(2.25rem, 4.3vw, 3.875rem);
+}
+
+@media (max-width: 40rem) {
+  :lang(en) .hero__title {
+    font-size: clamp(2.75rem, 14.36vw, 4.25rem);
+  }
+
+  :lang(en) .values__title {
+    font-size: clamp(1.75rem, 8.2vw, 2.625rem);
+  }
+
+  :lang(en) .pillar__title {
+    font-size: clamp(1.875rem, calc(14.29vw - 0.98rem), 2.5rem);
+  }
+
+  :lang(en) .install__title {
+    font-size: clamp(1.875rem, 9.23vw, 2.75rem);
+  }
 }

@@ -538,6 +538,7 @@ export function SiteApp({
                     </code>
                     <CopyButton command={command} labels={t.copy} />
                   </div>
+                  <p className="install-next">{t.install.dsh.nextStep}</p>
                   <p className="note">{t.install.dsh.support}</p>
                 </div>
               </article>
@@ -571,6 +572,7 @@ export function SiteApp({
                       </a>
                     </p>
                   </div>
+                  <p className="install-next">{t.install.browser.nextStep}</p>
                 </div>
               </article>
             </div>
@@ -642,12 +644,12 @@ export function PrivacyPage() {
           <a href="#privacy-zh">简体中文</a> · <a href="#privacy-en">English</a>
         </p>
         <article id="privacy-zh" lang="zh-CN">
-          <p className="privacy-updated">最后更新：2026 年 12 月 11 日</p>
+          <p className="privacy-updated">最后更新：2026 年 12 月 22 日</p>
           <p>
             CoSpace 有两个本机优先的入口：DeepSeek Harness 插件（dsh-plugin-space）与 Chromium
             浏览器扩展（Chrome、Microsoft Edge、Brave
-            等）。本说明同时覆盖这两个入口，以及扩展配套的本机 MCP Companion。CoSpace
-            不要求账号，也不把文档上传到 CoSpace 服务器。
+            等）。本说明同时覆盖这两个入口，以及扩展配套的本机 MCP Companion。CoSpace 不需要你注册
+            CoSpace 账号，也不会把文档上传到 CoSpace 服务器。
           </p>
           <h2>适用的产品</h2>
           <ul>
@@ -665,8 +667,9 @@ export function PrivacyPage() {
           <h2>共同的数据原则</h2>
           <p>
             两个入口都不要求 CoSpace 账号，不包含遥测或行为统计，不把文档、评论、建议或备份上传到
-            CoSpace 服务器，也不出售这些数据。只有你在 AI
-            助手中明确发起操作时，指定内容才会经本机交给该助手。
+            CoSpace 服务器，也不出售这些数据。评论不会自动发送给助手；只有你在 AI
+            助手中明确发起操作时，指定文档及相关评论才会经本机交给该助手。第三方 AI
+            服务也可能按其条款处理这些内容。
           </p>
           <h2>浏览器扩展处理的数据</h2>
           <p>
@@ -680,8 +683,8 @@ export function PrivacyPage() {
             插件把文档、评论、修改建议、审阅决定和操作记录保存在 DSH 插件资料库的本机 SQLite 文件（
             <code>~/.cospace/agents/dsh/review.sqlite</code>，可用
             <code>COSPACE_WEB_HOME</code> 指定其他位置）。MCP 工具与带认证的本机 HTTP/SSE 路由都在
-            DSH 进程内运行，没有额外守护进程，也不读取浏览器网页。评论只在你明确要求后才发送给 AI
-            助手；建议只有在你采纳后才生效。
+            DSH 进程内运行，没有额外守护进程，也不读取浏览器网页。评论不会自动发送；只有你在 AI
+            助手中明确要求处理文档时，相关评论才可被读取。建议只有在你采纳后才生效。
           </p>
           <h2>连接 AI 助手与第三方处理</h2>
           <p>
@@ -731,12 +734,12 @@ export function PrivacyPage() {
         </article>
         <article id="privacy-en" lang="en">
           <h2>CoSpace Privacy Notice</h2>
-          <p className="privacy-updated">Last updated: December 11, 2026</p>
+          <p className="privacy-updated">Last updated: December 22, 2026</p>
           <p>
             CoSpace has two local-first entry points: the DeepSeek Harness plugin (dsh-plugin-space)
             and the Chromium browser extension (Chrome, Microsoft Edge, Brave, and others). This
             notice covers both, plus the local MCP Companion used by the extension. CoSpace does not
-            require an account and does not upload documents to CoSpace servers.
+            require a CoSpace account and does not upload documents to CoSpace servers.
           </p>
           <h3>Products this notice covers</h3>
           <ul>
@@ -758,7 +761,10 @@ export function PrivacyPage() {
           <p>
             Neither entry point requires a CoSpace account, includes telemetry or usage analytics,
             uploads documents, comments, suggestions, or backups to CoSpace servers, or sells that
-            data. Content reaches your assistant only when you explicitly ask it to act.
+            data. Comments are not sent to an assistant automatically; only when you explicitly ask
+            an AI assistant to act are the specified document and related comments passed to it
+            through the local bridge. A third-party AI service may process that content under its
+            own terms.
           </p>
           <h3>Data the browser extension handles</h3>
           <p>
@@ -775,8 +781,9 @@ export function PrivacyPage() {
             <code>~/.cospace/agents/dsh/review.sqlite</code>, or the location set by{' '}
             <code>COSPACE_WEB_HOME</code>). MCP tools and authenticated local HTTP/SSE routes run
             inside the DSH process; there is no extra daemon and the plugin cannot read browser
-            pages. Comments are sent to the AI assistant only after you ask, and suggestions take
-            effect only after you accept them.
+            pages. Comments are not sent automatically; only when you explicitly ask an AI assistant
+            to work on a document can related comments be read. Suggestions take effect only after
+            you accept them.
           </p>
           <h3>Connecting an AI assistant</h3>
           <p>

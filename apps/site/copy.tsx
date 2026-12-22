@@ -95,6 +95,7 @@ export interface SiteCopy {
       readonly lead: ReactNode;
       readonly features: readonly string[];
       readonly support: ReactNode;
+      readonly nextStep: ReactNode;
     };
     readonly browser: {
       readonly label: string;
@@ -106,6 +107,7 @@ export interface SiteCopy {
       readonly edge: string;
       readonly edgeState: string;
       readonly zip: string;
+      readonly nextStep: ReactNode;
     };
   };
   readonly faq: {
@@ -154,7 +156,7 @@ const ZH: SiteCopy = {
     volume: 'VOL. 01',
     title: (
       <>
-        AI 起草。
+        AI 起草，
         <br />
         <span>
           你来<em>定稿</em>。
@@ -170,7 +172,7 @@ const ZH: SiteCopy = {
     ),
     primary: '安装 DSH 插件',
     secondary: '安装浏览器扩展',
-    trust: ['本地优先', '无需账号', 'MIT 开源'],
+    trust: ['本地优先', '无需 CoSpace 账号', 'MIT 开源'],
     proof: {
       label: 'AI SUGGESTION',
       index: '014 / 03',
@@ -229,10 +231,10 @@ const ZH: SiteCopy = {
           <br className="mobile-break" />
           浏览器扩展在 IndexedDB。
           <br />
-          无需账号，也不会上传正文。
+          无需 CoSpace 账号；CoSpace 不向自己的服务器上传正文。
         </>
       ),
-      tags: ['SQLITE', 'INDEXEDDB', 'NO CLOUD'],
+      tags: ['SQLITE', 'INDEXEDDB', 'NO CLOUD STORAGE'],
     },
   },
   demo: {
@@ -307,13 +309,14 @@ const ZH: SiteCopy = {
       features: [
         '建议逐条可见，采纳后才写入正文。',
         '数据保存在本机 SQLite。',
-        '无需账号，开源 MIT。',
+        '无需 CoSpace 账号，开源 MIT。',
       ],
       support: (
         <>
           支持 DSH <code>0.3.0-rc.1</code>–<code>0.3.0-rc.4</code>，后续版本同样可用。
         </>
       ),
+      nextStep: '下一步：在 DSH 左侧 Plugins → Add plugin 粘贴命令，安装后从侧栏打开 CoSpace。',
     },
     browser: {
       label: 'BROWSER EXTENSION   /   02',
@@ -337,12 +340,14 @@ const ZH: SiteCopy = {
       features: [
         'AI 建议逐条标出，由你决定。',
         '数据保存在浏览器 IndexedDB。',
-        '不读取当前网页，不上传文档。',
+        '不读取当前网页；仅在你授权时经本机交给 AI。',
       ],
       install: '从 Chrome 应用商店安装',
       edge: 'Microsoft Edge 应用商店',
       edgeState: '审核中',
       zip: '在 GitHub Releases 下载 ZIP',
+      nextStep:
+        '下一步：安装后在扩展弹窗按指引连接本机 Companion，AI 才能读取你指定的文档并提出建议。',
     },
   },
   faq: {
@@ -357,7 +362,7 @@ const ZH: SiteCopy = {
       },
       {
         q: '我的文档存在哪里？',
-        a: 'DSH 插件保存在本机 SQLite，浏览器扩展保存在 IndexedDB。无需账号，也不经过云端。',
+        a: 'DSH 插件保存在本机 SQLite，浏览器扩展保存在 IndexedDB。CoSpace 不向自己的服务器上传正文，也无需 CoSpace 账号；只有你授权连接并让 AI 处理文档时，相关内容才会经本机交给助手。',
       },
       {
         q: 'DSH 插件和浏览器扩展数据互通吗？',
@@ -366,7 +371,7 @@ const ZH: SiteCopy = {
       },
       {
         q: '评论会被 AI 看到吗？',
-        a: '只有你在评论里明确选择发送给助手，评论才会进入 AI 的上下文。',
+        a: '评论不会自动发送给助手。当你授权连接并指示 AI 读取或处理文档时，助手可以读取相关评论；第三方 AI 服务也可能按其条款处理这些内容。',
       },
     ],
   },
@@ -376,7 +381,7 @@ const ZH: SiteCopy = {
     sub: 'AI 提议。你定稿。',
     primary: '安装 DSH 插件',
     secondary: '安装浏览器扩展',
-    trust: ['本地优先', '无需账号', 'MIT 开源'],
+    trust: ['本地优先', '无需 CoSpace 账号', 'MIT 开源'],
   },
   footer: {
     tagline: 'AI 提议。你定稿。',
@@ -433,10 +438,10 @@ const EN: SiteCopy = {
     volume: 'VOL. 01',
     title: (
       <>
-        AI drafts.
+        AI drafts,
         <br />
         <span>
-          You <em>decide</em>.
+          you <em>decide</em>.
         </span>
       </>
     ),
@@ -449,7 +454,7 @@ const EN: SiteCopy = {
     ),
     primary: 'Install the DSH plugin',
     secondary: 'Install browser extension',
-    trust: ['Local-first', 'No account', 'Open source (MIT)'],
+    trust: ['Local-first', 'No CoSpace account', 'Open source (MIT)'],
     proof: {
       label: 'AI SUGGESTION',
       index: '014 / 03',
@@ -513,10 +518,10 @@ const EN: SiteCopy = {
           DSH data stays in local SQLite; <br className="mobile-break" />
           the browser extension uses IndexedDB.
           <br />
-          No account, and no document uploads.
+          No CoSpace account. CoSpace does not upload documents to its own servers.
         </>
       ),
-      tags: ['SQLITE', 'INDEXEDDB', 'NO CLOUD'],
+      tags: ['SQLITE', 'INDEXEDDB', 'NO CLOUD STORAGE'],
     },
   },
   demo: {
@@ -588,13 +593,15 @@ const EN: SiteCopy = {
       features: [
         'Every suggestion is visible; nothing changes until you accept.',
         'Data stays in local SQLite.',
-        'No account. Open source, MIT.',
+        'No CoSpace account. Open source, MIT.',
       ],
       support: (
         <>
           Supports DSH <code>0.3.0-rc.1</code>–<code>0.3.0-rc.4</code>; later releases work too.
         </>
       ),
+      nextStep:
+        'Next: open Plugins → Add plugin in DSH, paste the command, then open CoSpace from the sidebar.',
     },
     browser: {
       label: 'BROWSER EXTENSION   /   02',
@@ -616,12 +623,14 @@ const EN: SiteCopy = {
       features: [
         'Every AI suggestion is marked and yours to decide.',
         'Data stays in browser IndexedDB.',
-        'Never reads the current page or uploads documents.',
+        'Never reads the current page; shares with AI only when you ask.',
       ],
       install: 'Install from Chrome Web Store',
       edge: 'Microsoft Edge Add-ons',
       edgeState: 'Under review',
       zip: 'Download ZIP from GitHub Releases',
+      nextStep:
+        'Next: after installing, follow the extension popup to connect the local Companion. AI can then read the documents you choose and suggest edits.',
     },
   },
   faq: {
@@ -636,7 +645,7 @@ const EN: SiteCopy = {
       },
       {
         q: 'Where are my documents stored?',
-        a: 'The DSH plugin keeps them in local SQLite; the browser extension uses IndexedDB. No account, and no CoSpace cloud.',
+        a: 'The DSH plugin keeps documents in local SQLite; the browser extension uses IndexedDB. CoSpace does not upload documents to its own servers, and no CoSpace account is required. Content reaches an assistant only when you authorize a connection and ask it to work on the document.',
       },
       {
         q: 'Do the DSH plugin and browser extension share data?',
@@ -645,7 +654,7 @@ const EN: SiteCopy = {
       },
       {
         q: 'Can AI see my comments?',
-        a: 'Only after you explicitly choose to send a comment to the assistant does it enter the AI context.',
+        a: 'Comments are not sent to the assistant automatically. When you authorize a connection and ask an AI to read or process a document, it can read related comments; a third-party AI service may process that content under its own terms.',
       },
     ],
   },
@@ -655,7 +664,7 @@ const EN: SiteCopy = {
     sub: 'AI proposes. You decide.',
     primary: 'Install the DSH plugin',
     secondary: 'Install browser extension',
-    trust: ['Local-first', 'No account', 'Open source (MIT)'],
+    trust: ['Local-first', 'No CoSpace account', 'Open source (MIT)'],
   },
   footer: {
     tagline: 'AI proposes. You decide.',

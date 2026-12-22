@@ -13,7 +13,7 @@ import {
   COMPANION_PLATFORMS,
   COMPANION_SKILL_NAME,
 } from '../scripts/build-companion-assets.mts';
-import { evaluatePage, focusPage, openTab } from '../scripts/lib/cdp-page.mts';
+import { connect, evaluatePage, focusPage, openTab } from '../scripts/lib/cdp-page.mts';
 import { renderStableSite, validateStableSite } from '../scripts/site-install-policy.mts';
 import {
   assertDisposableWindowsRehearsal,
@@ -318,13 +318,15 @@ test('built site leads with both install paths and the existing brand logo', asy
   }
   assert.match(
     html.zh,
-    /<h1[^>]*class="hero__title"[^>]*>[\s\S]*?AI 起草。[\s\S]*?定稿[\s\S]*?<\/h1>/u,
+    /<h1[^>]*class="hero__title"[^>]*>[\s\S]*?AI 起草，[\s\S]*?定稿[\s\S]*?<\/h1>/u,
   );
   assert.match(html.zh, /两种入口，[\s\S]*?同一种掌控。/u);
   assert.match(
     html.en,
-    /<h1[^>]*class="hero__title"[^>]*>[\s\S]*?AI drafts\.[\s\S]*?<em[^>]*>decide<\/em>/u,
+    /<h1[^>]*class="hero__title"[^>]*>[\s\S]*?AI drafts,[\s\S]*?<em[^>]*>decide<\/em>/u,
   );
+  assert.match(html.zh, /<title>CoSpace — AI 起草，你来定稿。<\/title>/u);
+  assert.match(html.en, /<title>CoSpace — AI drafts, you decide\.<\/title>/u);
 });
 
 test('built site self-hosts its display and body fonts', async () => {
@@ -346,6 +348,82 @@ test('built site self-hosts its display and body fonts', async () => {
       /<link[^>]+rel="preload"[^>]+href="\/fonts\/noto-sans-sc-400-600\.woff2"[^>]*>/u,
     );
   }
+});
+
+test('bundled font coverage includes every published site character', async () => {
+  const coverage = JSON.parse(
+    await readFile(path.join(root, 'apps/site/fonts/coverage.json'), 'utf8'),
+  ) as { serif: string; sans: string; mono: string; ui: string };
+  const source = (
+    await Promise.all([
+      readFile(path.join(root, 'apps/site/copy.tsx'), 'utf8'),
+      readFile(path.join(root, 'apps/site/Site.tsx'), 'utf8'),
+    ])
+  ).join('\n');
+  const required = new Set(
+    [...source].filter((character) => !['\r', '\n', '\t'].includes(character)),
+  );
+  required.add('\u00a0');
+  for (const character of required) {
+    assert.equal(
+      coverage.serif.includes(character),
+      true,
+      `serif subset is missing ${JSON.stringify(character)}`,
+    );
+    assert.equal(
+      coverage.sans.includes(character),
+      true,
+      `sans subset is missing ${JSON.stringify(character)}`,
+    );
+    if ((character.codePointAt(0) ?? 0) < 128)
+      assert.equal(
+        coverage.mono.includes(character),
+        true,
+        `mono subset is missing ${JSON.stringify(character)}`,
+      );
+  }
+  for (const character of 'CoSpace') {
+    assert.equal(coverage.ui.includes(character), true, `ui subset is missing ${character}`);
+  }
+});
+
+test('built site states the privacy boundary without overpromising', async () => {
+  const { directory, html } = await ensureFixtureSite();
+  const plain = (source: string) => source.replace(/<[^>]+>/gu, ' ').replace(/\s+/gu, ' ');
+  const zh = plain(html.zh);
+  const en = plain(html.en);
+  assert.match(zh, /无需 CoSpace 账号/u);
+  assert.doesNotMatch(zh, /无需账号/u);
+  assert.match(zh, /评论不会自动发送给助手/u);
+  assert.match(zh, /第三方 AI 服务也可能按其条款处理这些内容/u);
+  assert.doesNotMatch(zh, /只有你在评论里明确选择发送给助手/u);
+  assert.doesNotMatch(zh, /也不经过云端/u);
+  assert.match(en, /No CoSpace account/u);
+  assert.doesNotMatch(en, /\bNo account\b/u);
+  assert.match(en, /Comments are not sent to the assistant automatically/u);
+  assert.match(en, /third-party AI service may process that content under its own terms/u);
+  assert.doesNotMatch(en, /Only after you explicitly choose to send a comment/u);
+
+  const privacy = plain(
+    await readFile(path.join(directory, 'privacy/browser-extension/index.html'), 'utf8'),
+  );
+  assert.match(privacy, /评论不会自动发送给助手/u);
+  assert.match(privacy, /第三方 AI 服务也可能按其条款处理这些内容/u);
+  assert.match(privacy, /Comments are not sent to an assistant automatically/u);
+  assert.match(privacy, /third-party AI service may process that content under its own terms/u);
+  assert.match(privacy, /2026 年 12 月 22 日/u);
+  assert.match(privacy, /December 22, 2026/u);
+  assert.doesNotMatch(privacy, /评论只在你明确要求后才发送给 AI/u);
+  assert.doesNotMatch(privacy, /does not require an account/u);
+});
+
+test('built site includes the next step for each install path', async () => {
+  const { html } = await ensureFixtureSite();
+  const plain = (source: string) => source.replace(/<[^>]+>/gu, ' ').replace(/\s+/gu, ' ');
+  assert.match(plain(html.zh), /在 DSH 左侧 Plugins → Add plugin 粘贴命令/u);
+  assert.match(plain(html.zh), /安装后在扩展弹窗按指引连接本机 Companion/u);
+  assert.match(plain(html.en), /open Plugins → Add plugin in DSH/u);
+  assert.match(plain(html.en), /follow the extension popup to connect the local Companion/u);
 });
 
 test('built site release record binds commit, scripts and Companion versions', async (t) => {
@@ -451,6 +529,30 @@ async function withSiteBrowser(base: string, run: (port: number) => Promise<void
     await new Promise((resolve) => setTimeout(resolve, 100));
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+}
+
+type PageConnection = Awaited<ReturnType<typeof connect>>;
+
+async function evaluateOn(connection: PageConnection, expression: string): Promise<string> {
+  const response = await connection.command(
+    'Runtime.evaluate',
+    { expression, returnByValue: true, awaitPromise: true },
+    3000,
+  );
+  const result = response.result as { value?: unknown } | undefined;
+  if (typeof result?.value !== 'string') throw new Error('Browser page did not return text');
+  return result.value;
+}
+
+async function setViewport(connection: PageConnection, width: number, height = 900): Promise<void> {
+  await connection.command('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    screenWidth: width,
+    screenHeight: height,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
 }
 
 test(
@@ -619,6 +721,284 @@ test('built site shows the localized workbench screenshot without the retired ca
     assert.doesNotMatch(page, /shot carousel|carousel-dot|carousel-next|carousel-prev/u);
   }
 });
+
+test(
+  'built site stays usable at responsive breakpoints and exposes both install task chains',
+  {
+    skip: siteChrome
+      ? false
+      : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the built site',
+    timeout: 120_000,
+  },
+  async () => {
+    if (!siteChrome) throw new Error('A Chromium executable is unavailable');
+    const { directory } = await ensureBuiltSite();
+    const storeUrl =
+      'https://chromewebstore.google.com/detail/cospace-%C2%B7-ai-document-wor/jockepmekohomfpoeckifgcmigffigak';
+    const expectedZipUrl = 'https://github.com/hanfang5057-byte/co-space/releases';
+    await withStaticSite(directory, async (base) => {
+      await withSiteBrowser(base, async (browserPort) => {
+        const port = Number(browserPort);
+        for (const language of ['zh', 'en'] as const) {
+          const debuggerUrl = await openTab(port, language === 'zh' ? `${base}/` : `${base}/en/`);
+          const releaseFocus = await focusPage(debuggerUrl);
+          const connection = await connect(debuggerUrl);
+          const evaluate = (expression: string) => evaluateOn(connection, expression);
+          try {
+            await until(
+              async () =>
+                (await evaluate(
+                  'String(document.readyState === "complete" && Boolean(document.querySelector(".command .copy")))',
+                )) === 'true',
+              `${language} responsive page did not hydrate`,
+            );
+            await evaluate('document.fonts.ready.then(() => "fonts ready")');
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            for (const width of [320, 390, 640, 641, 768, 1440] as const) {
+              await setViewport(connection, width);
+              await evaluate(
+                'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve("framed"))))',
+              );
+              const layout = JSON.parse(
+                await evaluate(`
+                  JSON.stringify((() => {
+                    const menu = document.querySelector('.site-menu');
+                    const nav = document.querySelector('.site-nav');
+                    const visible = (selector) => {
+                      const element = document.querySelector(selector);
+                      const box = element?.getBoundingClientRect();
+                      return Boolean(element && box && box.width > 0 && box.height > 0);
+                    };
+                    return {
+                      width: innerWidth,
+                      docScroll: document.documentElement.scrollWidth,
+                      bodyScroll: document.body.scrollWidth,
+                      scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+                      menuDisplay: menu ? getComputedStyle(menu).display : '',
+                      navDisplay: nav ? getComputedStyle(nav).display : '',
+                      summaryVisible: visible('.site-menu summary'),
+                      langVisible: visible('.site-header__actions > .lang-switch'),
+                      heroCtas: [...document.querySelectorAll('.hero__cta a')].map((a) => a.getAttribute('href')),
+                      storeHref: document.querySelector('.store-btn')?.getAttribute('href') ?? '',
+                      zipHref: document.querySelector('.zip-fallback a')?.getAttribute('href') ?? '',
+                      dshNextVisible: visible('#dsh .install-next'),
+                      browserNextVisible: visible('#browser-extension .install-next'),
+                      offenders: [...document.querySelectorAll('body *')]
+                        .filter((element) => element.getBoundingClientRect().right > innerWidth + 1)
+                        .slice(0, 8)
+                        .map((element) => ({
+                          tag: element.tagName,
+                          className: element.className,
+                          id: element.id,
+                          right: Math.round(element.getBoundingClientRect().right),
+                          width: Math.round(element.getBoundingClientRect().width),
+                        })),
+                    };
+                  })())
+                `),
+              ) as {
+                width: number;
+                docScroll: number;
+                bodyScroll: number;
+                scrollWidth: number;
+                menuDisplay: string;
+                navDisplay: string;
+                summaryVisible: boolean;
+                langVisible: boolean;
+                heroCtas: string[];
+                storeHref: string;
+                zipHref: string;
+                dshNextVisible: boolean;
+                browserNextVisible: boolean;
+                offenders: unknown[];
+              };
+              assert.equal(layout.width, width, `${language} viewport width at ${width}px`);
+              assert.ok(
+                layout.scrollWidth <= width,
+                `${language} has horizontal overflow at ${width}px (doc ${layout.docScroll}, body ${layout.bodyScroll}): ${JSON.stringify(layout.offenders)}`,
+              );
+              assert.deepEqual(
+                layout.heroCtas,
+                ['#dsh', '#browser-extension'],
+                `${language} hero CTAs at ${width}px`,
+              );
+              assert.equal(layout.storeHref, storeUrl, `${language} store link at ${width}px`);
+              assert.equal(layout.zipHref, expectedZipUrl, `${language} ZIP link at ${width}px`);
+              assert.equal(layout.dshNextVisible, true, `${language} DSH next step at ${width}px`);
+              assert.equal(
+                layout.browserNextVisible,
+                true,
+                `${language} browser next step at ${width}px`,
+              );
+
+              if (width <= 768) {
+                assert.equal(layout.menuDisplay, 'block', `${language} menu at ${width}px`);
+                assert.equal(layout.navDisplay, 'none', `${language} nav at ${width}px`);
+                assert.equal(layout.summaryVisible, true, `${language} menu trigger at ${width}px`);
+                await evaluate('document.querySelector(".site-menu summary").click(); "clicked"');
+                const menu = JSON.parse(
+                  await evaluate(`
+                    JSON.stringify((() => {
+                      const details = document.querySelector('.site-menu');
+                      const panel = details?.querySelector('.site-menu__panel');
+                      const lang = panel?.querySelector('.lang-switch');
+                      const box = lang?.getBoundingClientRect();
+                      const links = [...(panel?.querySelectorAll('a') ?? [])];
+                      return {
+                        open: Boolean(details?.open),
+                        hrefs: links.map((a) => a.getAttribute('href')),
+                        allVisible: links.every((a) => {
+                          const rect = a.getBoundingClientRect();
+                          return rect.width > 0 && rect.height > 0;
+                        }),
+                        langHref: lang?.getAttribute('href') ?? '',
+                        langVisible: Boolean(box && box.width > 0 && box.height > 0),
+                      };
+                    })())
+                  `),
+                ) as {
+                  open: boolean;
+                  hrefs: (string | null)[];
+                  allVisible: boolean;
+                  langHref: string;
+                  langVisible: boolean;
+                };
+                assert.equal(menu.open, true, `${language} menu did not open at ${width}px`);
+                assert.equal(menu.allVisible, true, `${language} menu links hidden at ${width}px`);
+                assert.ok(
+                  menu.hrefs.includes('#why'),
+                  `${language} menu missing Why at ${width}px`,
+                );
+                assert.ok(
+                  menu.hrefs.includes('#install'),
+                  `${language} menu missing Install at ${width}px`,
+                );
+                assert.equal(
+                  menu.langHref,
+                  language === 'zh' ? '/en/' : '/',
+                  `${language} language link at ${width}px`,
+                );
+                assert.equal(
+                  menu.langVisible,
+                  true,
+                  `${language} language link hidden at ${width}px`,
+                );
+                await evaluate('document.querySelector(".site-menu summary").click(); "clicked"');
+              } else {
+                assert.notEqual(layout.navDisplay, 'none', `${language} desktop nav at ${width}px`);
+                assert.equal(layout.menuDisplay, 'none', `${language} desktop menu at ${width}px`);
+                assert.equal(
+                  layout.langVisible,
+                  true,
+                  `${language} desktop language switch at ${width}px`,
+                );
+              }
+            }
+
+            for (const width of [390, 320] as const) {
+              await setViewport(connection, width);
+              await evaluate(
+                'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve("framed"))))',
+              );
+              await evaluate(`
+                window.__reviseWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                Object.defineProperty(navigator.clipboard, 'writeText', {
+                  configurable: true,
+                  value: () => Promise.reject(new Error('clipboard denied')),
+                });
+                "stubbed"
+              `);
+              await evaluate('document.querySelector(".command .copy").click(); "clicked"');
+              const manual = language === 'zh' ? '请手动复制' : 'Copy manually';
+              await until(
+                async () =>
+                  (await evaluate('document.querySelector(".command .copy").textContent')) ===
+                  manual,
+                `${language} copy failure label did not render at ${width}px`,
+              );
+              const geometry = JSON.parse(
+                await evaluate(`
+                  JSON.stringify((() => {
+                    const code = document.querySelector('.command code').getBoundingClientRect();
+                    const button = document.querySelector('.command .copy').getBoundingClientRect();
+                    const command = document.querySelector('.command');
+                    return {
+                      overlaps: !(
+                        code.right <= button.left ||
+                        button.right <= code.left ||
+                        code.bottom <= button.top ||
+                        button.bottom <= code.top
+                      ),
+                      commandScroll: command.scrollWidth,
+                      commandClient: command.clientWidth,
+                      pageScroll: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+                      width: innerWidth,
+                    };
+                  })())
+                `),
+              ) as {
+                overlaps: boolean;
+                commandScroll: number;
+                commandClient: number;
+                pageScroll: number;
+                width: number;
+              };
+              assert.equal(
+                geometry.overlaps,
+                false,
+                `${language} copy button overlaps command at ${width}px`,
+              );
+              assert.ok(
+                geometry.commandScroll <= geometry.commandClient,
+                `${language} command box overflows at ${width}px`,
+              );
+              assert.ok(
+                geometry.pageScroll <= geometry.width,
+                `${language} copy failure causes page overflow at ${width}px`,
+              );
+              await evaluate(`
+                Object.defineProperty(navigator.clipboard, 'writeText', {
+                  configurable: true,
+                  value: window.__reviseWriteText,
+                });
+                "restored"
+              `);
+              await new Promise((resolve) => setTimeout(resolve, 1700));
+            }
+          } finally {
+            connection.close();
+            releaseFocus();
+          }
+        }
+
+        const switchDebuggerUrl = await openTab(port, `${base}/`);
+        const switchFocus = await focusPage(switchDebuggerUrl);
+        const switchConnection = await connect(switchDebuggerUrl);
+        const switchEvaluate = (expression: string) => evaluateOn(switchConnection, expression);
+        try {
+          await setViewport(switchConnection, 320);
+          await until(
+            async () =>
+              (await switchEvaluate('String(document.readyState === "complete")')) === 'true',
+            'language switch page did not load',
+          );
+          await switchEvaluate('document.querySelector(".site-menu summary").click(); "clicked"');
+          await switchEvaluate(
+            'document.querySelector(".site-menu__panel .lang-switch").click(); "clicked"',
+          );
+          await until(
+            async () => (await switchEvaluate('location.pathname')) === '/en/',
+            'language switch did not navigate to English',
+          );
+        } finally {
+          switchConnection.close();
+          switchFocus();
+        }
+      });
+    });
+  },
+);
 
 test(
   'built site resolves the latest stable DSH version from the registry at runtime',
