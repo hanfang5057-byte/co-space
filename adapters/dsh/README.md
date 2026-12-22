@@ -7,7 +7,7 @@ CoSpace helps you work on Markdown documents with an AI assistant in DeepSeek Ha
 ## Install
 
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
-- **CLI**: check the [website](https://cospace.hakov.cn/) or npm for the current stable release and run `dsh plugin add dsh-plugin-space@<version>`. Version 0.3.7 is installable with `dsh plugin add dsh-plugin-space@0.3.7` once it is published.
+- **CLI**: check the [website](https://cospace.hakov.cn/) or npm for the current stable release and run `dsh plugin add dsh-plugin-space@<version>`. For this release, use `dsh plugin add dsh-plugin-space@0.4.0` once it is published.
 
 Requires DSH `0.3.0-rc.1` or later, with Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Verified on `0.3.0-rc.1` through `0.3.0-rc.4`; later releases load the same build without a separate declaration. Hosts older than `0.3.0-rc.1` are rejected. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
 

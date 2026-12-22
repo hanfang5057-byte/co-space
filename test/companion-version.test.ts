@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { compareCompanionVersions } from '../apps/browser-extension/companion-version.ts';
@@ -29,6 +29,7 @@ for (const startVersion of ['0.3.7', '0.3.8'] as const) {
       );
       t.after(() => rm(workspace, { recursive: true, force: true }));
       for (const relative of [
+        'scripts/generate-mcp-contract.mts',
         'scripts/compare-semver.mts',
         'scripts/cospace-companion-release-intent.mts',
         'scripts/companion-contract.mts',
@@ -41,6 +42,9 @@ for (const startVersion of ['0.3.7', '0.3.8'] as const) {
           recursive: true,
           filter: (source) => !source.split(path.sep).includes('target'),
         });
+      }
+      for (const dir of ['packages', 'node_modules']) {
+        await symlink(path.join(root, dir), path.join(workspace, dir), 'junction');
       }
       await writeFile(
         path.join(workspace, 'release/cospace-companion-version.json'),
@@ -78,13 +82,29 @@ for (const startVersion of ['0.3.7', '0.3.8'] as const) {
         'version check before bump',
         run(process.execPath, ['scripts/cospace-companion-release-intent.mts', 'check']),
       );
-      fail('bump', run(process.execPath, ['scripts/cospace-companion-release-intent.mts', 'bump']));
+      const script = 'scripts/cospace-companion-release-intent.mts';
+      const contract = path.join(workspace, 'apps/cospace-companion/contract/mcp-contract.json');
+      const catalogVersion = async () =>
+        JSON.parse(await readFile(contract, 'utf8')).catalog.serverInfo.version;
+      assert.equal(await catalogVersion(), startVersion);
+      fail(
+        'advance',
+        run(process.execPath, [
+          script,
+          ...(startVersion === '0.3.7' ? ['set', '0.3.8'] : ['bump']),
+        ]),
+      );
       const [major, minor, patch] = startVersion.split('.').map(Number) as [number, number, number];
       const expectedVersion = `${major}.${minor}.${patch + 1}`;
       const marker = JSON.parse(
         await readFile(path.join(workspace, 'release/cospace-companion-version.json'), 'utf8'),
       ) as { version: string };
       assert.equal(marker.version, expectedVersion);
+      assert.equal(await catalogVersion(), expectedVersion);
+      await writeFile(contract, '{}');
+      assert.equal(run(process.execPath, [script, 'check']).status, 1);
+      fail('repair', run(process.execPath, [script, 'sync']));
+      assert.equal(await catalogVersion(), expectedVersion);
       fail(
         'version check',
         run(process.execPath, ['scripts/cospace-companion-release-intent.mts', 'check']),

@@ -14,7 +14,7 @@
   "catalog": {
     "serverInfo": {
       "name": "CoSpace",
-      "version": "0.3.7"
+      "version": "0.3.8"
     },
     "capabilities": {
       "resources": {

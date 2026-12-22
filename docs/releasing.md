@@ -119,8 +119,12 @@ The DSH host compatibility floor has its own commands:
 `npm run set:dsh-floor -- <version>` or `npm run set:dsh-floor -- --installed`,
 checked by `npm run check:dsh-floor`.
 
-The Companion bump updates the release marker, Cargo files, and a draft release
-intent; it deliberately leaves `contract/contract.json` at its
+The DSH version commands also pin concrete install commands and preserve
+`@<version>` placeholders. The Companion commands update the marker, Cargo
+files and generated MCP artifacts using the requested version. Install workspace
+dependencies before running them. Use `npm run sync:dsh-version` or
+`npm run sync:browser-companion-version` to repair drift without advancing the
+marker. The Companion generator leaves `contract/contract.json` at its
 `<companion-version>` placeholder for `initialize.serverInfo.version`.
 `npm run check:companion-contract` validates that placeholder and the marker,
 while the Rust contract replay requires the compiled Companion to report the

@@ -21,7 +21,6 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { SkillCatalog, memorySkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import companionRelease from '../release/cospace-companion-version.json' with { type: 'json' };
 import { cospaceReviewSkill } from '../packages/agent-contract/src/index.ts';
 import { REVIEW_ERROR_CODES } from '../packages/diagnostics/src/index.ts';
 import {
@@ -70,12 +69,12 @@ const service: ReviewToolService = {
   proposeBatch: unused,
 };
 
-async function captureCatalog() {
+async function captureCatalog(serverVersion: string) {
   const skillCatalog = await SkillCatalog.load(
     memorySkillFiles({ 'cospace-review/SKILL.md': cospaceReviewSkill() }),
   );
   const server = createMcpServer(service, {
-    serverVersion: companionRelease.version,
+    serverVersion,
     skillCatalog,
   });
   const client = new Client({ name: 'mcp-contract-generator', version: '1.0.0' });
@@ -110,8 +109,12 @@ interface RenderedMcpContract {
 }
 
 /** Deterministically project the canonical source contract into both outputs. */
-export async function renderMcpContractArtifacts(): Promise<RenderedMcpContract> {
-  const catalog = await captureCatalog();
+export async function renderMcpContractArtifacts(version?: string): Promise<RenderedMcpContract> {
+  const serverVersion =
+    version ??
+    (await import('../release/cospace-companion-version.json', { with: { type: 'json' } })).default
+      .version;
+  const catalog = await captureCatalog(serverVersion);
   const buildDefaults = {
     limit: {
       value: MCP_DEFAULT_LIMIT,
