@@ -25,7 +25,7 @@ interface ServerState {
 
 function createState(): ServerState {
   return {
-    expectedTag: 'dsh-v0.3.7',
+    expectedTag: 'companion-v0.3.7',
     expectedCommit: commit,
     tagRefStatus: 200,
     tagRefType: 'tag',
@@ -100,11 +100,11 @@ function releaseEvent(overrides: Partial<Record<string, unknown>> = {}) {
   return {
     repository: { full_name: repository },
     workflow_run: {
-      name: 'Release: DSH plugin',
-      path: '.github/workflows/publish-dsh.yml',
+      name: 'Release: Companion',
+      path: '.github/workflows/publish-companion.yml',
       event: 'push',
       conclusion: 'success',
-      head_branch: 'dsh-v0.3.7',
+      head_branch: 'companion-v0.3.7',
       head_sha: commit,
       head_repository: { full_name: repository },
       ...overrides,
@@ -114,6 +114,15 @@ function releaseEvent(overrides: Partial<Record<string, unknown>> = {}) {
 
 function manualEvent(overrides: Record<string, unknown> = {}) {
   return { repository: { full_name: repository }, ...overrides };
+}
+
+function pushEvent(overrides: Record<string, unknown> = {}) {
+  return {
+    repository: { full_name: repository },
+    ref: 'refs/heads/main',
+    after: commit,
+    ...overrides,
+  };
 }
 
 async function runTrigger(
@@ -156,42 +165,60 @@ async function runTrigger(
   return { status, stdout, stderr };
 }
 
-test('automatic deployment accepts each product release workflow and annotated tag', async (t) => {
+test('automatic deployment accepts a successful Companion release and annotated tag', async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'site-deploy-trigger-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await withServer(async (base, state) => {
-    for (const product of [
-      {
-        tag: 'dsh-v0.3.7',
-        name: 'Release: DSH plugin',
-        workflow: '.github/workflows/publish-dsh.yml',
-      },
-      {
-        tag: 'extension-v0.1.9',
-        name: 'Release: Browser extension',
-        workflow: '.github/workflows/publish-browser-extension.yml',
-      },
-      {
-        tag: 'companion-v0.3.7',
-        name: 'Release: Companion',
-        workflow: '.github/workflows/publish-companion.yml',
-      },
-    ]) {
-      state.expectedTag = product.tag;
-      state.expectedCommit = commit;
+    state.expectedTag = 'companion-v0.3.7';
+    state.expectedCommit = commit;
+    state.hookRequests = [];
+    const result = await runTrigger(directory, base, { event: releaseEvent() });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(state.hookRequests, [
+      { method: 'POST', url: '/hook?token=test-secret-token' },
+    ]);
+    assert.match(result.stdout, /after companion-v0\.3\.7 published/u);
+    assert.doesNotMatch(`${result.stdout}${result.stderr}`, /test-secret-token/u);
+  });
+});
+
+test('push deployment accepts only site changes on main', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'site-deploy-trigger-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await withServer(async (base, state) => {
+    state.hookRequests = [];
+    const allowed = await runTrigger(directory, base, {
+      event: pushEvent(),
+      eventName: 'push',
+      ref: 'refs/heads/main',
+    });
+    assert.equal(allowed.status, 0, allowed.stderr);
+    assert.deepEqual(state.hookRequests, [
+      { method: 'POST', url: '/hook?token=test-secret-token' },
+    ]);
+    assert.match(allowed.stdout, /after site changes on main/u);
+
+    for (const [name, event, ref] of [
+      ['feature branch event', pushEvent({ ref: 'refs/heads/feature/site' }), 'refs/heads/main'],
+      ['feature branch ref', pushEvent(), 'refs/heads/feature/site'],
+      ['tag ref', pushEvent(), 'refs/tags/companion-v0.3.7'],
+      [
+        'wrong repository',
+        pushEvent({ repository: { full_name: 'other/co-space' } }),
+        'refs/heads/main',
+      ],
+      ['missing after commit', pushEvent({ after: '' }), 'refs/heads/main'],
+      ['malformed after commit', pushEvent({ after: 'abc' }), 'refs/heads/main'],
+    ] as const) {
       state.hookRequests = [];
       const result = await runTrigger(directory, base, {
-        event: releaseEvent({
-          name: product.name,
-          path: product.workflow,
-          head_branch: product.tag,
-        }),
+        event,
+        eventName: 'push',
+        ref,
       });
-      assert.equal(result.status, 0, result.stderr);
-      assert.deepEqual(state.hookRequests, [
-        { method: 'POST', url: '/hook?token=test-secret-token' },
-      ]);
-      assert.match(result.stdout, new RegExp(`after ${product.tag} published`, 'u'));
+      assert.notEqual(result.status, 0, `${name} was accepted`);
+      assert.equal(state.hookRequests.length, 0, `${name} called the hook`);
+      assert.match(result.stderr, /::error::/u);
       assert.doesNotMatch(`${result.stdout}${result.stderr}`, /test-secret-token/u);
     }
   });
@@ -204,8 +231,27 @@ test('automatic deployment rejects untrusted or mismatched runs without calling 
     const cases: {
       name: string;
       event: unknown;
+      expectedTag?: string;
       setup?: () => void;
     }[] = [
+      {
+        name: 'DSH plugin release',
+        expectedTag: 'dsh-v0.3.7',
+        event: releaseEvent({
+          name: 'Release: DSH plugin',
+          path: '.github/workflows/publish-dsh.yml',
+          head_branch: 'dsh-v0.3.7',
+        }),
+      },
+      {
+        name: 'browser extension release',
+        expectedTag: 'extension-v0.1.9',
+        event: releaseEvent({
+          name: 'Release: Browser extension',
+          path: '.github/workflows/publish-browser-extension.yml',
+          head_branch: 'extension-v0.1.9',
+        }),
+      },
       {
         name: 'non-push workflow trigger',
         event: releaseEvent({ event: 'workflow_dispatch' }),
@@ -228,7 +274,7 @@ test('automatic deployment rejects untrusted or mismatched runs without calling 
       },
       {
         name: 'non-canonical release tag',
-        event: releaseEvent({ head_branch: 'dsh-v0.3' }),
+        event: releaseEvent({ head_branch: 'companion-v0.3' }),
       },
       {
         name: 'tag does not match publishing workflow',
@@ -264,7 +310,7 @@ test('automatic deployment rejects untrusted or mismatched runs without calling 
       },
     ];
     for (const testCase of cases) {
-      state.expectedTag = 'dsh-v0.3.7';
+      state.expectedTag = testCase.expectedTag ?? 'companion-v0.3.7';
       state.expectedCommit = commit;
       state.tagRefStatus = 200;
       state.tagRefType = 'tag';
@@ -280,7 +326,7 @@ test('automatic deployment rejects untrusted or mismatched runs without calling 
     state.hookRequests = [];
     const unsupported = await runTrigger(directory, base, {
       event: releaseEvent(),
-      eventName: 'push',
+      eventName: 'pull_request',
     });
     assert.notEqual(unsupported.status, 0);
     assert.equal(state.hookRequests.length, 0);
@@ -326,7 +372,7 @@ test('deploy hook handles success, non-2xx, timeout and missing secret', async (
   const directory = await mkdtemp(path.join(os.tmpdir(), 'site-deploy-trigger-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await withServer(async (base, state) => {
-    state.expectedTag = 'dsh-v0.3.7';
+    state.expectedTag = 'companion-v0.3.7';
     state.hookStatus = 204;
     state.hookRequests = [];
     const success = await runTrigger(directory, base, { event: releaseEvent() });

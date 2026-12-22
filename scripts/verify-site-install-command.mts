@@ -347,10 +347,9 @@ async function verifySiteCore(
 
   if (options.waitForRegistry) {
     const latestDsh = npmLatest('dsh-plugin-space');
-    if (zhVersion !== latestDsh)
-      throw new Error(
-        `Pages DSH pin ${zhVersion} differs from latest ${latestDsh}; rebuild before deploying.`,
-      );
+    options.report(
+      `Registry latest DSH is ${latestDsh}; the page resolves it at runtime (static fallback ${zhVersion}).`,
+    );
   }
   options.report(
     `Verified site source ${record.sourceCommit}: DSH ${zhVersion}, Companion ${

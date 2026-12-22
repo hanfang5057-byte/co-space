@@ -28,16 +28,10 @@ const GENERIC = /^dsh plugin add dsh-plugin-space@<version>$/;
 /**
  * Every checked-in surface that tells a user which version to install.
  *
- * The site literal is only the offline fallback — `scripts/build-site.mts`
- * replaces it with npm latest — but leaving it stale still makes `--offline`
- * builds and local previews advertise an old release, so it is synced here too.
+ * The site resolves the latest stable release from npm in the browser and only
+ * keeps a build-time fallback literal, so version bumps do not edit site files.
  */
-export const SURFACES = [
-  'adapters/dsh/README.md',
-  'README.md',
-  'README.en.md',
-  'apps/site/Site.tsx',
-];
+export const SURFACES = ['adapters/dsh/README.md', 'README.md', 'README.en.md'];
 
 /** The command every install surface must advertise for one release. */
 export const commandFor = (version: string): string => `dsh plugin add dsh-plugin-space@${version}`;

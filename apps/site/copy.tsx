@@ -50,8 +50,11 @@ export interface SiteCopy {
       readonly badge: string;
       readonly title: string;
       readonly lead: string;
+      readonly storesLabel: string;
       readonly installLabel: string;
-      readonly installNote: string;
+      readonly edgeLabel: string;
+      readonly edgeState: string;
+      readonly features: readonly string[];
       readonly zipLabel: string;
     };
   };
@@ -135,8 +138,15 @@ const ZH: SiteCopy = {
       badge: 'Chrome 应用商店已上架',
       title: 'CoSpace · AI 文档协作',
       lead: '独立的 Chromium 浏览器扩展，文档保存在当前浏览器中。安装后可在扩展内连接本机 Companion，让 AI 助手提出修改建议。',
+      storesLabel: '商店安装',
       installLabel: '从 Chrome 应用商店安装',
-      installNote: '安装后，在扩展弹窗中按指引连接本机 Companion。',
+      edgeLabel: 'Microsoft Edge 应用商店',
+      edgeState: '审核中',
+      features: [
+        '安装后在扩展弹窗中连接本机 Companion。',
+        '文档保存在浏览器 IndexedDB，不需要账号。',
+        '不读取当前网页，也不会上传文档。',
+      ],
       zipLabel: '在 GitHub Releases 下载 ZIP',
     },
   },
@@ -230,8 +240,15 @@ const EN: SiteCopy = {
       badge: 'Available on Chrome Web Store',
       title: 'CoSpace · AI Document Workspace',
       lead: 'A standalone Chromium extension with documents stored in this browser. After installing, connect the local Companion in the extension to let your AI assistant suggest edits.',
+      storesLabel: 'Install from a store',
       installLabel: 'Install from Chrome Web Store',
-      installNote: 'After installing, follow the extension popup to connect the local Companion.',
+      edgeLabel: 'Microsoft Edge Add-ons',
+      edgeState: 'Under review',
+      features: [
+        'Connect the local Companion from the extension popup after installing.',
+        'Documents stay in browser IndexedDB; no account is required.',
+        'Does not read the active webpage or upload documents.',
+      ],
       zipLabel: 'Download ZIP from GitHub Releases',
     },
   },

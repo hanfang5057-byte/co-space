@@ -34,9 +34,7 @@ interface BuiltSite {
 let fixtureSite: Promise<BuiltSite> | undefined;
 let builtSite: Promise<BuiltSite> | undefined;
 
-async function buildFixtureSite(
-  options: { extensionVersion?: string; includeExtensionArchive?: boolean } = {},
-): Promise<string> {
+async function buildFixtureSite(options: { latestUrl?: string } = {}): Promise<string> {
   const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-fixture-'));
   process.once('exit', () => rmSync(fixture, { recursive: true, force: true }));
   for (const relative of [
@@ -48,7 +46,6 @@ async function buildFixtureSite(
     'assets',
     'install',
     'release/npm-version.json',
-    'release/browser-extension-version.json',
   ]) {
     const destination = path.join(fixture, relative);
     await mkdir(path.dirname(destination), { recursive: true });
@@ -83,21 +80,6 @@ exit 0
     output: path.join(fixture, 'apps/site/downloads/browser-companion'),
     version: '1.2.3',
   });
-  const markerPath = path.join(fixture, 'release/browser-extension-version.json');
-  const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { version: string };
-  if (options.extensionVersion) {
-    marker.version = options.extensionVersion;
-    await writeFile(markerPath, `${JSON.stringify(marker, null, 2)}\n`);
-  }
-  if (options.includeExtensionArchive !== false) {
-    const extension = path.join(fixture, 'apps/browser-extension/dist');
-    await mkdir(path.join(extension, 'unpacked'), { recursive: true });
-    await writeFile(
-      path.join(extension, 'unpacked/manifest.json'),
-      JSON.stringify({ manifest_version: 3, name: 'CoSpace', version: marker.version }),
-    );
-    await writeFile(path.join(extension, 'cospace-browser-extension.zip'), 'fixture extension zip');
-  }
   const keys = generateKeyPairSync('ed25519');
   await writeFile(
     path.join(release.directory, 'manifest.sig'),
@@ -114,6 +96,7 @@ exit 0
       ...process.env,
       COSPACE_SITE_COMMIT: 'a'.repeat(40),
       COSPACE_UPDATE_PUBLIC_KEY_HEX: publicKeyHex,
+      COSPACE_SITE_DSH_LATEST_URL: options.latestUrl ?? '',
     },
     encoding: 'utf8',
     timeout: 60_000,
@@ -233,6 +216,7 @@ test('Pages pins the stable DSH plugin version', async () => {
   assert.equal(validateStableSite(rendered), '0.2.8');
   assert.doesNotMatch(rendered, /agent-co-space/);
   assert.equal(SURFACES.includes('apps/site/index.html'), false);
+  assert.equal(SURFACES.includes('apps/site/Site.tsx'), false);
 });
 
 test('Pages rejects prerelease and floating DSH versions', () => {
@@ -241,13 +225,14 @@ test('Pages rejects prerelease and floating DSH versions', () => {
   assert.throws(() => validateStableSite(source.replace('0.2.5', 'rc')));
 });
 
-test('the build resolves the published version by default', async () => {
+test('release site builds pin the repository marker and CI opts into registry latest', async () => {
   const build = await readFile('scripts/build-site.mts', 'utf8');
   assert.match(build, /async function resolveDshVersion/u);
+  assert.match(build, /--registry-latest/u);
   assert.match(build, /npmLatest\('dsh-plugin-space'\)/u);
-  // The old flow only consulted npm when `--registry-latest` was passed, which
-  // let a plain deploy publish the stale checked-in literal.
-  assert.doesNotMatch(build, /useRegistryLatest/u);
+  assert.match(build, /RELEASE_BUILD/u);
+  assert.match(build, /return releaseVersion/u);
+  assert.match(build, /__COSPACE_DSH_LATEST_URL__/u);
 });
 
 test('the site publishes paired Chinese and English pages', async () => {
@@ -278,10 +263,14 @@ test('site links the published Chrome Web Store listing in both languages', asyn
   }
   assert.match(html.zh, /Chrome 应用商店已上架/u);
   assert.match(html.en, /Available on Chrome Web Store/u);
+  assert.match(html.zh, /Microsoft Edge 应用商店/u);
+  assert.match(html.zh, /审核中/u);
+  assert.match(html.en, /Microsoft Edge Add-ons/u);
+  assert.match(html.en, /Under review/u);
   assert.doesNotMatch(html.zh, /浏览器插件/u);
 });
 
-test('built site release record binds commit, scripts, extension and Companion versions', async (t) => {
+test('built site release record binds commit, scripts and Companion versions', async (t) => {
   const { directory } = await ensureFixtureSite();
   const copy = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-verify-'));
   t.after(() => rm(copy, { recursive: true, force: true }));
@@ -290,8 +279,10 @@ test('built site release record binds commit, scripts, extension and Companion v
   const record = JSON.parse(await readFile(recordPath, 'utf8')) as {
     sourceCommit: string;
     installers: Record<string, string>;
+    extension: unknown;
   };
   assert.equal(record.sourceCommit, 'a'.repeat(40));
+  assert.equal(record.extension, null);
   await verifyBuiltSite(copy);
 
   const script = path.join(copy, 'install/install.sh');
@@ -481,6 +472,8 @@ test(
                     zipHref: zip?.href ?? '',
                     zipText: zip?.textContent?.trim() ?? '',
                     mark: card.querySelector('.mark')?.textContent ?? '',
+                    edge: card.querySelector('.store-row')?.textContent?.replace(/\\s+/g, ' ').trim() ?? '',
+                    features: card.querySelectorAll('.features li').length,
                     steps: card.querySelectorAll('.steps, .guide, pre').length,
                   };
                 })())
@@ -493,6 +486,8 @@ test(
               zipHref: string;
               zipText: string;
               mark: string;
+              edge: string;
+              features: number;
               steps: number;
             } | null;
             assert.ok(
@@ -514,6 +509,13 @@ test(
                 ? /在 GitHub Releases 下载 ZIP/u
                 : /Download ZIP from GitHub Releases/u,
             );
+            assert.match(
+              browserCard.edge,
+              language === 'zh'
+                ? /Microsoft Edge 应用商店.*审核中/u
+                : /Microsoft Edge Add-ons.*Under review/u,
+            );
+            assert.ok(browserCard.features >= 2, `${language} browser card features are missing`);
             assert.equal(browserCard.steps, 0, `${language} browser card still has manual steps`);
           } finally {
             releaseFocus();
@@ -521,6 +523,64 @@ test(
         }
       });
     });
+  },
+);
+
+test(
+  'built site resolves the latest stable DSH version from the registry at runtime',
+  {
+    skip: siteChrome
+      ? false
+      : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the built site',
+    timeout: 120_000,
+  },
+  async () => {
+    if (!siteChrome) throw new Error('A Chromium executable is unavailable');
+    const registry = createServer((_request, response) => {
+      response.writeHead(200, {
+        'content-type': 'application/json',
+        'access-control-allow-origin': '*',
+      });
+      response.end(JSON.stringify({ version: '0.9.9' }));
+    });
+    await new Promise<void>((resolve) => registry.listen(0, '127.0.0.1', resolve));
+    const registryUrl = `http://127.0.0.1:${(registry.address() as AddressInfo).port}/latest`;
+    const previousPublicKey = process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+    let fixture: string | undefined;
+    try {
+      fixture = await buildFixtureSite({ latestUrl: registryUrl });
+      const { directory } = await readBuiltSite(path.join(fixture, 'apps/site/dist'));
+      await withStaticSite(directory, async (base) => {
+        await withSiteBrowser(base, async (browserPort) => {
+          const debuggerUrl = await openTab(browserPort, `${base}/`);
+          const releaseFocus = await focusPage(debuggerUrl);
+          const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
+          try {
+            const command = await until(async () => {
+              const text = await evaluate(
+                'document.querySelector(".command code")?.textContent.replace(/\\s+/g," ").trim() ?? ""',
+              );
+              return text === 'dsh plugin add dsh-plugin-space@0.9.9' ? text : undefined;
+            }, 'built site did not refresh the DSH version from the registry');
+            assert.equal(command, 'dsh plugin add dsh-plugin-space@0.9.9');
+            await evaluate('document.querySelector(".command .copy").click(); "clicked"');
+            const copied = await until(async () => {
+              const text = await evaluate('navigator.clipboard.readText()');
+              return text === command ? text : undefined;
+            }, 'runtime DSH version was not copied');
+            assert.equal(copied, command);
+          } finally {
+            releaseFocus();
+          }
+        });
+      });
+    } finally {
+      if (previousPublicKey === undefined) delete process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+      else process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX = previousPublicKey;
+      registry.closeAllConnections();
+      await new Promise<void>((resolve) => registry.close(() => resolve()));
+      if (fixture) await rm(fixture, { recursive: true, force: true });
+    }
   },
 );
 
@@ -532,10 +592,10 @@ test('offline fixture site keeps published downloads without rendering manual in
     assert.doesNotMatch(page, /class="[^"]*(?:guide|downloads|store-link)[^"]*"/u);
     assert.ok(page.includes('href="https://github.com/hanfang5057-byte/co-space/releases"'));
   }
-  assert.ok(
-    existsSync(
-      path.join(directory, 'downloads/browser-extension/cospace-browser-extension-0.1.9.zip'),
-    ),
+  assert.equal(
+    existsSync(path.join(directory, 'downloads/browser-extension')),
+    false,
+    'the site no longer publishes the extension archive',
   );
   const manifest = JSON.parse(
     await readFile(path.join(directory, 'downloads/browser-companion/1.2.3/manifest.json'), 'utf8'),
@@ -543,29 +603,17 @@ test('offline fixture site keeps published downloads without rendering manual in
   assert.ok((manifest.assets?.length ?? 0) >= 5);
 });
 
-test('ZIP fallback stays on public Releases when main is ahead of the published ZIP', async () => {
-  const previousPublicKey = process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
-  let fixture: string | undefined;
-  try {
-    fixture = await buildFixtureSite({
-      extensionVersion: '0.1.10',
-      includeExtensionArchive: false,
-    });
-    const { html } = await readBuiltSite(path.join(fixture, 'apps/site/dist'));
-    for (const [language, page] of Object.entries(html)) {
-      assert.ok(page.includes('href="https://github.com/hanfang5057-byte/co-space/releases"'));
-      assert.doesNotMatch(page, /releases\/download/u);
-      assert.doesNotMatch(page, /extension-v0\.1\.10/u);
-      assert.match(
-        page,
-        language === 'zh' ? /在 GitHub Releases 下载 ZIP/u : /Download ZIP from GitHub Releases/u,
-      );
-    }
-  } finally {
-    if (previousPublicKey === undefined) delete process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
-    else process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX = previousPublicKey;
-    if (fixture) await rm(fixture, { recursive: true, force: true });
+test('ZIP fallback links public Releases without publishing an extension archive on the site', async () => {
+  const { directory, html } = await ensureFixtureSite();
+  for (const [language, page] of Object.entries(html)) {
+    assert.ok(page.includes('href="https://github.com/hanfang5057-byte/co-space/releases"'));
+    assert.doesNotMatch(page, /releases\/download/u);
+    assert.match(
+      page,
+      language === 'zh' ? /在 GitHub Releases 下载 ZIP/u : /Download ZIP from GitHub Releases/u,
+    );
   }
+  assert.equal(existsSync(path.join(directory, 'downloads/browser-extension')), false);
 });
 
 test(

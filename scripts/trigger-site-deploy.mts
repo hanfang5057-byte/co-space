@@ -2,9 +2,9 @@
 /**
  * Trigger the EdgeOne Makers production deployment only from trusted events.
  *
- * Automatic runs must be successful product publishers for this repository,
- * triggered by pushing a canonical product release tag whose annotated tag
- * still points at the published commit. Manual runs are accepted only from
+ * Automatic runs accept site-path pushes to `main`, successful Companion
+ * publishers for this repository triggered by pushing a canonical release tag
+ * whose annotated tag still points at the published commit, or manual runs from
  * `main`. The deploy hook URL is read from a secret and never logged.
  */
 import { readFile } from 'node:fs/promises';
@@ -109,6 +109,15 @@ async function validateTrigger(): Promise<string> {
     throw new Error('Event repository does not match GITHUB_REPOSITORY');
   }
 
+  if (eventName === 'push') {
+    if (process.env.GITHUB_REF !== 'refs/heads/main' || event.ref !== 'refs/heads/main') {
+      throw new Error('Automatic site deployment is allowed only from refs/heads/main');
+    }
+    if (typeof event.after !== 'string' || !COMMIT.test(event.after)) {
+      throw new Error('Push event is missing a full commit SHA');
+    }
+    return 'site changes on main';
+  }
   if (eventName === 'workflow_dispatch') {
     if (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.GITHUB_REF_TYPE !== 'branch') {
       throw new Error('Manual site deployment is allowed only from refs/heads/main');
@@ -134,6 +143,9 @@ async function validateTrigger(): Promise<string> {
     parsed = parseReleaseTag(run.head_branch);
   } catch {
     throw new Error('Release workflow run does not name a canonical product release tag');
+  }
+  if (parsed.product !== 'companion') {
+    throw new Error('Only Companion releases change the published site');
   }
   const expected = WORKFLOWS[parsed.product];
   if (run.name !== expected.name || run.path !== expected.path) {

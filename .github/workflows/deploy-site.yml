@@ -1,13 +1,26 @@
 name: 'Deploy: Site'
 
-# EdgeOne Makers rebuilds on main pushes, but product releases publish npm/GitHub
-# assets after the version bump already landed on main. Rebuild after every
-# successful product publication so the site serves the released versions.
+# Rebuild EdgeOne Makers only when the published site changes: main pushes that
+# touch site inputs, successful Companion releases (the site serves Companion
+# downloads and installers), or a manual main retry. DSH and browser-extension
+# releases do not trigger a site rebuild.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/site/**'
+      - 'assets/**'
+      - 'install/**'
+      - 'packages/brand/**'
+      - 'scripts/build-companion-assets.mts'
+      - 'scripts/build-site.mts'
+      - 'scripts/site-install-policy.mts'
+      - 'scripts/sync-install-commands.mts'
+      - 'scripts/verify-companion-assets.mts'
+      - 'scripts/verify-companion-update.mts'
   workflow_run:
     workflows:
-      - 'Release: DSH plugin'
-      - 'Release: Browser extension'
       - 'Release: Companion'
     types: [completed]
   workflow_dispatch:
@@ -23,7 +36,7 @@ jobs:
   trigger:
     name: Trigger EdgeOne Makers deployment
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name != 'workflow_run' ||
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5

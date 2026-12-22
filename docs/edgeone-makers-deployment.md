@@ -12,7 +12,7 @@ Makers 使用 [fetch-companion-assets.mts](../scripts/fetch-companion-assets.mts
 
 仓库内没有 EdgeOne Makers 项目配置或部署凭据，因此无法从代码读取并确认线上项目的关联分支、构建镜像和缓存规则；这些平台配置标记为**待核实**，不得根据文件 `Last-Modified` 推断部署者。
 
-仓库通过 `Deploy: Site` workflow 触发 Makers 部署，避免产品在 tag 上发布后官网仍停留在旧版本。自动入口只在同一仓库的 push 触发了对应产品的正式发布 workflow（`Release: DSH plugin`、`Release: Browser extension` 或 `Release: Companion`），且上游运行使用的规范发布 tag（`dsh-v*`、`extension-v*`、`companion-v*`）当前仍是 annotated tag 并指向该运行提交时才发送 POST；其他来源一律拒绝。手动 `workflow_dispatch` 只允许从 `refs/heads/main` 重试。首次配置需在 Makers 项目创建绑定生产 `main` 的部署钩子，并把完整 URL 保存为 GitHub 仓库 secret `EDGEONE_DEPLOY_HOOK_URL`；secret 缺失时 workflow 会失败并明确报错。钩子返回 2xx 只表示 Makers 已受理，生产是否更新仍以部署后的 `site-release.json` 和页面回读为准。
+仓库通过 `Deploy: Site` workflow 触发 Makers 部署，并且只在网站自身内容可能变化时触发：推送到 `main` 且修改站点构建输入（`apps/site/**`、`assets/**`、`install/**`、`packages/brand/**` 及相关构建脚本），或同一仓库的 `Release: Companion` 成功发布（站点托管 Companion 下载树和安装脚本），或从 `refs/heads/main` 手动重试。DSH 和浏览器扩展发版不触发站点重建：DSH 版本号 PR 不再修改站点文件，页面在浏览器中从 npm registry 读取最新稳定版并刷新安装命令，静态构建只保留兜底版本；站点也不再托管浏览器扩展 ZIP，页面只链接 Chrome 应用商店、Microsoft Edge Add-ons（审核中）和公开 GitHub Releases。自动入口仍校验 Companion 的规范发布 tag（`companion-v*`）是 annotated tag 且指向该运行提交；其他来源一律拒绝。Makers 项目应关闭每次 `main` 推送自动部署（或配置等价的路径过滤），统一由该 workflow 调用部署钩子，避免产品发版重复编译。首次配置需在 Makers 项目创建绑定生产 `main` 的部署钩子，并把完整 URL 保存为 GitHub 仓库 secret `EDGEONE_DEPLOY_HOOK_URL`；secret 缺失时 workflow 会失败并明确报错。钩子返回 2xx 只表示 Makers 已受理，生产是否更新仍以部署后的 `site-release.json` 和页面回读为准。
 
 已明确的两种交付路径：
 
@@ -33,7 +33,7 @@ npm run check:site-base
 
 ## 3. 构建并发布站点
 
-Makers 连接 Git 仓库时，选择已经准备好对应 Release 的分支，设置 Node.js 24，执行下方构建命令，输出目录填写 `apps/site/dist`。日常 `main` 提交由平台自动部署；产品发布完成后的版本刷新由 `Deploy: Site` 调用 Makers 部署钩子触发。静态托管模式在本地执行相同命令，再上传整个输出目录。
+Makers 连接 Git 仓库时，选择已经准备好对应 Release 的分支，设置 Node.js 24，执行下方构建命令，输出目录填写 `apps/site/dist`。站点由 `Deploy: Site` 在站点路径变更、Companion 发布成功或手动重试时调用 Makers 部署钩子触发；不要让平台对每次 `main` 推送自动重建。静态托管模式在本地执行相同命令，再上传整个输出目录。
 
 部署当前签名发行版时，将 `COSPACE_UPDATE_KEY_ID` 和
 `COSPACE_UPDATE_PUBLIC_KEY_HEX` 设置为与 Companion 发布工作流一致的公开值。签名私钥只配置在 GitHub Actions Secrets。完整设置见 [Companion 签名说明](../apps/cospace-companion/README.md#release-signing-configuration)。
@@ -49,7 +49,7 @@ node scripts/verify-site-install-command.mts --built --wait-for-registry --rehea
 
 Windows 上 `--rehearse` 会通过真实 PowerShell 安装器写入当前用户 HKCU 的浏览器注册表，禁止在日常账号直接运行。只能在一次性 GitHub-hosted Windows runner（CI 自动识别），或在明确的一次性 Windows 账号中设置 `COSPACE_REHEARSAL_DISPOSABLE_WINDOWS=1` 后运行；演练开始前发现已有 CoSpace 注册、卸载失败、安装目录残留或注册表未清理都会让演练失败。
 
-发布构建写入 `site-release.json`，绑定来源提交、DSH 版本、扩展版本与 ZIP 摘要、Companion 版本及 `manifest.json`/`latest.json` 摘要、两种安装脚本摘要和两份页面摘要；发布构建要求完整 40 位提交（Git 检出自动读取，离线环境可用 `COSPACE_SITE_COMMIT` 显式指定）。发布构建在替换 `apps/site/dist` 前验证五个平台归档、校验文件、版本指针和 skill。脚本单改后也必须重新走候选包构建与摘要绑定；构建或 `verify-site-install-command.mts --built` 会在安装脚本摘要、版本或内嵌的归档/Skill 摘要不匹配时阻断。`--rehearse` 会在隔离用户目录中直接执行最终 `apps/site/dist/install/` 里的安装脚本，从本地只读服务安装同一份候选包并核对已安装版本，同时确认版本不符、缺少归档和损坏摘要都在写入前阻断；这台机器没有可用候选包或安装器失败时必须在上线前修复。开发预览用 `npm run build:site`，没有下载目录时可以生成待发布页面。站点默认从 npm 获取 `dsh-plugin-space` 的稳定版本，用于中英文安装命令。仅本地离线检查时可传 `--offline`，用仓库版本标记生成。页面只保留 DSH 安装命令、Chrome 应用商店入口和公开 GitHub Releases 的 ZIP 备用入口（不绑定待发版本号，避免指向尚未公开的资产）；Companion 资产和安装脚本仍随站点发布供扩展弹窗使用，不再在页面展示 Agent 指令或手动下载列表。
+发布构建写入 `site-release.json`，绑定来源提交、DSH 版本、扩展版本（当前恒为 `null`，站点不再托管扩展 ZIP）、Companion 版本及 `manifest.json`/`latest.json` 摘要、两种安装脚本摘要和两份页面摘要；发布构建要求完整 40 位提交（Git 检出自动读取，离线环境可用 `COSPACE_SITE_COMMIT` 显式指定）。发布构建在替换 `apps/site/dist` 前验证五个平台归档、校验文件、版本指针和 skill。脚本单改后也必须重新走候选包构建与摘要绑定；构建或 `verify-site-install-command.mts --built` 会在安装脚本摘要、版本或内嵌的归档/Skill 摘要不匹配时阻断。`--rehearse` 会在隔离用户目录中直接执行最终 `apps/site/dist/install/` 里的安装脚本，从本地只读服务安装同一份候选包并核对已安装版本，同时确认版本不符、缺少归档和损坏摘要都在写入前阻断；这台机器没有可用候选包或安装器失败时必须在上线前修复。开发预览可用 `npm run dev:site`（构建后启动本地静态服务并监听站点源文件变更，默认 `http://127.0.0.1:4173/`，可用 `--port`/`--host` 调整；预览构建跳过本地 Companion 下载树，不要求先准备完整发行资产），也可手动 `npm run build:site`，没有下载目录时可以生成待发布页面。发布构建默认固定仓库 `release/npm-version.json` 中的稳定版本作为静态兜底，页面加载后在浏览器中从 npm registry 获取最新稳定版并更新安装命令，因此版本号 PR 不需要重建站点；CI 可传 `--registry-latest` 用 npm 最新稳定版校验构建结果，仅本地离线检查时可传 `--offline`。页面只保留 DSH 安装命令、Chrome 应用商店入口、Microsoft Edge Add-ons（审核中）和公开 GitHub Releases 的 ZIP 备用入口（不绑定待发版本号，避免指向尚未公开的资产）；Companion 资产和安装脚本仍随站点发布供扩展弹窗使用，不再在页面展示 Agent 指令或手动下载列表。
 
 部署时原样保留 `apps/site/dist/downloads/` 下的归档、校验文件、JSON、签名及 skill。保持同一版本路径的资产内容不可变。Makers 的文件大小、文件数、响应头和缓存行为以实际部署验收为准。
 
@@ -68,7 +68,7 @@ curl -fsSI "$BASE/install/install.sh"
 curl -fsSI "$BASE/install/install.ps1"
 ```
 
-`verify-site-install-command.mts --base` 会读取实际服务的 `/` 与 `/en/`、`site-release.json`、两种安装脚本、扩展 ZIP 摘要、Companion 清单/归档和安装脚本内嵌摘要，并把 DSH/扩展/Companion 版本和 `latest.txt`/`latest.json` 指针逐项对齐；出现缓存混版时会指出具体路径与期望/实际值。页面不再展示 Companion 下载列表或 Agent 指令链接，但发布资产仍须完整存在并通过相同的字节校验。保存 `site-release.json` 中的 `sourceCommit` 作为上线回读记录。
+`verify-site-install-command.mts --base` 会读取实际服务的 `/` 与 `/en/`、`site-release.json`、两种安装脚本、扩展 ZIP 摘要（存在时）、Companion 清单/归档和安装脚本内嵌摘要，并把 DSH/扩展/Companion 版本和 `latest.txt`/`latest.json` 指针逐项对齐；`--wait-for-registry` 会额外确认 npm 最新稳定版可解析，页面在浏览器中刷新该版本，静态兜底版本仍须为稳定 pin。出现缓存混版时会指出具体路径与期望/实际值。页面不再展示 Companion 下载列表或 Agent 指令链接，站点也不再发布扩展 ZIP；Companion 发布资产仍须完整存在并通过相同的字节校验。保存 `site-release.json` 中的 `sourceCommit` 作为上线回读记录。
 
 打开站点的中文和英文入口，核对 DSH 安装命令、Chrome 应用商店入口和简短的 ZIP 备用链接。浏览器扩展如果走商店分发，另外在干净浏览器配置中验证扩展安装与弹窗桥接状态；Companion 安装本身不再留到上线后补验，安装步骤由扩展弹窗提供。商店扩展 ID 可用后，按 [Companion 命令与浏览器注册说明](../apps/cospace-companion/README.md#commands)维护。
 
