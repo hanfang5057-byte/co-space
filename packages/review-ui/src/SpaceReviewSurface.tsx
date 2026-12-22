@@ -16,6 +16,7 @@ import {
 import { useCurrentUser } from './current-user.ts';
 import { hoverPreviewPosition } from './hover-preview.ts';
 import { SpaceDialog } from './SpaceDialog.tsx';
+import { copyTextWithFallback } from './DocumentActions.tsx';
 import type { ReviewController } from './use-space-review.ts';
 import type { SpaceAdapter } from './space-adapter.ts';
 import type { Translator } from './locale.ts';
@@ -49,6 +50,10 @@ export function SpaceReviewSurface({
 }: ReviewSurfaceProps) {
   const [composerOpen, setComposerOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [discardError, setDiscardError] = useState('');
+  const [draftCopyState, setDraftCopyState] = useState<'copied' | 'failed' | ''>('');
   const [resizeTick, setResizeTick] = useState(0);
   const [hoverPreview, setHoverPreview] = useState<{
     key: string;
@@ -427,6 +432,41 @@ export function SpaceReviewSurface({
       JSON.stringify(previous) === JSON.stringify(rects) ? previous : rects,
     );
   }, [composerOpen, selection, doc, resizeTick, zoom, surface]);
+  useEffect(() => {
+    if (review.editSaveError) return;
+    setConfirmDiscard(false);
+    setDiscarding(false);
+    setDiscardError('');
+    setDraftCopyState('');
+  }, [review.editSaveError]);
+  const remoteDeleted = review.remoteFailure?.code === 'DOCUMENT_NOT_FOUND';
+  const copyDraft = async () => {
+    try {
+      const text =
+        review.editorRef.current?.getMarkdown?.() ??
+        review.editInitialContent ??
+        doc?.content ??
+        '';
+      await copyTextWithFallback(text, adapter?.clipboard?.writeText);
+      setDraftCopyState('copied');
+    } catch {
+      setDraftCopyState('failed');
+    }
+  };
+  const discardDraft = async () => {
+    setDiscarding(true);
+    setDiscardError('');
+    try {
+      if (await review.discardEditDraftAndReload()) {
+        setConfirmDiscard(false);
+        review.dismissEditSaveError();
+      } else setDiscardError(t('edit.loadLatestFailed'));
+    } catch {
+      setDiscardError(t('edit.loadLatestFailed'));
+    } finally {
+      setDiscarding(false);
+    }
+  };
   if (!doc)
     return (
       <section className="space-paper-wrap">
@@ -891,7 +931,7 @@ export function SpaceReviewSurface({
           )}
         </SpaceDialog>
         <SpaceDialog
-          open={Boolean(review.editSaveError)}
+          open={Boolean(review.editSaveError) && !confirmDiscard}
           onClose={review.dismissEditSaveError}
           labelledBy={editSaveErrorTitleId}
           title={t('edit.saveErrorTitle')}
@@ -899,23 +939,79 @@ export function SpaceReviewSurface({
           className="space-comment-dialog"
           actions={
             <>
+              <button
+                type="button"
+                disabled={review.editSaveState === 'saving'}
+                onClick={() => void copyDraft()}
+              >
+                {t('edit.copyDraft')}
+              </button>
+              {!remoteDeleted && (
+                <button
+                  type="button"
+                  disabled={review.editSaveState === 'saving'}
+                  onClick={() => {
+                    void review.persistEdit({ showError: true }).catch(() => {});
+                  }}
+                >
+                  {t('edit.retrySave')}
+                </button>
+              )}
               <button type="button" autoFocus onClick={review.dismissEditSaveError}>
                 {t('edit.keepEditing')}
               </button>
-              <button
-                type="button"
-                className="is-danger"
-                onClick={async () => {
-                  if (await review.discardEditDraftAndReload()) review.dismissEditSaveError();
-                }}
-              >
+              <button type="button" className="is-danger" onClick={() => setConfirmDiscard(true)}>
                 {t('edit.discardAndReload')}
               </button>
             </>
           }
         >
           <p role="alert">{review.editSaveError}</p>
-          <p className="space-muted">{t('edit.saveErrorKeepEditing')}</p>
+          <p className="space-muted">
+            {remoteDeleted ? t('edit.remoteDeleted') : t('edit.saveErrorKeepEditing')}
+          </p>
+          {draftCopyState && (
+            <p role="status">
+              {draftCopyState === 'copied' ? t('edit.draftCopied') : t('edit.copyFailed')}
+            </p>
+          )}
+        </SpaceDialog>
+        <SpaceDialog
+          open={confirmDiscard && Boolean(review.editSaveError)}
+          onClose={() => {
+            if (!discarding) setConfirmDiscard(false);
+          }}
+          labelledBy={`${editSaveErrorTitleId}-discard`}
+          title={t('edit.discardConfirmTitle')}
+          closeLabel={t('dialog.close')}
+          className="space-comment-dialog"
+          actions={
+            <>
+              <button
+                type="button"
+                autoFocus
+                disabled={discarding}
+                onClick={() => setConfirmDiscard(false)}
+              >
+                {t('home.cancel')}
+              </button>
+              <button
+                type="button"
+                className="is-danger"
+                disabled={discarding}
+                onClick={() => void discardDraft()}
+              >
+                {t('edit.discardConfirmAction')}
+              </button>
+            </>
+          }
+        >
+          <p role="alert">{t('edit.discardConfirmDescription', { version: doc?.version ?? '' })}</p>
+          {discardError && (
+            <p className="space-draft-error" role="alert">
+              {discardError}
+            </p>
+          )}
         </SpaceDialog>
         {!readOnly &&
           composerOpen &&

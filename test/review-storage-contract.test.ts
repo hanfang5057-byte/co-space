@@ -10,6 +10,11 @@ import {
   SqliteReviewStorage,
   initializeReviewKernelState,
 } from '../packages/storage-sqlite/src/review-storage.ts';
+import {
+  documentSummary,
+  renameDocumentTitle,
+  ReviewKernel,
+} from '../packages/review-core/index.ts';
 import type { ReviewStorage, ReviewTree } from '../packages/review-core/index.ts';
 import { createHarness, seedUnreadableDocument, withBackends } from './support/storage.ts';
 import type { StorageHarness } from './support/storage.ts';
@@ -509,6 +514,253 @@ withBackends('a pruned operation reports expiry instead of running again', async
     { code: 'OPERATION_EXPIRED' },
   );
 });
+
+withBackends(
+  'accepting one overlapping suggestion, discarding its conflict and reopening restores editing',
+  async (harness) => {
+    const document = await createDocument(harness, 'create-conflict', 'alpha');
+    await harness.storage.transactDocument(
+      document.id,
+      undefined,
+      'seed-overlap',
+      { operation: 'seed-overlap' },
+      (current) => {
+        current.suggestions.push(
+          {
+            id: 'first',
+            status: 'pending',
+            baseVersion: 0,
+            from: 0,
+            to: 1,
+            expected: 'a',
+            replacement: 'A',
+            order: 1,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'second',
+            status: 'pending',
+            baseVersion: 0,
+            from: 0,
+            to: 5,
+            expected: 'alpha',
+            replacement: 'ALPHA',
+            order: 2,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        );
+        return current.version;
+      },
+    );
+    const accepted = await harness.kernel.decide({
+      docId: document.id,
+      suggestionId: 'first',
+      decision: 'accept',
+      operationId: 'accept-first',
+    });
+    assert.equal(accepted.status, 'accepted');
+    const afterAccept = await harness.storage.readDocument(document.id);
+    assert.ok(afterAccept);
+    assert.equal(afterAccept.content, 'Alpha');
+    assert.equal(afterAccept.version, 1);
+    assert.equal(
+      afterAccept.suggestions.find((item) => item.id === 'second')?.status,
+      'conflicted',
+    );
+    assert.equal((await harness.kernel.readReviewDocument(document.id))?.editable, false);
+
+    const discarded = await harness.kernel.decide({
+      docId: document.id,
+      suggestionId: 'second',
+      decision: 'reject',
+      operationId: 'discard-conflict',
+    });
+    assert.equal(discarded.status, 'rejected');
+    const afterDiscard = await harness.storage.readDocument(document.id);
+    assert.ok(afterDiscard);
+    assert.equal(afterDiscard.content, 'Alpha');
+    assert.equal(afterDiscard.version, 1);
+    assert.equal(afterDiscard.suggestions.find((item) => item.id === 'second')?.status, 'rejected');
+    assert.equal(afterDiscard.comments.length, 0);
+    assert.equal((await harness.kernel.readReviewDocument(document.id))?.editable, true);
+
+    // Reopen the persisted profile through a fresh storage/kernel pair.
+    let reopened: ReviewKernel;
+    let closeReopened: () => void = () => {};
+    if (harness.storage instanceof SqliteReviewStorage) {
+      const storage = new SqliteReviewStorage(harness.databasePath!);
+      reopened = new ReviewKernel(storage);
+      closeReopened = () => storage.close();
+    } else {
+      const storage = new IndexedDbReviewStorage({ indexedDB: harness.factory! });
+      reopened = new ReviewKernel(storage);
+      closeReopened = () => {};
+    }
+    try {
+      const persisted = await reopened.storage.readDocument(document.id);
+      assert.ok(persisted);
+      assert.equal(persisted.content, 'Alpha');
+      assert.equal(persisted.version, 1);
+      assert.deepEqual(persisted.suggestions.map((item) => item.status).sort(), [
+        'accepted',
+        'rejected',
+      ]);
+      const presented = await reopened.readReviewDocument(document.id);
+      assert.equal(presented?.editable, true);
+      assert.equal(presented?.suggestions.length, 0);
+    } finally {
+      closeReopened();
+    }
+  },
+);
+
+withBackends(
+  'title source of truth follows all content commits, historical rows and same-content renames',
+  async (harness) => {
+    const historical = await createDocument(harness, 'title-historical', '# Old\n\nBody');
+    await harness.storage.transactDocument(
+      historical.id,
+      undefined,
+      'title-historical-seed',
+      { operation: 'title-historical-seed' },
+      (document) => {
+        document.content = '# Q4_plan #1\n\nBody';
+        document.title = 'Q4plan 1';
+        return document.version;
+      },
+    );
+    let presented = await harness.kernel.readReviewDocument(historical.id);
+    assert.equal(presented?.title, 'Q4_plan #1');
+    let list = await harness.kernel.listDocuments();
+    assert.equal(
+      documentSummary(list.find((item) => item.id === historical.id)!).title,
+      'Q4_plan #1',
+    );
+    const current = await harness.storage.readDocument(historical.id);
+    assert.ok(current);
+    const sameContent = renameDocumentTitle(current.content, 'Q4_plan #1');
+    assert.equal(sameContent, current.content);
+    const unchanged = await harness.kernel.updateContent({
+      docId: historical.id,
+      baseVersion: current.version,
+      content: sameContent,
+      operationId: 'title-same-content-rename',
+    });
+    assert.equal(unchanged.unchanged, true);
+    assert.equal((await harness.storage.readDocument(historical.id))?.title, 'Q4_plan #1');
+    assert.equal((await harness.kernel.readReviewDocument(historical.id))?.title, 'Q4_plan #1');
+
+    const single = await createDocument(harness, 'title-single', '# Old\n\nBody');
+    const singleProposal = await harness.kernel.propose({
+      docId: single.id,
+      baseVersion: 0,
+      from: 2,
+      to: 5,
+      expected: 'Old',
+      replacement: 'New',
+      operationId: 'title-single-propose',
+    });
+    await harness.kernel.decide({
+      docId: single.id,
+      suggestionId: singleProposal.suggestion.id,
+      decision: 'accept',
+      operationId: 'title-single-accept',
+    });
+    presented = await harness.kernel.readReviewDocument(single.id);
+    assert.equal(presented?.title, 'New');
+    assert.equal(presented?.content, '# New\n\nBody');
+    list = await harness.kernel.listDocuments();
+    assert.equal(documentSummary(list.find((item) => item.id === single.id)!).title, 'New');
+
+    const batch = await createDocument(harness, 'title-batch', '# Alpha\n\nBody stays');
+    const first = await harness.kernel.propose({
+      docId: batch.id,
+      baseVersion: 0,
+      from: 2,
+      to: 7,
+      expected: 'Alpha',
+      replacement: 'Beta',
+      operationId: 'title-batch-propose-1',
+    });
+    await harness.kernel.decideBatch(
+      [
+        {
+          docId: batch.id,
+          suggestionId: first.suggestion.id,
+          decision: 'accept',
+          operationId: 'title-batch-accept-1',
+        },
+      ],
+      (await harness.storage.readDocument(batch.id))?.revision,
+    );
+    presented = await harness.kernel.readReviewDocument(batch.id);
+    assert.equal(presented?.title, 'Beta');
+    assert.equal(presented?.content, '# Beta\n\nBody stays');
+    list = await harness.kernel.listDocuments();
+    assert.equal(documentSummary(list.find((item) => item.id === batch.id)!).title, 'Beta');
+
+    const rename = await createDocument(
+      harness,
+      'title-rename',
+      '# Old\n\nBody paragraph\n\nOther',
+    );
+    const renamedContent = renameDocumentTitle('# Old\n\nBody paragraph\n\nOther', 'Report #');
+    assert.equal(renamedContent, '# Report \\#\n\nBody paragraph\n\nOther');
+    await harness.kernel.updateContent({
+      docId: rename.id,
+      baseVersion: 0,
+      content: renamedContent,
+      operationId: 'title-rename-update',
+    });
+    assert.equal((await harness.kernel.readReviewDocument(rename.id))?.title, 'Report #');
+
+    // Reopen after rename, edit an unrelated paragraph, then reopen again.
+    let reopened: ReviewKernel;
+    let closeReopened: () => void = () => {};
+    if (harness.storage instanceof SqliteReviewStorage) {
+      const storage = new SqliteReviewStorage(harness.databasePath!);
+      reopened = new ReviewKernel(storage);
+      closeReopened = () => storage.close();
+    } else {
+      const storage = new IndexedDbReviewStorage({ indexedDB: harness.factory! });
+      reopened = new ReviewKernel(storage);
+      closeReopened = () => {};
+    }
+    try {
+      const afterRename = await reopened.readReviewDocument(rename.id);
+      assert.equal(afterRename?.title, 'Report #');
+      assert.equal(afterRename?.content, renamedContent);
+      await reopened.updateContent({
+        docId: rename.id,
+        baseVersion: afterRename!.version,
+        content: renamedContent.replace('Other', 'Other edited'),
+        operationId: 'title-rename-body-edit',
+      });
+      assert.equal((await reopened.readReviewDocument(rename.id))?.title, 'Report #');
+    } finally {
+      closeReopened();
+    }
+    let reopenedAgain: ReviewKernel;
+    let closeAgain: () => void = () => {};
+    if (harness.storage instanceof SqliteReviewStorage) {
+      const storage = new SqliteReviewStorage(harness.databasePath!);
+      reopenedAgain = new ReviewKernel(storage);
+      closeAgain = () => storage.close();
+    } else {
+      const storage = new IndexedDbReviewStorage({ indexedDB: harness.factory! });
+      reopenedAgain = new ReviewKernel(storage);
+      closeAgain = () => {};
+    }
+    try {
+      const final = await reopenedAgain.readReviewDocument(rename.id);
+      assert.equal(final?.title, 'Report #');
+      assert.equal(final?.content, '# Report \\#\n\nBody paragraph\n\nOther edited');
+      assert.equal((await reopenedAgain.storage.readDocument(rename.id))?.title, 'Report #');
+    } finally {
+      closeAgain();
+    }
+  },
+);
 
 withBackends(
   'deletion rolls back on history failure and retries with the same ID',

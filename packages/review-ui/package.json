@@ -16,7 +16,8 @@
     "@milkdown/kit": "7.23.0",
     "@milkdown/utils": "7.23.0",
     "lucide-react": "^1.78.0",
-    "markdown-it": "^15.0.3"
+    "markdown-it": "^15.0.3",
+    "@cospace/document-title": "0.0.0"
   },
   "peerDependencies": {
     "react": "^19.3.1"

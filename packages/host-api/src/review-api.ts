@@ -101,6 +101,28 @@ const reviewApiHandlers: ReviewApiHandlers = {
       document: await kernel.readReviewDocument(input.docId),
     });
   },
+  decideBatch: async (kernel, input) => {
+    const decisions = input.suggestionIds.map((suggestionId, index) => ({
+      docId: input.docId,
+      suggestionId,
+      decision: 'accept' as const,
+      operationId: `${input.operationId}:${index}`,
+    }));
+    const results = await kernel.decideBatch(decisions, input.revision);
+    const document = await kernel.readReviewDocument(input.docId);
+    if (!document)
+      throw Object.assign(new Error('Document not found'), {
+        code: 'DOCUMENT_NOT_FOUND',
+        faultDomain: 'core',
+      });
+    return validateReviewApiResult('decideBatch', {
+      id: input.docId,
+      version: document.version,
+      ...(document.revision === undefined ? {} : { revision: document.revision }),
+      results,
+      document,
+    });
+  },
   updateDocument: async (kernel, input) => kernel.updateContent(input),
   listComments: async (kernel, input) => {
     const comments = (await kernel.readReviewDocument(input.docId))?.comments ?? [];

@@ -43,6 +43,7 @@ import {
   freezeSessionSnapshot,
   keepDraftOverRemote,
   markDocumentDeleted,
+  markDraftRemoteFailure,
   openDocumentState,
   resetDraftFromDocument,
   selectRevision,
@@ -120,6 +121,7 @@ export interface DocumentSessionController {
   saveDraft(options?: { showError?: boolean }): Promise<boolean>;
   switchToReview(): Promise<boolean>;
   discardEditDraftAndReload(): Promise<boolean>;
+  discardEditDraft(): boolean;
   keepEditDraft(): void;
   dismissEditSaveError(): void;
   settleSavedState(): void;
@@ -188,6 +190,13 @@ function sameIntentOwner(left: IntentOwner, right: IntentOwner): boolean {
     case 'operation':
       return right.kind === 'operation' && left.token === right.token;
   }
+}
+
+function protectsLocalDraft(state: DocumentSessionSnapshot): boolean {
+  return (
+    state.draft.status === 'open' &&
+    (state.draft.content !== state.draft.baseContent || state.draft.save.status === 'saving')
+  );
 }
 
 const defaultTimers: SessionTimerSet = {
@@ -384,6 +393,18 @@ export function createDocumentSessionController(
   function markDeleted(docId: string): void {
     if (disposed || state.docId !== docId) return;
     if (state.load.status === 'error' && state.load.error.code === 'DOCUMENT_NOT_FOUND') return;
+    if (protectsLocalDraft(state)) {
+      // A local draft is only discarded by an explicit user action. Keep the
+      // editor and its text available for copying until then.
+      commit(
+        markDraftRemoteFailure(
+          state,
+          docId,
+          toSessionError(sessionError('DOCUMENT_NOT_FOUND', 'Document not found')),
+        ),
+      );
+      return;
+    }
     abortActiveLoad();
     latestLoad = null;
     resetInFlight();
@@ -430,7 +451,12 @@ export function createDocumentSessionController(
           return supersededLoad(docId, generation, requestId);
         if (!wasReady)
           commit(failDocumentLoad(state, { docId, requestId, error: toSessionError(error) }));
-        else commit(setSyncErrorState(state, toSessionError(error)));
+        else {
+          const failure = toSessionError(error);
+          let next = setSyncErrorState(state, failure);
+          if (protectsLocalDraft(state)) next = markDraftRemoteFailure(next, docId, failure);
+          commit(next);
+        }
         throw error;
       }
       if (activeLoadAbort === controller) activeLoadAbort = null;
@@ -442,6 +468,16 @@ export function createDocumentSessionController(
       )
         return supersededLoad(docId, generation, requestId);
       if (reviewDocument === null || reviewDocument === undefined) {
+        if (protectsLocalDraft(state)) {
+          commit(
+            markDraftRemoteFailure(
+              state,
+              docId,
+              toSessionError(sessionError('DOCUMENT_NOT_FOUND', 'Document not found')),
+            ),
+          );
+          return null;
+        }
         markDeleted(docId);
         return null;
       }
@@ -659,12 +695,28 @@ export function createDocumentSessionController(
     } catch {
       return false;
     }
+    if (ownsDraft(draftOwner) && latest === null) {
+      // The user explicitly confirmed discarding; there is no latest version
+      // to load, so close the draft and let the deleted-document state stand.
+      commit(clearLastErrorState(closeDraftState(state)));
+      markDeleted(owner.docId);
+      return true;
+    }
     if (!ownsDraft(draftOwner) || latest === null || latest.id !== owner.docId) return false;
     const draftId = nextDraftId;
     const next = resetDraftFromDocument(state, draftId, latest);
     if (next === state) return false;
     nextDraftId += 1;
     commit(next);
+    return true;
+  }
+
+  function discardEditDraft(): boolean {
+    if (disposed) return false;
+    const owner = currentOwner();
+    if (!owner || !currentDraftOwner(owner)) return false;
+    clearAutosaveTimer();
+    commit(clearLastErrorState(closeDraftState(state)));
     return true;
   }
 
@@ -977,6 +1029,7 @@ export function createDocumentSessionController(
     saveDraft,
     switchToReview,
     discardEditDraftAndReload,
+    discardEditDraft,
     keepEditDraft,
     dismissEditSaveError,
     settleSavedState,

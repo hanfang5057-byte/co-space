@@ -647,15 +647,7 @@
   },
   "review.card.docHint": {
     "name": "review_card_docHint",
-    "placeholders": [
-      "count"
-    ]
-  },
-  "review.card.more": {
-    "name": "review_card_more",
-    "placeholders": [
-      "count"
-    ]
+    "placeholders": []
   },
   "review.card.insert": {
     "name": "review_card_insert",
@@ -1314,6 +1306,249 @@
   },
   "review.agent.cursor": {
     "name": "review_agent_cursor",
+    "placeholders": []
+  },
+  "review.edit.titleTooLong": {
+    "name": "review_edit_titleTooLong",
+    "placeholders": []
+  },
+  "review.home.titleTooLong": {
+    "name": "review_home_titleTooLong",
+    "placeholders": [
+      "max"
+    ]
+  },
+  "review.home.titleCount": {
+    "name": "review_home_titleCount",
+    "placeholders": [
+      "count",
+      "max"
+    ]
+  },
+  "review.home.renameWillReplace": {
+    "name": "review_home_renameWillReplace",
+    "placeholders": []
+  },
+  "review.home.renameWillInsert": {
+    "name": "review_home_renameWillInsert",
+    "placeholders": []
+  },
+  "review.home.renameBodyUnchanged": {
+    "name": "review_home_renameBodyUnchanged",
+    "placeholders": []
+  },
+  "review.tree.renameBlockedTitle": {
+    "name": "review_tree_renameBlockedTitle",
+    "placeholders": []
+  },
+  "review.tree.renameBlockedDescription": {
+    "name": "review_tree_renameBlockedDescription",
+    "placeholders": []
+  },
+  "review.tree.renameBlockedOpen": {
+    "name": "review_tree_renameBlockedOpen",
+    "placeholders": []
+  },
+  "review.edit.blockedTitle": {
+    "name": "review_edit_blockedTitle",
+    "placeholders": []
+  },
+  "review.edit.blockedIntro": {
+    "name": "review_edit_blockedIntro",
+    "placeholders": []
+  },
+  "review.edit.blocker.pendingSuggestions": {
+    "name": "review_edit_blocker_pendingSuggestions",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.edit.blocker.conflictedSuggestions": {
+    "name": "review_edit_blocker_conflictedSuggestions",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.edit.blocker.pendingComments": {
+    "name": "review_edit_blocker_pendingComments",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.edit.blocker.sendingComments": {
+    "name": "review_edit_blocker_sendingComments",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.edit.blocker.failedComments": {
+    "name": "review_edit_blocker_failedComments",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.edit.blocker.unknownComments": {
+    "name": "review_edit_blocker_unknownComments",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.edit.blockerLocate": {
+    "name": "review_edit_blockerLocate",
+    "placeholders": []
+  },
+  "review.edit.blockerRequestNew": {
+    "name": "review_edit_blockerRequestNew",
+    "placeholders": []
+  },
+  "review.suggestion.discard": {
+    "name": "review_suggestion_discard",
+    "placeholders": []
+  },
+  "review.suggestion.discardConfirm": {
+    "name": "review_suggestion_discardConfirm",
+    "placeholders": []
+  },
+  "review.edit.draftLocalNote": {
+    "name": "review_edit_draftLocalNote",
+    "placeholders": []
+  },
+  "review.edit.remoteKept": {
+    "name": "review_edit_remoteKept",
+    "placeholders": []
+  },
+  "review.edit.compare": {
+    "name": "review_edit_compare",
+    "placeholders": []
+  },
+  "review.edit.compareTitle": {
+    "name": "review_edit_compareTitle",
+    "placeholders": []
+  },
+  "review.edit.compareHint": {
+    "name": "review_edit_compareHint",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "review.edit.compareLocal": {
+    "name": "review_edit_compareLocal",
+    "placeholders": []
+  },
+  "review.edit.compareRemote": {
+    "name": "review_edit_compareRemote",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "review.edit.discardConfirmTitle": {
+    "name": "review_edit_discardConfirmTitle",
+    "placeholders": []
+  },
+  "review.edit.discardConfirmDescription": {
+    "name": "review_edit_discardConfirmDescription",
+    "placeholders": [
+      "version"
+    ]
+  },
+  "review.edit.discardConfirmAction": {
+    "name": "review_edit_discardConfirmAction",
+    "placeholders": []
+  },
+  "review.edit.loadLatestFailed": {
+    "name": "review_edit_loadLatestFailed",
+    "placeholders": []
+  },
+  "review.edit.retrySave": {
+    "name": "review_edit_retrySave",
+    "placeholders": []
+  },
+  "review.edit.copyDraft": {
+    "name": "review_edit_copyDraft",
+    "placeholders": []
+  },
+  "review.edit.draftCopied": {
+    "name": "review_edit_draftCopied",
+    "placeholders": []
+  },
+  "review.edit.copyFailed": {
+    "name": "review_edit_copyFailed",
+    "placeholders": []
+  },
+  "review.card.unavailable": {
+    "name": "review_card_unavailable",
+    "placeholders": []
+  },
+  "review.card.reload": {
+    "name": "review_card_reload",
+    "placeholders": []
+  },
+  "review.card.acceptUnavailable": {
+    "name": "review_card_acceptUnavailable",
+    "placeholders": []
+  },
+  "review.card.changed": {
+    "name": "review_card_changed",
+    "placeholders": []
+  },
+  "review.card.conflicts": {
+    "name": "review_card_conflicts",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.card.skipped": {
+    "name": "review_card_skipped",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.card.openFailed": {
+    "name": "review_card_openFailed",
+    "placeholders": []
+  },
+  "review.card.retry": {
+    "name": "review_card_retry",
+    "placeholders": []
+  },
+  "review.card.openInPage": {
+    "name": "review_card_openInPage",
+    "placeholders": []
+  },
+  "review.card.expected": {
+    "name": "review_card_expected",
+    "placeholders": []
+  },
+  "review.card.replacement": {
+    "name": "review_card_replacement",
+    "placeholders": []
+  },
+  "review.edit.titleInvalid": {
+    "name": "review_edit_titleInvalid",
+    "placeholders": []
+  },
+  "review.home.renameRefreshed": {
+    "name": "review_home_renameRefreshed",
+    "placeholders": []
+  },
+  "review.edit.remoteDeleted": {
+    "name": "review_edit_remoteDeleted",
+    "placeholders": []
+  },
+  "review.edit.remoteUnavailable": {
+    "name": "review_edit_remoteUnavailable",
+    "placeholders": []
+  },
+  "review.edit.retryLoad": {
+    "name": "review_edit_retryLoad",
+    "placeholders": []
+  },
+  "review.edit.discardDraft": {
+    "name": "review_edit_discardDraft",
+    "placeholders": []
+  },
+  "review.edit.discardDraftDescription": {
+    "name": "review_edit_discardDraftDescription",
     "placeholders": []
   },
   "extension.name": {

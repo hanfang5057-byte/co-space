@@ -14,12 +14,11 @@ const PRIVATE_MCP_BRIDGE = 'adapters/dsh/server/local-space.ts';
 /**
  * Non-public kernel workflows owned by concrete host integrations. These are
  * not Review API methods: they are the send-delivery state machine, the DSH
- * review-card batch action, and startup recovery. New access must be added
+ * startup recovery. New access must be added
  * here deliberately or routed through `dispatchReviewApi`.
  */
 const PRIVATE_KERNEL_CALLS: Readonly<Record<string, ReadonlySet<string>>> = {
   'packages/host-api/src/index.ts': new Set(['findSend', 'prepareSend', 'finishSend']),
-  'adapters/dsh/index.ts': new Set(['decideBatch']),
   [PRIVATE_MCP_BRIDGE]: new Set(['recoverInterruptedSends']),
 };
 

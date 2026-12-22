@@ -251,6 +251,10 @@ export function SuggestionBalloon({
   onPointerLeave?: React.PointerEventHandler<HTMLElement>;
 }) {
   const conflicted = item.status === 'conflicted';
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  useEffect(() => {
+    setConfirmDiscard(false);
+  }, [item.id, item.status]);
   const agent =
     item.author && ['workbuddy', 'claude', 'codex', 'deepseek', 'glm'].includes(item.author)
       ? item.author
@@ -310,6 +314,48 @@ export function SuggestionBalloon({
       {conflicted && (
         <div className="space-suggestion-meta">
           <span className="space-suggestion-conflict">{t('suggestion.conflicted')}</span>
+          {!readOnly && !confirmDiscard && (
+            <button
+              type="button"
+              className="space-suggestion-discard"
+              disabled={busy}
+              onClick={(event) => {
+                event.stopPropagation();
+                setConfirmDiscard(true);
+              }}
+            >
+              {t('suggestion.discard')}
+            </button>
+          )}
+          {!readOnly && confirmDiscard && (
+            <div
+              className="space-suggestion-discard-confirm"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <span>{t('suggestion.discardConfirm')}</span>
+              <button
+                type="button"
+                className="is-danger"
+                disabled={busy}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDecide('reject');
+                }}
+              >
+                {t('suggestion.discard')}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setConfirmDiscard(false);
+                }}
+              >
+                {t('comment.cancel')}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </article>

@@ -247,8 +247,16 @@ export function applySuggestionDecision(
   const index = suggestions.findIndex((item) => item.id === suggestionId);
   const suggestion = suggestions[index];
   if (!suggestion) return fail('SUGGESTION_NOT_FOUND', 'Suggestion not found');
-  if (suggestion.status === 'conflicted')
+  if (suggestion.status === 'conflicted') {
+    // A conflicted suggestion can no longer be applied, but the user can
+    // explicitly close it. Closing changes only the review record: document
+    // content and version stay exactly as they are.
+    if (decision === 'reject') {
+      suggestion.status = 'rejected';
+      return { id: suggestion.id, status: 'rejected', version: document.version };
+    }
     return { id: suggestion.id, status: 'conflicted', version: document.version };
+  }
   if (suggestion.status === 'accepted' || suggestion.status === 'rejected')
     return { id: suggestion.id, status: 'already_decided', version: document.version };
   if (suggestion.status !== 'pending') fail('DECISION_CONFLICT', 'Suggestion is no longer pending');

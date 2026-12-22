@@ -23,6 +23,7 @@ import {
   documentTitle,
   nextTreeOrder,
   presentReviewDocument,
+  syncDocumentTitle,
 } from './documents.ts';
 import { updateCollaborationInstructions } from './collaboration.ts';
 import { assertReviewStorage } from './storage-contract.ts';
@@ -255,23 +256,38 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
       payload('decide', input),
       (document) => {
         const result = applySuggestionDecision(document, input);
+        syncDocumentTitle(document);
         if (result.status === 'accepted') document.updatedAt = this.now();
         return result;
       },
     );
   }
 
-  decideBatch(decisions: DecisionInput[]) {
+  decideBatch(decisions: DecisionInput[], expectedRevision?: number) {
     validateDecisionBatch(decisions);
     const { docId } = requiredAt(decisions, 0);
     return this.transactDocument(
       docId,
-      undefined,
+      expectedRevision,
       requiredAt(decisions, 0).operationId,
       payload('decideBatch', decisions),
       (document) => {
+        for (const decision of decisions) {
+          const suggestion = document.suggestions.find((item) => item.id === decision.suggestionId);
+          if (!suggestion)
+            throw Object.assign(new Error('Suggestion not found'), {
+              code: 'SUGGESTION_NOT_FOUND',
+              faultDomain: 'core',
+            });
+          if (suggestion.status !== 'pending')
+            throw Object.assign(new Error('Suggestion changed; review the latest document'), {
+              code: 'DECISION_CONFLICT',
+              faultDomain: 'core',
+            });
+        }
         const outcome = evaluateSuggestionBatch(document, decisions);
         Object.assign(document, outcome.document);
+        syncDocumentTitle(document);
         return outcome.results;
       },
     );
@@ -290,6 +306,9 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
       payload('updateContent', input),
       (document) => {
         const result = updateDocumentContent(document, input);
+        // Historical rows may carry a stale title; a same-content rename still
+        // refreshes the single derived source of truth.
+        syncDocumentTitle(document);
         if (!result.unchanged) document.updatedAt = this.now();
         return result;
       },

@@ -197,15 +197,7 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
   });
   registerReviewCard(ctx, {
     space: {
-      decideBatch: async (decisions) => {
-        const { kernel } = await runtime.ensure();
-        return kernel.decideBatch(
-          decisions.map((decision) => ({
-            ...decision,
-            suggestionId: String(decision.suggestionId),
-          })),
-        );
-      },
+      decideBatch: (input) => runtime.dispatchRaw('decideBatch', input),
     },
   });
   return runtime;

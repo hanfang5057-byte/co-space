@@ -24,12 +24,17 @@ export {
 export { applyTreeCommand, validateTreeParent } from './src/tree.ts';
 export { canEditDocument as canEditDocumentState } from './src/suggestions.ts';
 export {
+  MAX_DOCUMENT_TITLE_LENGTH,
+  validateDocumentTitle,
+  findDocumentTitle,
+  renameDocumentTitle,
   normalizeDocumentContent,
   documentTitle,
   nextTreeOrder,
   documentSummary,
   selectReviewSuggestions,
   presentReviewDocument,
+  syncDocumentTitle,
 } from './src/documents.ts';
 export { updateCollaborationInstructions } from './src/collaboration.ts';
 export { ReviewKernel } from './src/kernel.ts';
