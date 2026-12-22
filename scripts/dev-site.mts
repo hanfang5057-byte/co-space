@@ -10,9 +10,9 @@
  *   npm run dev:site
  *   npm run dev:site -- --port 4173 --host 127.0.0.1
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, watch, type FSWatcher } from 'node:fs';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -326,13 +326,17 @@ export async function startDevSiteServer(options: DevSiteServerOptions): Promise
   };
 }
 
-function runBuild(outputDirectory: string): Promise<boolean> {
+function runBuild(
+  outputDirectory: string,
+  registerChild: (child: ChildProcess | undefined) => void,
+): Promise<boolean> {
   console.log('[dev:site] Building site...');
   return new Promise((resolve) => {
     let settled = false;
     const finish = (succeeded: boolean) => {
       if (settled) return;
       settled = true;
+      registerChild(undefined);
       resolve(succeeded);
     };
     const child = spawn(
@@ -350,6 +354,7 @@ function runBuild(outputDirectory: string): Promise<boolean> {
         stdio: 'inherit',
       },
     );
+    registerChild(child);
     child.once('error', (error: Error) => {
       console.error(`[dev:site] build failed to start: ${error.message}`);
       finish(false);
@@ -389,16 +394,16 @@ async function main(): Promise<void> {
     return;
   }
 
-  let previewRoot: string;
+  const previewRoot = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-site-'));
   let server: DevSiteServer;
   try {
-    previewRoot = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-site-'));
     server = await startDevSiteServer({
       directory: path.join(previewRoot, 'pending'),
       host: command.options.host,
       port: command.options.port,
     });
   } catch (error: unknown) {
+    await rm(previewRoot, { recursive: true, force: true }).catch(() => {});
     console.error(
       `[dev:site] could not start server: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -407,15 +412,19 @@ async function main(): Promise<void> {
   }
 
   let stopping = false;
-  let building = false;
   let queued = false;
   let debounce: NodeJS.Timeout | undefined;
   let buildNumber = 0;
   let activeDirectory: string | undefined;
+  let activeChild: ChildProcess | undefined;
+  let rebuildTask: Promise<void> | undefined;
   const buildOnce = async (): Promise<void> => {
     if (stopping) return;
     const outputDirectory = path.join(previewRoot, `build-${++buildNumber}`);
-    const succeeded = await runBuild(outputDirectory);
+    await mkdir(outputDirectory, { recursive: true });
+    const succeeded = await runBuild(outputDirectory, (child) => {
+      activeChild = child;
+    });
     if (stopping) {
       await rm(outputDirectory, { recursive: true, force: true }).catch(() => {});
       return;
@@ -431,43 +440,53 @@ async function main(): Promise<void> {
     server.notifyReload();
     if (previous) void rm(previous, { recursive: true, force: true }).catch(() => {});
   };
-  const rebuild = async (): Promise<void> => {
-    if (stopping) return;
-    if (building) {
+  const runRebuild = (): Promise<void> => {
+    if (stopping) return Promise.resolve();
+    if (rebuildTask) {
       queued = true;
-      return;
+      return rebuildTask;
     }
-    building = true;
-    try {
-      do {
-        queued = false;
-        await buildOnce();
-      } while (queued && !stopping);
-    } finally {
-      building = false;
-    }
+    const task = (async () => {
+      try {
+        do {
+          queued = false;
+          await buildOnce();
+        } while (queued && !stopping);
+      } finally {
+        rebuildTask = undefined;
+      }
+    })();
+    rebuildTask = task;
+    return task;
   };
   const schedule = (): void => {
     if (stopping) return;
     if (debounce) clearTimeout(debounce);
     debounce = setTimeout(() => {
       debounce = undefined;
-      void rebuild();
+      void runRebuild();
     }, 120);
   };
   const watchers = watchSiteSources(schedule);
-
-  console.log(`[dev:site] Serving ${server.url}`);
-  console.log(`[dev:site] Chinese: ${server.url} English: ${new URL('en/', server.url).href}`);
-  console.log('[dev:site] Watching site sources; edits rebuild and reload the browser.');
-  await rebuild();
-  if (!activeDirectory) console.error('[dev:site] Initial build failed; waiting for changes.');
 
   const stop = async (): Promise<void> => {
     if (stopping) return;
     stopping = true;
     if (debounce) clearTimeout(debounce);
     for (const watcher of watchers) watcher.close();
+    const child = activeChild;
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+      child.kill('SIGTERM');
+      const timedOut = new Promise<'timeout'>((resolve) => {
+        setTimeout(() => resolve('timeout'), 3_000);
+      });
+      if ((await Promise.race([closed, timedOut])) === 'timeout') {
+        child.kill('SIGKILL');
+        await closed;
+      }
+    }
+    await rebuildTask?.catch(() => {});
     await server.close();
     await rm(previewRoot, { recursive: true, force: true }).catch(() => {});
     console.log('\n[dev:site] stopped.');
@@ -485,6 +504,14 @@ async function main(): Promise<void> {
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
+
+  console.log(`[dev:site] Serving ${server.url}`);
+  console.log(`[dev:site] Chinese: ${server.url} English: ${new URL('en/', server.url).href}`);
+  console.log('[dev:site] Watching site sources; edits rebuild and reload the browser.');
+  await runRebuild();
+  if (!stopping && !activeDirectory) {
+    console.error('[dev:site] Initial build failed; waiting for changes.');
+  }
 }
 
 if (import.meta.main) await main();

@@ -1,7 +1,17 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -160,35 +170,42 @@ test('dev:site serves built pages, assets and blocks traversal', async (t) => {
   await reader.cancel();
 });
 
+async function createDevSiteFixture(
+  t: TestContext,
+): Promise<{ fixture: string; releaseSentinel: string }> {
+  const root = path.resolve(import.meta.dirname, '..');
+  const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-site-cli-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  for (const relative of [
+    'package.json',
+    'tsconfig.json',
+    'scripts',
+    'apps/site',
+    'packages/brand',
+    'assets',
+    'install',
+    'release/npm-version.json',
+  ]) {
+    const destination = path.join(fixture, relative);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await cp(path.join(root, relative), destination, {
+      recursive: true,
+      filter: (source) => !['dist', 'downloads'].includes(path.basename(source)),
+    });
+  }
+  await symlink(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), 'junction');
+  const releaseDirectory = path.join(fixture, 'apps/site/dist');
+  await mkdir(releaseDirectory, { recursive: true });
+  const releaseSentinel = path.join(releaseDirectory, 'index.html');
+  await writeFile(releaseSentinel, 'release candidate sentinel');
+  return { fixture, releaseSentinel };
+}
+
 test(
   'dev:site keeps the release directory intact and serves the last successful build across failures',
   { skip: process.platform === 'win32' && 'POSIX fixture CLI', timeout: 60_000 },
   async (t) => {
-    const root = path.resolve(import.meta.dirname, '..');
-    const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-site-cli-'));
-    t.after(() => rm(fixture, { recursive: true, force: true }));
-    for (const relative of [
-      'package.json',
-      'tsconfig.json',
-      'scripts',
-      'apps/site',
-      'packages/brand',
-      'assets',
-      'install',
-      'release/npm-version.json',
-    ]) {
-      const destination = path.join(fixture, relative);
-      await mkdir(path.dirname(destination), { recursive: true });
-      await cp(path.join(root, relative), destination, {
-        recursive: true,
-        filter: (source) => !['dist', 'downloads'].includes(path.basename(source)),
-      });
-    }
-    await symlink(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), 'junction');
-    const releaseDirectory = path.join(fixture, 'apps/site/dist');
-    await mkdir(releaseDirectory, { recursive: true });
-    const releaseSentinel = path.join(releaseDirectory, 'index.html');
-    await writeFile(releaseSentinel, 'release candidate sentinel');
+    const { fixture, releaseSentinel } = await createDevSiteFixture(t);
 
     const child = spawn(process.execPath, ['scripts/dev-site.mts', '--port', '0'], {
       cwd: fixture,
@@ -260,5 +277,142 @@ test(
       });
     }
     assert.equal(await readFile(releaseSentinel, 'utf8'), 'release candidate sentinel');
+  },
+);
+
+test(
+  'dev:site terminates in-flight builds and cleans up on SIGTERM',
+  { skip: process.platform === 'win32' && 'POSIX fixture CLI', timeout: 90_000 },
+  async (t) => {
+    const { fixture, releaseSentinel } = await createDevSiteFixture(t);
+    const buildScript = path.join(fixture, 'scripts/build-site.mts');
+    const realBuildScript = path.join(fixture, 'scripts/build-site.real.mts');
+    await rename(buildScript, realBuildScript);
+    await writeFile(
+      buildScript,
+      `import { spawn } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const marker = process.env.COSPACE_SLOW_BUILD_MARKER;
+if (marker && existsSync(marker)) {
+  writeFileSync(process.env.COSPACE_BUILD_PID_FILE, String(process.pid));
+  setInterval(() => {}, 1000);
+} else {
+  const child = spawn(
+    process.execPath,
+    [path.join(import.meta.dirname, 'build-site.real.mts'), ...process.argv.slice(2)],
+    { stdio: 'inherit' },
+  );
+  child.on('exit', (code) => process.exit(code ?? 1));
+}
+`,
+    );
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-site-cleanup-'));
+    t.after(() => rm(tempRoot, { recursive: true, force: true }));
+    const marker = path.join(tempRoot, 'slow.marker');
+    const pidFile = path.join(tempRoot, 'build.pid');
+
+    const waitFor = async <T>(
+      probe: () => Promise<T | undefined> | T | undefined,
+      label: string,
+      timeout = 20_000,
+    ): Promise<T> => {
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        const value = await Promise.resolve()
+          .then(probe)
+          .catch(() => undefined);
+        if (value !== undefined) return value;
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    const waitForBuildPid = () =>
+      waitFor(async () => {
+        const text = await readFile(pidFile, 'utf8').catch(() => '');
+        const pid = Number(text.trim());
+        return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+      }, 'slow build pid');
+
+    const runCase = async (mode: 'startup' | 'rebuild'): Promise<void> => {
+      await rm(pidFile, { force: true });
+      if (mode === 'startup') await writeFile(marker, 'slow\n');
+      else await rm(marker, { force: true });
+      const child = spawn(process.execPath, ['scripts/dev-site.mts', '--port', '0'], {
+        cwd: fixture,
+        env: {
+          ...process.env,
+          TMPDIR: tempRoot,
+          COSPACE_SLOW_BUILD_MARKER: marker,
+          COSPACE_BUILD_PID_FILE: pidFile,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
+      const waitOutput = async (pattern: RegExp): Promise<RegExpExecArray> =>
+        waitFor(() => pattern.exec(output) ?? undefined, `${pattern}: ${output}`);
+      try {
+        const serving = await waitOutput(/Serving (http:\/\/127\.0\.0\.1:\d+\/)/u);
+        const base = serving[1];
+        assert.ok(base);
+        if (mode === 'startup') {
+          await waitForBuildPid();
+        } else {
+          await waitOutput(/Built static site/u);
+          await waitFor(async () => {
+            const response = await fetch(base);
+            return response.status === 200 ? true : undefined;
+          }, 'initial preview page');
+          await writeFile(marker, 'slow\n');
+          const copyPath = path.join(fixture, 'apps/site/copy.tsx');
+          const original = await readFile(copyPath, 'utf8');
+          await writeFile(copyPath, original.replace('跳到安装', '跳到安装 cleanup-test'));
+          await waitForBuildPid();
+        }
+        const buildPid = Number((await readFile(pidFile, 'utf8')).trim());
+        child.kill('SIGTERM');
+        const exitCode = await new Promise<number | null>((resolve) => {
+          if (child.exitCode !== null) resolve(child.exitCode);
+          else child.once('close', (code) => resolve(code));
+        });
+        assert.equal(exitCode, 0);
+        await waitFor(() => {
+          try {
+            process.kill(buildPid, 0);
+            return undefined;
+          } catch (error: unknown) {
+            return error instanceof Error && 'code' in error && error.code === 'ESRCH'
+              ? true
+              : undefined;
+          }
+        }, 'build child to exit');
+        await waitFor(async () => {
+          try {
+            await fetch(base);
+            return undefined;
+          } catch {
+            return true;
+          }
+        }, 'preview port to close');
+        const entries = await readdir(tempRoot);
+        assert.equal(
+          entries.some((name) => name.startsWith('cospace-dev-site-')),
+          false,
+          'preview temp directory was not removed',
+        );
+        assert.equal(await readFile(releaseSentinel, 'utf8'), 'release candidate sentinel');
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await new Promise<void>((resolve) => {
+          if (child.exitCode !== null || child.signalCode !== null) resolve();
+          else child.once('close', () => resolve());
+        });
+      }
+    };
+
+    await runCase('startup');
+    await runCase('rebuild');
   },
 );

@@ -6,11 +6,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isVersionMetadataOnlyChange } from '../scripts/trigger-site-deploy.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const script = path.join(root, 'scripts/trigger-site-deploy.mts');
 const repository = 'hanfang5057-byte/co-space';
 const commit = 'a'.repeat(40);
+const beforeCommit = 'd'.repeat(40);
 const annotatedTagSha = 'b'.repeat(40);
 
 interface ServerState {
@@ -19,9 +21,60 @@ interface ServerState {
   tagRefStatus: number;
   tagRefType: string;
   tagObjectTarget: string;
+  compareStatus: number;
+  compareFiles: unknown[];
+  compareRequests: string[];
   hookStatus: number;
   hookDelayMs: number;
   hookRequests: { method?: string; url?: string }[];
+}
+
+const siteChangeFiles = [
+  {
+    filename: 'apps/site/styles.css',
+    status: 'modified',
+    patch: '@@ -1,1 +1,1 @@\n-body { color: red; }\n+body { color: blue; }',
+  },
+];
+
+function versionMetadataFiles(): unknown[] {
+  return [
+    {
+      filename: 'release/npm-version.json',
+      status: 'modified',
+      patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "0.3.6"\n+  "version": "0.3.7"\n }',
+    },
+    {
+      filename: 'adapters/dsh/package.json',
+      status: 'modified',
+      patch:
+        '@@ -1,5 +1,5 @@\n {\n   "name": "dsh-plugin-space",\n-  "version": "0.3.6",\n+  "version": "0.3.7",\n   "private": true,',
+    },
+    {
+      filename: 'adapters/dsh/adapter.json',
+      status: 'modified',
+      patch:
+        '@@ -1,4 +1,4 @@\n {\n   "id": "dsh",\n-  "version": "0.3.6",\n+  "version": "0.3.7",\n   "contractVersion": 2,',
+    },
+    {
+      filename: 'package-lock.json',
+      status: 'modified',
+      patch:
+        '@@ -50,7 +50,7 @@\n     },\n     "adapters/dsh": {\n       "name": "dsh-plugin-space",\n-      "version": "0.3.6",\n+      "version": "0.3.7",\n       "license": "MIT",\n       "dependencies": {',
+    },
+    {
+      filename: 'adapters/dsh/README.md',
+      status: 'modified',
+      patch:
+        '@@ -7,7 +7,7 @@\n ## Install\n \n-- **CLI**: ... Version 0.3.6 is installable with `dsh plugin add dsh-plugin-space@0.3.6` once it is published.\n+- **CLI**: ... Version 0.3.7 is installable with `dsh plugin add dsh-plugin-space@0.3.7` once it is published.\n \n Requires DSH `0.2.3-alpha.2` or later.',
+    },
+    {
+      filename: 'apps/site/Site.tsx',
+      status: 'modified',
+      patch:
+        "@@ -15,7 +15,7 @@\n-const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.6';\n+const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.7';",
+    },
+  ];
 }
 
 function createState(): ServerState {
@@ -31,6 +84,9 @@ function createState(): ServerState {
     tagRefStatus: 200,
     tagRefType: 'tag',
     tagObjectTarget: commit,
+    compareStatus: 200,
+    compareFiles: siteChangeFiles,
+    compareRequests: [],
     hookStatus: 200,
     hookDelayMs: 0,
     hookRequests: [],
@@ -49,6 +105,16 @@ async function withServer(run: (base: string, state: ServerState) => Promise<voi
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const tagPrefix = `/repos/${repository}/git/ref/tags/`;
     const objectPrefix = `/repos/${repository}/git/tags/`;
+    const comparePrefix = `/repos/${repository}/compare/`;
+    if (url.pathname.startsWith(comparePrefix)) {
+      state.compareRequests.push(url.pathname);
+      if (state.compareStatus !== 200) {
+        json(response, state.compareStatus, { message: 'compare failed' });
+        return;
+      }
+      json(response, 200, { files: state.compareFiles });
+      return;
+    }
     if (url.pathname.startsWith(tagPrefix)) {
       if (state.tagRefStatus !== 200) {
         json(response, state.tagRefStatus, { message: 'not found' });
@@ -121,6 +187,7 @@ function pushEvent(overrides: Record<string, unknown> = {}) {
   return {
     repository: { full_name: repository },
     ref: 'refs/heads/main',
+    before: beforeCommit,
     after: commit,
     ...overrides,
   };
@@ -188,6 +255,8 @@ test('push deployment accepts only site changes on main', async (t) => {
   t.after(() => rm(directory, { recursive: true, force: true }));
   await withServer(async (base, state) => {
     state.hookRequests = [];
+    state.compareFiles = siteChangeFiles;
+    state.compareStatus = 200;
     const allowed = await runTrigger(directory, base, {
       event: pushEvent(),
       eventName: 'push',
@@ -198,6 +267,9 @@ test('push deployment accepts only site changes on main', async (t) => {
       { method: 'POST', url: '/hook?token=test-secret-token' },
     ]);
     assert.match(allowed.stdout, /after site changes on main/u);
+    assert.deepEqual(state.compareRequests, [
+      `/repos/${repository}/compare/${beforeCommit}...${commit}`,
+    ]);
 
     for (const [name, event, ref] of [
       ['feature branch event', pushEvent({ ref: 'refs/heads/feature/site' }), 'refs/heads/main'],
@@ -223,6 +295,122 @@ test('push deployment accepts only site changes on main', async (t) => {
       assert.doesNotMatch(`${result.stdout}${result.stderr}`, /test-secret-token/u);
     }
   });
+});
+
+test('version metadata sync pushes skip the deploy hook', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'site-deploy-trigger-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await withServer(async (base, state) => {
+    state.compareStatus = 200;
+    state.compareFiles = versionMetadataFiles();
+    state.hookRequests = [];
+    const result = await runTrigger(directory, base, {
+      event: pushEvent(),
+      eventName: 'push',
+      ref: 'refs/heads/main',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(state.hookRequests.length, 0);
+    assert.match(
+      result.stdout,
+      /Skipped EdgeOne Makers deployment after version metadata sync on main/u,
+    );
+  });
+});
+
+test('real lockfile dependency changes still trigger the deploy hook', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'site-deploy-trigger-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await withServer(async (base, state) => {
+    state.compareStatus = 200;
+    state.compareFiles = [
+      {
+        filename: 'package-lock.json',
+        status: 'modified',
+        patch:
+          '@@ -20,7 +20,7 @@\n     "node_modules/lucide-react": {\n       "version": "1.78.0",\n-      "resolved": "https://registry.npmjs.org/lucide-react/-/lucide-react-1.78.0.tgz",\n+      "resolved": "https://registry.npmjs.org/lucide-react/-/lucide-react-1.79.0.tgz",\n       "integrity": "sha512-old",',
+      },
+    ];
+    state.hookRequests = [];
+    const result = await runTrigger(directory, base, {
+      event: pushEvent(),
+      eventName: 'push',
+      ref: 'refs/heads/main',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(state.hookRequests, [
+      { method: 'POST', url: '/hook?token=test-secret-token' },
+    ]);
+    assert.match(result.stdout, /after site changes on main/u);
+  });
+});
+
+test('version metadata detector accepts version-only edits and rejects other changes', () => {
+  assert.equal(isVersionMetadataOnlyChange(versionMetadataFiles()), true);
+  assert.equal(
+    isVersionMetadataOnlyChange([
+      {
+        filename: 'release/browser-extension-version.json',
+        status: 'modified',
+        patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "0.1.9"\n+  "version": "0.1.10"\n }',
+      },
+      {
+        filename: 'apps/browser-extension/manifest.json',
+        status: 'modified',
+        patch:
+          '@@ -1,5 +1,5 @@\n {\n   "manifest_version": 3,\n-  "version": "0.1.9",\n+  "version": "0.1.10",\n   "default_locale": "en",',
+      },
+      {
+        filename: 'apps/browser-extension/version.ts',
+        status: 'modified',
+        patch:
+          "@@ -1,3 +1,3 @@\n // Generated\n-export const BROWSER_EXTENSION_VERSION = '0.1.9';\n+export const BROWSER_EXTENSION_VERSION = '0.1.10';",
+      },
+    ]),
+    true,
+  );
+  assert.equal(
+    isVersionMetadataOnlyChange([
+      {
+        filename: 'package-lock.json',
+        status: 'modified',
+        patch:
+          '@@ -50,7 +50,7 @@\n     },\n     "adapters/dsh": {\n       "name": "dsh-plugin-space",\n-      "version": "0.3.6",\n+      "version": "0.3.7",\n-      "dependencies": {\n+      "dependencies": {\n-        "zod": "^4.0.0"\n+        "zod": "^4.1.0"\n',
+      },
+    ]),
+    false,
+  );
+  assert.equal(
+    isVersionMetadataOnlyChange([
+      {
+        filename: 'package-lock.json',
+        status: 'modified',
+        patch:
+          '@@ -10,7 +10,7 @@\n     "node_modules/example": {\n       "version": "1.0.0",\n-      "resolved": "https://example.test/1.0.0.tgz",\n+      "resolved": "https://example.test/1.0.1.tgz",\n       "integrity": "sha512-old",',
+      },
+    ]),
+    false,
+  );
+  assert.equal(
+    isVersionMetadataOnlyChange([
+      {
+        filename: 'apps/site/Site.tsx',
+        status: 'modified',
+        patch: '@@ -15,2 +15,2 @@\n-const label = "old";\n+const label = "new";',
+      },
+    ]),
+    false,
+  );
+  assert.equal(
+    isVersionMetadataOnlyChange([
+      {
+        filename: 'apps/site/copy.tsx',
+        status: 'modified',
+        patch: '@@ -1,1 +1,1 @@\n-old\n+new',
+      },
+    ]),
+    false,
+  );
 });
 
 test('automatic deployment rejects untrusted or mismatched runs without calling the hook', async (t) => {

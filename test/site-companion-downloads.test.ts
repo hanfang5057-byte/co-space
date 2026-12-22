@@ -89,6 +89,30 @@ test('the site release requires a complete Companion tree and preserves the last
   assert.equal(preview.status, 0, preview.stderr);
   assert.match(preview.stdout, /install page shows the pending state/);
   await writeFile(previousPage, previous);
+  const sourceBefore = await readFile(path.join(fixture, 'apps/site/Site.tsx'), 'utf8');
+  const refusedOutput = spawnSync(
+    process.execPath,
+    [
+      'scripts/build-site.mts',
+      '--offline',
+      '--skip-companion-downloads',
+      '--output',
+      path.join(fixture, 'apps/site'),
+    ],
+    {
+      cwd: fixture,
+      env: {
+        ...process.env,
+        COSPACE_SITE_COMMIT: 'a'.repeat(40),
+        COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey,
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    },
+  );
+  assert.equal(refusedOutput.status, 1);
+  assert.match(refusedOutput.stderr, /empty staging directory/u);
+  assert.equal(await readFile(path.join(fixture, 'apps/site/Site.tsx'), 'utf8'), sourceBefore);
 
   const incompleteDownloads = path.join(downloads, 'browser-companion');
   await mkdir(incompleteDownloads, { recursive: true });

@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
@@ -12,9 +12,9 @@ import { DEFAULT_DSH_LATEST_URL } from '../apps/site/dsh-version.ts';
 import { npmLatest, validateStableSite } from './site-install-policy.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const defaultOutput = path.join(root, 'apps/site/dist');
 const outputOption = optionValue('output');
-const output =
-  outputOption === undefined ? path.join(root, 'apps/site/dist') : path.resolve(root, outputOption);
+const output = outputOption === undefined ? defaultOutput : path.resolve(root, outputOption);
 const downloads = path.join(root, 'apps/site/downloads');
 const STABLE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const COMMIT = /^[a-f0-9]{40}$/;
@@ -45,6 +45,25 @@ if (DSH_LATEST_URL !== '') {
       `COSPACE_SITE_DSH_LATEST_URL must use http or https; received ${parsed.protocol}`,
     );
 }
+
+/** Custom outputs must be empty, caller-owned staging directories, never source trees. */
+async function validateOutputOption(): Promise<void> {
+  if (outputOption === undefined) return;
+  const message = '--output must name an empty staging directory outside the repository root';
+  if (
+    output === defaultOutput ||
+    output === root ||
+    output.startsWith(`${root}${path.sep}`) ||
+    root.startsWith(`${output}${path.sep}`)
+  )
+    throw new Error(message);
+  const info = await lstat(output).catch(() => null);
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) throw new Error(message);
+  const entries = await readdir(output);
+  if (entries.length > 0) throw new Error(message);
+}
+await validateOutputOption();
+
 /** Where the published site lives; overridable for an EdgeOne Makers domain. */
 const DEFAULT_SITE_BASE_URL = 'https://cospace.hakov.cn';
 
