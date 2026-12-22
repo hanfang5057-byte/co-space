@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { extensionColorProblems } from '../scripts/lib/extension-theme.mts';
 import { checkTheme } from '../scripts/check-theme.mts';
 import {
   PUBLIC_TOKENS,
@@ -116,4 +117,42 @@ test('a host theme resolves to one marked root', () => {
   });
   assert.throws(() => themeRootProps('dialog'), /Unknown CoSpace surface/);
   assert.throws(() => normalizeTheme({ surface: 'dialog' }), /Unknown CoSpace surface/);
+});
+
+test('extension rejects bypasses, literal artwork and missing dark tokens', async (t) => {
+  const dir = await themeFixture(t, '');
+  const ext = path.join(dir, 'apps/browser-extension');
+  await mkdir(ext, { recursive: true });
+  await writeFile(
+    path.join(ext, 'ui.css'),
+    '.bad { background:var(--cospace-surface-rail);color:#fff }',
+  );
+  await writeFile(path.join(ext, 'conflict-page.tsx'), '<path fill="#abc"/>');
+  const tokens = await readFile(path.join(root, 'apps/browser-extension/popup-tokens.css'), 'utf8');
+  await writeFile(
+    path.join(ext, 'popup-tokens.css'),
+    tokens.replace(/(@media[^]*?)--cospace-surface-rail:[^;]+;/, '$1'),
+  );
+  const { problems } = await checkTheme({ root: dir });
+  for (const reason of [
+    'ui.css: direct',
+    'ui.css: literal',
+    'conflict-page.tsx: literal',
+    'missing dark --cospace-surface-rail',
+  ])
+    assert.ok(
+      problems.some((p) => p.includes(reason)),
+      reason,
+    );
+});
+
+test('extension rejects named colors', () => {
+  assert.ok(extensionColorProblems('ui.css', '.item {color: rebeccapurple}', '').length);
+});
+test('extension consumers cannot override shared colors', () => {
+  assert.ok(
+    extensionColorProblems('ui.css', '.cospace-theme {--cospace-text-primary: Canvas}', '').some(
+      (p) => p.includes('override'),
+    ),
+  );
 });
