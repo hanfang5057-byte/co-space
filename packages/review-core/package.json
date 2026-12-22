@@ -9,6 +9,7 @@
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
-    "@cospace/id": "0.0.0"
+    "@cospace/id": "0.0.0",
+    "@cospace/document-title": "0.0.0"
   }
 }

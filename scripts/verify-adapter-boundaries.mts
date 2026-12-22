@@ -165,8 +165,8 @@ export async function verifyAdapterBoundaries(
   ]);
   assert.match(dshEntry, /createToolSpecs\(runtime\.toolService/);
   assert.match(dshEntry, /registerReviewCard\(ctx,\s*\{\s*space:\s*\{/);
-  assert.match(dshEntry, /runtime\.ensure\(\)/);
-  assert.match(dshEntry, /kernel\.decideBatch/);
+  assert.doesNotMatch(dshEntry, /kernel\.decideBatch/);
+  assert.doesNotMatch(dshEntry, /runtime\.ensure\(\)/);
   assert.match(await readText('adapters/dsh/client/index.tsx'), /reviewApi\s*:\s*createReviewApi/);
   assert.match(dshRuntime, /new ReviewKernel\(storage/);
   assert.doesNotMatch(dshRuntime, /SpaceService|CollaborationStore|local-server-client/);

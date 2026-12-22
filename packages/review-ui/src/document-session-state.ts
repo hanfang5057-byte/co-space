@@ -53,6 +53,8 @@ export type EditorDraftState =
       readonly save: EditorSaveState;
       /** Authoritative remote snapshot that arrived while this draft was protected. */
       readonly remote: EditorRemoteState | null;
+      /** Why the latest remote read could not provide a document; the draft stays local. */
+      readonly remoteFailure: SessionError | null;
       /** Version the user already chose to keep their draft over. */
       readonly dismissedRemoteVersion: number | null;
     };
@@ -174,16 +176,72 @@ export function selectSuggestions(
   );
 }
 
-/** Unannotated documents can be edited; pending review objects hold the lock. */
+export type EditBlockerKind =
+  | 'pending-suggestions'
+  | 'conflicted-suggestions'
+  | 'pending-comments'
+  | 'sending-comments'
+  | 'failed-comments'
+  | 'unknown-comments';
+
+export interface EditBlocker {
+  readonly kind: EditBlockerKind;
+  readonly count: number;
+  readonly ids: readonly string[];
+}
+
+const SUGGESTION_BLOCKERS: ReadonlyArray<[EditBlockerKind, string]> = [
+  ['pending-suggestions', 'pending'],
+  ['conflicted-suggestions', 'conflicted'],
+];
+
+const COMMENT_BLOCKERS: ReadonlyArray<[EditBlockerKind, string]> = [
+  ['pending-comments', 'pending'],
+  ['sending-comments', 'sending'],
+  ['failed-comments', 'failed'],
+  ['unknown-comments', 'unknown'],
+];
+
+/** Concrete text keys for each blocking review item kind. */
+export const EDIT_BLOCKER_KEYS: Record<EditBlockerKind, string> = {
+  'pending-suggestions': 'edit.blocker.pendingSuggestions',
+  'conflicted-suggestions': 'edit.blocker.conflictedSuggestions',
+  'pending-comments': 'edit.blocker.pendingComments',
+  'sending-comments': 'edit.blocker.sendingComments',
+  'failed-comments': 'edit.blocker.failedComments',
+  'unknown-comments': 'edit.blocker.unknownComments',
+};
+
+/** Group every unfinished review item by its concrete reason, preserving order. */
+export function documentEditBlockers(
+  document: Pick<ReviewDocument, 'suggestions' | 'comments'> | null | undefined,
+): EditBlocker[] {
+  if (!document) return [];
+  const blockers: EditBlocker[] = [];
+  for (const [kind, status] of SUGGESTION_BLOCKERS) {
+    const ids = document.suggestions
+      .filter((item) => item.status === status)
+      .map((item) => String(item.id));
+    if (ids.length > 0) blockers.push({ kind, count: ids.length, ids });
+  }
+  for (const [kind, status] of COMMENT_BLOCKERS) {
+    const ids = (document.comments ?? [])
+      .filter((item) => item.status === status)
+      .map((item) => item.id);
+    if (ids.length > 0) blockers.push({ kind, count: ids.length, ids });
+  }
+  return blockers;
+}
+
+/** Unannotated documents can be edited; unfinished review items hold the lock. */
 export function selectCanEdit(state: DocumentSessionSnapshot): boolean {
   const loadedDocument = selectDocument(state);
-  return (
-    Boolean(loadedDocument) &&
-    !loadedDocument!.suggestions.some((item) => ['pending', 'conflicted'].includes(item.status)) &&
-    !loadedDocument!.comments.some((item) =>
-      ['pending', 'sending', 'failed', 'unknown'].includes(item.status),
-    )
-  );
+  return Boolean(loadedDocument) && documentEditBlockers(loadedDocument).length === 0;
+}
+
+/** Concrete reasons the loaded document cannot enter direct edit mode. */
+export function selectEditBlockers(state: DocumentSessionSnapshot) {
+  return documentEditBlockers(selectDocument(state));
 }
 
 export function selectEditing(state: DocumentSessionSnapshot): boolean {
@@ -204,6 +262,25 @@ export function selectEditSaveError(state: DocumentSessionSnapshot): SessionErro
 
 export function selectRemoteVersion(state: DocumentSessionSnapshot): number | null {
   return state.draft.status === 'open' ? (state.draft.remote?.version ?? null) : null;
+}
+
+/** The newest remote snapshot kept for comparison while a local draft stays protected. */
+export function selectRemoteContent(state: DocumentSessionSnapshot): string | null {
+  return state.draft.status === 'open' ? (state.draft.remote?.content ?? null) : null;
+}
+
+/** Whether the user already chose to keep this draft over the recorded remote version. */
+/** A protected draft whose remote read failed or whose document was deleted. */
+export function selectRemoteFailure(state: DocumentSessionSnapshot): SessionError | null {
+  return state.draft.status === 'open' ? state.draft.remoteFailure : null;
+}
+
+export function selectRemoteKept(state: DocumentSessionSnapshot): boolean {
+  return (
+    state.draft.status === 'open' &&
+    state.draft.remote !== null &&
+    state.draft.dismissedRemoteVersion === state.draft.remote.version
+  );
 }
 
 export function selectEditingContent(state: DocumentSessionSnapshot): string | null {
@@ -283,6 +360,8 @@ export function sessionStateViolations(state: DocumentSessionSnapshot): string[]
     if (!validSessionError(state.draft.save.error)) violations.push('invalid save error');
     if (state.draft.remote !== null && !validVersion(state.draft.remote.version))
       violations.push('the remote snapshot version must be a non-negative safe integer');
+    if (state.draft.remoteFailure !== null && !validSessionError(state.draft.remoteFailure))
+      violations.push('invalid remote failure');
     if (
       state.draft.dismissedRemoteVersion !== null &&
       !validVersion(state.draft.dismissedRemoteVersion)
@@ -357,8 +436,9 @@ function reconcileDraft(
   draft: Extract<EditorDraftState, { status: 'open' }>,
   reviewDocument: ReviewDocument,
 ): Extract<EditorDraftState, { status: 'open' }> {
-  if (draft.docId !== reviewDocument.id || reviewDocument.version === draft.baseVersion)
-    return draft;
+  if (draft.docId !== reviewDocument.id) return draft;
+  if (reviewDocument.version === draft.baseVersion)
+    return draft.remoteFailure === null ? draft : { ...draft, remoteFailure: null };
   const dirty = draft.content !== draft.baseContent;
   const saving = draft.save.status === 'saving';
   if (!dirty && !saving) {
@@ -368,6 +448,7 @@ function reconcileDraft(
       baseContent: reviewDocument.content,
       content: reviewDocument.content,
       remote: null,
+      remoteFailure: null,
       dismissedRemoteVersion: null,
       save: {
         ...draft.save,
@@ -386,9 +467,10 @@ function reconcileDraft(
     return {
       ...draft,
       remote: { version: reviewDocument.version, content: reviewDocument.content },
+      remoteFailure: null,
     };
   }
-  return draft;
+  return draft.remoteFailure === null ? draft : { ...draft, remoteFailure: null };
 }
 
 export interface DocumentLoadResult {
@@ -513,6 +595,7 @@ export function startEditingState(
       revision: 0,
       save: { status: 'idle', operationId: null, submittedContent: null, error: null },
       remote: null,
+      remoteFailure: null,
       dismissedRemoteVersion: null,
     },
   };
@@ -621,6 +704,7 @@ export function finishDraftSaveSuccess(
       baseContent: content,
       save: { status: saveStatus, operationId: null, submittedContent: null, error: null },
       remote: draft.remote && draft.remote.version > baseVersion ? draft.remote : null,
+      remoteFailure: null,
       dismissedRemoteVersion:
         draft.dismissedRemoteVersion !== null && draft.dismissedRemoteVersion > baseVersion
           ? draft.dismissedRemoteVersion
@@ -668,14 +752,30 @@ export function settleSavedState(state: DocumentSessionSnapshot): DocumentSessio
   };
 }
 
+/** Record a failed or missing remote read without touching the local draft. */
+export function markDraftRemoteFailure(
+  state: DocumentSessionSnapshot,
+  docId: string,
+  error: SessionError,
+): DocumentSessionSnapshot {
+  if (state.docId !== docId || state.draft.status !== 'open' || state.draft.docId !== docId)
+    return state;
+  return {
+    ...state,
+    draft: { ...state.draft, remoteFailure: error },
+  };
+}
+
 export function keepDraftOverRemote(state: DocumentSessionSnapshot): DocumentSessionSnapshot {
   if (state.draft.status !== 'open' || state.draft.remote === null) return state;
+  if (state.draft.dismissedRemoteVersion === state.draft.remote.version) return state;
   return {
     ...state,
     draft: {
       ...state.draft,
       dismissedRemoteVersion: state.draft.remote.version,
-      remote: null,
+      // Keep the snapshot so the user can compare the new version again and
+      // reload it explicitly after keeping the draft on this page.
     },
   };
 }
@@ -701,6 +801,7 @@ export function resetDraftFromDocument(
       revision: 0,
       save: { status: 'idle', operationId: null, submittedContent: null, error: null },
       remote: null,
+      remoteFailure: null,
       dismissedRemoteVersion: null,
     },
   };

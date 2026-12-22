@@ -20,8 +20,12 @@ import {
   openDocumentState,
   selectCanEdit,
   selectComments,
+  selectEditBlockers,
   selectEditDirty,
   selectEditSaveState,
+  selectRemoteContent,
+  selectRemoteKept,
+  selectRemoteVersion,
   selectSuggestions,
   sessionStateViolations,
   setSessionErrorState,
@@ -189,7 +193,11 @@ test('editing drafts protect local content from remote reloads and save failures
   });
   state = keepDraftOverRemote(state);
   assert.equal(state.draft.status === 'open' ? state.draft.content : '', 'another local edit');
-  assert.equal(state.draft.status === 'open' ? state.draft.remote : null, null);
+  // Keeping the draft records the decision but keeps the remote snapshot so
+  // the user can compare it again or reload it explicitly later.
+  assert.equal(selectRemoteVersion(state), 5);
+  assert.equal(selectRemoteContent(state), 'remote 2');
+  assert.equal(selectRemoteKept(state), true);
   assert.equal(state.draft.status === 'open' ? state.draft.dismissedRemoteVersion : null, 5);
   assertSessionInvariants(state);
 });
@@ -219,6 +227,54 @@ test('a clean draft adopts a remote reload while a saving echo is not a conflict
   assert.equal(state.draft.status === 'open' ? state.draft.content : '', 'saving content');
 });
 
+test('edit blockers name only the concrete unfinished review items that remain', () => {
+  const withObjects = readyState(
+    documentFixture({
+      id: 'doc-1',
+      suggestions: [
+        suggestionFixture({ id: 's1', status: 'pending' }),
+        suggestionFixture({ id: 's2', status: 'conflicted' }),
+        suggestionFixture({ id: 's3', status: 'accepted' }),
+        suggestionFixture({ id: 's4', status: 'rejected' }),
+      ],
+      comments: [
+        commentFixture({ id: 'c1', status: 'pending' }),
+        commentFixture({ id: 'c2', status: 'sent' }),
+        commentFixture({ id: 'c3', status: 'processed' }),
+      ],
+    }),
+  );
+  assert.deepEqual(
+    selectEditBlockers(withObjects).map((blocker) => [blocker.kind, blocker.count]),
+    [
+      ['pending-suggestions', 1],
+      ['conflicted-suggestions', 1],
+      ['pending-comments', 1],
+    ],
+  );
+  assert.equal(selectCanEdit(withObjects), false);
+  const remaining = readyState(
+    documentFixture({
+      id: 'doc-1',
+      suggestions: [suggestionFixture({ id: 's2', status: 'conflicted' })],
+      comments: [commentFixture({ id: 'c2', status: 'sent' })],
+    }),
+  );
+  assert.deepEqual(
+    selectEditBlockers(remaining).map((blocker) => [blocker.kind, blocker.count]),
+    [['conflicted-suggestions', 1]],
+  );
+  const clear = readyState(
+    documentFixture({
+      id: 'doc-1',
+      suggestions: [suggestionFixture({ id: 's4', status: 'rejected' })],
+      comments: [commentFixture({ id: 'c3', status: 'processed' })],
+    }),
+  );
+  assert.deepEqual(selectEditBlockers(clear), []);
+  assert.equal(selectCanEdit(clear), true);
+});
+
 test('illegal state combinations are rejected rather than constructed', () => {
   const valid = readyState(documentFixture({ id: 'doc-1' }));
   assert.deepEqual(sessionStateViolations(valid), []);
@@ -237,6 +293,7 @@ test('illegal state combinations are rejected rather than constructed', () => {
           revision: 0,
           save: { status: 'idle', operationId: null, submittedContent: null, error: null },
           remote: null,
+          remoteFailure: null,
           dismissedRemoteVersion: null,
         },
       },

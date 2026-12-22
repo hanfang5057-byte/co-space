@@ -15,6 +15,7 @@ import type { ReviewSendAdapter } from './space-adapter.ts';
 import { defaultT } from './locale.ts';
 import type { ReviewController } from './use-space-review.ts';
 import type { Translator } from './locale.ts';
+import { EDIT_BLOCKER_KEYS } from './document-session-state.ts';
 
 export function TrashIcon({ size = 14 }: { size?: number }) {
   return <Trash2 size={size} strokeWidth={1.8} aria-hidden="true" />;
@@ -234,14 +235,24 @@ export function ModeSwitch({
   review,
   busy = false,
   t = defaultT,
+  onRequestReview,
 }: {
   review: ReviewController;
   busy?: boolean;
   t?: Translator;
+  onRequestReview?: () => void;
 }) {
   const tipId = useId();
+  const blockerTitleId = useId();
+  const [blockedOpen, setBlockedOpen] = useState(false);
   const editing = review.editing === true;
   const unavailable = !review.canEdit && !editing;
+  const blockers = review.editBlockers ?? [];
+  const blockerSummary =
+    blockers
+      .map((blocker) => t(EDIT_BLOCKER_KEYS[blocker.kind], { count: blocker.count }))
+      .join(' · ') || t('edit.unavailableReason');
+  const hasConflict = blockers.some((blocker) => blocker.kind === 'conflicted-suggestions');
   const state = documentSaveState(review);
   const StateIcon = saveStateIcons[state];
   const status = t(saveStateKeys[state]);
@@ -250,11 +261,15 @@ export function ModeSwitch({
     state === 'error'
       ? t('edit.autoSaveFailed')
       : unavailable
-        ? t('edit.unavailableReason')
+        ? blockerSummary
         : editing
           ? t('edit.autoSaveHint')
           : undefined;
   const toggle = () => {
+    if (unavailable) {
+      setBlockedOpen(true);
+      return;
+    }
     if (editing) void review.switchToReview();
     else void review.startEditing();
   };
@@ -263,9 +278,10 @@ export function ModeSwitch({
       type="button"
       role="switch"
       aria-checked={editing}
+      aria-disabled={unavailable ? true : undefined}
       aria-label={`${t('edit.switchLabel')}，${status}`}
       className="space-mode-switch"
-      disabled={busy || review.busy || unavailable}
+      disabled={busy || review.busy}
       title={hint}
       onClick={toggle}
     >
@@ -282,16 +298,59 @@ export function ModeSwitch({
           className="space-edit-mode-option is-unavailable"
           tabIndex={0}
           aria-describedby={tipId}
-          data-tooltip={t('edit.unavailableReason')}
+          data-tooltip={blockerSummary}
         >
           {control}
           <span id={tipId} role="tooltip" className="space-edit-tooltip">
-            {t('edit.unavailableReason')}
+            {blockerSummary}
           </span>
         </span>
       ) : (
         control
       )}
+      <SpaceDialog
+        open={blockedOpen}
+        onClose={() => setBlockedOpen(false)}
+        labelledBy={blockerTitleId}
+        title={t('edit.blockedTitle')}
+        closeLabel={t('dialog.close')}
+        className="space-edit-blocker-dialog"
+        actions={
+          <button type="button" autoFocus onClick={() => setBlockedOpen(false)}>
+            {t('dialog.close')}
+          </button>
+        }
+      >
+        <p>{t('edit.blockedIntro')}</p>
+        <ul className="space-edit-blocker-list">
+          {blockers.map((blocker) => (
+            <li key={blocker.kind}>
+              <span>{t(EDIT_BLOCKER_KEYS[blocker.kind], { count: blocker.count })}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setBlockedOpen(false);
+                  review.focusEditBlocker?.(blocker);
+                }}
+              >
+                {t('edit.blockerLocate')}
+              </button>
+            </li>
+          ))}
+        </ul>
+        {hasConflict && onRequestReview ? (
+          <button
+            type="button"
+            className="space-edit-request-review"
+            onClick={() => {
+              setBlockedOpen(false);
+              onRequestReview();
+            }}
+          >
+            {t('edit.blockerRequestNew')}
+          </button>
+        ) : null}
+      </SpaceDialog>
       <span className="space-visually-hidden" role="status">
         {status}
       </span>
