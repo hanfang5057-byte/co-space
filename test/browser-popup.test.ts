@@ -1172,3 +1172,62 @@ test(
     }
   },
 );
+
+// Serialized into Chromium so canvas resolves computed color-mix() values to sRGB.
+async function popupContrast(selector: string) {
+  const el = document.querySelector(selector)!;
+  const style = getComputedStyle(el);
+  await Promise.all(el.getAnimations().map((a) => a.finished));
+  const ctx = document.createElement('canvas').getContext('2d')!;
+  function luminance(color: string) {
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r = 0, g = 0, b = 0] = Array.from(ctx.getImageData(0, 0, 1, 1).data, (v) => v / 255).map(
+      (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4),
+    );
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const bg = luminance(style.backgroundColor);
+  function contrast(color: string) {
+    const fg = luminance(color);
+    return (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+  }
+  const ratios: Record<string, number> = { text: contrast(style.color) };
+  if (el.matches('.status-pill')) {
+    for (const name of ['word', 'count', 'chevron', 'separator', 'dot']) {
+      const part = getComputedStyle(el.querySelector('.status-' + name)!);
+      ratios[name] = contrast(
+        ['separator', 'dot'].includes(name) ? part.backgroundColor : part.color,
+      );
+    }
+  }
+  return { ratios, background: style.backgroundColor, bg };
+}
+
+test('popup contrast follows system theme including hover', { skip: !chromeBinary }, async () => {
+  await withBrowserPage(await entry('en', 'fresh'), async (page) => {
+    await page.setViewport(800, 800);
+    await until(() => page.evaluate('!!document.querySelector(".status-pill")'), 'popup');
+    for (const scheme of ['dark', 'light'] as const) {
+      await page.setColorScheme(scheme);
+      for (const selector of ['.status-pill', '.primary-button', '.empty-state']) {
+        let normal;
+        for (const hover of [false, true]) {
+          await page.forceHover(selector, hover);
+          const { ratios, background, bg } = (await page.evaluate(
+            `(${popupContrast.toString()})('${selector}')`,
+          )) as Awaited<ReturnType<typeof popupContrast>>;
+          if (selector === '.status-pill') {
+            assert.equal(bg < 0.5, scheme === 'dark');
+            if (hover) assert.notEqual(background, normal);
+            else normal = background;
+          }
+          for (const [name, value] of Object.entries(ratios)) {
+            const minimum = ['dot', 'separator', 'chevron'].includes(name) ? 3 : 4.5;
+            assert.ok(value >= minimum, `${scheme} ${selector} hover=${hover} ${name} ${value}`);
+          }
+        }
+      }
+    }
+  });
+});

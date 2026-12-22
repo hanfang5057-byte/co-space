@@ -18,7 +18,9 @@
  * Run with `node scripts/check-theme.mts`; the test suite calls the exported
  * function so a violation fails `npm run check` as well.
  */
-import { readFile } from 'node:fs/promises';
+import { extensionColorProblems } from './lib/extension-theme.mts';
+import { existsSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -441,6 +443,28 @@ export async function checkTheme({ root = ROOT }: { root?: string } = {}): Promi
     }
   }
 
+  const extension = path.join(root, 'apps/browser-extension');
+  if (existsSync(extension)) {
+    const tokens = await readFile(path.join(extension, 'popup-tokens.css'), 'utf8');
+    const dark =
+      tokens.match(
+        /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root,\s*\.cospace-theme\s*\{([^}]*)/,
+      )?.[1] ?? '';
+    for (const name of Object.keys(manifest.tokens)) {
+      if (!/^(radius|font)-/.test(name) && !dark.includes('--cospace-' + name + ':'))
+        problems.push('missing dark --cospace-' + name);
+    }
+    for (const file of await readdir(extension, { recursive: true })) {
+      if (
+        !/\.(css|tsx)$/.test(file) ||
+        /^(dist|node_modules)[\\/]|\.bundle\.css$|^popup-tokens\.css$/.test(file)
+      )
+        continue;
+      problems.push(
+        ...extensionColorProblems(file, await readFile(path.join(extension, file), 'utf8'), tokens),
+      );
+    }
+  }
   return { problems, manifest };
 }
 

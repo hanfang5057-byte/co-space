@@ -52,6 +52,8 @@ export async function until<T>(
 }
 
 export interface BrowserPage {
+  setColorScheme(value: 'light' | 'dark'): Promise<void>;
+  forceHover(selector: string, hover: boolean): Promise<void>;
   screenshot(width: number, height: number): Promise<Buffer>;
   evaluate(expression: string): Promise<unknown>;
   setViewport(width: number, height: number): Promise<void>;
@@ -159,7 +161,11 @@ export async function withBrowserPage(
             );
           else
             resolve(
-              method === 'Runtime.evaluate' ? message.result.result.value : message.result.data,
+              method === 'Runtime.evaluate'
+                ? message.result.result.value
+                : method === 'Page.captureScreenshot'
+                  ? message.result.data
+                  : message.result,
             );
         };
         connected.addEventListener('message', handle);
@@ -172,6 +178,24 @@ export async function withBrowserPage(
         );
       });
     await run({
+      async setColorScheme(value) {
+        await command('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value }],
+        });
+      },
+      async forceHover(selector, hover) {
+        await command('DOM.enable', {});
+        await command('CSS.enable', {});
+        const { root } = (await command('DOM.getDocument', {})) as { root: { nodeId: number } };
+        const { nodeId } = (await command('DOM.querySelector', {
+          nodeId: root.nodeId,
+          selector,
+        })) as { nodeId: number };
+        await command('CSS.forcePseudoState', {
+          nodeId,
+          forcedPseudoClasses: hover ? ['hover'] : [],
+        });
+      },
       evaluate: (expression) =>
         command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }),
       async setViewport(width, height) {

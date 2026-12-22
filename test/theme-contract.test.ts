@@ -117,3 +117,30 @@ test('a host theme resolves to one marked root', () => {
   assert.throws(() => themeRootProps('dialog'), /Unknown CoSpace surface/);
   assert.throws(() => normalizeTheme({ surface: 'dialog' }), /Unknown CoSpace surface/);
 });
+
+test('extension rejects bypasses, literal artwork and missing dark tokens', async (t) => {
+  const dir = await themeFixture(t, '');
+  const ext = path.join(dir, 'apps/browser-extension');
+  await mkdir(ext, { recursive: true });
+  await writeFile(
+    path.join(ext, 'ui.css'),
+    '.bad { background:var(--cospace-surface-rail);color:#fff }',
+  );
+  await writeFile(path.join(ext, 'conflict-page.tsx'), '<path fill="#abc"/>');
+  const tokens = await readFile(path.join(root, 'apps/browser-extension/popup-tokens.css'), 'utf8');
+  await writeFile(
+    path.join(ext, 'popup-tokens.css'),
+    tokens.replace(/(@media[^]*?)--cospace-surface-rail:[^;]+;/, '$1'),
+  );
+  const { problems } = await checkTheme({ root: dir });
+  for (const reason of [
+    'ui.css: direct',
+    'ui.css: literal',
+    'conflict-page.tsx: literal',
+    'missing dark --cospace-surface-rail',
+  ])
+    assert.ok(
+      problems.some((p) => p.includes(reason)),
+      reason,
+    );
+});

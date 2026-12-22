@@ -10,6 +10,8 @@
  *   node scripts/verify-extension-package.mts [directory] [--store]
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { extensionColorProblems } from './lib/extension-theme.mts';
+import { transformSync } from 'esbuild';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -107,24 +109,33 @@ for (const file of files)
 
 const tokensFile = path.join(target, 'popup-tokens.css');
 const uiFile = path.join(target, 'ui.css');
-if (!files.has('popup-tokens.css')) problems.push('missing popup-tokens.css');
-else if (files.has('ui.css')) {
+if (!files.has('popup-tokens.css') || !files.has('ui.css'))
+  problems.push('missing popup theme or ui.css');
+else {
   const tokens = readFileSync(tokensFile, 'utf8');
-  const ui = readFileSync(uiFile, 'utf8');
-  for (const match of ui.matchAll(/var\((--cospace-[\w-]+)\)/g)) {
-    const name = match[1] ?? '';
-    if (!new RegExp(`${name}\\s*:`).test(tokens))
-      problems.push(`popup-tokens.css does not define ${name} used by ui.css`);
+  const expected = readFileSync(path.join(root, 'apps/browser-extension/popup-tokens.css'), 'utf8');
+  if (tokens !== expected) problems.push('popup theme differs from generated host theme');
+  problems.push(...extensionColorProblems('ui.css', readFileSync(uiFile, 'utf8'), tokens));
+  const bundled = transformSync(expected, {
+    loader: 'css',
+    minify: true,
+    target: 'chrome120',
+  }).code.trim();
+  for (const file of ['review.bundle.css', 'preview.css']) {
+    if (!files.has(file) || !readFileSync(path.join(target, file), 'utf8').includes(bundled))
+      problems.push(file + ': missing extension host theme');
   }
-  const names = (block: string): Set<string> =>
-    new Set([...block.matchAll(/(--popup-[\w-]+)\s*:/g)].map((match) => match[1] ?? ''));
-  const light = names(ui.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? '');
-  const dark = names(
-    ui.match(/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root\s*\{([\s\S]*?)\}/)?.[1] ?? '',
-  );
-  for (const name of light)
-    if (!dark.has(name)) problems.push(`dark theme does not override ${name}`);
-  for (const name of dark) if (!light.has(name)) problems.push(`dark theme adds unknown ${name}`);
+  for (const [page, css] of [
+    ['popup.html', 'popup-tokens.css'],
+    ['popup.html', 'ui.css'],
+    ['review.html', 'review.bundle.css'],
+  ] as const) {
+    if (
+      !files.has(page) ||
+      !readFileSync(path.join(target, page), 'utf8').includes(`href="${css}"`)
+    )
+      problems.push(page + ' must load ' + css);
+  }
 }
 
 for (const note of notes) console.log(`extension-package: note: ${note}`);

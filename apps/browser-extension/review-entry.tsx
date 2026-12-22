@@ -23,6 +23,7 @@ import {
   newRequestId,
 } from '../../packages/diagnostics/src/browser.ts';
 import '../../packages/review-ui/src/space.css';
+import './popup-tokens.css';
 import { translateExtension, translateReview } from './i18n.ts';
 import { subscribeExtensionChanges } from './change-channel.ts';
 import './ui.css';
