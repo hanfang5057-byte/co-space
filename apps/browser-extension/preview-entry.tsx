@@ -21,6 +21,7 @@ import { BROWSER_EXTENSION_VERSION } from './version.ts';
 import { en, translate, zh } from '../../packages/review-ui/src/locale.ts';
 import { themeRootProps } from '../../packages/review-ui/src/theme/index.ts';
 import '../../packages/review-ui/src/space.css';
+import './popup-tokens.css';
 import './preview.css';
 
 const dictionary = document.documentElement.lang === 'zh' ? zh : en;

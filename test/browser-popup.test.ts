@@ -137,12 +137,19 @@ function assertPromptContract(
   }
 }
 
-async function entry(language: 'en' | 'zh', initialMode = 'conflict', development = false) {
-  const css = await Promise.all(
-    ['popup-tokens', 'ui'].map((name) =>
-      readFile('apps/browser-extension/' + name + '.css', 'utf8'),
-    ),
-  );
+async function entry(
+  language: 'en' | 'zh',
+  initialMode = 'conflict',
+  development = false,
+  packaged = false,
+) {
+  const css = packaged
+    ? []
+    : await Promise.all(
+        ['popup-tokens', 'ui'].map((name) =>
+          readFile('apps/browser-extension/' + name + '.css', 'utf8'),
+        ),
+      );
   return `
     import {readSessionHistory} from './apps/browser-extension/session-history.ts';
     import manifest from './apps/browser-extension/manifest.json';
@@ -165,10 +172,12 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
         ];
       }),
     );
+    if(!${packaged}){
     document.body.className = 'extension-page';
     document.head.appendChild(document.createElement('style')).textContent =
       ${JSON.stringify(css.join('\n'))} +
       '*{font-family:Arial,"PingFang SC","Noto Sans CJK SC",sans-serif!important;transition:none!important;animation:none!important}';
+    }
     Date.now = () => 1760000000000;
     window.copyCalls = [];
     window.delayCopies = false;
@@ -229,7 +238,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
         addListener: (f) => listeners.add(f),
         removeListener: (f) => listeners.delete(f),
       },
-      async sendMessage({ type }) {
+      async sendMessage({ type, method }) {
         const live = ['partial', 'all', 'restart', 'failed', 'mismatch'].includes(mode);
         switch (type) {
           case 'bridge-ping': {
@@ -258,7 +267,10 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
                 listener({ type: 'bridge-state', connected: false, inUse: false });
             return result;
           }
+          case 'bridge-state-query':
+            return ok({ inUse: mode === 'conflict' });
           case 'review-api':
+            if (method === 'getTreeSnapshot') return ok({ documents: [], nodes: [], treeRevision: 1 });
             return ok([]);
           case 'sessions': {
             const data = ok({
@@ -332,7 +344,7 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
     window.chrome.i18n = {
       getMessage: (name, values) => messages.get(name)(values),
     };
-    require('./apps/browser-extension/popup-entry.tsx');
+    ${packaged ? '' : "require('./apps/browser-extension/popup-entry.tsx');"}
   `;
 }
 
@@ -1172,3 +1184,158 @@ test(
     }
   },
 );
+
+// Serialized into Chromium so canvas resolves computed color-mix() values to sRGB.
+async function popupContrast(selector: string) {
+  const el = document.querySelector(selector)!;
+  const style = getComputedStyle(el);
+  await Promise.all(el.getAnimations().map((a) => a.finished));
+  const ctx = document.createElement('canvas').getContext('2d')!;
+  function luminance(color: string) {
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const pixel = ctx.getImageData(0, 0, 1, 1).data;
+    if (pixel[3] !== 255) throw new Error('Expected opaque paint for ' + selector);
+    const [r = 0, g = 0, b = 0] = Array.from(pixel, (v) => v / 255).map((v) =>
+      v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4,
+    );
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const bg = luminance(style.backgroundColor);
+  function contrast(color: string) {
+    const fg = luminance(color);
+    return (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+  }
+  const foreground = el.matches('.conflict-page')
+    ? getComputedStyle(el.querySelector('h1')!).color
+    : style.color;
+  const ratios: Record<string, number> = { text: contrast(foreground) };
+  if (el.matches('.conflict-page, .space-app')) {
+    // Resolve the expected host colors outside the component cascade.
+    const reference = document.createElement('span');
+    reference.style.color = 'var(--popup-ink)';
+    reference.style.backgroundColor = el.matches('.conflict-page')
+      ? 'var(--popup-surface)'
+      : 'var(--popup-canvas)';
+    document.documentElement.append(reference);
+    const expected = getComputedStyle(reference);
+    if (foreground !== expected.color || style.backgroundColor !== expected.backgroundColor)
+      throw new Error('Host theme overridden on ' + selector);
+    reference.remove();
+  }
+  if (el.matches('.status-pill')) {
+    for (const name of ['word', 'count', 'chevron', 'separator', 'dot']) {
+      const part = getComputedStyle(el.querySelector('.status-' + name)!);
+      ratios[name] = contrast(
+        ['separator', 'dot'].includes(name) ? part.backgroundColor : part.color,
+      );
+    }
+  }
+  return { ratios, background: style.backgroundColor, bg };
+}
+
+async function checkContrast(page: BrowserPage, selectors: string[]) {
+  for (const scheme of ['dark', 'light'] as const) {
+    await page.setColorScheme(scheme);
+    for (const selector of selectors) {
+      await until(
+        () => page.evaluate(`document.querySelector('${selector}')?.getClientRects().length`),
+        selector,
+        40,
+      );
+      let normal;
+      for (const hover of ['.status-pill', '.primary-button', '.empty-state'].includes(selector)
+        ? [false, true]
+        : [false]) {
+        await page.forceHover(selector, hover);
+        const { ratios, background, bg } = (await page.evaluate(
+          `(${popupContrast.toString()})('${selector}')`,
+        )) as Awaited<ReturnType<typeof popupContrast>>;
+        if (selector !== '.primary-button')
+          assert.equal(bg < 0.5, scheme === 'dark', scheme + selector + background);
+        if (hover && selector !== '.empty-state') assert.notEqual(background, normal);
+        else normal = background;
+        for (const [name, value] of Object.entries(ratios)) {
+          const minimum = ['dot', 'separator', 'chevron'].includes(name) ? 3 : 4.5;
+          assert.ok(value >= minimum, `${scheme} ${selector} hover=${hover} ${name} ${value}`);
+        }
+      }
+    }
+  }
+}
+test('packaged extension theme contrast', { skip: !chromeBinary, timeout: 180000 }, async (t) => {
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'cospace-theme-'));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const directory = await packagedExtension(profile);
+  const popup = {
+    directory,
+    html: await readFile(path.join(directory, 'popup.html'), 'utf8'),
+    files: ['popup.js', 'popup-tokens.css', 'ui.css'],
+  };
+  for (const mode of ['idle', 'fresh', 'incompatible', 'review', 'conflict', 'preview']) {
+    await t.test(mode, async () => {
+      const review = mode === 'review' || mode === 'conflict';
+      const preview = mode === 'preview';
+      const packaged = review
+        ? {
+            directory,
+            html: await readFile(path.join(directory, 'review.html'), 'utf8'),
+            files: ['review.bundle.js', 'review.bundle.css'],
+          }
+        : preview
+          ? {
+              directory,
+              html: '<!doctype html><link rel="stylesheet" href="/preview.css"><div id="root"></div><script src="/preview.js"></script>',
+              files: ['preview.js', 'preview.css'],
+            }
+          : popup;
+      const bootstrap = preview
+        ? `
+ history.replaceState(null,'','/review/ZG9j/');
+ window.fetch=async()=>Response.json({result:{id:'doc',title:'Preview',content:'Preview content',version:0,revision:1,createdAt:null,updatedAt:'2026-01-01T00:00:00.000Z',suggestions:[],comments:[],editable:true}});
+ `
+        : await entry('en', mode, false, true);
+      await withBrowserPage(
+        bootstrap,
+        async (page) => {
+          await page.setViewport(800, 800);
+          if (mode === 'idle') {
+            await until(
+              () =>
+                page.evaluate(
+                  'document.querySelector(".status-word")?.textContent==="Connected" && document.querySelector(".status-count")?.textContent==="0 agents active"',
+                ),
+              'connected without agents',
+              50,
+            );
+            await checkContrast(page, ['.status-pill']);
+          } else if (mode === 'fresh') {
+            await checkContrast(page, ['.status-pill', '.primary-button', '.empty-state']);
+          } else if (mode === 'incompatible') {
+            await until(
+              () => page.evaluate('!!document.querySelector(".status-pill .is-warn")'),
+              'warning',
+              50,
+            );
+            await page.evaluate('document.querySelector(".status-pill").click()');
+            await checkContrast(page, [
+              '.companion-version-status:not([hidden]) button:enabled',
+              '.status-chip.tone-warn',
+            ]);
+          } else if (mode === 'conflict') await checkContrast(page, ['.conflict-page']);
+          else {
+            if (preview)
+              await until(
+                () => page.evaluate('document.body.innerText.includes("Preview content")'),
+                'preview document',
+                60,
+              );
+            await checkContrast(page, ['.space-app.cospace-theme']);
+          }
+        },
+        packaged,
+      );
+    });
+  }
+});
