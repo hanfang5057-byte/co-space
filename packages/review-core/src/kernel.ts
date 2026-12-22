@@ -261,15 +261,28 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     );
   }
 
-  decideBatch(decisions: DecisionInput[]) {
+  decideBatch(decisions: DecisionInput[], expectedRevision?: number) {
     validateDecisionBatch(decisions);
     const { docId } = requiredAt(decisions, 0);
     return this.transactDocument(
       docId,
-      undefined,
+      expectedRevision,
       requiredAt(decisions, 0).operationId,
       payload('decideBatch', decisions),
       (document) => {
+        for (const decision of decisions) {
+          const suggestion = document.suggestions.find((item) => item.id === decision.suggestionId);
+          if (!suggestion)
+            throw Object.assign(new Error('Suggestion not found'), {
+              code: 'SUGGESTION_NOT_FOUND',
+              faultDomain: 'core',
+            });
+          if (suggestion.status !== 'pending')
+            throw Object.assign(new Error('Suggestion changed; review the latest document'), {
+              code: 'DECISION_CONFLICT',
+              faultDomain: 'core',
+            });
+        }
         const outcome = evaluateSuggestionBatch(document, decisions);
         Object.assign(document, outcome.document);
         return outcome.results;
@@ -290,7 +303,10 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
       payload('updateContent', input),
       (document) => {
         const result = updateDocumentContent(document, input);
-        if (!result.unchanged) document.updatedAt = this.now();
+        if (!result.unchanged) {
+          document.title = documentTitle(document.content);
+          document.updatedAt = this.now();
+        }
         return result;
       },
     );

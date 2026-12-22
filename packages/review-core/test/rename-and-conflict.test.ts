@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applySuggestionDecision,
   canEditDocument,
+  documentTitle,
   evaluateSuggestionBatch,
   findDocumentTitle,
   MAX_DOCUMENT_TITLE_LENGTH,
@@ -77,6 +78,35 @@ test('rename accepts the maximum title exactly and rejects a longer one', () => 
     code('TITLE_TOO_LONG'),
   );
   assert.throws(() => renameDocumentTitle('body', '   '), code('INVALID_INPUT'));
+});
+
+test('legal plain-text names round-trip exactly through the Markdown heading', () => {
+  for (const title of [
+    'Q4_plan #1',
+    'Report #',
+    '*bold*',
+    '`code`',
+    '[link](https://x)',
+    'emoji 😀',
+  ]) {
+    const content = renameDocumentTitle('Body\n\n## Section\n', title);
+    assert.equal(findDocumentTitle(content)?.title, title);
+    assert.equal(documentTitle(content), title);
+    assert.ok(content.endsWith('Body\n\n## Section\n'));
+  }
+});
+
+test('the title boundary counts Unicode code points and rejects line breaks', () => {
+  const title = '😀'.repeat(MAX_DOCUMENT_TITLE_LENGTH);
+  const content = renameDocumentTitle('body', title);
+  assert.equal(findDocumentTitle(content)?.title, title);
+  assert.equal(documentTitle(content), title);
+  assert.throws(
+    () => renameDocumentTitle('body', '😀'.repeat(MAX_DOCUMENT_TITLE_LENGTH + 1)),
+    code('TITLE_TOO_LONG'),
+  );
+  assert.throws(() => renameDocumentTitle('body', 'First\nSecond'), code('TITLE_INVALID'));
+  assert.throws(() => renameDocumentTitle('body', 'First\rSecond'), code('TITLE_INVALID'));
 });
 
 test('rejecting a conflicted suggestion closes it without changing the document', () => {

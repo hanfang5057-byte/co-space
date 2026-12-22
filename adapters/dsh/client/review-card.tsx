@@ -1,5 +1,5 @@
 /** Body of the CoSpace review decision card rendered under an answer. */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SpaceAdapter } from '../../../packages/review-ui/src/SpaceApp.tsx';
 import { SpaceLargeCard } from './large-card.tsx';
 
@@ -12,6 +12,7 @@ export const REVIEW_CARD_ACTION = 'cospace-review';
  * @returns {React.ComponentType<object>} the card body.
  */
 interface CardProposal {
+  cardId?: string;
   details?: { suggestionIds?: unknown; docId?: string };
 }
 type CardDecision = { phase?: string } | null | undefined;
@@ -39,6 +40,22 @@ interface CardDocument {
 type CardDocState =
   { status: 'loading' | 'unavailable'; doc: null } | { status: 'ready'; doc: CardDocument };
 
+/** Stable per confirmed snapshot, so a retried approval replays instead of deciding twice. */
+export function approvalOperationId(
+  cardId: string,
+  docId: string,
+  revision: number,
+  suggestionIds: readonly string[],
+): string {
+  const input = JSON.stringify([cardId, docId, revision, suggestionIds]);
+  let hash = 2166136261;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `cospace-review:${revision}:${(hash >>> 0).toString(16)}:${cardId}`.slice(0, 200);
+}
+
 export function createReviewCardBody({
   adapter,
   t,
@@ -46,7 +63,7 @@ export function createReviewCardBody({
   adapter: CardAdapter;
   t: CardTranslator;
 }): React.ComponentType<CardBodyProps> {
-  return function SpaceReviewCard({ proposal, decision, act }: CardBodyProps) {
+  return function SpaceReviewCard({ proposal, decision }: CardBodyProps) {
     const details = proposal?.details ?? {};
     const suggestionIds = Array.isArray(details.suggestionIds)
       ? details.suggestionIds.map(String)
@@ -61,28 +78,39 @@ export function createReviewCardBody({
     const [navBusy, setNavBusy] = useState(false);
     const phase = decision?.phase;
 
+    const requestSeq = useRef(0);
+    const reloadLatest = useCallback(
+      async (loading = false): Promise<CardDocument | null> => {
+        const seq = ++requestSeq.current;
+        if (docId === '') {
+          setDocState({ status: 'unavailable', doc: null });
+          return null;
+        }
+        if (loading) setDocState({ status: 'loading', doc: null });
+        try {
+          const latest = await adapter.reviewApi.request('readDocument', { docId });
+          if (seq !== requestSeq.current) return null;
+          if (!latest) {
+            setDocState({ status: 'unavailable', doc: null });
+            return null;
+          }
+          const next = latest as CardDocument;
+          setDocState({ status: 'ready', doc: next });
+          return next;
+        } catch {
+          if (seq === requestSeq.current) setDocState({ status: 'unavailable', doc: null });
+          return null;
+        }
+      },
+      [adapter, docId],
+    );
+
     useEffect(() => {
-      let live = true;
-      setDocState({ status: 'loading', doc: null });
-      if (docId === '') {
-        setDocState({ status: 'unavailable', doc: null });
-        return () => {
-          live = false;
-        };
-      }
-      adapter.reviewApi
-        .request('readDocument', { docId })
-        .then((doc) => {
-          if (live && doc) setDocState({ status: 'ready', doc: doc as CardDocument });
-          else if (live) setDocState({ status: 'unavailable', doc: null });
-        })
-        .catch(() => {
-          if (live) setDocState({ status: 'unavailable', doc: null });
-        });
+      void reloadLatest(true);
       return () => {
-        live = false;
+        requestSeq.current += 1;
       };
-    }, [adapter, docId, reloadToken]);
+    }, [reloadLatest, reloadToken]);
 
     useEffect(() => {
       if (docId === '') return;
@@ -97,17 +125,7 @@ export function createReviewCardBody({
             setReloadToken((token) => token + 1);
             return;
           }
-          if (event.type !== 'changed' || event.documentId !== docId) return;
-          void adapter.reviewApi
-            .request('readDocument', { docId })
-            .then((doc) => {
-              if (!live) return;
-              if (doc) setDocState({ status: 'ready', doc: doc as CardDocument });
-              else setDocState({ status: 'unavailable', doc: null });
-            })
-            .catch(() => {
-              if (live) setDocState({ status: 'unavailable', doc: null });
-            });
+          if (event.type === 'changed' && event.documentId === docId) void reloadLatest();
         });
       } catch {
         unsubscribe = undefined;
@@ -116,7 +134,7 @@ export function createReviewCardBody({
         live = false;
         unsubscribe?.();
       };
-    }, [adapter, docId]);
+    }, [adapter, docId, reloadLatest]);
 
     const doc = docState.doc;
     const title = doc?.title || docId || t('header.untitled');
@@ -135,56 +153,45 @@ export function createReviewCardBody({
     const count = actionable.length;
     const ready = docState.status === 'ready';
 
-    const refreshDocument = async (): Promise<CardDocument | null> => {
-      if (docId === '') return null;
-      const latest = await adapter.reviewApi.request('readDocument', { docId });
-      if (!latest) return null;
-      const next = latest as CardDocument;
+    const revision = docState.status === 'ready' ? docState.doc.revision : undefined;
+    const bindable = ready && typeof revision === 'number' && Number.isSafeInteger(revision);
+    const cardId =
+      typeof proposal?.cardId === 'string' && proposal.cardId !== '' ? proposal.cardId : docId;
+    const applyDocument = (next: CardDocument) => {
+      requestSeq.current += 1;
       setDocState({ status: 'ready', doc: next });
-      return next;
     };
 
     const acceptAll = async () => {
-      if (!ready || busy || phase !== undefined || count === 0) return;
+      if (!bindable || busy || phase !== undefined || count === 0 || revision === undefined) return;
+      const confirmedIds = [...actionableIds];
       setBusy(true);
       setError('');
       setNotice('');
       try {
-        // Re-read immediately before the decision. If anything changed while
-        // the user was confirming, show the new list and ask for confirmation
-        // again instead of applying a stale range of suggestions.
-        const latest = await refreshDocument();
-        if (!latest) {
-          setError(t('card.failed'));
-          return;
-        }
-        const latestActionable = (latest.suggestions ?? [])
-          .filter(
-            (suggestion) =>
-              suggestionIds.includes(String(suggestion.id)) && suggestion.status === 'pending',
-          )
-          .map((suggestion) => String(suggestion.id));
-        const changed =
-          latest.version !== docState.doc?.version ||
-          latest.revision !== docState.doc?.revision ||
-          latestActionable.length !== actionableIds.length ||
-          latestActionable.some((id, index) => id !== actionableIds[index]);
-        if (changed) {
+        const response = await adapter.reviewApi.request('decideBatch', {
+          docId,
+          revision,
+          suggestionIds: confirmedIds,
+          operationId: approvalOperationId(cardId, docId, revision, confirmedIds),
+        });
+        if (response.document) applyDocument(response.document as CardDocument);
+        else await reloadLatest();
+      } catch (failure: unknown) {
+        const code =
+          failure !== null && typeof failure === 'object' && 'code' in failure
+            ? String((failure as { code?: unknown }).code)
+            : '';
+        if (
+          code === 'VERSION_CONFLICT' ||
+          code === 'DECISION_CONFLICT' ||
+          code === 'SUGGESTION_CONFLICT'
+        )
           setNotice(t('card.changed'));
-          return;
-        }
-        const result = await act('accept-all');
-        const decision =
-          result !== null && typeof result === 'object' && 'decision' in result
-            ? (result as { decision?: { phase?: unknown } }).decision
-            : null;
-        if (result === undefined || decision?.phase === 'failed') {
-          setError(t('card.failed'));
-          await refreshDocument().catch(() => null);
-        }
-      } catch {
-        setError(t('card.failed'));
-        await refreshDocument().catch(() => null);
+        else setError(t('card.failed'));
+        // A failed recheck must keep the card unavailable, never leave the old
+        // snapshot actionable.
+        await reloadLatest();
       } finally {
         setBusy(false);
       }
@@ -223,14 +230,14 @@ export function createReviewCardBody({
     const subtitle =
       docState.status === 'loading'
         ? t('card.loading')
-        : docState.status === 'unavailable'
+        : docState.status === 'unavailable' || !bindable
           ? t('card.unavailable')
           : count > 0
             ? t('card.count', { count })
             : t('card.none');
     const acceptLabel = busy
       ? t('card.accepting')
-      : !ready || count === 0
+      : !bindable || count === 0
         ? t('card.acceptUnavailable')
         : t('card.acceptCount', { count });
     const actions = [
@@ -238,7 +245,7 @@ export function createReviewCardBody({
         key: 'accept',
         label: acceptLabel,
         primary: true,
-        disabled: busy || phase !== undefined || !ready || count === 0,
+        disabled: busy || phase !== undefined || !bindable || count === 0,
         onClick: () => {
           void acceptAll();
         },
@@ -272,7 +279,13 @@ export function createReviewCardBody({
       <SpaceLargeCard
         title={title}
         subtitle={subtitle}
-        note={docState.status === 'unavailable' ? t('card.docHint') : null}
+        note={
+          docState.status === 'unavailable'
+            ? t('card.docHint')
+            : !bindable
+              ? t('card.unavailable')
+              : null
+        }
         error={error !== '' ? error : null}
         actions={actions}
       >

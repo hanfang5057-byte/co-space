@@ -10,6 +10,7 @@ import {
   SqliteReviewStorage,
   initializeReviewKernelState,
 } from '../packages/storage-sqlite/src/review-storage.ts';
+import { ReviewKernel } from '../packages/review-core/index.ts';
 import type { ReviewStorage, ReviewTree } from '../packages/review-core/index.ts';
 import { createHarness, seedUnreadableDocument, withBackends } from './support/storage.ts';
 import type { StorageHarness } from './support/storage.ts';
@@ -509,6 +510,105 @@ withBackends('a pruned operation reports expiry instead of running again', async
     { code: 'OPERATION_EXPIRED' },
   );
 });
+
+withBackends(
+  'accepting one overlapping suggestion, discarding its conflict and reopening restores editing',
+  async (harness) => {
+    const document = await createDocument(harness, 'create-conflict', 'alpha');
+    await harness.storage.transactDocument(
+      document.id,
+      undefined,
+      'seed-overlap',
+      { operation: 'seed-overlap' },
+      (current) => {
+        current.suggestions.push(
+          {
+            id: 'first',
+            status: 'pending',
+            baseVersion: 0,
+            from: 0,
+            to: 1,
+            expected: 'a',
+            replacement: 'A',
+            order: 1,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'second',
+            status: 'pending',
+            baseVersion: 0,
+            from: 0,
+            to: 5,
+            expected: 'alpha',
+            replacement: 'ALPHA',
+            order: 2,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        );
+        return current.version;
+      },
+    );
+    const accepted = await harness.kernel.decide({
+      docId: document.id,
+      suggestionId: 'first',
+      decision: 'accept',
+      operationId: 'accept-first',
+    });
+    assert.equal(accepted.status, 'accepted');
+    const afterAccept = await harness.storage.readDocument(document.id);
+    assert.ok(afterAccept);
+    assert.equal(afterAccept.content, 'Alpha');
+    assert.equal(afterAccept.version, 1);
+    assert.equal(
+      afterAccept.suggestions.find((item) => item.id === 'second')?.status,
+      'conflicted',
+    );
+    assert.equal((await harness.kernel.readReviewDocument(document.id))?.editable, false);
+
+    const discarded = await harness.kernel.decide({
+      docId: document.id,
+      suggestionId: 'second',
+      decision: 'reject',
+      operationId: 'discard-conflict',
+    });
+    assert.equal(discarded.status, 'rejected');
+    const afterDiscard = await harness.storage.readDocument(document.id);
+    assert.ok(afterDiscard);
+    assert.equal(afterDiscard.content, 'Alpha');
+    assert.equal(afterDiscard.version, 1);
+    assert.equal(afterDiscard.suggestions.find((item) => item.id === 'second')?.status, 'rejected');
+    assert.equal(afterDiscard.comments.length, 0);
+    assert.equal((await harness.kernel.readReviewDocument(document.id))?.editable, true);
+
+    // Reopen the persisted profile through a fresh storage/kernel pair.
+    let reopened: ReviewKernel;
+    let closeReopened: () => void = () => {};
+    if (harness.storage instanceof SqliteReviewStorage) {
+      const storage = new SqliteReviewStorage(harness.databasePath!);
+      reopened = new ReviewKernel(storage);
+      closeReopened = () => storage.close();
+    } else {
+      const storage = new IndexedDbReviewStorage({ indexedDB: harness.factory! });
+      reopened = new ReviewKernel(storage);
+      closeReopened = () => {};
+    }
+    try {
+      const persisted = await reopened.storage.readDocument(document.id);
+      assert.ok(persisted);
+      assert.equal(persisted.content, 'Alpha');
+      assert.equal(persisted.version, 1);
+      assert.deepEqual(persisted.suggestions.map((item) => item.status).sort(), [
+        'accepted',
+        'rejected',
+      ]);
+      const presented = await reopened.readReviewDocument(document.id);
+      assert.equal(presented?.editable, true);
+      assert.equal(presented?.suggestions.length, 0);
+    } finally {
+      closeReopened();
+    }
+  },
+);
 
 withBackends(
   'deletion rolls back on history failure and retries with the same ID',

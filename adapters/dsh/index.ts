@@ -195,22 +195,6 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
       };
     }, 'dsh-space: admitted review routes');
   });
-  registerReviewCard(ctx, {
-    space: {
-      readDocument: async (docId) =>
-        (await runtime.dispatchRaw('readDocument', { docId })) as {
-          suggestions?: Array<{ id: string | number; status?: string }>;
-        } | null,
-      decideBatch: async (decisions) => {
-        const { kernel } = await runtime.ensure();
-        return kernel.decideBatch(
-          decisions.map((decision) => ({
-            ...decision,
-            suggestionId: String(decision.suggestionId),
-          })),
-        );
-      },
-    },
-  });
+  registerReviewCard(ctx);
   return runtime;
 }

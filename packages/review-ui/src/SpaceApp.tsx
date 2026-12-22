@@ -33,7 +33,7 @@ import {
   findDocumentTitle,
   renameDocumentTitle,
   validateDocumentTitle,
-} from './document-rename.ts';
+} from '@cospace/document-title';
 import {
   documentEditBlockers,
   EDIT_BLOCKER_KEYS,
@@ -76,7 +76,14 @@ type TreeDialog =
       name: string;
       operationId: string;
     }
-  | { kind: 'renameDocument'; doc: HomeDocument; name: string; content: string };
+  | {
+      kind: 'renameDocument';
+      doc: HomeDocument;
+      name: string;
+      content: string;
+      baseVersion: number;
+      operationId: string;
+    };
 
 interface DropTarget {
   nodeId?: string;
@@ -147,6 +154,7 @@ function SpaceAppContent({
   const [deleteTarget, setDeleteTarget] = useState<HomeDocument | null>(null);
   const [treeDialog, setTreeDialog] = useState<TreeDialog | null>(null);
   const [treeDialogError, setTreeDialogError] = useState('');
+  const [treeDialogNotice, setTreeDialogNotice] = useState('');
   const [renameRestriction, setRenameRestriction] = useState<{
     doc: HomeDocument;
     blockers: EditBlocker[];
@@ -317,11 +325,14 @@ function SpaceAppContent({
         return;
       }
       setTreeDialogError('');
+      setTreeDialogNotice('');
       setTreeDialog({
         kind: 'renameDocument',
         doc,
         name: current.title || doc.title || '',
         content: current.content,
+        baseVersion: current.version,
+        operationId: requestId(),
       });
     } catch (e) {
       setError(errorText(e, t));
@@ -359,19 +370,15 @@ function SpaceAppContent({
           operationId: treeDialog.operationId,
         });
       else if (treeDialog.kind === 'renameDocument') {
-        const current = await call('readDocument', { docId: treeDialog.doc.id });
-        if (!current || !current.editable)
-          throw Object.assign(new Error(t('tree.titleError')), {
-            code: 'EDIT_REQUIRES_UNANNOTATED_DOCUMENT',
-          });
         await call('updateDocument', {
           docId: treeDialog.doc.id,
-          baseVersion: current.version,
-          content: renameDocumentTitle(current.content, name),
-          operationId: requestId(),
+          baseVersion: treeDialog.baseVersion,
+          content: renameDocumentTitle(treeDialog.content, name),
+          operationId: treeDialog.operationId,
         });
       }
       setTreeDialog(null);
+      setTreeDialogNotice('');
       await reloadDocs();
     } catch (e) {
       if (treeDialog.kind === 'createFolder' && errorHasCode(e, 'TREE_CONFLICT'))
@@ -379,6 +386,39 @@ function SpaceAppContent({
       if (treeDialog.kind === 'renameDocument' && errorHasCode(e, 'TITLE_TOO_LONG')) {
         setTreeDialogError(errorText(e, t));
         return;
+      }
+      if (
+        treeDialog.kind === 'renameDocument' &&
+        (errorHasCode(e, 'VERSION_CONFLICT') ||
+          errorHasCode(e, 'EDIT_REQUIRES_UNANNOTATED_DOCUMENT'))
+      ) {
+        try {
+          const current = await call('readDocument', { docId: treeDialog.doc.id });
+          if (!current)
+            throw Object.assign(new Error(t('tree.titleError')), {
+              code: 'DOCUMENT_NOT_FOUND',
+            });
+          const blockers = documentEditBlockers(current);
+          if (!current.editable || blockers.length > 0) {
+            setTreeDialog(null);
+            setRenameRestriction({ doc: treeDialog.doc, blockers });
+            return;
+          }
+          setTreeDialog({
+            kind: 'renameDocument',
+            doc: treeDialog.doc,
+            name: treeDialog.name,
+            content: current.content,
+            baseVersion: current.version,
+            operationId: requestId(),
+          });
+          setTreeDialogError('');
+          setTreeDialogNotice(t('home.renameRefreshed'));
+          return;
+        } catch (refreshError) {
+          setError(errorText(refreshError, t));
+          return;
+        }
       }
       setError(errorText(e, t));
     } finally {
@@ -978,6 +1018,7 @@ function SpaceAppContent({
         onClose={() => {
           setTreeDialog(null);
           setTreeDialogError('');
+          setTreeDialogNotice('');
         }}
         labelledBy={treeDialogTitleId}
         title={
@@ -998,6 +1039,7 @@ function SpaceAppContent({
               onClick={() => {
                 setTreeDialog(null);
                 setTreeDialogError('');
+                setTreeDialogNotice('');
               }}
             >
               {t('home.cancel')}
@@ -1026,7 +1068,7 @@ function SpaceAppContent({
           <input
             id={treeDialogNameId}
             autoFocus
-            maxLength={MAX_DOCUMENT_TITLE_LENGTH * 2}
+            maxLength={treeDialog?.kind === 'renameDocument' ? undefined : 120}
             aria-invalid={
               treeDialog?.kind === 'renameDocument' &&
               ([...treeDialog.name.trim()].length > MAX_DOCUMENT_TITLE_LENGTH ||
@@ -1038,9 +1080,15 @@ function SpaceAppContent({
             onChange={(event) => {
               const name = event.target.value;
               setTreeDialogError('');
+              setTreeDialogNotice('');
               setTreeDialog((current) => {
                 if (!current) return null;
-                if (current.kind === 'renameDocument') return { ...current, name };
+                if (current.kind === 'renameDocument')
+                  return {
+                    ...current,
+                    name,
+                    operationId: current.name === name ? current.operationId : requestId(),
+                  };
                 return {
                   ...current,
                   name,
@@ -1068,6 +1116,11 @@ function SpaceAppContent({
               Boolean(treeDialogError)) && (
               <p className="space-tree-dialog-error" role="alert">
                 {treeDialogError || t('home.titleTooLong', { max: MAX_DOCUMENT_TITLE_LENGTH })}
+              </p>
+            )}
+            {treeDialogNotice && (
+              <p className="space-tree-dialog-help" role="status">
+                {treeDialogNotice}
               </p>
             )}
             {treeDialog.name.trim() &&

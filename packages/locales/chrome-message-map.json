@@ -1523,6 +1523,34 @@
     "name": "review_card_replacement",
     "placeholders": []
   },
+  "review.edit.titleInvalid": {
+    "name": "review_edit_titleInvalid",
+    "placeholders": []
+  },
+  "review.home.renameRefreshed": {
+    "name": "review_home_renameRefreshed",
+    "placeholders": []
+  },
+  "review.edit.remoteDeleted": {
+    "name": "review_edit_remoteDeleted",
+    "placeholders": []
+  },
+  "review.edit.remoteUnavailable": {
+    "name": "review_edit_remoteUnavailable",
+    "placeholders": []
+  },
+  "review.edit.retryLoad": {
+    "name": "review_edit_retryLoad",
+    "placeholders": []
+  },
+  "review.edit.discardDraft": {
+    "name": "review_edit_discardDraft",
+    "placeholders": []
+  },
+  "review.edit.discardDraftDescription": {
+    "name": "review_edit_discardDraftDescription",
+    "placeholders": []
+  },
   "extension.name": {
     "name": "extension_name",
     "placeholders": []

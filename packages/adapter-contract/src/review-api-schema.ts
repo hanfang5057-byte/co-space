@@ -363,6 +363,33 @@ const reviewApiContract = {
       document: reviewDocumentSchema.nullable().optional(),
     }),
   },
+  decideBatch: {
+    request: z.strictObject({
+      docId: text,
+      revision: nonNegativeInteger,
+      suggestionIds: z
+        .array(text)
+        .min(1)
+        .max(50)
+        .refine((ids) => new Set(ids).size === ids.length, 'Suggestion IDs must be unique'),
+      operationId: text,
+    }),
+    response: z.object({
+      id: text,
+      version: nonNegativeInteger,
+      revision: optionalNonNegativeInteger,
+      results: z.array(
+        z.object({
+          id: text,
+          status: z.enum(['accepted', 'rejected', 'conflicted', 'already_decided']),
+          version: nonNegativeInteger,
+          content: z.string().optional(),
+          change: decisionChangeSchema.optional(),
+        }),
+      ),
+      document: reviewDocumentSchema.nullable().optional(),
+    }),
+  },
   updateDocument: {
     request: z.strictObject({
       docId: text,

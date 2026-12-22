@@ -25,24 +25,6 @@ interface CardProposal {
   cardId: string;
   details: CardDetails;
 }
-interface ReviewCardSpace {
-  decideBatch: (
-    decisions: Array<{
-      docId: string;
-      suggestionId: string | number;
-      decision: 'accept';
-      operationId: string;
-    }>,
-  ) => unknown | Promise<unknown>;
-  /** Optional fresh read used to accept only suggestions still pending now. */
-  readDocument?: (
-    docId: string,
-  ) =>
-    | { suggestions?: Array<{ id: string | number; status?: string }> }
-    | null
-    | undefined
-    | Promise<{ suggestions?: Array<{ id: string | number; status?: string }> } | null | undefined>;
-}
 interface ReviewCardDecision {
   cardId: string;
   action: string;
@@ -109,83 +91,35 @@ Rules:
 - Keep the title and brief in the user's language. Do not repeat the card anywhere else in the answer.`;
 
 /**
- * Build the kind; exported separately so its decision loop is unit-testable.
- * @param {object} options - document service and the decision recorder.
- * @param {{decide: Function}} options.space - review service.
+ * Build the kind. The host action card has no way to carry the snapshot the
+ * user actually confirmed, so its old unbound accept verb is gone. The card
+ * body calls the shared Review API directly with the confirmed revision and
+ * exact suggestion IDs; invoking this legacy action therefore fails closed.
+ * @param {object} options - the decision recorder.
  * @param {(agent: object, decision: object) => void} options.record - records the card result.
  * @returns {object} ActionCardKind.
  */
 export function createReviewCardKind({
-  space,
   record,
 }: {
-  space: ReviewCardSpace;
+  space?: unknown;
   record: (agent: unknown, decision: ReviewCardDecision) => void;
 }) {
   return {
     action: REVIEW_CARD_ACTION,
     details: detailsSchema,
-    verbs: { 'accept-all': { writes: true } },
+    verbs: {},
     openPhases: [],
     statusGuidance:
       'A CoSpace review card was decided. "accepted" means the listed suggestions are now applied to the accepted document; read the document again before quoting its content.',
     statusFields: ['docId', 'accepted', 'failed'],
     async act(agent: unknown, proposal: CardProposal) {
       const { docId, suggestionIds } = proposal.details;
-      let actionableIds = [...suggestionIds];
-      let acceptedCount = 0;
-      let failedCount = 0;
-      try {
-        if (typeof space.readDocument === 'function') {
-          const document = await space.readDocument(docId);
-          if (!document || !Array.isArray(document.suggestions))
-            throw Object.assign(new Error('Document unavailable'), {
-              code: 'DOCUMENT_NOT_FOUND',
-            });
-          const pending = new Set(
-            document.suggestions
-              .filter((item) => item && item.status === 'pending')
-              .map((item) => String(item.id)),
-          );
-          // Another window may have accepted or rejected some listed items.
-          // Only the still-pending remainder can be accepted; conflicts stay
-          // for an explicit review in the document.
-          actionableIds = suggestionIds.filter((id) => pending.has(id));
-        }
-        if (actionableIds.length === 0)
-          throw Object.assign(new Error('No pending suggestions'), {
-            code: 'SUGGESTION_CONFLICT',
-          });
-        const decisions = actionableIds.map((suggestionId: string) => ({
-          docId,
-          // Card JSON carries ids as strings; the store keys them as integers.
-          suggestionId: /^\d+$/.test(suggestionId) ? Number(suggestionId) : suggestionId,
-          decision: 'accept' as const,
-          // Deterministic per card and suggestion, so a retried action replays
-          // instead of deciding twice.
-          operationId: `cospace-review:${proposal.cardId}:${suggestionId}`.slice(0, 200),
-        }));
-        const result = await space.decideBatch(decisions);
-        if (Array.isArray(result) && result.length > 0) {
-          const results = result as Array<{ status?: unknown }>;
-          acceptedCount = results.filter((item) => item && item.status === 'accepted').length;
-          failedCount = results.filter(
-            (item) => item && item.status !== 'accepted' && item.status !== 'already_decided',
-          ).length;
-        } else {
-          acceptedCount = decisions.length;
-          failedCount = 0;
-        }
-      } catch {
-        acceptedCount = 0;
-        failedCount = suggestionIds.length;
-      }
-      const phase = failedCount === 0 ? 'accepted' : 'failed';
       const decision = {
         cardId: proposal.cardId,
         action: REVIEW_CARD_ACTION,
-        phase,
-        data: { docId, accepted: acceptedCount, failed: failedCount },
+        phase: 'failed',
+        data: { docId, accepted: 0, failed: suggestionIds.length },
       };
       record(agent, decision);
       return { status: 'settled', decision };
@@ -199,9 +133,9 @@ export function createReviewCardKind({
 /**
  * Register the kind and the skill that teaches the fence.
  * @param {object} ctx - DSH host plugin context.
- * @param {{space: object}} options - review service shared with the UI API.
+ * @param {{space?: unknown}} [_options] - accepted for host compatibility; no private bridge is used.
  */
-export function registerReviewCard(ctx: ReviewCardContext, { space }: { space: ReviewCardSpace }) {
+export function registerReviewCard(ctx: ReviewCardContext, _options: { space?: unknown } = {}) {
   ctx.inject(['actionCards'], (scope: ReviewCardScope) => {
     const cards = scope.actionCards;
     // A host without the card service keeps today's behaviour; the tool flow
@@ -211,7 +145,6 @@ export function registerReviewCard(ctx: ReviewCardContext, { space }: { space: R
       () =>
         cards.register(
           createReviewCardKind({
-            space,
             record: (agent: unknown, decision: ReviewCardDecision) => cards.record(agent, decision),
           }),
         ),

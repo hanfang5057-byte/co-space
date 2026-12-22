@@ -23,6 +23,7 @@ const ERROR_KEYS = {
   EDIT_REQUIRES_UNANNOTATED_DOCUMENT: 'edit.unavailable',
   INVALID_INPUT: 'edit.titleEmpty',
   TITLE_TOO_LONG: 'edit.titleTooLong',
+  TITLE_INVALID: 'edit.titleInvalid',
   VERSION_CONFLICT: 'edit.versionConflict',
   UNSUPPORTED_SCHEMA: 'error.storageCorrupt',
 };

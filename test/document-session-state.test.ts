@@ -293,6 +293,7 @@ test('illegal state combinations are rejected rather than constructed', () => {
           revision: 0,
           save: { status: 'idle', operationId: null, submittedContent: null, error: null },
           remote: null,
+          remoteFailure: null,
           dismissedRemoteVersion: null,
         },
       },

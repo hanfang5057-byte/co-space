@@ -27,123 +27,25 @@ interface SkillCandidate {
   locator: null;
 }
 
-test('accepting a card decides every listed suggestion with a replayable id', async () => {
-  const calls: Array<Array<{ operationId: string }>> = [];
+test('the legacy card action cannot accept without a confirmed snapshot', async () => {
   const recorded: unknown[] = [];
   const kind = createReviewCardKind({
-    space: {
-      decideBatch: async (decisions: Array<{ operationId: string }>) => {
-        calls.push(decisions);
-        return [];
-      },
-    },
     record: (_agent: unknown, decision: unknown) => recorded.push(decision),
   });
 
+  assert.deepEqual(Object.keys(kind.verbs), []);
   const result = await kind.act({}, proposal(['s1', 's2']));
 
   assert.equal(result.status, 'settled');
-  assert.equal(result.decision.phase, 'accepted');
-  assert.deepEqual(result.decision.data, { docId: 'doc-1', accepted: 2, failed: 0 });
-  assert.deepEqual(
-    calls[0]!.map((call) => call.operationId),
-    ['cospace-review:card-1:s1', 'cospace-review:card-1:s2'],
-  );
-  // A retried action replays the same operation; it never decides twice.
-  await kind.act({}, proposal(['s1']));
-  assert.equal(calls[1]![0]!.operationId, 'cospace-review:card-1:s1');
-  assert.equal(recorded.length, 2);
-});
-
-test('a stale card accepts only suggestions that are still pending now', async () => {
-  const calls: Array<Array<{ suggestionId: string | number }>> = [];
-  const kind = createReviewCardKind({
-    space: {
-      readDocument: async () => ({
-        suggestions: [
-          { id: 's3', status: 'pending' },
-          { id: 's4', status: 'pending' },
-          { id: 's5', status: 'conflicted' },
-        ],
-      }),
-      decideBatch: async (decisions) => {
-        calls.push(decisions);
-        return decisions.map((item) => ({ id: item.suggestionId, status: 'accepted' }));
-      },
-    },
-    record: () => {},
-  });
-
-  const result = await kind.act({}, proposal(['s1', 's2', 's3', 's4', 's5']));
-  assert.equal(calls.length, 1);
-  assert.deepEqual(
-    calls[0]!.map((item) => item.suggestionId),
-    ['s3', 's4'],
-  );
-  assert.equal(result.decision.phase, 'accepted');
-  assert.deepEqual(result.decision.data, { docId: 'doc-1', accepted: 2, failed: 0 });
-});
-
-test('a card with nothing still pending never calls decideBatch', async () => {
-  let calls = 0;
-  const kind = createReviewCardKind({
-    space: {
-      readDocument: async () => ({
-        suggestions: [{ id: 's1', status: 'conflicted' }],
-      }),
-      decideBatch: async () => {
-        calls += 1;
-        return [];
-      },
-    },
-    record: () => {},
-  });
-  const result = await kind.act({}, proposal(['s1', 's2']));
-  assert.equal(calls, 0);
-  assert.equal(result.decision.phase, 'failed');
-  assert.equal(result.decision.data.accepted, 0);
-});
-
-test('a card that cannot verify the document refuses to accept anything', async () => {
-  let calls = 0;
-  const kind = createReviewCardKind({
-    space: {
-      readDocument: async () => {
-        throw Object.assign(new Error('offline'), { code: 'REQUEST_FAILED' });
-      },
-      decideBatch: async () => {
-        calls += 1;
-        return [];
-      },
-    },
-    record: () => {},
-  });
-  const result = await kind.act({}, proposal(['s1', 's2']));
-  assert.equal(calls, 0);
-  assert.equal(result.decision.phase, 'failed');
-  assert.deepEqual(result.decision.data, { docId: 'doc-1', accepted: 0, failed: 2 });
-});
-
-test('a refused card rolls back all decisions instead of partially accepting', async () => {
-  const recorded: unknown[] = [];
-  const kind = createReviewCardKind({
-    space: {
-      decideBatch: async () => {
-        throw Object.assign(new Error('conflict'), { code: 'OVERLAPPING_SUGGESTION' });
-      },
-    },
-    record: (_agent: unknown, decision: unknown) => recorded.push(decision),
-  });
-
-  const result = await kind.act({}, proposal(['ok', 'conflicted']));
-
   assert.equal(result.decision.phase, 'failed');
   assert.deepEqual(result.decision.data, { docId: 'doc-1', accepted: 0, failed: 2 });
   assert.equal(recorded.length, 1);
+  await kind.act({}, proposal(['s1']));
+  assert.equal(recorded.length, 2);
 });
 
 test('details reject cards without suggestions and extra fields', () => {
-  const kind = createReviewCardKind({ space: { decideBatch: async () => [] }, record: () => {} });
+  const kind = createReviewCardKind({ record: () => {} });
   assert.equal(kind.details.safeParse({ docId: 'doc-1', suggestionIds: [] }).success, false);
   assert.equal(
     kind.details.safeParse({ docId: 'doc-1', suggestionIds: ['s'], extra: true }).success,
@@ -200,7 +102,7 @@ test('registration wires the kind and a model-only skill that states the fence',
     },
   };
 
-  registerReviewCard(ctx, { space: { decideBatch: async () => [] } });
+  registerReviewCard(ctx);
 
   const definition = registered[0];
   assert.ok(definition);

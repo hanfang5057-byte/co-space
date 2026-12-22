@@ -104,6 +104,7 @@ export function SpaceDocumentView({
   const [exportError, setExportError] = useState('');
   const [compareOpen, setCompareOpen] = useState(false);
   const [confirmLoadOpen, setConfirmLoadOpen] = useState(false);
+  const [confirmDiscardDraftOpen, setConfirmDiscardDraftOpen] = useState(false);
   const [loadingLatest, setLoadingLatest] = useState(false);
   const [loadLatestError, setLoadLatestError] = useState('');
   const [draftCopyState, setDraftCopyState] = useState<'copied' | 'failed' | ''>('');
@@ -111,6 +112,7 @@ export function SpaceDocumentView({
   useEffect(() => {
     setCompareOpen(false);
     setConfirmLoadOpen(false);
+    setConfirmDiscardDraftOpen(false);
     setLoadingLatest(false);
     setLoadLatestError('');
     setDraftCopyState('');
@@ -153,6 +155,20 @@ export function SpaceDocumentView({
       setLoadingLatest(false);
     }
   };
+  const retryReload = async () => {
+    if (!docId) return;
+    try {
+      await review.reload(docId);
+    } catch {
+      // The controller records the failure without closing the draft.
+    }
+  };
+  const discardDraft = () => {
+    if (!review.discardEditDraft()) return;
+    setConfirmDiscardDraftOpen(false);
+    void retryReload();
+  };
+  const remoteDeleted = review.remoteFailure?.code === 'DOCUMENT_NOT_FOUND';
   const visibleComments = review.comments.filter(
     (comment) => !['sent', 'processed'].includes(comment.status),
   );
@@ -226,6 +242,35 @@ export function SpaceDocumentView({
                 )}
                 <button type="button" onClick={() => void copyDraft()}>
                   {t('edit.copyDraft')}
+                </button>
+                {draftCopyState && (
+                  <span role="status">
+                    {draftCopyState === 'copied' ? t('edit.draftCopied') : t('edit.copyFailed')}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+          {review.editing && review.remoteFailure !== null && (
+            <div className="space-remote-change is-remote-failure" role="alert">
+              <span>{remoteDeleted ? t('edit.remoteDeleted') : t('edit.remoteUnavailable')}</span>
+              <div>
+                <button type="button" onClick={() => void copyDraft()}>
+                  {t('edit.copyDraft')}
+                </button>
+                {!remoteDeleted && (
+                  <button type="button" onClick={() => void retryReload()}>
+                    {t('edit.retryLoad')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoadLatestError('');
+                    setConfirmDiscardDraftOpen(true);
+                  }}
+                >
+                  {t('edit.discardDraft')}
                 </button>
                 {draftCopyState && (
                   <span role="status">
@@ -349,6 +394,26 @@ export function SpaceDocumentView({
             {loadLatestError}
           </p>
         )}
+      </SpaceDialog>
+      <SpaceDialog
+        open={confirmDiscardDraftOpen}
+        onClose={() => setConfirmDiscardDraftOpen(false)}
+        labelledBy={`${docId ?? 'doc'}-discard-draft-title`}
+        title={t('edit.discardConfirmTitle')}
+        closeLabel={t('dialog.close')}
+        className="space-discard-draft-dialog"
+        actions={
+          <>
+            <button type="button" autoFocus onClick={() => setConfirmDiscardDraftOpen(false)}>
+              {t('home.cancel')}
+            </button>
+            <button type="button" className="is-danger" onClick={discardDraft}>
+              {t('edit.discardConfirmAction')}
+            </button>
+          </>
+        }
+      >
+        <p role="alert">{t('edit.discardDraftDescription')}</p>
       </SpaceDialog>
       <SpaceAlertDialog
         open={Boolean(exportError)}

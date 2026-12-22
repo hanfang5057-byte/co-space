@@ -352,5 +352,12 @@
   "card.retry": "Retry",
   "card.openInPage": "Open in full page",
   "card.expected": "Current text",
-  "card.replacement": "Suggested text"
+  "card.replacement": "Suggested text",
+  "edit.titleInvalid": "A document title must be a single line of plain text.",
+  "home.renameRefreshed": "The document changed while you were confirming. The preview was refreshed; review it and confirm again.",
+  "edit.remoteDeleted": "This document was deleted or is no longer available. Your draft is still on this page; copy it before leaving.",
+  "edit.remoteUnavailable": "The latest document could not be loaded. Your draft is still on this page; retry loading or copy it.",
+  "edit.retryLoad": "Retry loading",
+  "edit.discardDraft": "Discard draft",
+  "edit.discardDraftDescription": "Discard the unsaved draft on this page? This cannot be undone."
 }

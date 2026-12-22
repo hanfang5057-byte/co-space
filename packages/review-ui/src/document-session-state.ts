@@ -53,6 +53,8 @@ export type EditorDraftState =
       readonly save: EditorSaveState;
       /** Authoritative remote snapshot that arrived while this draft was protected. */
       readonly remote: EditorRemoteState | null;
+      /** Why the latest remote read could not provide a document; the draft stays local. */
+      readonly remoteFailure: SessionError | null;
       /** Version the user already chose to keep their draft over. */
       readonly dismissedRemoteVersion: number | null;
     };
@@ -268,6 +270,11 @@ export function selectRemoteContent(state: DocumentSessionSnapshot): string | nu
 }
 
 /** Whether the user already chose to keep this draft over the recorded remote version. */
+/** A protected draft whose remote read failed or whose document was deleted. */
+export function selectRemoteFailure(state: DocumentSessionSnapshot): SessionError | null {
+  return state.draft.status === 'open' ? state.draft.remoteFailure : null;
+}
+
 export function selectRemoteKept(state: DocumentSessionSnapshot): boolean {
   return (
     state.draft.status === 'open' &&
@@ -353,6 +360,8 @@ export function sessionStateViolations(state: DocumentSessionSnapshot): string[]
     if (!validSessionError(state.draft.save.error)) violations.push('invalid save error');
     if (state.draft.remote !== null && !validVersion(state.draft.remote.version))
       violations.push('the remote snapshot version must be a non-negative safe integer');
+    if (state.draft.remoteFailure !== null && !validSessionError(state.draft.remoteFailure))
+      violations.push('invalid remote failure');
     if (
       state.draft.dismissedRemoteVersion !== null &&
       !validVersion(state.draft.dismissedRemoteVersion)
@@ -427,8 +436,9 @@ function reconcileDraft(
   draft: Extract<EditorDraftState, { status: 'open' }>,
   reviewDocument: ReviewDocument,
 ): Extract<EditorDraftState, { status: 'open' }> {
-  if (draft.docId !== reviewDocument.id || reviewDocument.version === draft.baseVersion)
-    return draft;
+  if (draft.docId !== reviewDocument.id) return draft;
+  if (reviewDocument.version === draft.baseVersion)
+    return draft.remoteFailure === null ? draft : { ...draft, remoteFailure: null };
   const dirty = draft.content !== draft.baseContent;
   const saving = draft.save.status === 'saving';
   if (!dirty && !saving) {
@@ -438,6 +448,7 @@ function reconcileDraft(
       baseContent: reviewDocument.content,
       content: reviewDocument.content,
       remote: null,
+      remoteFailure: null,
       dismissedRemoteVersion: null,
       save: {
         ...draft.save,
@@ -456,9 +467,10 @@ function reconcileDraft(
     return {
       ...draft,
       remote: { version: reviewDocument.version, content: reviewDocument.content },
+      remoteFailure: null,
     };
   }
-  return draft;
+  return draft.remoteFailure === null ? draft : { ...draft, remoteFailure: null };
 }
 
 export interface DocumentLoadResult {
@@ -583,6 +595,7 @@ export function startEditingState(
       revision: 0,
       save: { status: 'idle', operationId: null, submittedContent: null, error: null },
       remote: null,
+      remoteFailure: null,
       dismissedRemoteVersion: null,
     },
   };
@@ -691,6 +704,7 @@ export function finishDraftSaveSuccess(
       baseContent: content,
       save: { status: saveStatus, operationId: null, submittedContent: null, error: null },
       remote: draft.remote && draft.remote.version > baseVersion ? draft.remote : null,
+      remoteFailure: null,
       dismissedRemoteVersion:
         draft.dismissedRemoteVersion !== null && draft.dismissedRemoteVersion > baseVersion
           ? draft.dismissedRemoteVersion
@@ -738,6 +752,20 @@ export function settleSavedState(state: DocumentSessionSnapshot): DocumentSessio
   };
 }
 
+/** Record a failed or missing remote read without touching the local draft. */
+export function markDraftRemoteFailure(
+  state: DocumentSessionSnapshot,
+  docId: string,
+  error: SessionError,
+): DocumentSessionSnapshot {
+  if (state.docId !== docId || state.draft.status !== 'open' || state.draft.docId !== docId)
+    return state;
+  return {
+    ...state,
+    draft: { ...state.draft, remoteFailure: error },
+  };
+}
+
 export function keepDraftOverRemote(state: DocumentSessionSnapshot): DocumentSessionSnapshot {
   if (state.draft.status !== 'open' || state.draft.remote === null) return state;
   if (state.draft.dismissedRemoteVersion === state.draft.remote.version) return state;
@@ -773,6 +801,7 @@ export function resetDraftFromDocument(
       revision: 0,
       save: { status: 'idle', operationId: null, submittedContent: null, error: null },
       remote: null,
+      remoteFailure: null,
       dismissedRemoteVersion: null,
     },
   };

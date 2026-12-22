@@ -696,7 +696,7 @@ test('plugin registers native agent tools and the web route against the same hom
     // document service as the UI API.
     assert.equal(kinds.length, 1);
     assert.equal(mockField<string>(kinds[0]!, 'action'), 'cospace-review');
-    assert.deepEqual(Object.keys(mockField<MockRecord>(kinds[0]!, 'verbs')), ['accept-all']);
+    assert.deepEqual(Object.keys(mockField<MockRecord>(kinds[0]!, 'verbs')), []);
     assert.equal(providers.length, 1);
     const [skill] = await mockField<() => Promise<SkillCandidateMock[]>>(providers[0]!, 'list')();
     assert.ok(skill);

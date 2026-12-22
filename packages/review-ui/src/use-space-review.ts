@@ -38,6 +38,7 @@ import {
   selectEditingContent,
   selectError,
   selectRemoteContent,
+  selectRemoteFailure,
   selectRemoteKept,
   selectRemoteVersion,
   selectSuggestions,
@@ -285,6 +286,7 @@ export function useSpaceReview(
   const remoteVersion = selectRemoteVersion(view);
   const remoteContent = selectRemoteContent(view);
   const remoteKept = selectRemoteKept(view);
+  const remoteFailure = selectRemoteFailure(view);
   const editInitialContent = selectEditingContent(view);
   const sessionError = selectError(view);
   const error = sessionError ? errorText(sessionError.cause, latest.current.t) : '';
@@ -470,6 +472,8 @@ export function useSpaceReview(
 
   const keepEditDraft = () => store.controller?.keepEditDraft();
 
+  const discardEditDraft = () => store.controller?.discardEditDraft() ?? false;
+
   const dismissEditSaveError = () => {
     store.controller?.dismissEditSaveError();
     setMessage('');
@@ -532,7 +536,9 @@ export function useSpaceReview(
     remoteVersion,
     remoteContent,
     remoteKept,
+    remoteFailure,
     keepEditDraft,
+    discardEditDraft,
     editSaveState,
     editInitialContent,
     dismissEditSaveError,

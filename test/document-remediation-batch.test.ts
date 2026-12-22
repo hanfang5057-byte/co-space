@@ -35,6 +35,8 @@ const renameEntry = `
     if (method === 'listDocuments') return [summary];
     if (method === 'readDocument') return structuredClone(window.__doc);
     if (method === 'updateDocument') {
+      if (args.baseVersion !== window.__doc.version)
+        throw Object.assign(new Error('Document changed'), {code: 'VERSION_CONFLICT'});
       window.__updates.push(structuredClone(args));
       window.__doc.content = args.content;
       window.__doc.version = args.baseVersion + 1;
@@ -96,7 +98,7 @@ test(
       assert.match(preview, /home\.renameWillReplace/);
       assert.match(preview, /home\.renameBodyUnchanged/);
 
-      const tooLong = 'a'.repeat(101);
+      const tooLong = '😀'.repeat(101);
       await setInput(page, tooLong);
       await until(
         async () =>
@@ -143,6 +145,45 @@ test(
         'the rename dialog did not close on cancel',
       );
       assert.equal(await page.evaluate('window.__updates.length'), 1);
+
+      // Another window changes the H1 to a titleless document while this dialog
+      // is open. Saving the stale preview must not silently insert into the new
+      // version; the dialog refreshes and asks for confirmation again.
+      await click(page, '[aria-label="tree.renameDocument"]');
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(`Boolean(document.querySelector('.space-tree-dialog input'))`),
+          ),
+        'the rename dialog did not reopen for the cross-window case',
+      );
+      await setInput(page, 'Cross title');
+      await page.evaluate(
+        `window.__doc = {...window.__doc, content: 'Body without title', version: window.__doc.version + 1, revision: window.__doc.version + 1}`,
+      );
+      await click(page, '.space-tree-dialog .space-dialog-actions .is-primary');
+      await until(
+        async () =>
+          String(
+            await page.evaluate(`document.querySelector('.space-tree-dialog')?.textContent || ''`),
+          ).includes('home.renameRefreshed'),
+        'the stale rename preview was not refreshed after the version conflict',
+      );
+      assert.equal(await page.evaluate('window.__updates.length'), 1);
+      const refreshed = String(
+        await page.evaluate(`document.querySelector('.space-tree-dialog')?.textContent || ''`),
+      );
+      assert.match(refreshed, /home\.renameWillInsert/);
+      await click(page, '.space-tree-dialog .space-dialog-actions .is-primary');
+      await until(
+        async () => Number(await page.evaluate('window.__updates.length')) === 2,
+        'the refreshed rename preview was not saved',
+      );
+      const crossUpdated = JSON.parse(
+        String(await page.evaluate('JSON.stringify(window.__updates[1])')),
+      ) as { content: string; baseVersion: number };
+      assert.equal(crossUpdated.content, '# Cross title\n\nBody without title');
+      assert.equal(crossUpdated.baseVersion, 4);
 
       // An annotated document explains the lock before showing any input.
       await page.evaluate(

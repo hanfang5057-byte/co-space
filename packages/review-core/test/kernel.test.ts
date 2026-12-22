@@ -173,12 +173,12 @@ test('kernel source has no host or storage dependencies', async () => {
     assert.doesNotMatch(source, /DatabaseSync|indexedDB|chrome\./, path.relative(root, file));
   }
   const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  // `@cospace/id` is the one runtime dependency: compact IDs are generated inside
-  // the kernel. Storage, host, transport and UI packages must stay out.
+  // Runtime dependencies stay pure: compact IDs and the shared plain-text title
+  // contract. Storage, host, transport and UI packages must stay out.
   assert.deepEqual(
     Object.keys(manifest.dependencies ?? {}).sort(),
-    ['@cospace/id'],
-    'kernel runtime may only depend on the pure id package',
+    ['@cospace/document-title', '@cospace/id'],
+    'kernel runtime may only depend on pure shared packages',
   );
 });
 

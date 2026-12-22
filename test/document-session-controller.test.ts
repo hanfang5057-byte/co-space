@@ -15,6 +15,7 @@ import {
   selectEditSaveState,
   selectEditing,
   selectError,
+  selectRemoteFailure,
   selectRemoteVersion,
   selectSyncError,
   type DocumentSessionSnapshot,
@@ -805,7 +806,7 @@ test('the change feed reloads newer revisions, ignores duplicates, and recovers 
   assert.equal(server.subscriberCount(), 0, 'dispose releases the change subscription');
 });
 
-test('a remote deletion clears the draft and reports DOCUMENT_NOT_FOUND once', async () => {
+test('a remote deletion keeps the draft until the user explicitly discards it', async () => {
   const server = new FakeReviewServer();
   let current: ReviewDocument | null = documentFixture({
     id: 'doc-1',
@@ -824,17 +825,51 @@ test('a remote deletion clears the draft and reports DOCUMENT_NOT_FOUND once', a
   assert.equal(await controller.reload(), null);
   await microtasks();
   let snapshot = controller.getSnapshot();
+  assert.equal(snapshot.load.status, 'ready');
+  assert.equal(snapshot.draft.status, 'open');
+  assert.equal(snapshot.draft.status === 'open' ? snapshot.draft.content : '', 'unsaved');
+  assert.equal(
+    snapshot.draft.status === 'open' ? snapshot.draft.remoteFailure?.code : '',
+    'DOCUMENT_NOT_FOUND',
+  );
+  assert.deepEqual(deleted, [], 'a protected draft must not navigate away by itself');
+  assert.equal(selectError(snapshot), null);
+
+  // Only the explicit discard closes the protected draft and surfaces the
+  // deleted document state.
+  assert.equal(await controller.discardEditDraftAndReload(), true);
+  await microtasks();
+  snapshot = controller.getSnapshot();
   assert.equal(snapshot.load.status, 'error');
   assert.equal(
     snapshot.load.status === 'error' ? snapshot.load.error.code : '',
     'DOCUMENT_NOT_FOUND',
   );
   assert.equal(snapshot.draft.status, 'closed');
-  assert.equal(selectError(snapshot)?.code, 'DOCUMENT_NOT_FOUND');
   assert.deepEqual(deleted, ['doc-1']);
-  controller.dismissError();
-  snapshot = controller.getSnapshot();
-  assert.equal(selectError(snapshot), null);
+  controller.dispose();
+});
+
+test('a failed remote refresh keeps the draft local and can be discarded without deleting the document', async () => {
+  const server = new FakeReviewServer();
+  const current = documentFixture({ id: 'doc-1', version: 0, content: 'base' });
+  server.on('readDocument', () => cloneDocument(current));
+  const controller = makeController(server);
+  await controller.openDocument('doc-1');
+  controller.startEditing();
+  controller.updateDraft('unsaved');
+  server.on('readDocument', () => {
+    throw Object.assign(new Error('offline'), { code: 'REQUEST_FAILED' });
+  });
+  await assert.rejects(controller.reload(), /offline/);
+  const snapshot = controller.getSnapshot();
+  assert.equal(snapshot.draft.status === 'open' ? snapshot.draft.content : '', 'unsaved');
+  assert.equal(selectRemoteFailure(snapshot)?.code, 'REQUEST_FAILED');
+  assert.equal(selectSyncError(snapshot)?.code, 'REQUEST_FAILED');
+  assert.equal(selectDocument(snapshot)?.content, 'base');
+  assert.equal(controller.discardEditDraft(), true);
+  assert.equal(controller.getSnapshot().draft.status, 'closed');
+  assert.equal(selectDocument(controller.getSnapshot())?.content, 'base');
   controller.dispose();
 });
 

@@ -22,6 +22,7 @@ import {
   selectEditDirty,
   selectEditSaveError,
   selectError,
+  selectRemoteFailure,
   selectRemoteVersion,
   selectSuggestions,
 } from '../packages/review-ui/src/document-session-state.ts';
@@ -267,6 +268,129 @@ test('two controller surfaces stay consistent through the real kernel and change
   } finally {
     first.dispose();
     second.dispose();
+    host.close();
+    services.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a real two-window draft survives missing or failed remote reads until explicit discard', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-draft-recovery-'));
+  const services = createServices(home);
+  const host = createHostApi({
+    kernel: services.kernel,
+    prompt: async () => ({ accepted: true }),
+    resolveTarget: async () => ({ sessionId: 'session-1' }),
+  });
+  let failNextRead = false;
+  const makeApi = (): ReviewApi =>
+    createReviewApi({
+      request: async <K extends ReviewApiMethod>(
+        method: K,
+        args: ReviewApiRequestMap[K],
+      ): Promise<ReviewApiResultMap[K]> => {
+        if (method === 'readDocument' && failNextRead) {
+          failNextRead = false;
+          throw Object.assign(new Error('offline'), { code: 'REQUEST_FAILED' });
+        }
+        return host.dispatch(method, args);
+      },
+      subscribeChanges: (listener, onStatus) => {
+        onStatus?.('connected');
+        return services.subscribeChanges((event) => {
+          if (event.type === 'changed') {
+            listener({
+              type: 'changed',
+              documentId: event.documentId,
+              ...(typeof event.revision === 'number' ? { revision: event.revision } : {}),
+              ...(event.deleted ? { deleted: true } : {}),
+              kinds: event.kinds,
+            });
+          } else listener({ type: 'tree.changed', treeRevision: event.treeRevision });
+        });
+      },
+    });
+  let id = 0;
+  const deletedEvents: string[] = [];
+  const makeController = (
+    api: ReviewApi,
+    onDeleted: (docId: string) => void = () => {},
+  ): DocumentSessionController =>
+    createDocumentSessionController({
+      review: api,
+      getEnvironment: () => ({
+        sessionId: 'session-1',
+        canCopy: false,
+        canSend: false,
+        canCreate: false,
+        conversation: null,
+      }),
+      requestId: () => `draft-op-${++id}`,
+      enableChangeSync: true,
+      changeSync: { debounceMs: 0, isHidden: () => false },
+      onDocumentDeleted: onDeleted,
+      autosaveDelayMs: 0,
+    });
+  const first = makeController(makeApi(), (docId) => deletedEvents.push(docId));
+  const second = makeController(makeApi());
+  try {
+    const created = await host.dispatch('createDocument', {
+      content: 'original body',
+      operationId: 'draft-create',
+    });
+    const docId = created.id;
+    await first.openDocument(docId);
+    await second.openDocument(docId);
+    await waitFor(
+      () => selectDocument(first.getSnapshot())?.id === docId,
+      'the first window did not load the document',
+    );
+    assert.equal(first.startEditing(), true);
+    first.updateDraft('local draft to keep');
+    assert.equal(selectEditDirty(first.getSnapshot()), true);
+
+    // A failed refresh keeps the draft and reports a recoverable remote state.
+    failNextRead = true;
+    await assert.rejects(first.reload(), /offline/);
+    let snapshot = first.getSnapshot();
+    assert.equal(
+      snapshot.draft.status === 'open' ? snapshot.draft.content : '',
+      'local draft to keep',
+    );
+    assert.equal(selectRemoteFailure(snapshot)?.code, 'REQUEST_FAILED');
+    assert.equal(selectEditDirty(snapshot), true);
+
+    // The other window deletes the document; the editor keeps the local text.
+    await makeApi().request('deleteDocument', { docId, operationId: 'draft-delete' });
+    await waitFor(
+      () => selectRemoteFailure(first.getSnapshot())?.code === 'DOCUMENT_NOT_FOUND',
+      'the first window did not record the remote deletion',
+    );
+    snapshot = first.getSnapshot();
+    assert.equal(snapshot.load.status, 'ready');
+    assert.equal(
+      snapshot.draft.status === 'open' ? snapshot.draft.content : '',
+      'local draft to keep',
+    );
+    assert.equal(selectDocument(snapshot)?.content, 'original body');
+    assert.deepEqual(deletedEvents, [], 'the protected draft must not navigate away');
+    await assert.rejects(first.saveDraft({ showError: true }), /./);
+    const protectedDraft = first.getSnapshot().draft;
+    assert.equal(
+      protectedDraft.status === 'open' ? protectedDraft.content : '',
+      'local draft to keep',
+    );
+    assert.equal(first.discardEditDraft(), true);
+    assert.equal(first.getSnapshot().draft.status, 'closed');
+    await first.reload().catch(() => null);
+    await waitFor(
+      () => first.getSnapshot().load.status === 'error',
+      'the deleted document state did not surface after explicit discard',
+    );
+    assert.deepEqual(deletedEvents, [docId]);
+    second.dispose();
+  } finally {
+    first.dispose();
     host.close();
     services.close();
     rmSync(home, { recursive: true, force: true });

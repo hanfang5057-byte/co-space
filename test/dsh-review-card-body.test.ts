@@ -33,13 +33,36 @@ const cardEntry = `
   window.__failRead = false;
   window.__failSidebar = false;
   window.__acts = [];
+  window.__approvals = [];
   window.__sidebarCalls = [];
   window.__pageCalls = [];
   window.__changeListeners = [];
-  const request = async (method) => {
+  const request = async (method, args) => {
     if (method === 'readDocument') {
       if (window.__failRead) throw Object.assign(new Error('offline'), {code: 'REQUEST_FAILED'});
       return structuredClone(window.__doc);
+    }
+    if (method === 'decideBatch') {
+      window.__approvals.push(structuredClone(args));
+      if (args.revision !== window.__doc.revision)
+        throw Object.assign(new Error('changed'), {code: 'VERSION_CONFLICT'});
+      const pending = new Set(window.__doc.suggestions.filter((item) => item.status === 'pending').map((item) => String(item.id)));
+      if (!args.suggestionIds.every((id) => pending.has(id)))
+        throw Object.assign(new Error('changed'), {code: 'DECISION_CONFLICT'});
+      const accepted = new Set(args.suggestionIds.map(String));
+      window.__doc = {
+        ...window.__doc,
+        version: window.__doc.version + 1,
+        revision: window.__doc.revision + 1,
+        suggestions: window.__doc.suggestions.filter((item) => !accepted.has(String(item.id))),
+      };
+      return {
+        id: 'doc-1',
+        version: window.__doc.version,
+        revision: window.__doc.revision,
+        results: args.suggestionIds.map((id) => ({id, status: 'accepted', version: window.__doc.version})),
+        document: structuredClone(window.__doc),
+      };
     }
     return {};
   };
@@ -65,7 +88,7 @@ const cardEntry = `
   const Body = createReviewCardBody({adapter, t});
   createRoot(document.getElementById('root')).render(
     <Body
-      proposal={{details: {docId: 'doc-1', suggestionIds: ['s1', 's2', 's3', 's4', 's5']}}}
+      proposal={{cardId: 'card-1', details: {docId: 'doc-1', suggestionIds: ['s1', 's2', 's3', 's4', 's5']}}}
       act={async (action) => {
         window.__acts.push(action);
         return {status: 'settled', decision: {phase: 'accepted'}};
@@ -130,7 +153,8 @@ test(
         /card\.acceptCount:.*3/,
       );
 
-      // A change between confirmation and submission forces a fresh review.
+      // A change between confirmation and submission must make the transaction
+      // fail atomically, keep the new state, and require a fresh confirmation.
       await page.evaluate(
         `window.__doc = {...window.__doc, version: 3, revision: 3, suggestions: window.__doc.suggestions.filter((item) => ['s3','s4'].includes(item.id))}`,
       );
@@ -142,7 +166,14 @@ test(
           ).includes('card.changed'),
         'the card did not ask for reconfirmation after the document changed',
       );
-      assert.equal(await page.evaluate('window.__acts.length'), 0);
+      assert.equal(await page.evaluate('window.__approvals.length'), 1);
+      const rejected = JSON.parse(
+        String(await page.evaluate('JSON.stringify(window.__approvals[0])')),
+      );
+      assert.equal(rejected.revision, 2);
+      assert.deepEqual(rejected.suggestionIds, ['s3', 's4', 's5']);
+      assert.equal(await page.evaluate('window.__doc.content'), undefined);
+      assert.equal(await page.evaluate('window.__doc.version'), 3);
       await until(
         async () =>
           Number(
@@ -152,8 +183,21 @@ test(
       );
       await page.evaluate(`document.querySelector('.space-card-large-primary').click()`);
       await until(
-        async () => Number(await page.evaluate('window.__acts.length')) === 1,
+        async () => Number(await page.evaluate('window.__approvals.length')) === 2,
         'the confirmed accept was not sent',
+      );
+      const approved = JSON.parse(
+        String(await page.evaluate('JSON.stringify(window.__approvals[1])')),
+      );
+      assert.equal(approved.revision, 3);
+      assert.deepEqual(approved.suggestionIds, ['s3', 's4']);
+      assert.equal(await page.evaluate('window.__acts.length'), 0);
+      await until(
+        async () =>
+          Number(
+            await page.evaluate(`document.querySelectorAll('.space-card-change-details').length`),
+          ) === 0,
+        'the accepted suggestions stayed actionable',
       );
 
       // A failed sidebar open stays visible and offers retry and full-page entry.

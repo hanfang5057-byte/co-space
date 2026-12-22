@@ -352,5 +352,12 @@
   "card.retry": "重试",
   "card.openInPage": "在完整页面打开",
   "card.expected": "当前文字",
-  "card.replacement": "建议文字"
+  "card.replacement": "建议文字",
+  "edit.titleInvalid": "文档标题必须是一行纯文本。",
+  "home.renameRefreshed": "确认期间文档发生了变化。已刷新预览，请重新核对并再次确认。",
+  "edit.remoteDeleted": "该文档已被删除或不再可用。草稿仍保留在当前页面，离开前请先复制。",
+  "edit.remoteUnavailable": "无法载入最新文档。草稿仍保留在当前页面，可重试载入或复制全文。",
+  "edit.retryLoad": "重试载入",
+  "edit.discardDraft": "丢弃草稿",
+  "edit.discardDraftDescription": "丢弃当前页面未保存的草稿？此操作无法撤销。"
 }

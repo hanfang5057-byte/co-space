@@ -439,6 +439,7 @@ export function SpaceReviewSurface({
     setDiscardError('');
     setDraftCopyState('');
   }, [review.editSaveError]);
+  const remoteDeleted = review.remoteFailure?.code === 'DOCUMENT_NOT_FOUND';
   const copyDraft = async () => {
     try {
       const text =
@@ -945,15 +946,17 @@ export function SpaceReviewSurface({
               >
                 {t('edit.copyDraft')}
               </button>
-              <button
-                type="button"
-                disabled={review.editSaveState === 'saving'}
-                onClick={() => {
-                  void review.persistEdit({ showError: true }).catch(() => {});
-                }}
-              >
-                {t('edit.retrySave')}
-              </button>
+              {!remoteDeleted && (
+                <button
+                  type="button"
+                  disabled={review.editSaveState === 'saving'}
+                  onClick={() => {
+                    void review.persistEdit({ showError: true }).catch(() => {});
+                  }}
+                >
+                  {t('edit.retrySave')}
+                </button>
+              )}
               <button type="button" autoFocus onClick={review.dismissEditSaveError}>
                 {t('edit.keepEditing')}
               </button>
@@ -964,7 +967,9 @@ export function SpaceReviewSurface({
           }
         >
           <p role="alert">{review.editSaveError}</p>
-          <p className="space-muted">{t('edit.saveErrorKeepEditing')}</p>
+          <p className="space-muted">
+            {remoteDeleted ? t('edit.remoteDeleted') : t('edit.saveErrorKeepEditing')}
+          </p>
           {draftCopyState && (
             <p role="status">
               {draftCopyState === 'copied' ? t('edit.draftCopied') : t('edit.copyFailed')}
