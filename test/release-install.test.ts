@@ -665,3 +665,40 @@ test('retained native installation must reject damaged bytes, altered host and b
   writeFileSync(file, JSON.stringify(manifest));
   assert.throws(probe, /MCP initialization failed/);
 });
+
+test('DSH version set, bump, check and sync cover install commands', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'dsh-intent-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = 'scripts/dsh-release-intent.mts';
+  for (const file of [
+    script,
+    'scripts/compare-semver.mts',
+    'scripts/sync-install-commands.mts',
+    'release/npm-version.json',
+    'adapters/dsh/package.json',
+    'adapters/dsh/adapter.json',
+    'package-lock.json',
+    ...SURFACES,
+  ]) {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), readFileSync(path.join(root, file)));
+  }
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: 'utf8' });
+  const file = path.join(dir, 'adapters/dsh/README.md');
+  for (const [version, ...args] of [
+    ['99.0.0', 'set', '99.0.0'],
+    ['99.0.1', 'bump'],
+  ] as const) {
+    const result = run(...args);
+    assert.equal(result.status, 0, result.stderr);
+    const text = readFileSync(file, 'utf8');
+    assert.ok(text.includes(commandFor(version)));
+    assert.ok(text.includes('@<version>'));
+    writeFileSync(file, text.replace(commandFor(version), commandFor('0.0.1')));
+    assert.equal(run('check').status, 1);
+    assert.equal(run('sync').status, 0);
+    assert.equal(readFileSync(file, 'utf8'), text);
+    assert.equal(run('check').status, 0);
+  }
+});

@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions, nextPatchVersion, parseVersion } from './compare-semver.mts';
 
+import { SURFACES, pinInstallCommands, reviewInstallCommands } from './sync-install-commands.mts';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const markerPath = 'release/npm-version.json';
 const packagePath = 'adapters/dsh/package.json';
@@ -45,7 +47,15 @@ async function plan(version: string): Promise<Edit[]> {
       left.localeCompare(right),
     ),
   );
+  const installEdits: Edit[] = [];
+  for (const relative of SURFACES) {
+    const before = await read(relative);
+    if (reviewInstallCommands(before, version).missing)
+      throw new Error(`${relative}: missing install command`);
+    installEdits.push([relative, pinInstallCommands(before, version)]);
+  }
   return [
+    ...installEdits,
     [markerPath, `${JSON.stringify({ version }, null, 2)}\n`],
     [packagePath, `${JSON.stringify(pkg, null, 2)}\n`],
     [adapterPath, `${JSON.stringify(adapter, null, 2)}\n`],
@@ -63,7 +73,12 @@ async function check(): Promise<void> {
   const problems = [];
   for (const [relative, expected] of await plan(version)) {
     try {
-      const actualValue: unknown = JSON.parse(await read(relative));
+      const actual = await read(relative);
+      if (SURFACES.includes(relative)) {
+        if (actual !== expected) problems.push(relative);
+        continue;
+      }
+      const actualValue: unknown = JSON.parse(actual);
       const expectedValue: unknown = JSON.parse(expected);
       if (!isDeepStrictEqual(actualValue, expectedValue)) problems.push(relative);
     } catch {

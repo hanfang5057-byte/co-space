@@ -4,6 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareVersions, nextPatchVersion } from './compare-semver.mts';
 
+import {
+  renderMcpContractArtifacts,
+  MCP_CONTRACT_RELATIVE_PATH,
+  MCP_RUST_CONSTANTS_RELATIVE_PATH,
+} from './generate-mcp-contract.mts';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const markerPath = 'release/cospace-companion-version.json';
 const cargoManifestPath = 'apps/cospace-companion/Cargo.toml';
@@ -40,11 +46,14 @@ async function cargoVersion(): Promise<string> {
 }
 
 async function plan(version: string): Promise<Edit[]> {
+  const rendered = await renderMcpContractArtifacts(version);
   const crateManifest = await read(cargoManifestPath);
   const crateLock = await read(cargoLockPath);
   const lockEntry = /name = "cospace-companion"\r?\nversion = "[^"]+"/.exec(crateLock)?.[0] ?? '';
   const lockNewline = lockEntry.includes('\r\n') ? '\r\n' : '\n';
   return [
+    [MCP_CONTRACT_RELATIVE_PATH, rendered.contractText],
+    [MCP_RUST_CONSTANTS_RELATIVE_PATH, rendered.rustText],
     // The crate version is the Companion's user-visible version, so it follows
     // the marker too; `check:companion-skill` compares the two.
     [
@@ -108,10 +117,10 @@ async function setVersion(next: string): Promise<void> {
   }
   console.log(
     initializing
-      ? `Companion release intent initialized at ${next}; crate surfaces synchronized.`
+      ? `Companion release intent initialized at ${next}; version surfaces synchronized.`
       : next === current
-        ? `Companion release intent remains ${next}; crate surfaces synchronized.`
-        : `Companion release intent ${current} -> ${next}; crate surfaces synchronized.`,
+        ? `Companion release intent remains ${next}; version surfaces synchronized.`
+        : `Companion release intent ${current} -> ${next}; version surfaces synchronized.`,
   );
 }
 
