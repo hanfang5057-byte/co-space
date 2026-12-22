@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHostApi } from '../packages/host-api/src/index.ts';
+import { REVIEW_CARD_ACTION, createReviewCardKind } from '../adapters/dsh/server/review-card.ts';
 import { createServices } from './support/node-services.ts';
 
 test('a batch approval is bound to the confirmed revision and exact pending suggestion IDs', async () => {
@@ -125,6 +126,81 @@ test('a batch approval is bound to the confirmed revision and exact pending sugg
       operationId: 'approval-confirmed-snapshot',
     });
     assert.deepEqual(replay, approved, 'a retried approval replays without deciding twice');
+  } finally {
+    host.close();
+    services.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the DSH card action carries its confirmed snapshot through the real host API and records acceptance', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'cospace-card-approval-'));
+  const services = createServices(home);
+  const host = createHostApi({
+    kernel: services.kernel,
+    prompt: async () => ({ accepted: true }),
+    resolveTarget: async () => ({ sessionId: 'session-1' }),
+  });
+  try {
+    const created = await host.dispatch('createDocument', {
+      content: 'one two three',
+      operationId: 'card-approval-create',
+    });
+    const docId = created.id;
+    const first = services.kernel.propose({
+      docId,
+      baseVersion: 0,
+      from: 0,
+      to: 3,
+      expected: 'one',
+      replacement: 'ONE',
+      operationId: 'card-approval-propose-1',
+    });
+    const second = services.kernel.propose({
+      docId,
+      baseVersion: 0,
+      from: 4,
+      to: 7,
+      expected: 'two',
+      replacement: 'TWO',
+      operationId: 'card-approval-propose-2',
+    });
+    const ids = [String(first.suggestion.id), String(second.suggestion.id)];
+    const before = await host.dispatch('readDocument', { docId });
+    assert.ok(before);
+    const recorded: Array<{ phase?: string; data?: unknown }> = [];
+    const kind = createReviewCardKind({
+      space: { decideBatch: (input) => host.dispatch('decideBatch', input) },
+      record: (_agent, decision) => recorded.push(decision),
+    });
+    const proposal = {
+      cardId: 'card-1',
+      action: REVIEW_CARD_ACTION,
+      details: { docId, suggestionIds: ids },
+    };
+    const result = await kind.act({}, proposal, 'accept-all', {
+      revision: before.revision!,
+      suggestionIds: ids,
+    });
+    assert.equal(result.status, 'settled');
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0]!.phase, 'accepted');
+    assert.deepEqual(recorded[0]!.data, { docId, accepted: 2, failed: 0 });
+    const after = await host.dispatch('readDocument', { docId });
+    assert.equal(after?.content, 'ONE TWO three');
+    assert.equal(after?.title, 'ONE TWO three');
+    assert.equal(after?.suggestions.length, 0);
+
+    // A stale payload is refused without a record and without any write.
+    const stale = await kind.act({}, proposal, 'accept-all', {
+      revision: before.revision! + 10,
+      suggestionIds: ids,
+    });
+    assert.equal(stale.status, 'refused');
+    assert.equal(recorded.length, 1);
+    const unchanged = await host.dispatch('readDocument', { docId });
+    assert.equal(unchanged?.content, after?.content);
+    assert.equal(unchanged?.revision, after?.revision);
   } finally {
     host.close();
     services.close();

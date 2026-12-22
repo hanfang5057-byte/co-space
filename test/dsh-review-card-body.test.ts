@@ -37,34 +37,28 @@ const cardEntry = `
   window.__sidebarCalls = [];
   window.__pageCalls = [];
   window.__changeListeners = [];
-  const request = async (method, args) => {
+  const request = async (method) => {
     if (method === 'readDocument') {
       if (window.__failRead) throw Object.assign(new Error('offline'), {code: 'REQUEST_FAILED'});
       return structuredClone(window.__doc);
     }
-    if (method === 'decideBatch') {
-      window.__approvals.push(structuredClone(args));
-      if (args.revision !== window.__doc.revision)
-        throw Object.assign(new Error('changed'), {code: 'VERSION_CONFLICT'});
-      const pending = new Set(window.__doc.suggestions.filter((item) => item.status === 'pending').map((item) => String(item.id)));
-      if (!args.suggestionIds.every((id) => pending.has(id)))
-        throw Object.assign(new Error('changed'), {code: 'DECISION_CONFLICT'});
-      const accepted = new Set(args.suggestionIds.map(String));
-      window.__doc = {
-        ...window.__doc,
-        version: window.__doc.version + 1,
-        revision: window.__doc.revision + 1,
-        suggestions: window.__doc.suggestions.filter((item) => !accepted.has(String(item.id))),
-      };
-      return {
-        id: 'doc-1',
-        version: window.__doc.version,
-        revision: window.__doc.revision,
-        results: args.suggestionIds.map((id) => ({id, status: 'accepted', version: window.__doc.version})),
-        document: structuredClone(window.__doc),
-      };
-    }
     return {};
+  };
+  const approve = async (action, payload) => {
+    window.__acts.push(structuredClone({action, payload}));
+    if (action !== 'accept-all') return {status: 'refused', reason: 'unavailable'};
+    window.__approvals.push(structuredClone(payload));
+    if (payload.revision !== window.__doc.revision) return {status: 'refused', reason: 'changed'};
+    const pending = new Set(window.__doc.suggestions.filter((item) => item.status === 'pending').map((item) => String(item.id)));
+    if (!payload.suggestionIds.every((id) => pending.has(id))) return {status: 'refused', reason: 'changed'};
+    const accepted = new Set(payload.suggestionIds.map(String));
+    window.__doc = {
+      ...window.__doc,
+      version: window.__doc.version + 1,
+      revision: window.__doc.revision + 1,
+      suggestions: window.__doc.suggestions.filter((item) => !accepted.has(String(item.id))),
+    };
+    return {status: 'settled', decision: {phase: 'accepted', data: {docId: 'doc-1', accepted: payload.suggestionIds.length, failed: 0}}};
   };
   const adapter = {
     reviewApi: {
@@ -89,10 +83,7 @@ const cardEntry = `
   createRoot(document.getElementById('root')).render(
     <Body
       proposal={{cardId: 'card-1', details: {docId: 'doc-1', suggestionIds: ['s1', 's2', 's3', 's4', 's5']}}}
-      act={async (action) => {
-        window.__acts.push(action);
-        return {status: 'settled', decision: {phase: 'accepted'}};
-      }}
+      act={approve}
     />,
   );
 `;
@@ -172,7 +163,6 @@ test(
       );
       assert.equal(rejected.revision, 2);
       assert.deepEqual(rejected.suggestionIds, ['s3', 's4', 's5']);
-      assert.equal(await page.evaluate('window.__doc.content'), undefined);
       assert.equal(await page.evaluate('window.__doc.version'), 3);
       await until(
         async () =>
@@ -191,7 +181,7 @@ test(
       );
       assert.equal(approved.revision, 3);
       assert.deepEqual(approved.suggestionIds, ['s3', 's4']);
-      assert.equal(await page.evaluate('window.__acts.length'), 0);
+      assert.equal(await page.evaluate('window.__acts.length'), 2);
       await until(
         async () =>
           Number(

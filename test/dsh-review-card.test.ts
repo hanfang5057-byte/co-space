@@ -27,25 +27,99 @@ interface SkillCandidate {
   locator: null;
 }
 
-test('the legacy card action cannot accept without a confirmed snapshot', async () => {
+test('the card action accepts only a confirmed revision and exact pending ID payload', async () => {
+  const calls: Array<{
+    docId: string;
+    revision: number;
+    suggestionIds: string[];
+    operationId: string;
+  }> = [];
   const recorded: unknown[] = [];
   const kind = createReviewCardKind({
+    space: {
+      decideBatch: async (input) => {
+        calls.push(input);
+        return { results: input.suggestionIds.map((id) => ({ id, status: 'accepted' })) };
+      },
+    },
     record: (_agent: unknown, decision: unknown) => recorded.push(decision),
   });
 
-  assert.deepEqual(Object.keys(kind.verbs), []);
-  const result = await kind.act({}, proposal(['s1', 's2']));
+  assert.deepEqual(Object.keys(kind.verbs), ['accept-all']);
+  const result = await kind.act({}, proposal(['s1', 's2']), 'accept-all', {
+    revision: 7,
+    suggestionIds: ['s1', 's2'],
+  });
 
   assert.equal(result.status, 'settled');
-  assert.equal(result.decision.phase, 'failed');
-  assert.deepEqual(result.decision.data, { docId: 'doc-1', accepted: 0, failed: 2 });
+  const decision = 'decision' in result ? result.decision : undefined;
+  assert.ok(decision);
+  assert.equal(decision.phase, 'accepted');
+  assert.deepEqual(decision.data, { docId: 'doc-1', accepted: 2, failed: 0 });
+  assert.equal(calls[0]!.docId, 'doc-1');
+  assert.equal(calls[0]!.revision, 7);
+  assert.deepEqual(calls[0]!.suggestionIds, ['s1', 's2']);
+  assert.equal(typeof calls[0]!.operationId, 'string');
   assert.equal(recorded.length, 1);
-  await kind.act({}, proposal(['s1']));
+
+  // A retried user action reuses the operation identity instead of deciding twice.
+  await kind.act({}, proposal(['s1', 's2']), 'accept-all', {
+    revision: 7,
+    suggestionIds: ['s1', 's2'],
+  });
+  assert.equal(calls[1]!.operationId, calls[0]!.operationId);
   assert.equal(recorded.length, 2);
 });
 
+test('legacy or malformed card actions are refused without writing or recording', async () => {
+  let calls = 0;
+  const recorded: unknown[] = [];
+  const kind = createReviewCardKind({
+    space: {
+      decideBatch: async () => {
+        calls += 1;
+        return [];
+      },
+    },
+    record: (_agent: unknown, decision: unknown) => recorded.push(decision),
+  });
+
+  for (const [verb, payload] of [
+    ['accept-all', undefined],
+    ['accept-all', { revision: 7, suggestionIds: ['s1'], extra: true }],
+    ['accept-all', { revision: 7, suggestionIds: [] }],
+    ['accept-all', { revision: 7, suggestionIds: ['s1', 'unknown'] }],
+    ['accept-all', { revision: -1, suggestionIds: ['s1'] }],
+    ['other', { revision: 7, suggestionIds: ['s1'] }],
+  ] as const) {
+    const result = await kind.act({}, proposal(['s1', 's2']), verb, payload);
+    assert.equal(result.status, 'refused');
+  }
+  assert.equal(calls, 0);
+  assert.equal(recorded.length, 0);
+});
+
+test('a changed snapshot refuses the action without recording a closed decision', async () => {
+  const recorded: unknown[] = [];
+  const kind = createReviewCardKind({
+    space: {
+      decideBatch: async () => {
+        throw Object.assign(new Error('changed'), { code: 'VERSION_CONFLICT' });
+      },
+    },
+    record: (_agent: unknown, decision: unknown) => recorded.push(decision),
+  });
+  const result = await kind.act({}, proposal(['s1', 's2']), 'accept-all', {
+    revision: 3,
+    suggestionIds: ['s1'],
+  });
+  assert.equal(result.status, 'refused');
+  assert.equal(result.reason, 'changed');
+  assert.equal(recorded.length, 0);
+});
+
 test('details reject cards without suggestions and extra fields', () => {
-  const kind = createReviewCardKind({ record: () => {} });
+  const kind = createReviewCardKind({ space: { decideBatch: async () => [] }, record: () => {} });
   assert.equal(kind.details.safeParse({ docId: 'doc-1', suggestionIds: [] }).success, false);
   assert.equal(
     kind.details.safeParse({ docId: 'doc-1', suggestionIds: ['s'], extra: true }).success,
@@ -102,7 +176,7 @@ test('registration wires the kind and a model-only skill that states the fence',
     },
   };
 
-  registerReviewCard(ctx);
+  registerReviewCard(ctx, { space: { decideBatch: async () => [] } });
 
   const definition = registered[0];
   assert.ok(definition);

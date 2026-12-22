@@ -44,8 +44,10 @@ const entry = `
     }
     const ids = proposals.map((item) => String(item.suggestion.id));
     window.__ids = ids;
-    const request = async (method, args, options) => {
-      if (method === 'decideBatch' && window.__raceOnce) {
+    const request = async (method, args, options) => host.dispatch(method, args, options);
+    const approve = async (action, payload) => {
+      if (action !== 'accept-all') return {status: 'refused', reason: 'unavailable'};
+      if (window.__raceOnce) {
         window.__raceOnce = false;
         await host.dispatch('decide', {
           docId,
@@ -54,7 +56,24 @@ const entry = `
           operationId: 'real-card-race-other-window',
         });
       }
-      return host.dispatch(method, args, options);
+      try {
+        const result = await host.dispatch('decideBatch', {
+          docId,
+          revision: payload.revision,
+          suggestionIds: payload.suggestionIds,
+          operationId: 'real-card:' + payload.revision + ':' + payload.suggestionIds.join('.'),
+        });
+        const accepted = result.results.filter((item) => item.status === 'accepted').length;
+        return accepted === payload.suggestionIds.length
+          ? {status: 'settled', decision: {phase: 'accepted', data: {docId, accepted, failed: 0}}}
+          : {status: 'refused', reason: 'changed'};
+      } catch (error) {
+        const code = error && error.code;
+        return {
+          status: 'refused',
+          reason: code === 'VERSION_CONFLICT' || code === 'DECISION_CONFLICT' ? 'changed' : 'unavailable',
+        };
+      }
     };
     const reviewApi = createReviewApi({
       request,
@@ -72,7 +91,7 @@ const entry = `
     createRoot(document.getElementById('root')).render(
       <Body
         proposal={{cardId: 'real-card', details: {docId, suggestionIds: ids}}}
-        act={async () => ({status: 'settled', decision: {phase: 'accepted'}})}
+        act={approve}
       />,
     );
   })().catch((error) => {

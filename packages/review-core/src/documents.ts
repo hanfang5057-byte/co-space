@@ -1,7 +1,9 @@
 import { resolveCommentAnchor } from './comments.ts';
 import { canEditDocument } from './suggestions.ts';
 import {
+  decodeDocumentTitle,
   documentTitle,
+  encodeDocumentTitle,
   findDocumentTitle,
   MAX_DOCUMENT_TITLE_LENGTH,
   renameDocumentTitle,
@@ -10,7 +12,9 @@ import {
 import type { ReviewDocument, TreeOrderNode, Suggestion } from './model.ts';
 
 export {
+  decodeDocumentTitle,
   documentTitle,
+  encodeDocumentTitle,
   findDocumentTitle,
   MAX_DOCUMENT_TITLE_LENGTH,
   renameDocumentTitle,
@@ -33,7 +37,7 @@ export function normalizeDocumentContent({
     fail('INVALID_INPUT', 'Provide a title or Markdown content, not both');
   if (title !== undefined) {
     const value = validateDocumentTitle(title);
-    return `# ${value}\n\n\n`;
+    return `# ${encodeDocumentTitle(value)}\n\n\n`;
   }
   if (typeof content !== 'string') return fail('INVALID_INPUT', 'Markdown content must be text');
   return content;
@@ -45,10 +49,17 @@ export function nextTreeOrder(nodes: TreeOrderNode[], parentId: string | null = 
     .reduce((next, node) => Math.max(next, (node.sortOrder ?? -1) + 1), 0);
 }
 
+/** Re-derive the persisted display title from the shared content contract. */
+export function syncDocumentTitle(
+  document: Pick<ReviewDocument, 'id' | 'title' | 'content'>,
+): void {
+  document.title = documentTitle(document.content, document.title || document.id);
+}
+
 export function documentSummary(document: ReviewDocument) {
   return {
     id: document.id,
-    title: document.title ?? documentTitle(document.content, document.id),
+    title: documentTitle(document.content, document.title || document.id),
     version: document.version,
     revision: document.revision ?? document.version,
     pending: document.suggestions.filter((item) => ['pending', 'conflicted'].includes(item.status))
@@ -75,7 +86,7 @@ export function presentReviewDocument(document: ReviewDocument) {
     version: document.version,
     revision: document.revision ?? document.version,
     content: document.content,
-    title: document.title ?? documentTitle(document.content, document.id),
+    title: documentTitle(document.content, document.title || document.id),
     createdAt: document.createdAt || null,
     updatedAt: document.updatedAt || document.createdAt || null,
     suggestions: document.suggestions.filter((item) =>

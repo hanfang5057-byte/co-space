@@ -23,6 +23,7 @@ import {
   documentTitle,
   nextTreeOrder,
   presentReviewDocument,
+  syncDocumentTitle,
 } from './documents.ts';
 import { updateCollaborationInstructions } from './collaboration.ts';
 import { assertReviewStorage } from './storage-contract.ts';
@@ -255,6 +256,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
       payload('decide', input),
       (document) => {
         const result = applySuggestionDecision(document, input);
+        syncDocumentTitle(document);
         if (result.status === 'accepted') document.updatedAt = this.now();
         return result;
       },
@@ -285,6 +287,7 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
         }
         const outcome = evaluateSuggestionBatch(document, decisions);
         Object.assign(document, outcome.document);
+        syncDocumentTitle(document);
         return outcome.results;
       },
     );
@@ -303,10 +306,10 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
       payload('updateContent', input),
       (document) => {
         const result = updateDocumentContent(document, input);
-        if (!result.unchanged) {
-          document.title = documentTitle(document.content);
-          document.updatedAt = this.now();
-        }
+        // Historical rows may carry a stale title; a same-content rename still
+        // refreshes the single derived source of truth.
+        syncDocumentTitle(document);
+        if (!result.unchanged) document.updatedAt = this.now();
         return result;
       },
     );

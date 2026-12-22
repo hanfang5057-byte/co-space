@@ -195,6 +195,10 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
       };
     }, 'dsh-space: admitted review routes');
   });
-  registerReviewCard(ctx);
+  registerReviewCard(ctx, {
+    space: {
+      decideBatch: (input) => runtime.dispatchRaw('decideBatch', input),
+    },
+  });
   return runtime;
 }

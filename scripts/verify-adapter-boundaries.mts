@@ -164,7 +164,7 @@ export async function verifyAdapterBoundaries(
     readText('packages/storage-indexeddb/index.ts'),
   ]);
   assert.match(dshEntry, /createToolSpecs\(runtime\.toolService/);
-  assert.match(dshEntry, /registerReviewCard\(ctx\)/);
+  assert.match(dshEntry, /registerReviewCard\(ctx,\s*\{\s*space:\s*\{/);
   assert.doesNotMatch(dshEntry, /kernel\.decideBatch/);
   assert.doesNotMatch(dshEntry, /runtime\.ensure\(\)/);
   assert.match(await readText('adapters/dsh/client/index.tsx'), /reviewApi\s*:\s*createReviewApi/);

@@ -34,6 +34,7 @@ export {
   documentSummary,
   selectReviewSuggestions,
   presentReviewDocument,
+  syncDocumentTitle,
 } from './src/documents.ts';
 export { updateCollaborationInstructions } from './src/collaboration.ts';
 export { ReviewKernel } from './src/kernel.ts';

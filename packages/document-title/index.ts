@@ -21,6 +21,37 @@ export function validateDocumentTitle(title: unknown): string {
   return value;
 }
 
+const ASCII_PUNCTUATION = new Set('!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~');
+
+/**
+ * Encode a plain-text title name as Markdown heading source that the shared
+ * editor round-trips. Only the forms that Markdown would reinterpret need
+ * escaping: backslashes, tildes, and a trailing closing-hash sequence.
+ */
+export function encodeDocumentTitle(value: string): string {
+  let encoded = '';
+  for (const char of value) {
+    if (char === '\\') encoded += '\\\\';
+    else if (char === '~') encoded += '\\~';
+    else encoded += char;
+  }
+  if (encoded.endsWith('#')) encoded = `${encoded.slice(0, -1)}\\#`;
+  return encoded;
+}
+
+/** Decode Markdown backslash escapes in a heading source back to plain text. */
+export function decodeDocumentTitle(source: string): string {
+  let decoded = '';
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index]!;
+    if (char === '\\' && index + 1 < source.length && ASCII_PUNCTUATION.has(source[index + 1]!)) {
+      decoded += source[index + 1]!;
+      index += 1;
+    } else decoded += char;
+  }
+  return decoded;
+}
+
 export interface DocumentTitleRange {
   /** UTF-16 offset of the `#` that starts the explicit document title. */
   from: number;
@@ -45,7 +76,7 @@ export function findDocumentTitle(content: string): DocumentTitleRange | null {
     if (line.trim() !== '') {
       const match = /^ {0,3}(#)[ \t]+(.*)$/.exec(line);
       if (!match) return null;
-      const title = match[2]!.trim();
+      const title = decodeDocumentTitle(match[2]!.trim());
       if (!title) return null;
       return { from: index + line.indexOf('#'), to: index + line.length, title };
     }
@@ -64,9 +95,10 @@ export function renameDocumentTitle(content: string, title: unknown): string {
   if (typeof content !== 'string') fail('UNSUPPORTED_SCHEMA', 'Document content must be text');
   const value = validateDocumentTitle(title);
   const range = findDocumentTitle(content);
-  if (range) return content.slice(0, range.from) + `# ${value}` + content.slice(range.to);
-  if (content.charCodeAt(0) === 0xfeff) return `\uFEFF# ${value}\n\n${content.slice(1)}`;
-  return `# ${value}\n\n${content}`;
+  const encoded = encodeDocumentTitle(value);
+  if (range) return content.slice(0, range.from) + `# ${encoded}` + content.slice(range.to);
+  if (content.charCodeAt(0) === 0xfeff) return `\uFEFF# ${encoded}\n\n${content.slice(1)}`;
+  return `# ${encoded}\n\n${content}`;
 }
 
 /** Display title; explicit titles round-trip their plain-text name verbatim. */
