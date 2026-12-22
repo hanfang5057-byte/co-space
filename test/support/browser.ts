@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -52,6 +52,8 @@ export async function until<T>(
 }
 
 export interface BrowserPage {
+  setColorScheme(value: 'light' | 'dark'): Promise<void>;
+  forceHover(selector: string, hover: boolean): Promise<void>;
   screenshot(width: number, height: number): Promise<Buffer>;
   evaluate(expression: string): Promise<unknown>;
   setViewport(width: number, height: number): Promise<void>;
@@ -62,6 +64,7 @@ export interface BrowserPage {
 export async function withBrowserPage(
   entry: string,
   run: (page: BrowserPage) => Promise<void>,
+  packaged?: { directory: string; html: string; files: string[] },
 ): Promise<void> {
   if (!chromeBinary) throw new Error('Chrome binary is unavailable');
   const dir = await mkdtemp(path.join(tmpdir(), 'cospace-page-'));
@@ -81,10 +84,16 @@ export async function withBrowserPage(
     const css = existsSync(path.join(dir, 'app.css'))
       ? '<link rel="stylesheet" href="/app.css">'
       : '';
-    await writeFile(
-      path.join(dir, 'index.html'),
-      `<div id="root"></div>${css}<script>window.__errors=[];window.addEventListener("error",(event)=>window.__errors.push(String(event.error && event.error.stack || event.message)));window.addEventListener("unhandledrejection",(event)=>window.__errors.push(String(event.reason && event.reason.stack || event.reason)));</script><script src="app.js"></script>`,
-    );
+    const bootstrap = `<script>window.__errors=[];window.addEventListener("error",(event)=>window.__errors.push(String(event.error && event.error.stack || event.message)));window.addEventListener("unhandledrejection",(event)=>window.__errors.push(String(event.reason && event.reason.stack || event.reason)));</script><script src="/app.js"></script>`;
+    // Install the simulated host before executing the packaged page's own scripts.
+    if (packaged) {
+      for (const file of packaged.files)
+        await copyFile(path.join(packaged.directory, file), path.join(dir, file));
+    }
+    const html = packaged
+      ? packaged.html.replace('<script', bootstrap + '<script')
+      : `<div id="root"></div>${css}${bootstrap}`;
+    await writeFile(path.join(dir, 'index.html'), html);
     const server = createServer(async (request, response) => {
       try {
         const name = decodeURIComponent(request.url === '/' ? '/index.html' : (request.url ?? '/'));
@@ -159,7 +168,11 @@ export async function withBrowserPage(
             );
           else
             resolve(
-              method === 'Runtime.evaluate' ? message.result.result.value : message.result.data,
+              method === 'Runtime.evaluate'
+                ? message.result.result.value
+                : method === 'Page.captureScreenshot'
+                  ? message.result.data
+                  : message.result,
             );
         };
         connected.addEventListener('message', handle);
@@ -172,6 +185,26 @@ export async function withBrowserPage(
         );
       });
     await run({
+      async setColorScheme(value) {
+        await command('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value }],
+        });
+      },
+      async forceHover(selector, hover) {
+        await command('CSS.disable', {});
+        if (!hover) return;
+        await command('DOM.enable', {});
+        await command('CSS.enable', {});
+        const { root } = (await command('DOM.getDocument', {})) as { root: { nodeId: number } };
+        const { nodeId } = (await command('DOM.querySelector', {
+          nodeId: root.nodeId,
+          selector,
+        })) as { nodeId: number };
+        await command('CSS.forcePseudoState', {
+          nodeId,
+          forcedPseudoClasses: ['hover'],
+        });
+      },
       evaluate: (expression) =>
         command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }),
       async setViewport(width, height) {

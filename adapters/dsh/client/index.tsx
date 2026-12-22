@@ -112,16 +112,11 @@ interface CommandScope extends EffectScope {
   sessions?: { binding(id: string): unknown };
 }
 interface DshContext {
-  get?(name: ServiceName): DshService | undefined;
-  sessions?: DshService;
-  uiWorkspace?: DshService;
-  workspaces?: DshService;
+  get(name: ServiceName): DshService | undefined;
   uiSession?: DshService;
   uiConversation?: DshService;
   sidebarRight?: DshService;
   sidebarRightTabs?: DshService;
-  layout?: DshService;
-  conversation?: DshService;
   locale: {
     bind(namespace: string): (key: string, vars?: Record<string, string | number>) => string;
     getSnapshot(): { active?: string };
@@ -136,38 +131,9 @@ interface DshContext {
   inject(names: ['inputTriggers'], callback: (scope: InputTriggerScope) => void): void;
   inject(names: ['commandUi', 'sessions'], callback: (scope: CommandScope) => void): void;
 }
-/**
- * Read one optional client service from the context property itself.
- *
- * Every reader stays lazy: a host with a service runtime throws
- * `cannot get property "<name>" without inject` for services the plugin did not
- * declare in `inject`, so only the host without a service lookup may reach them.
- */
-const directReaders: Record<ServiceName, (ctx: DshContext) => DshService | undefined> = {
-  sessions: (ctx) => ctx.sessions,
-  uiWorkspace: (ctx) => ctx.uiWorkspace,
-  workspaces: (ctx) => ctx.workspaces,
-  uiSession: (ctx) => ctx.uiSession,
-  uiConversation: (ctx) => ctx.uiConversation,
-  sidebarRight: (ctx) => ctx.sidebarRight,
-  sidebarRightTabs: (ctx) => ctx.sidebarRightTabs,
-  layout: (ctx) => ctx.layout,
-  conversation: (ctx) => ctx.conversation,
-};
-
-/**
- * Resolve one client service this plugin does not declare in `inject`.
- *
- * The context's own lookup answers for services the plugin is not activated on.
- * Reading the property instead throws on a host that has a service runtime, so
- * the property is only a fallback for a host without that lookup.
- * @param ctx - client plugin context.
- * @param name - service to resolve.
- * @returns The service when this page provides it, otherwise undefined.
- */
+/** Resolve one client service this plugin does not declare in `inject`. */
 function directService(ctx: DshContext, name: ServiceName): DshService | undefined {
-  if (typeof ctx.get === 'function') return ctx.get(name);
-  return directReaders[name](ctx);
+  return ctx.get(name);
 }
 type SendRequest = Parameters<NonNullable<ConversationBridge['send']>>[0];
 
@@ -301,7 +267,7 @@ function resolveDshCapabilities(ctx: DshContext, conversation: ConversationBridg
 /** Reveal the CoSpace page in the main panel; the page follows the shared store. */
 function selectSpacesPanel(ctx: DshContext): void {
   try {
-    const layout = ctx.get?.('layout');
+    const layout = ctx.get('layout');
     layout?.selectPanel?.('spaces');
   } catch {
     /* Navigation is best effort. */
@@ -316,7 +282,7 @@ function openSpaceDocument(ctx: DshContext, docId: string): boolean {
     sidebar.openResource(dshSpaceResourceFor(docId));
     return true;
   } catch {
-    const layout = ctx.get?.('layout');
+    const layout = ctx.get('layout');
     if (!layout?.selectPanel) return false;
     try {
       layout.selectPanel('spaces');

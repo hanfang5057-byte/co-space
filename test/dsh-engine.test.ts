@@ -9,17 +9,17 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(await readFile(path.join(root, 'adapters/dsh/package.json'), 'utf8'));
 const range = manifest.engines?.dsh ?? '';
 /**
- * Oldest DSH release this build supports. `0.2.3-alpha.1` and earlier have no
- * authenticated route policy or admitted Peer, which the review API relies on,
- * so the floor must never move below this version.
+ * Oldest DSH release this build supports. The plugin targets the 0.3.0 host
+ * line, starting with its first release candidate; older 0.2.x hosts are no
+ * longer supported.
  */
-const supportedDshFloor = '0.2.3-alpha.2';
+const supportedDshFloor = '0.3.0-rc.1';
 /**
  * Newest DSH release the plugin has been exercised against. The requirement
  * stays `>=<floor>`, so this records evidence rather than a ceiling; the install
  * surfaces must name the same release.
  */
-const verifiedDshUpperBound = '0.3.0-rc.1';
+const verifiedDshUpperBound = '0.3.0-rc.4';
 
 // DSH evaluates `engines.dsh` with semver.satisfies(version, range, { includePrerelease: true }).
 const satisfies = (version: string): boolean =>
@@ -31,31 +31,40 @@ test('the DSH engine requirement admits every host from the supported floor onwa
 
 test('the requirement accepts the verified hosts and every later release', () => {
   for (const version of [
-    '0.2.3-alpha.2',
-    '0.2.3-alpha.3',
-    '0.2.3-alpha.4',
-    '0.2.3',
-    '0.2.4-alpha.1',
-    '0.2.4',
+    supportedDshFloor,
+    '0.3.0-rc.2',
+    '0.3.0-rc.3',
     verifiedDshUpperBound,
     '0.3.0',
+    '0.3.1',
     '1.0.0',
   ]) {
     assert.equal(satisfies(version), true, `${version} should satisfy ${range}`);
   }
 });
 
-test('the requirement still rejects hosts older than the security floor', () => {
-  for (const version of ['0.2.3-alpha.1', '0.2.2', '0.2.2-rc.5', '0.1.15']) {
+test('the requirement rejects hosts older than the 0.3.0 release candidate', () => {
+  for (const version of [
+    '0.3.0-alpha.1',
+    '0.3.0-rc.0',
+    '0.2.4',
+    '0.2.3',
+    '0.2.3-alpha.4',
+    '0.2.3-alpha.2',
+    '0.2.3-alpha.1',
+    '0.2.2',
+    '0.2.2-rc.5',
+    '0.1.15',
+  ]) {
     assert.equal(
       satisfies(version),
       false,
-      `${version} predates authenticated review routes and must not satisfy ${range}`,
+      `${version} predates the supported 0.3.0 host line and must not satisfy ${range}`,
     );
   }
 });
 
-const retiredFloors = ['0.2.3-alpha.1', '0.2.2-rc.5'];
+const retiredFloors = ['0.2.3-alpha.2', '0.2.3-alpha.1', '0.2.2-rc.5'];
 
 test('every install surface advertises the same DSH floor', async () => {
   for (const file of [
@@ -92,4 +101,13 @@ test('every install surface names the same verified DSH release', async () => {
       `${file} must name the verified DSH release ${verifiedDshUpperBound}`,
     );
   }
+});
+
+test('the release host policy pins the supported floor and verified release', async () => {
+  const policy = JSON.parse(await readFile(path.join(root, 'release/dsh-hosts.json'), 'utf8')) as {
+    minimum: { version: string };
+    current: { version: string };
+  };
+  assert.equal(policy.minimum.version, supportedDshFloor);
+  assert.equal(policy.current.version, verifiedDshUpperBound);
 });

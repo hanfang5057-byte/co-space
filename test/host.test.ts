@@ -306,7 +306,7 @@ test('client bundle registers Space panel, picker action, and reference serializ
     tabTypes: MockRecord[] = [],
     opened: string[] = [],
     cardBodies: MockRecord[] = [];
-  const ctx = {
+  const ctx: MockRecord = {
     uiSession: { adapter: { current: {} } },
     actionCards: {
       register: (descriptor: MockRecord) => {
@@ -355,7 +355,7 @@ test('client bundle registers Space panel, picker action, and reference serializ
     locale: { bind: () => (key: string) => key, register: () => () => {} },
     sessions: {},
     conversation: {},
-    get: () => undefined,
+    get: (name: string) => ctx[name],
     inject: (_deps: string[], fn: (scope: unknown) => unknown) => fn(ctx),
     effect: (fn: () => unknown) => fn(),
   };
@@ -685,7 +685,7 @@ test('plugin registers native agent tools and the web route against the same hom
           body = value ?? '';
         },
       },
-      { admitted: true },
+      { principal: { kind: 'owner' } },
     );
     assert.equal(status, 200);
     assert.equal(JSON.parse(body!).result.content, '# In process');
