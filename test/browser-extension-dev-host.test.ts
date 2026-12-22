@@ -7,7 +7,7 @@ import {
   DEBUG_NATIVE_HOST_NAME,
   NATIVE_HOST_NAME,
   nativeHostNameFor,
-} from '../apps/agent-co-space/native-host-config.ts';
+} from '../apps/browser-extension/native-host-config.ts';
 import {
   DEBUG_NATIVE_HOST_MANIFEST,
   browserHostLocations,

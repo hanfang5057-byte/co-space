@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
   assess,
+  ciReleaseGate,
   validateDshClientBoundaryState,
   validateDshClientLoad,
+  verifyCompanionEvidence,
   verifyDshEvidence,
   writeDshEvidence,
 } from '../scripts/lib/release-acceptance.mts';
@@ -153,9 +156,12 @@ it('needs chromium', { skip: 'Chromium executable missing' }, () => {});`,
 
 test('release evidence requires a complete run of exactly the selected product', () => {
   const output = [
-    'host_relays_mcp_requests_to_the_browser_and_back',
-    'rust_companion_matches_the_reference_wire_contract',
-    'registering_another_browser_preserves_existing_origins',
+    'candidate_reports_version',
+    'candidate_initializes_mcp',
+    'candidate_doctor_matches',
+    'candidate_native_install',
+    'candidate_bridge_readback',
+    'candidate_native_cleanup',
   ]
     .map((name) => 'test ' + name + ' ... ok')
     .join('\n');
@@ -174,6 +180,377 @@ test('release evidence requires a complete run of exactly the selected product',
   assert.ok(!assess('companion', output, 0, '').passed);
   assert.ok(!assess('extension', output, 0, hash).passed);
 });
+
+test('Companion release gate requires a complete successful CI run for the exact commit', () => {
+  const commit = 'a'.repeat(40);
+  const run = (overrides: Record<string, unknown> = {}) => ({
+    databaseId: 10,
+    headSha: commit,
+    headBranch: 'main',
+    status: 'completed',
+    conclusion: 'success',
+    url: 'https://github.com/example/actions/runs/10',
+    ...overrides,
+  });
+  assert.deepEqual(ciReleaseGate([run()], { commit, branch: 'main' }), {
+    ready: true,
+    pending: false,
+    reason: 'complete',
+    run: { id: 10, url: 'https://github.com/example/actions/runs/10' },
+  });
+  assert.equal(ciReleaseGate([], { commit, branch: 'main' }).reason, 'ci_missing');
+  assert.equal(
+    ciReleaseGate([run({ headSha: 'b'.repeat(40) })], { commit, branch: 'main' }).reason,
+    'ci_missing',
+  );
+  assert.equal(
+    ciReleaseGate([run({ headBranch: 'feature' })], { commit, branch: 'main' }).reason,
+    'ci_missing',
+  );
+  assert.equal(
+    ciReleaseGate([run({ status: 'in_progress', conclusion: null })], { commit, branch: 'main' })
+      .reason,
+    'ci_pending',
+  );
+  assert.equal(
+    ciReleaseGate([run({ status: 'completed', conclusion: 'cancelled' })], {
+      commit,
+      branch: 'main',
+    }).reason,
+    'ci_failed',
+  );
+  assert.equal(
+    ciReleaseGate([run(), run({ databaseId: 11, conclusion: 'failure' })], {
+      commit,
+      branch: 'main',
+    }).reason,
+    'ci_failed',
+  );
+  assert.equal(
+    ciReleaseGate([run(), run({ databaseId: 11, status: 'queued', conclusion: null })], {
+      commit,
+      branch: 'main',
+    }).reason,
+    'ci_pending',
+  );
+  assert.equal(
+    ciReleaseGate([run(), run({ databaseId: 12 })], { commit, branch: 'main' }).run?.id,
+    12,
+  );
+  assert.throws(() => ciReleaseGate([{ databaseId: 1 }], { commit }), /invalid_ci_evidence/);
+  assert.throws(() => ciReleaseGate([run()], { commit: 'short' }), /invalid_ci_expected/);
+});
+
+test('Companion evidence requires candidate-bound native install and bridge checks', () => {
+  const evidence = {
+    schemaVersion: 1,
+    product: 'companion',
+    passed: true,
+    platform: 'linux-x64',
+    version: '1.2.3',
+    artifactSha256: 'b'.repeat(64),
+    checks: [
+      'candidate_reports_version',
+      'candidate_initializes_mcp',
+      'candidate_doctor_matches',
+      'candidate_native_install',
+      'candidate_bridge_readback',
+      'candidate_native_cleanup',
+    ],
+  };
+  const expected = { platform: 'linux-x64', version: '1.2.3', artifactSha256: 'b'.repeat(64) };
+  assert.equal(verifyCompanionEvidence(evidence, expected).platform, 'linux-x64');
+  for (const mutate of [
+    (value: Record<string, unknown>) => (value.artifactSha256 = 'c'.repeat(64)),
+    (value: Record<string, unknown>) => (value.platform = 'windows-x64'),
+    (value: Record<string, unknown>) => (value.version = '1.2.4'),
+    (value: Record<string, unknown>) => (value.passed = false),
+    (value: Record<string, unknown>) =>
+      (value.checks = (value.checks as string[]).filter(
+        (name) => name !== 'candidate_bridge_readback',
+      )),
+    (value: Record<string, unknown>) => delete value.checks,
+  ]) {
+    const copy = { ...evidence, checks: [...evidence.checks] };
+    mutate(copy);
+    assert.throws(() => verifyCompanionEvidence(copy, expected), /invalid_companion_evidence/);
+  }
+});
+
+test(
+  'Companion release acceptance executes the candidate binary for version, MCP and doctor',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const cwd = mkdtempSync(path.join(tmpdir(), 'companion-candidate-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const output = path.join(cwd, 'github-output');
+    writeFileSync(output, '');
+    const version = JSON.parse(readFileSync('release/cospace-companion-version.json', 'utf8'))
+      .version as string;
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      GITHUB_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: '',
+    };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.COSPACE_CHECK_SUITE;
+    const run = (artifact: string) =>
+      spawnSync(process.execPath, [checker, 'release', 'companion', artifact], {
+        encoding: 'utf8',
+        env,
+      });
+    const reportOf = (result: ReturnType<typeof run>) =>
+      JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}') as Record<string, unknown>;
+    const script = (name: string, body: string) => {
+      const file = path.join(cwd, name);
+      writeFileSync(file, '#!/bin/sh\nset -eu\n' + body, { mode: 0o755 });
+      return file;
+    };
+    const fakeCompanion = (name: string, options: { changed?: boolean } = {}) => {
+      const file = path.join(cwd, name);
+      const source = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const net = require('node:net');
+const version = ${JSON.stringify(version)};
+const changed = ${JSON.stringify(options.changed === true)};
+const self = fs.realpathSync(process.argv[1]);
+if (changed) fs.appendFileSync(self, '\\n// replaced during acceptance\\n');
+const args = process.argv.slice(2);
+const home = process.env.HOME;
+const configHome = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+const manifest = process.platform === 'darwin'
+  ? path.join(home, 'Library/Application Support/Google/Chrome/NativeMessagingHosts', 'com.cospace.review_bridge.json')
+  : path.join(configHome, 'google-chrome', 'NativeMessagingHosts', 'com.cospace.review_bridge.json');
+const profile = process.env.COSPACE_BROWSER_PROFILE || 'default';
+const socket = path.join(home, '.cospace-browser-bridge', profile, 'bridge.sock');
+function doctor(ready) {
+  return { platform: process.platform, architecture: process.arch, version, bridgeEndpoint: socket, executable: self, ready, runtime: { state: 'host-offline', connected: false }, browsers: [] };
+}
+if (args[0] === 'version') { console.log(version); process.exit(0); }
+if (args[0] === 'doctor') {
+  const report = doctor(fs.existsSync(manifest));
+  console.log(JSON.stringify(report));
+  process.exit(report.ready ? 0 : 1);
+}
+if (args[0] === 'install-host') {
+  const id = args[args.indexOf('--extension-id') + 1];
+  fs.mkdirSync(path.dirname(manifest), { recursive: true });
+  fs.writeFileSync(manifest, JSON.stringify({ name: 'com.cospace.review_bridge', description: 'fixture', path: self, type: 'stdio', allowed_origins: ['chrome-extension://' + id + '/'] }));
+  process.exit(0);
+}
+if (args[0] === 'uninstall-host') {
+  try { fs.unlinkSync(manifest); } catch {}
+  process.exit(0);
+}
+if (args[0] === 'mcp') {
+  let buffer = '';
+  let pending = 0;
+  const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buffer += chunk;
+    for (;;) {
+      const end = buffer.indexOf('\\n');
+      if (end < 0) break;
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (!line) continue;
+      const message = JSON.parse(line);
+      if (message.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2024-11-05', serverInfo: { name: 'CoSpace', version }, capabilities: {} } });
+      } else if (message.method === 'tools/call' && message.params && message.params.name === 'space_document_read') {
+        pending++;
+        const client = net.connect(socket, () => {
+          client.write(JSON.stringify({ id: 'AbCdEf01234567', method: 'readReviewDocument', args: { kernelBridgeVersion: 1, kernelArguments: ['doc-readback'] } }) + '\\n');
+        });
+        let reply = '';
+        client.setEncoding('utf8');
+        client.on('data', (chunk) => {
+          reply += chunk;
+          const end = reply.indexOf('\\n');
+          if (end < 0) return;
+          client.end();
+          const parsed = JSON.parse(reply.slice(0, end));
+          send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: JSON.stringify(parsed.result) }], isError: false } });
+          pending--;
+        });
+        client.on('error', () => { pending--; process.exit(1); });
+      }
+    }
+  });
+  process.stdin.on('end', () => { if (pending === 0) process.exit(0); });
+  return;
+}
+if (args[0] && args[0].startsWith('chrome-extension://')) {
+  const origin = args[0];
+  const pendingClients = new Map();
+  try { fs.mkdirSync(path.dirname(socket), { recursive: true }); } catch {}
+  try { fs.unlinkSync(socket); } catch {}
+  const server = net.createServer((connection) => {
+    let data = '';
+    connection.setEncoding('utf8');
+    connection.on('data', (chunk) => {
+      data += chunk;
+      for (;;) {
+        const end = data.indexOf('\\n');
+        if (end < 0) break;
+        const line = data.slice(0, end).trim();
+        data = data.slice(end + 1);
+        if (!line) continue;
+        const request = JSON.parse(line);
+        pendingClients.set(request.id, connection);
+        const body = Buffer.from(JSON.stringify({ id: request.id, kind: 'mcp-request', method: request.method, args: request.args }));
+        const header = Buffer.alloc(4);
+        header.writeUInt32LE(body.length, 0);
+        process.stdout.write(Buffer.concat([header, body]));
+      }
+    });
+    connection.on('error', () => {});
+  });
+  server.listen(socket);
+  const writeFrame = (message) => {
+    const body = Buffer.from(JSON.stringify(message));
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(body.length, 0);
+    process.stdout.write(Buffer.concat([header, body]));
+  };
+  let framing = Buffer.alloc(0);
+  process.stdin.on('data', (chunk) => {
+    framing = Buffer.concat([framing, chunk]);
+    while (framing.length >= 4) {
+      const length = framing.readUInt32LE(0);
+      if (framing.length < 4 + length) break;
+      const message = JSON.parse(framing.subarray(4, 4 + length).toString('utf8'));
+      framing = framing.subarray(4 + length);
+      if (message.method === 'ping') {
+        writeFrame({ id: message.id, result: { companionVersion: version, protocolVersion: 1, negotiatedProtocolVersion: 1, minSupportedProtocolVersion: 1, maxSupportedProtocolVersion: 1, extensionOrigin: origin, exclusiveAccess: true, profile, buildKind: 'release' } });
+      } else {
+        const connection = pendingClients.get(message.id);
+        if (connection) {
+          pendingClients.delete(message.id);
+          connection.write(JSON.stringify({ id: message.id, result: message.result }) + '\\n');
+        }
+      }
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+  return;
+}
+process.exit(2);
+`;
+      writeFileSync(file, source, { mode: 0o755 });
+      return file;
+    };
+    const mcpReply = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        protocolVersion: '2024-11-05',
+        serverInfo: { name: 'CoSpace', version },
+        capabilities: {},
+      },
+    });
+    const doctorReply = (executable: string) =>
+      JSON.stringify({
+        platform: process.platform,
+        architecture: process.arch,
+        version,
+        bridgeEndpoint: path.join(cwd, 'bridge.sock'),
+        executable,
+        ready: false,
+        runtime: { state: 'host_offline', connected: false },
+        browsers: [],
+      });
+    const valid = fakeCompanion('valid-companion');
+    writeFileSync(output, '');
+    const passed = run(valid);
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    const passedReport = reportOf(passed);
+    assert.equal(passedReport.product, 'companion');
+    assert.equal(passedReport.passed, true);
+    assert.equal(
+      passedReport.platform,
+      `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`,
+    );
+    assert.deepEqual(passedReport.checks, [
+      'candidate_reports_version',
+      'candidate_initializes_mcp',
+      'candidate_doctor_matches',
+      'candidate_native_install',
+      'candidate_bridge_readback',
+      'candidate_native_cleanup',
+    ]);
+    const digest = createHash('sha256').update(readFileSync(valid)).digest('hex');
+    assert.equal(passedReport.artifactSha256, digest);
+    assert.match(readFileSync(output, 'utf8'), new RegExp(`^artifact=${digest}$`, 'm'));
+    assert.equal(
+      verifyCompanionEvidence(passedReport, {
+        platform: String(passedReport.platform),
+        artifactSha256: digest,
+        version,
+      }).artifactSha256,
+      digest,
+    );
+
+    const bin = path.join(cwd, 'bin');
+    const cargoMarker = path.join(cwd, 'cargo-called');
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, 'cargo'),
+      `#!/bin/sh\nprintf called > "${cargoMarker}"\nprintf 'test host_relays_mcp_requests_to_the_browser_and_back ... ok\\n'\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    env.PATH = bin + path.delimiter + (process.env.PATH ?? '');
+    const plain = path.join(cwd, 'plain-text');
+    writeFileSync(plain, 'not a binary\n');
+    writeFileSync(output, '');
+    const plainResult = run(plain);
+    assert.equal(plainResult.status, 1, plainResult.stdout);
+    assert.equal(reportOf(plainResult).passed, false);
+    assert.match(plainResult.stdout, /"reason":"invalid_artifact"/);
+    assert.equal(
+      existsSync(cargoMarker),
+      false,
+      'candidate acceptance must not fall back to cargo',
+    );
+    assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m);
+
+    const cases: Array<[string, string, string]> = [
+      ['wrong-version', `printf '%s\\n' '0.0.0'`, 'candidate_version_mismatch'],
+      [
+        'bad-mcp',
+        `if [ "$1" = mcp ]; then printf '%s\\n' '{}'; else printf '%s\\n' '${version}'; fi`,
+        'candidate_mcp_failed',
+      ],
+      [
+        'bad-doctor',
+        `if [ "$1" = mcp ]; then cat >/dev/null; printf '%s\\n' '${mcpReply}'; elif [ "$1" = doctor ]; then printf '%s\\n' '${doctorReply('/bin/sh')}'; else printf '%s\\n' '${version}'; fi`,
+        'candidate_doctor_failed',
+      ],
+      [
+        'missing-install',
+        `if [ "$1" = mcp ]; then cat >/dev/null; printf '%s\\n' '${mcpReply}'; elif [ "$1" = doctor ]; then printf '%s\\n' '${doctorReply(path.join(cwd, 'missing-install'))}'; elif [ "$1" = version ]; then printf '%s\\n' '${version}'; else exit 2; fi`,
+        'candidate_native_install',
+      ],
+    ];
+    for (const [name, body, reason] of cases) {
+      const artifact = script(name, body);
+      writeFileSync(output, '');
+      const result = run(artifact);
+      assert.equal(result.status, 1, `${name}: ${result.stdout}`);
+      assert.equal(reportOf(result).passed, false, name);
+      assert.match(result.stdout, new RegExp(`"reason":"${reason}"`), name);
+      assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m, name);
+    }
+    const changed = fakeCompanion('changed-candidate', { changed: true });
+    writeFileSync(output, '');
+    const changedResult = run(changed);
+    assert.equal(changedResult.status, 1, changedResult.stdout);
+    assert.match(changedResult.stdout, /"reason":"artifact_changed"/);
+    assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m);
+  },
+);
 
 test('full node scope requires critical migration and sending tests to complete', (t) => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'cospace-check-scope-node-'));
@@ -335,6 +712,23 @@ test('release CLI rejects plain text, wrong packages and damaged entries without
     assert.match(damagedResult.stdout, /"reason":"invalid_package_entry"/);
     assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m);
   }
+});
+
+test('isolated host probe runs the acceptance module directly and reports safe failures', () => {
+  const result = spawnSync(
+    process.execPath,
+    [path.resolve(import.meta.dirname, '../scripts/lib/release-acceptance.mts')],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, COSPACE_ACCEPTANCE_OPTIONS: '{}' },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    ok: false,
+    reason: 'host_runtime_failed',
+    checks: [],
+  });
 });
 
 test('DSH release evidence requires all six seams and reports the digest only on success', () => {
@@ -748,12 +1142,17 @@ test('product publishers bind required checks to their own artifacts', () => {
     workflow('prepare-dsh'),
     /check-scope\.mts release dsh "\$NPM_TARBALL"[\s\S]+release-manifest\.mts create[\s\S]+release dsh[\s\S]+attest-build-provenance/,
   );
+  const candidateJob = dsh.slice(dsh.indexOf('\n  candidate:'), dsh.indexOf('\n  verify:'));
   const verifyJob = dsh.slice(dsh.indexOf('\n  verify:'), dsh.indexOf('\n  publish:'));
   const publishJob = dsh.slice(dsh.indexOf('\n  publish:'));
   assert.match(
-    verifyJob,
-    /permissions:\n\s+actions: read\n\s+attestations: read\n\s+contents: read\n\s+steps:/,
+    candidateJob,
+    /name: Fetch and verify the DSH candidate[\s\S]+permissions:\n\s+actions: read\n\s+attestations: read\n\s+contents: write\n\s+outputs:/,
   );
+  assert.match(candidateJob, /gh release download "\$TAG"/);
+  assert.match(verifyJob, /needs: candidate\n/);
+  assert.match(verifyJob, /permissions:\n\s+actions: read\n\s+contents: read\n\s+steps:/);
+  assert.doesNotMatch(verifyJob, /gh release download/);
   assert.doesNotMatch(verifyJob, /id-token:\s*write|contents:\s*write|npm publish/);
   assert.match(verifyJob, /check-scope\.mts release dsh "\$NPM_TARBALL"/);
   assert.match(verifyJob, /COSPACE_DSH_RUNTIME_REQUIRED: '1'/);
@@ -808,12 +1207,28 @@ test('product publishers bind required checks to their own artifacts', () => {
     workflow('e2e-companion'),
     /steps.acceptance.outputs.archive[\s\S]+accepted-extension/,
   );
+  const buildCompanion = workflow('build-companion');
   assert.match(
-    workflow('build-companion'),
-    /steps.native.outputs.artifact[\s\S]+cat accepted.sha256[\s\S]+build-companion-assets/,
+    buildCompanion,
+    /Wait for complete CI on this commit[\s\S]+ciReleaseGate[\s\S]+gh release create "\$TAG" --draft/,
   );
   assert.match(
-    workflow('build-companion'),
-    /if: matrix.target == 'x86_64-unknown-linux-gnu'\s+timeout-minutes: 20\s+run: node scripts\/check-scope.mts release companion[\s\S]+upload-artifact/,
+    buildCompanion,
+    /id: native[\s\S]+check-scope\.mts release companion[\s\S]+native-evidence\.json/,
+  );
+  assert.match(buildCompanion, /if: matrix\.platform != 'linux-arm64'[\s\S]+accepted\.sha256/);
+  assert.match(
+    buildCompanion,
+    /accepted=0[\s\S]+linux-arm64 cross-built only; no native evidence claimed[\s\S]+verifyCompanionEvidence[\s\S]+chmod \+x "\$binary"[\s\S]+companion-round-trip[\s\S]+companion: \$\{\{ github\.workspace \}\}\/artifacts\/companion\/linux-x64\/cospace-companion[\s\S]+build-companion-assets[\s\S]+while IFS= read -r line; do args\+=\(--check "\$line"\); done[\s\S]+release-manifest\.mts create[\s\S]+gh release create "\$TAG" --draft/,
+  );
+  assert.match(
+    workflow('publish-companion'),
+    /Wait for complete CI on this commit[\s\S]+ciReleaseGate[\s\S]+gh release download "\$TAG"[\s\S]+-F draft=false/,
+  );
+  const roundTripAction = readFileSync('.github/actions/companion-round-trip/action.yml', 'utf8');
+  assert.match(roundTripAction, /inputs:\s*\n\s+prebuilt:[\s\S]+companion:/);
+  assert.match(
+    roundTripAction,
+    /COSPACE_E2E_COMPANION=\$candidate[\s\S]+COSPACE_E2E_COMPANION_SHA256=\$digest[\s\S]+sha256sum "\$COSPACE_E2E_COMPANION"/,
   );
 });

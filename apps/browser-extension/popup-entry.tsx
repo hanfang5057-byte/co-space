@@ -46,6 +46,12 @@ const promptTextKey: Record<PromptKind, string> = {
   update: 'popup.prompt.updateText',
 };
 
+/** Extension version shown under the product name, like the design's header. */
+const manifest = chrome.runtime.getManifest();
+const extensionVersion = extensionDisplayVersion(manifest.version);
+// Store installs can also have a public key. Match only our unpacked build.
+const development = EXTENSION_DEBUG_BUILD || manifest.key === developmentManifest.key;
+
 const promptCopiedKey: Record<PromptKind, string> = {
   install: 'popup.copy.promptCopied',
   configure: 'popup.copy.configurePromptCopied',
@@ -62,20 +68,27 @@ const promptCopiedKey: Record<PromptKind, string> = {
  */
 const agentPrompt = (kind: PromptKind, agent: string | null = null): string => {
   const executable = companionExecutable ?? '<executable>';
-  return t(promptTextKey[kind], { extensionId })
+  const script = developmentConfigureScript ?? '<configure-script>';
+  const home = developmentHome ?? '<dev-home>';
+  const key =
+    development && kind === 'configure'
+      ? agent === 'codex'
+        ? 'popup.prompt.developmentConfigureCodexText'
+        : 'popup.prompt.developmentConfigureText'
+      : promptTextKey[kind];
+  return t(key, { extensionId })
     .replaceAll('<executable>', executable)
+    .replaceAll('<configure-script>', script)
+    .replaceAll('<dev-home>', home)
     .replaceAll('<你的名字>', agent ?? '<你的名字>')
     .replaceAll('<your-name>', agent ?? '<your-name>');
 };
 
 /** Connector path reported by the host, used to fill `<executable>` in prompts. */
 let companionExecutable: string | null = null;
-
-/** Extension version shown under the product name, like the design's header. */
-const manifest = chrome.runtime.getManifest();
-const extensionVersion = extensionDisplayVersion(manifest.version);
-// Store installs can also have a public key. Match only our unpacked build.
-const development = EXTENSION_DEBUG_BUILD || manifest.key === developmentManifest.key;
+/** Development helper script and isolated home reported by the host. */
+let developmentConfigureScript: string | null = null;
+let developmentHome: string | null = null;
 
 function connectionHint(code: string | undefined): string {
   switch (code) {
@@ -424,6 +437,14 @@ function PopupApp() {
         isRecord(raw) && isRecord(raw.result) && typeof raw.result.executable === 'string'
           ? raw.result.executable
           : null;
+      developmentConfigureScript =
+        isRecord(raw) && isRecord(raw.result) && typeof raw.result.configureScript === 'string'
+          ? raw.result.configureScript
+          : null;
+      developmentHome =
+        isRecord(raw) && isRecord(raw.result) && typeof raw.result.developmentHome === 'string'
+          ? raw.result.developmentHome
+          : null;
       // A request the worker does not answer arrives as `undefined`; that is a
       // failure, not an empty inventory.
       setAgentsFailed(
@@ -721,11 +742,7 @@ function PopupApp() {
         })
       : row.state === 'idle'
         ? t('popup.agent.metaIdle')
-        : t(
-            development || bridge !== 'online'
-              ? 'popup.agent.notConfigured'
-              : 'popup.agent.metaUnconfigured',
-          );
+        : t(bridge !== 'online' ? 'popup.agent.notConfigured' : 'popup.agent.metaUnconfigured');
   const mcpVersionLabel = mcpVersions.join(', ');
   const companionStatusMessage = unknownDisconnected
     ? bridge === 'checking'
@@ -897,7 +914,7 @@ function PopupApp() {
                         <span>{agentMeta(row)}</span>
                       </span>
                       {row.state === 'unconfigured' ? (
-                        development || failure === 'HOST_NOT_FOUND' ? null : (
+                        failure === 'HOST_NOT_FOUND' ? null : (
                           <button
                             className="agent-copy"
                             disabled={bridge !== 'online'}
@@ -924,7 +941,7 @@ function PopupApp() {
                     {t('popup.agent.unavailable')}
                   </p>
                 )}
-                {!development && bridge === 'online' && (
+                {bridge === 'online' && (
                   <div className="agent-other-block">
                     <button
                       className="agent-other"

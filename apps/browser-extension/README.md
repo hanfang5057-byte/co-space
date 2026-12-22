@@ -72,27 +72,19 @@ development build keeps the manifest key for a stable local extension ID; the
 upload archive removes that key because the Chrome Web Store rejects it. The ZIP
 uses normalized timestamps so the same source produces the same archive bytes
 on release reruns.
-Run `.github/workflows/publish-browser-extension.yml` from `main` to publish.
-Its acceptance job runs the extension and Rust Companion together in Chrome for
-Testing. After acceptance, the workflow verifies the store ZIP and publishes
-the ZIP and its SHA-256 sidecar in an extension-specific GitHub Release.
+The release workflow prepares an extension candidate after running the
+extension and Rust Companion together in Chrome for Testing, verifies the store
+ZIP and records its SHA-256 sidecar and provenance in a draft GitHub Release.
+Push the protected `extension-v<version>` tag to approve that candidate; the
+release workflow verifies the tag, marker, manifest and asset attestations,
+then makes the existing draft GitHub Release public without rebuilding it.
 
-The extension workflow submits updates to an existing Chrome Web Store listing
-using the Chrome Web Store API v2. Create the listing and complete its first
-submission from the Chrome Web Store Developer Dashboard; the API workflow is
-for subsequent releases. Before enabling automated updates, configure the
-`chrome-web-store` GitHub Environment with these Actions secrets:
-`CWS_PUBLISHER_ID`, `CWS_EXTENSION_ID`, `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`,
-and `CWS_REFRESH_TOKEN`. The OAuth client must have Chrome Web Store API access
-and be authorized by the same publisher account that owns the listing, with
-the `https://www.googleapis.com/auth/chromewebstore` OAuth scope. Add
-required reviewers to the GitHub Environment so a release is approved before
-the workflow can use these credentials. Each approved release uploads the ZIP
-and submits it for Chrome Web Store review; store review and rollout are still
-controlled by Google. The GitHub Release remains a separate artifact record.
-Set each automated extension version higher than the version already submitted
-to the store. To build the first Dashboard upload from this workspace, run
-`npm run build:browser-extension`; the ZIP path is shown above.
+Chrome Web Store submission is manual: upload the exact
+`cospace-browser-extension-v<version>.zip` from that public GitHub Release in
+the Chrome Web Store Developer Dashboard. Store review and rollout are
+controlled by Google. Set each extension version higher than the version
+already submitted to the store. To build a local Dashboard upload from this
+workspace, run `npm run build:browser-extension`; the ZIP path is shown above.
 
 The extension has its own version intent, independent from both DSH and the
 MCP Companion: `release/browser-extension-version.json`. After the first
@@ -102,11 +94,12 @@ the marker and synchronizes the extension manifest, private package metadata
 and generated runtime module. Later, run `npm run bump:browser-extension` to
 advance its patch version, or use the version command to set it explicitly.
 Check it with `npm run check:browser-extension-version`. The marker on `main`
-selects the version built by the manual candidate-preparation workflow. Creating
-the protected `extension-v<version>` tag approves that exact prepared ZIP; a
-separate manual release run submits it to Chrome Web Store. The Companion has a
-separate version marker at `release/agent-co-space-version.json` and uses the
-same candidate-then-tag flow for its GitHub Release binaries. See the
+selects the version built by the manual candidate-preparation workflow. Pushing
+the protected `extension-v<version>` tag approves that exact prepared ZIP and
+publishes its GitHub Release; upload the ZIP to Chrome Web Store manually. The
+Companion has a separate version marker at
+`release/cospace-companion-version.json` and uses the same candidate-then-tag
+flow for its GitHub Release binaries. See the
 [release runbook](../../docs/releasing.md).
 
 ### Upgrade compatibility
@@ -135,9 +128,11 @@ later release after the compatibility window.
 
 The unpacked build identifies itself by its development manifest key. Its
 popup shows connection diagnostics and retry controls without offering the
-production installer, updater or Agent configuration prompts. Loading it into
-your regular browser uses the watcher-managed debug Host instead of the
-release Host registration.
+production installer, updater or production Agent configuration prompts. An
+unconfigured Agent instead copies a development-only prompt that points at the
+watcher-managed launcher. Loading the unpacked extension into your regular
+browser uses the watcher-managed debug Host instead of the release Host
+registration.
 
 Run `npm run dev:browser-extension` from the repository root while debugging.
 It watches the extension sources and its shared UI, contract, diagnostics,
@@ -169,9 +164,22 @@ CHROME=/path/to/chrome
 HOME="$DEV_HOME" "$CHROME" --user-data-dir="$DEV_HOME/chrome" --load-extension="$PWD/apps/browser-extension/dist/dev-unpacked"
 ```
 
-The Host and test MCP launcher share an isolated IPC endpoint. The test config
-and Skill live under `$DEV_HOME/.workbuddy`. Reload the extension and restart
-the test MCP after rebuilding.
+The Host and test MCP launcher share an isolated IPC endpoint. The watcher
+prepares isolated development MCP configuration for all four known Agents under
+`$DEV_HOME` (`.claude.json`, `.codex/config.toml`, `.cursor/mcp.json`,
+`.workbuddy/mcp.json`) and the Skill under `$DEV_HOME/.workbuddy`; running a test
+Agent with `HOME=$DEV_HOME` uses those files without touching daily
+configuration. Rebuilds only add or refresh the owned `cospace-browser-test`
+entry and keep other settings the test client writes to those files. A TOML
+layout that cannot safely take an appended table (for example an inline
+`mcp_servers` table) is rejected with guidance to use the isolated profile. The
+popup prompt prefers that isolated profile.
+
+The popup's Agent inventory reads the real home's configuration read-only
+through the launcher's `COSPACE_AGENT_HOME` and counts only entries that point
+at this session's development launcher, so release-only entries and the
+generated isolated fixtures do not appear as configured. Reload the extension
+and restart the test MCP after rebuilding.
 
 The watcher owns the debug session lifecycle: it writes a heartbeat lease, and
 the generated Host/MCP launchers require that lease. A debug extension accepts
@@ -183,19 +191,24 @@ never stops other Hosts, modifies the release Host registration, or edits
 personal MCP settings or Skills. If isolation fails, stop and fix the error.
 Windows automatic setup is unavailable.
 
-To connect a real WorkBuddy client, close it and run
-`node scripts/configure-workbuddy-browser-mcp.mts --workbuddy` while the watcher
-is ready; it reuses the stable development HOME and refuses to touch personal
+To connect a daily Agent profile instead, close it and run
+`node scripts/configure-workbuddy-browser-mcp.mts --agent <claude-code|codex|cursor|workbuddy>`
+while the watcher is ready. The `--workbuddy` flag remains as an alias. The
+command reuses the stable development HOME and refuses to touch personal
 configuration until the current watcher session has registered its Host and
-published that session. This adds
-only `cospace-browser-test` to an existing mcpServers object and refuses a name
-collision; run `--restore` first before rebinding an existing entry.
-Close WorkBuddy before running
-`node scripts/configure-workbuddy-browser-mcp.mts --restore`.
-If either file changed, reconcile manually using
-`~/.workbuddy/mcp.json.cospace-debug/original`. Keep the private directory
-until both clients have stopped and restoration is complete, then remove
-only that run's printed directory.
+published that session. It backs up the target config beside itself as
+`<config>.cospace-debug/original`, adds only `cospace-browser-test`, preserves
+release and third-party entries, and refuses a name collision. Restart the
+Agent and confirm it appears online in the debug popup.
+
+Stop the Agent, then run the matching
+`node scripts/configure-workbuddy-browser-mcp.mts --agent <id> --restore`
+(or legacy `--restore` for WorkBuddy). It verifies the config was not edited
+concurrently and restores the original file, removing a file it created. If
+either side changed, it refuses to overwrite and keeps the backup; remove only
+the `cospace-browser-test` entry pointing at the printed launcher, preserve
+release and third-party entries, then delete the backup directory after
+verification.
 
 ### Trace a runtime failure
 

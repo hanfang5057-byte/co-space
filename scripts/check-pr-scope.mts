@@ -27,11 +27,12 @@ const extension: CheckPaths = {
     '.github/workflows/prepare-browser-extension.yml',
     '.github/workflows/publish-browser-extension.yml',
     '.github/workflows/publish-companion.yml',
-    'apps/agent-co-space/native-host-config.ts',
+    'apps/browser-extension/native-host-config.ts',
     'assets/cospace-icon.svg',
-    'release/agent-co-space-version.json',
+    'release/cospace-companion-version.json',
     'release/browser-extension-version.json',
     'scripts/e2e-companion.mts',
+    'scripts/e2e-profile-backup.mts',
     'scripts/generate-agents.mts',
     'scripts/generate-locales.mjs',
     'scripts/generate-mcp-contract.mts',
@@ -71,8 +72,24 @@ const extension: CheckPaths = {
 };
 
 const installer: CheckPaths = {
-  files: [...checkInputs, 'test/release-install.test.ts'],
-  prefixes: ['install/', 'test/install-', 'packages/agent-contract/', 'packages/skill-install/'],
+  files: [
+    ...checkInputs,
+    'test/release-install.test.ts',
+    'scripts/build-site.mts',
+    'scripts/build-companion-assets.mts',
+    'scripts/fetch-companion-assets.mts',
+    'scripts/site-install-policy.mts',
+    'scripts/verify-companion-assets.mts',
+    'scripts/verify-site-install-command.mts',
+    'test/site-stable-install.test.ts',
+  ],
+  prefixes: [
+    'install/',
+    'test/install-',
+    'test/site-',
+    'packages/agent-contract/',
+    'packages/skill-install/',
+  ],
 };
 
 const browserDev: CheckPaths = {
@@ -81,7 +98,7 @@ const browserDev: CheckPaths = {
     'scripts/dev-browser-extension.mts',
     'scripts/configure-workbuddy-browser-mcp.mts',
     'test/dev-skill.test.ts',
-    'apps/agent-co-space/native-host-config.ts',
+    'apps/browser-extension/native-host-config.ts',
     'apps/browser-extension/manifest.json',
   ],
   prefixes: ['scripts/lib/browser-extension-dev-', 'test/browser-extension-dev-'],
@@ -106,6 +123,10 @@ export function prChecks(files: readonly string[]) {
         'apps/cospace-companion/src/install.rs',
         'apps/cospace-companion/tests/windows_uninstall.rs',
         'install/install.ps1',
+        'scripts/check-residue.mts',
+        'scripts/check-ui-usage.mts',
+        'knip.json',
+        'test/check-residue.test.ts',
         'test/windows-release-install.test.ts',
         'test/windows-uninstall.test.ts',
       ].includes(file),

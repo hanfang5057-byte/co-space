@@ -8,7 +8,6 @@
   },
   "dependencies": {
     "@cospace/adapter-contract": "0.0.0",
-    "@cospace/diagnostics": "0.0.0",
     "@cospace/id": "0.0.0",
     "@cospace/review-core": "0.0.0",
     "@floating-ui/dom": "^1.8.0",

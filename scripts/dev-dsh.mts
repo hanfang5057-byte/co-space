@@ -26,11 +26,7 @@ const IGNORED_SEGMENTS = new Set(['node_modules', 'dist', '.git']);
 const GENERATED_FILES = new Set(['adapters/dsh/client.js']);
 const SOURCE_EXTENSIONS =
   /\.(?:rs|toml|js|mjs|cjs|jsx|mts|cts|ts|tsx|css|json|yml|yaml|md|svg|png|webp|jpe?g)$/i;
-const BUILD_STEPS = [
-  'scripts/build-client.mts',
-  'scripts/build-dsh.mts',
-  'scripts/build-market.mts',
-];
+const BUILD_STEPS = ['scripts/build-client.mts', 'scripts/build-dsh.mts'];
 const BUILD_STAMP = /\d+\.\d+\.\d+\+local\.[0-9A-Z]+/;
 const DEBOUNCE_MS = 120;
 /** The profile bundle this workspace stages into `adapters/dsh/dist`. */

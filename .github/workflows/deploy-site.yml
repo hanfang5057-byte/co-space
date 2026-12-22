@@ -1,0 +1,42 @@
+name: 'Deploy: Site'
+
+# EdgeOne Makers rebuilds on main pushes, but product releases publish npm/GitHub
+# assets after the version bump already landed on main. Rebuild after every
+# successful product publication so the site serves the released versions.
+on:
+  workflow_run:
+    workflows:
+      - 'Release: DSH plugin'
+      - 'Release: Browser extension'
+      - 'Release: Companion'
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  trigger:
+    name: Trigger EdgeOne Makers deployment
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Validate trigger and POST the EdgeOne Makers deploy hook
+        env:
+          EDGEONE_DEPLOY_HOOK_URL: ${{ secrets.EDGEONE_DEPLOY_HOOK_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/trigger-site-deploy.mts

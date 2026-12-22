@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { DEBUG_NATIVE_HOST_NAME } from '../../apps/agent-co-space/native-host-config.ts';
+import { DEBUG_NATIVE_HOST_NAME } from '../../apps/browser-extension/native-host-config.ts';
 
 export const DEBUG_NATIVE_HOST_MANIFEST = `${DEBUG_NATIVE_HOST_NAME}.json`;
 

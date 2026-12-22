@@ -106,28 +106,6 @@ for (const [locale, language] of [
   );
 }
 
-const market = JSON.parse(await readFile(path.join(root, 'market/index.json'), 'utf8'));
-const marketPlugin = market.plugins?.find(
-  (plugin: { name: string; title: unknown; description: unknown; icon: string }) =>
-    plugin.name === manifest.name,
-);
-assert.ok(marketPlugin, 'the market index must list the DSH plugin');
-assert.deepEqual(
-  marketPlugin.title,
-  brand.name,
-  'the market title must come from the brand metadata',
-);
-assert.deepEqual(
-  marketPlugin.description,
-  brand.description,
-  'the market description must come from the brand metadata',
-);
-const [marketIcon, brandIcon] = await Promise.all([
-  readFile(path.join(root, 'market', marketPlugin.icon)),
-  readFile(path.join(root, brand.icon)),
-]);
-assert.deepEqual(marketIcon, brandIcon, 'the market icon must match the brand icon');
-
 const entry = await readFile(path.join(packageRoot, 'index.js'), 'utf8');
 assert.doesNotMatch(
   entry,

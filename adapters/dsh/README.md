@@ -7,13 +7,13 @@ CoSpace helps you work on Markdown documents with an AI assistant in DeepSeek Ha
 ## Install
 
 - **DSH Desktop / Web**: open **Plugins**, choose **Add plugin**, enter `dsh-plugin-space`, then enable it. A **CoSpace** entry appears in the sidebar.
-- **CLI**: `dsh plugin add dsh-plugin-space@0.3.4`
+- **CLI**: check the [website](https://cospace.hakov.cn/) or npm for the current stable release and run `dsh plugin add dsh-plugin-space@<version>`. Version 0.3.7 is installable with `dsh plugin add dsh-plugin-space@0.3.7` once it is published.
 
 Requires DSH `0.2.3-alpha.2` or later, with Node.js `24.22.3+` in the 24.x line or `26.13.1+` in the 26.x line, matching the host's engine range. Verified on `0.2.3-alpha.2` through `0.3.0-rc.1`; later releases load the same build without a separate declaration. Hosts at or below `0.2.3-alpha.1` remain rejected, because the review API depends on authenticated routes and an admitted Peer. New versions are distributed through npm; existing GitHub Releases retain their historical tarballs.
 
-Upgrading from a plugin release below 0.3.x: a 0.3.x host rejects a plugin whose `engines.dsh` does not accept the host version, and a profile pinned to `^0.1.9` never resolves to 0.3.x. DSH then prints `dsh: skipping profile bundle "dsh-plugin-space": …` at startup and the CoSpace panel is missing or blank, with no other error. Install the current release into that profile with `dsh plugin --profile <profile> add dsh-plugin-space@0.3.4`.
+Upgrading from a plugin release below 0.3.x: a 0.3.x host rejects a plugin whose `engines.dsh` does not accept the host version, and a profile pinned to `^0.1.9` never resolves to 0.3.x. DSH then prints `dsh: skipping profile bundle "dsh-plugin-space": …` at startup and the CoSpace panel is missing or blank, with no other error. Reinstall the current stable release into that profile with `dsh plugin --profile <profile> add dsh-plugin-space@<version>`, replacing `<version>` with the published version.
 
-In the first day after a release, an install that uses the floating `latest` tag can fail with `ERR_PNPM_TARBALL_EXTRACT`: pnpm's release-age policy resolves such a tag to the oldest published version instead of the new one. Install the exact version above instead of retrying.
+In the first day after a release, an install that uses the floating `latest` tag can fail with `ERR_PNPM_TARBALL_EXTRACT`: pnpm's release-age policy resolves such a tag to the oldest published version instead of the new one. Install the exact published version instead of retrying.
 
 ## Use
 
@@ -33,5 +33,4 @@ Documents, suggestions, comments, and comment-handling results are stored by the
 ## Links
 
 - [Source and documentation](https://github.com/hanfang5057-byte/co-space)
-- [Plugin index](https://cospace.hakov.cn/market/index.json) — refreshed on every release; [dsh.so](https://www.dsh.so/) is the broader discovery market
 - [Security policy](https://github.com/hanfang5057-byte/co-space/blob/main/SECURITY.md)

@@ -9,9 +9,9 @@ on:
       - '.github/workflows/build-companion.yml'
       - '.github/workflows/prepare-*.yml'
       - '.github/workflows/publish-*.yml'
+      - '.github/workflows/deploy-site.yml'
       - '.github/actions/**'
       - 'adapters/**'
-      - 'apps/agent-co-space/**'
       - 'apps/cospace-companion/**'
       - 'apps/browser-extension/**'
       - 'apps/site/**'
@@ -19,11 +19,11 @@ on:
       - 'assets/**'
       - 'packages/**'
       - 'scripts/**'
+      - 'knip.json'
       - 'test/**'
       - 'release/browser-extension-version.json'
-      - 'release/agent-co-space-version.json'
+      - 'release/cospace-companion-version.json'
       - 'release/npm-version.json'
-      - 'market/**'
       - 'types/**'
       - 'tsconfig.json'
       - 'eslint.config.mjs'
@@ -261,7 +261,7 @@ jobs:
         shell: bash
         run: |
           echo "extension=$([ -f release/browser-extension-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "companion=$([ -f release/agent-co-space-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "companion=$([ -f release/cospace-companion-version.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - run: npm run check:browser-extension-version
         if: steps.intents.outputs.extension == 'true'
       - run: npm run check:browser-companion-version
@@ -277,14 +277,21 @@ jobs:
           node scripts/verify-extension-package.mts "$package_dir" --store
       # The Rust Companion re-implements the MCP surface, so its inputs are
       # generated from the TypeScript sources and must be regenerated whenever
-      # those change: the error-code tables, the embedded skill, and the recorded
-      # contract the crate replays.
+      # those change: the error-code tables, the embedded skill, and the reviewed
+      # fixed contract fixture the crate replays.
       - run: npm run check:companion-skill
-      - name: Build legacy contract reference
-        run: npm run build:browser-companion
       - run: npm run check:companion-contract
-      - run: npm run build:site -- --registry-latest
-      - run: node scripts/verify-site-install-command.mts --built --wait-for-registry
+      - name: Fetch published Companion candidate for the site build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+        run: node scripts/fetch-companion-assets.mts
+      - run: npm run build:site:release -- --registry-latest
+        env:
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+      - run: node scripts/verify-site-install-command.mts --built --wait-for-registry --rehearse
       - name: Verify built site copy and downloads in Chromium
         run: npm run check:case -- test/site-stable-install.test.ts
         env:
@@ -318,6 +325,8 @@ jobs:
     timeout-minutes: 10
     steps: &installer-steps
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: 24
@@ -326,6 +335,22 @@ jobs:
       - name: Run installer regressions with PowerShell available
         shell: pwsh
         run: npm run check:scope -- installer
+      - name: Fetch Companion candidate for native site install rehearsal
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+        run: node scripts/fetch-companion-assets.mts
+      - name: Build release site for native install rehearsal
+        env:
+          COSPACE_UPDATE_KEY_ID: ${{ vars.COSPACE_UPDATE_KEY_ID }}
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COSPACE_UPDATE_PUBLIC_KEY_HEX }}
+        run: npm run build:site:release -- --offline
+      - name: Rehearse isolated install from the built site scripts
+        run: node scripts/verify-site-install-command.mts --built --rehearse
+      - name: Run residue scanner smoke on native Windows
+        if: runner.os == 'Windows'
+        run: npm run check:residue
       - name: Exercise isolated Windows registry uninstall
         if: runner.os == 'Windows' && needs.scope.outputs.windowsUninstall == 'true'
         run: npm run check:case -- apps/cospace-companion/tests/windows_uninstall.rs windows_uninstall_preserves_uncertain_registrations_and_keeps_a_shared_manifest

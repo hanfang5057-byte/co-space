@@ -14,7 +14,7 @@ import {
   registerDebugHostInBrowserProfiles,
   unregisterDebugHostInBrowserProfiles,
 } from './lib/browser-extension-dev-host.mts';
-import { DEBUG_NATIVE_HOST_NAME } from '../apps/agent-co-space/native-host-config.ts';
+import { DEBUG_NATIVE_HOST_NAME } from '../apps/browser-extension/native-host-config.ts';
 const root = path.resolve(import.meta.dirname, '..');
 const extension = path.join(root, 'apps/browser-extension');
 const command = process.argv[2] || 'watch';

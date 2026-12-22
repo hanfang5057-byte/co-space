@@ -5,6 +5,10 @@ inputs:
     description: Companion binary was already built by the caller job
     required: false
     default: 'false'
+  companion:
+    description: Accepted Companion candidate binary to test instead of building one
+    required: false
+    default: ''
 outputs:
   archive:
     description: SHA-256 of the extension ZIP after successful acceptance
@@ -22,6 +26,18 @@ runs:
         key: ${{ runner.os }}-cargo-companion-round-trip-${{ hashFiles('apps/cospace-companion/Cargo.lock') }}
         restore-keys: |
           ${{ runner.os }}-cargo-companion-round-trip-
+    - name: Use the accepted Companion candidate
+      if: inputs.companion != ''
+      shell: bash
+      env:
+        COMPANION_CANDIDATE: ${{ inputs.companion }}
+      run: |
+        candidate="$(realpath "$COMPANION_CANDIDATE")"
+        test -x "$candidate"
+        digest="$(sha256sum "$candidate" | cut -d' ' -f1)"
+        test "${#digest}" -eq 64
+        echo "COSPACE_E2E_COMPANION=$candidate" >> "$GITHUB_ENV"
+        echo "COSPACE_E2E_COMPANION_SHA256=$digest" >> "$GITHUB_ENV"
     - name: Build Companion and install Chrome for Testing
       shell: bash
       env:
@@ -55,3 +71,9 @@ runs:
     - id: gate
       run: node scripts/check-scope.mts release extension apps/browser-extension/dist/cospace-browser-extension.zip
       shell: bash
+    - name: Verify the accepted Companion candidate did not change
+      if: inputs.companion != ''
+      shell: bash
+      run: |
+        test -n "${COSPACE_E2E_COMPANION:-}"
+        test "$(sha256sum "$COSPACE_E2E_COMPANION" | cut -d' ' -f1)" = "$COSPACE_E2E_COMPANION_SHA256"

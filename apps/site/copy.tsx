@@ -7,7 +7,6 @@
  * of a silently Chinese sentence on the English page.
  */
 import type { ReactNode } from 'react';
-import type { CompanionDownloads } from './companion-downloads.ts';
 
 /** Languages the site publishes. */
 export type Lang = 'zh' | 'en';
@@ -45,33 +44,15 @@ export interface SiteCopy {
       readonly features: readonly string[];
       readonly commandLabel: string;
       readonly supportNote: ReactNode;
-      readonly runtimeNote: ReactNode;
-      readonly marketNote: ReactNode;
     };
     readonly browser: {
       readonly mark: string;
       readonly badge: string;
       readonly title: string;
       readonly lead: string;
-      readonly steps: readonly ReactNode[];
-      readonly storesLabel: string;
-      readonly chrome: string;
-      readonly edge: string;
-      readonly pending: string;
-      readonly storeNote: string;
-      readonly downloadLabel: string;
-      readonly extensionVersionLabel: string;
-      readonly downloadMeta: string;
-      readonly downloadPending: string;
-      readonly sourceLink: string;
-      readonly guideSummary: string;
-      readonly guideHint: string;
-      readonly manualHeading: string;
-      readonly versionLabel: string;
-      readonly manifestLabel: string;
-      readonly downloadNote: string;
-      readonly pendingNote: string;
-      readonly dataNote: string;
+      readonly installLabel: string;
+      readonly installNote: string;
+      readonly zipLabel: string;
     };
   };
   readonly use: {
@@ -92,16 +73,6 @@ export interface SiteCopy {
     readonly license: string;
   };
   readonly copy: { readonly copy: string; readonly copied: string; readonly manual: string };
-}
-
-const MARKET_INDEX = 'https://cospace.hakov.cn/market/index.json';
-
-/** Operating-system labels shared by the page and the Agent instruction. */
-const OS_LABELS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', windows: 'Windows' };
-
-/** Human-readable operating-system name for a manifest value. */
-export function osLabel(os: string): string {
-  return OS_LABELS[os] ?? os;
 }
 
 const ZH: SiteCopy = {
@@ -125,7 +96,7 @@ const ZH: SiteCopy = {
     ),
     lead: '让 AI 助手起草并提出修改建议。每一处变化都清晰可见，由你决定是否采纳。',
     primary: '安装 DSH 插件',
-    secondary: '了解浏览器插件',
+    secondary: '了解浏览器扩展',
     trust: ['本地优先', '无需账号', '开源 MIT'],
     figureAlt:
       'CoSpace 浏览器工作台：左侧是文档树，正文用红色删除线和绿色新增文字标出 AI 建议，右侧是带采纳和拒绝按钮的建议卡片，以及一条用户评论。',
@@ -134,7 +105,7 @@ const ZH: SiteCopy = {
   },
   install: {
     heading: '选择你的入口',
-    sub: '在 DSH 里安装插件，或使用独立的浏览器插件。两个入口的数据各自独立。',
+    sub: '在 DSH 里安装插件，或使用独立的浏览器扩展。两个入口的数据各自独立。',
     dsh: {
       mark: 'DSH 插件',
       title: 'dsh-plugin-space',
@@ -143,9 +114,8 @@ const ZH: SiteCopy = {
         <>
           打开 DSH 左侧 <b>Plugins</b>，点 <b>Add plugin</b>。
         </>,
-        <>输入下方命令中的插件和版本，确认安装后启用。</>,
         <>
-          从左侧栏进入 <b>CoSpace</b>。
+          粘贴下方命令，安装后从侧栏打开 <b>CoSpace</b>。
         </>,
       ],
       features: [
@@ -156,54 +126,18 @@ const ZH: SiteCopy = {
       commandLabel: '安装命令',
       supportNote: (
         <>
-          支持 DSH <code>0.2.3-alpha.2</code> 及以上（已实测 <code>0.2.3-alpha.2</code>–
-          <code>0.3.0-rc.1</code>，后续版本同样加载）。从 0.3.x 之前的插件升级时，profile 里固定为{' '}
-          <code>^0.1.9</code> 的声明不会解析到 0.3.x，需在该 profile 重新安装：
-          <code>dsh plugin --profile &lt;profile&gt; add dsh-plugin-space@0.3.4</code>。
-        </>
-      ),
-      runtimeNote: <>Node.js 24.x（≥24.22.3）或 ≥26.13.1，与宿主引擎范围一致。</>,
-      marketNote: (
-        <>
-          想从市场发现：在 <b>Experimental plugins</b> 开启 <b>Custom plugin indexes</b>，再添加
-          <a href={MARKET_INDEX} target="_blank" rel="noreferrer">
-            索引源<span aria-hidden="true">&#8599;</span>
-          </a>
-          。
+          支持 DSH <code>0.2.3-alpha.2</code>–<code>0.3.0-rc.1</code>，后续版本同样可用。
         </>
       ),
     },
     browser: {
-      mark: '浏览器插件',
-      badge: '商店审核中',
+      mark: '浏览器扩展',
+      badge: 'Chrome 应用商店已上架',
       title: 'CoSpace · AI 文档协作',
-      lead: '独立的 Chromium 浏览器扩展。连接本机 Rust Companion 后，你配置的 AI 助手可以读取指定文档并提出修改建议；文档保存在当前浏览器中，扩展不读取当前网页，由你决定是否采纳。',
-      steps: [
-        <>商店审核期间，先下载安装包并手动加载；审核通过后可直接从商店安装。</>,
-        <>展开下面的 Agent 安装指引，复制后交给你的 AI 助手。</>,
-        <>助手装好 Companion 并注册桥接后，重启助手，在扩展里做一次只读验收。</>,
-      ],
-      storesLabel: '商店安装',
-      chrome: 'Chrome 应用商店',
-      edge: 'Microsoft Edge 加载项',
-      pending: '审核中',
-      storeNote:
-        '两个商店都在审核中，通过后这里会换成可直接安装的按钮。审核期间可以先下载安装包手动加载。',
-      downloadLabel: '下载扩展安装包',
-      extensionVersionLabel: '扩展版本',
-      downloadMeta:
-        '解压后在 chrome://extensions 打开开发者模式，选择「加载已解压的扩展程序」；Edge 使用 edge://extensions。',
-      downloadPending: '本站暂未附带安装包；请从源码构建，或等待商店审核通过。',
-      sourceLink: '从源码构建',
-      guideSummary: '查看 Agent 安装指引',
-      guideHint:
-        '把这段发给你的 AI 助手：它会下载对应平台的 Companion、配置 MCP，并注册浏览器桥接。',
-      manualHeading: '手动下载 Companion',
-      versionLabel: '当前连接器版本',
-      manifestLabel: '版本清单',
-      downloadNote: '压缩包、skill 和清单来自同一站点；Agent 会先核对 SHA-256，再安装到用户目录。',
-      pendingNote: '连接器下载尚未发布：发布后这里会显示各平台的压缩包、大小与 SHA-256。',
-      dataNote: '浏览器插件与 DSH 插件使用独立数据，不共享或复制彼此的文档。',
+      lead: '独立的 Chromium 浏览器扩展，文档保存在当前浏览器中。安装后可在扩展内连接本机 Companion，让 AI 助手提出修改建议。',
+      installLabel: '从 Chrome 应用商店安装',
+      installNote: '安装后，在扩展弹窗中按指引连接本机 Companion。',
+      zipLabel: '在 GitHub Releases 下载 ZIP',
     },
   },
   use: {
@@ -220,14 +154,14 @@ const ZH: SiteCopy = {
     demoReject: '保持原文',
     privacyNote: (
       <>
-        DSH 插件的数据保存在本机 SQLite（<code>review.sqlite</code>）；浏览器插件的数据保存在浏览器
+        DSH 插件的数据保存在本机 SQLite（<code>review.sqlite</code>）；浏览器扩展的数据保存在浏览器
         IndexedDB。两个入口各自独立。
       </>
     ),
   },
   footer: {
     note: 'AI 帮你完善文档，采纳与否由你决定。',
-    privacy: '浏览器插件隐私说明',
+    privacy: '浏览器扩展隐私说明',
     github: 'GitHub',
     npm: 'npm',
     license: 'MIT',
@@ -275,9 +209,8 @@ const EN: SiteCopy = {
         <>
           Open <b>Plugins</b> in the DSH sidebar and choose <b>Add plugin</b>.
         </>,
-        <>Paste the pinned command below, then enable the plugin.</>,
         <>
-          Open <b>CoSpace</b> from the sidebar.
+          Paste the command below, then open <b>CoSpace</b> from the sidebar.
         </>,
       ],
       features: [
@@ -288,62 +221,18 @@ const EN: SiteCopy = {
       commandLabel: 'Install command',
       supportNote: (
         <>
-          Requires DSH <code>0.2.3-alpha.2</code> or later (verified on <code>0.2.3-alpha.2</code>–
-          <code>0.3.0-rc.1</code>; later releases load as well). Upgrading from a plugin below 0.3.x
-          needs a reinstall into that profile, because a pinned <code>^0.1.9</code> never resolves
-          to 0.3.x: <code>dsh plugin --profile &lt;profile&gt; add dsh-plugin-space@0.3.4</code>.
-        </>
-      ),
-      runtimeNote: <>Node.js 24.x (≥24.22.3) or ≥26.13.1, matching the host engine range.</>,
-      marketNote: (
-        <>
-          Prefer the market? Enable <b>Custom plugin indexes</b> under <b>Experimental plugins</b>,
-          then add the{' '}
-          <a href={MARKET_INDEX} target="_blank" rel="noreferrer">
-            index source<span aria-hidden="true">&#8599;</span>
-          </a>
-          .
+          Supports DSH <code>0.2.3-alpha.2</code>–<code>0.3.0-rc.1</code>; later releases work too.
         </>
       ),
     },
     browser: {
       mark: 'Browser extension',
-      badge: 'In store review',
+      badge: 'Available on Chrome Web Store',
       title: 'CoSpace · AI Document Workspace',
-      lead: 'A standalone Chromium extension. After you connect the local Rust Companion, your AI assistant can read the documents you choose and propose edits. Documents stay in this browser, the extension never reads the active webpage, and you decide what to keep.',
-      steps: [
-        <>While the stores review CoSpace, download the package and load it manually.</>,
-        <>Expand the Agent install guide below and send it to your AI assistant.</>,
-        <>
-          After the assistant installs the Companion and registers the bridge, restart it and run a
-          read-only check in the extension.
-        </>,
-      ],
-      storesLabel: 'Install from a store',
-      chrome: 'Chrome Web Store',
-      edge: 'Microsoft Edge Add-ons',
-      pending: 'In review',
-      storeNote:
-        'Both stores are still reviewing CoSpace. Once approved, these become install buttons; until then, download the package and load it manually.',
-      downloadLabel: 'Download the extension package',
-      extensionVersionLabel: 'Extension version',
-      downloadMeta:
-        'Unzip it, open chrome://extensions, enable Developer mode, and choose “Load unpacked”. On Edge, use edge://extensions.',
-      downloadPending:
-        'This build does not include the package yet; build it from source, or wait for the store review.',
-      sourceLink: 'Build from source',
-      guideSummary: 'Show the Agent install guide',
-      guideHint:
-        'Send this to your AI assistant: it downloads the Companion for your platform, configures MCP, and registers the browser bridge.',
-      manualHeading: 'Download the Companion manually',
-      versionLabel: 'Current connector version',
-      manifestLabel: 'Version manifest',
-      downloadNote:
-        'The archives, skill, and manifest come from the same site; the Agent verifies each SHA-256 before installing into your home directory.',
-      pendingNote:
-        'Connector downloads are not published yet. Once they are, this section lists each platform archive with its size and SHA-256.',
-      dataNote:
-        'The browser extension and the DSH plugin keep separate data; neither copies the other’s documents.',
+      lead: 'A standalone Chromium extension with documents stored in this browser. After installing, connect the local Companion in the extension to let your AI assistant suggest edits.',
+      installLabel: 'Install from Chrome Web Store',
+      installNote: 'After installing, follow the extension popup to connect the local Companion.',
+      zipLabel: 'Download ZIP from GitHub Releases',
     },
   },
   use: {
@@ -384,45 +273,3 @@ const EN: SiteCopy = {
 
 /** Complete copy for every published language. */
 export const SITE_COPY: Record<Lang, SiteCopy> = { zh: ZH, en: EN };
-
-/**
- * Copyable instruction the user hands to their Agent for a local install.
- *
- * The manifest URL is the only moving part: versions and archive names come
- * from the published manifest, so this text never pins a platform build.
- */
-export function agentInstallInstruction(lang: Lang, downloads: CompanionDownloads): string {
-  const platforms = downloads.assets
-    .map((asset) => `- ${osLabel(asset.os)} ${asset.arch}: ${asset.file}`)
-    .join('\n');
-  if (lang === 'en') {
-    return [
-      'Please install the CoSpace browser connector (Rust Companion) and keep my existing MCP, skills, and browser settings.',
-      '',
-      `Version manifest: ${downloads.manifestUrl}`,
-      '',
-      '1. Open the manifest and choose the archive for my operating system and CPU architecture:',
-      platforms,
-      '2. After downloading, verify the size and sha256 from the manifest, then extract the binary named in the manifest (the .exe on Windows). Stop if verification fails; do not skip it.',
-      '3. Install the executable at a stable path under my home directory and add it to PATH (no administrator rights needed), keeping it executable; only change CoSpace-related files.',
-      '4. Download SKILL.md from the manifest and install it as a skill named cospace-review.',
-      '5. Add a stdio server named cospace-companion with the command `cospace-companion mcp` to my MCP config. Back up the config first and only add the CoSpace entry.',
-      '6. Run `cospace-companion install-host --extension-id <ID shown on the extension page>` to register the browser Native Messaging Host; register only CoSpace.',
-      '7. When done, tell me which assistant to restart and how to do a read-only check in the browser extension; if any step fails, give me the exact command and the error.',
-    ].join('\n');
-  }
-  return [
-    '请帮我安装 CoSpace 浏览器连接器（Rust Companion），并保留我已有的 MCP、skill 和浏览器设置。',
-    '',
-    `版本清单：${downloads.manifestUrl}`,
-    '',
-    '1. 打开清单，按当前系统和 CPU 架构选择压缩包：',
-    platforms,
-    '2. 下载后先核对清单里的 size 和 sha256，再解压出清单里的 binary（Windows 是 .exe）。校验不通过就停止，不要跳过。',
-    '3. 把可执行文件安装到用户目录下的稳定路径并加入 PATH（不需要管理员权限），保留执行权限；只改动 CoSpace 相关文件。',
-    '4. 按清单里的 skills 下载 SKILL.md，安装为名为 cospace-review 的 skill。',
-    '5. 在 MCP 配置里新增一个 stdio 服务，命令为 cospace-companion mcp。写配置前先备份，只新增 CoSpace 条目。',
-    '6. 运行 cospace-companion install-host --extension-id <扩展页面显示的 ID> 注册浏览器 Native Messaging Host；只注册 CoSpace 这一项。',
-    '7. 完成后告诉我需要重启哪个助手，以及在浏览器扩展里做一次只读验收的步骤；任一步失败时给出具体命令和错误。',
-  ].join('\n');
-}

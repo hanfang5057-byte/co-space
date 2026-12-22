@@ -108,7 +108,7 @@ interface Connection {
   close(): void;
 }
 
-async function connect(debuggerUrl: string): Promise<Connection> {
+export async function connect(debuggerUrl: string): Promise<Connection> {
   const socket = new WebSocket(debuggerUrl);
   let nextId = 0;
   const pending = new Map<

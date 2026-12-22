@@ -382,7 +382,10 @@ fn handle_browser_message(
                 }
                 Ok(Value::Null)
             }
-            "agents" => Ok(crate::agents::report()),
+            "agents" => {
+                let development = state.lock().map(|guard| guard.debug_host).unwrap_or(false);
+                Ok(crate::agents::report(development))
+            }
             "ping" => ping_response(state, origin, map.get("payload")),
             "status" => service_from(state)
                 .and_then(|service| status_response(map.get("payload"), &service)),

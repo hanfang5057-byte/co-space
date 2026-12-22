@@ -6,6 +6,7 @@ on:
       - 'companion-v*'
 
 permissions:
+  actions: read
   contents: write
   attestations: read
 
@@ -26,6 +27,46 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Wait for complete CI on this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_COMMIT: ${{ github.sha }}
+          CI_BRANCH: main
+        run: |
+          runs="$RUNNER_TEMP/ci-runs.json"
+          deadline=$((SECONDS + 1800))
+          while true; do
+            gh run list --workflow ci.yml --commit "$CI_COMMIT" --branch "$CI_BRANCH" \
+              --limit 50 --json databaseId,headSha,headBranch,status,conclusion,url > "$runs"
+            CI_RUNS="$runs" node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { ciReleaseGate } from "./scripts/lib/release-acceptance.mts";
+              const gate = ciReleaseGate(JSON.parse(readFileSync(process.env.CI_RUNS, "utf8")), {
+                commit: process.env.CI_COMMIT,
+                branch: process.env.CI_BRANCH,
+              });
+              console.log(gate.ready ? "ready" : gate.pending ? "pending" : gate.reason);
+            ' > "$RUNNER_TEMP/ci-gate.txt"
+            gate="$(cat "$RUNNER_TEMP/ci-gate.txt")"
+            case "$gate" in
+              ready)
+                echo "Complete CI verified for $CI_COMMIT."
+                break
+                ;;
+              pending)
+                if [ "$SECONDS" -ge "$deadline" ]; then
+                  echo "::error::CI for $CI_COMMIT did not complete before timeout."
+                  exit 1
+                fi
+                sleep 15
+                ;;
+              *)
+                echo "::error::CI for $CI_COMMIT is not a completed success ($gate)."
+                exit 1
+                ;;
+            esac
+          done
       - name: Verify the protected tag and release marker
         id: version
         shell: bash
@@ -40,13 +81,21 @@ jobs:
             echo "::error::$tag is not a Companion release tag."
             exit 1
           fi
-          marker="$(node -p "require('./release/agent-co-space-version.json').version")"
+          marker="$(node -p "require('./release/cospace-companion-version.json').version")"
           if [ "$marker" != "$version" ]; then
-            echo "::error::release/agent-co-space-version.json at $GITHUB_SHA is $marker, not $version."
+            echo "::error::release/cospace-companion-version.json at $GITHUB_SHA is $marker, not $version."
             exit 1
           fi
-          if [ "$(git cat-file -t "refs/tags/$tag")" != "tag" ]; then
+          tag_ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
+          tag_type="$(node -e "const r=JSON.parse(process.argv[1]);process.stdout.write(String(r.object?.type))" "$tag_ref")"
+          if [ "$tag_type" != "tag" ]; then
             echo "::error::Release tag $tag must be an annotated tag."
+            exit 1
+          fi
+          tag_sha="$(node -e "const r=JSON.parse(process.argv[1]);process.stdout.write(String(r.object?.sha))" "$tag_ref")"
+          tag_target="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '.object.type + ":" + .object.sha')"
+          if [ "$tag_target" != "commit:$GITHUB_SHA" ]; then
+            echo "::error::Release tag $tag must point to commit $GITHUB_SHA."
             exit 1
           fi
           git fetch --no-tags origin main

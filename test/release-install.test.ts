@@ -289,15 +289,22 @@ cp "$src" "$out"
         `${archivePath}.sha256`,
         `${createHash('sha256').update(archive).digest('hex')}  ${archiveName}\n`,
       );
+      const script = path.join(sandbox, 'install.sh');
+      writeFileSync(
+        script,
+        readFileSync(path.join(root, 'install/install.sh'), 'utf8').replace(
+          '__COSPACE_INSTALL_PINS__',
+          [
+            '1.2.3',
+            archiveName,
+            createHash('sha256').update(archive).digest('hex'),
+            '0'.repeat(64),
+          ].join('|'),
+        ),
+      );
       const result = spawnSync(
         'sh',
-        [
-          path.join(root, 'install/install.sh'),
-          '--version',
-          '1.2.3',
-          '--extension-id',
-          'a'.repeat(32),
-        ],
+        [script, '--version', '1.2.3', '--extension-id', 'a'.repeat(32)],
         {
           encoding: 'utf8',
           env: {
@@ -399,8 +406,9 @@ test('CI gates the site command on the published version', () => {
   // The built page must be pinned to the registry's stable latest version,
   // independently from an in-progress release candidate.
   const workflow = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(workflow, /npm run build:site -- --registry-latest/);
-  assert.match(workflow, /verify-site-install-command\.mts --built --wait-for-registry/);
+  assert.match(workflow, /fetch-companion-assets\.mts/);
+  assert.match(workflow, /npm run build:site:release -- --registry-latest/);
+  assert.match(workflow, /verify-site-install-command\.mts --built --wait-for-registry --rehearse/);
 });
 
 test('main is the single candidate source and a protected product tag publishes exact bytes', () => {
@@ -421,6 +429,17 @@ test('main is the single candidate source and a protected product tag publishes 
   assert.match(publishDsh, /npm publish "\$NPM_TARBALL"/);
   assert.doesNotMatch(publishDsh, /npm run pack:dsh/);
   assert.doesNotMatch(publishDsh, /git tag -a/);
+
+  const dshCandidateJob = /^  candidate:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(publishDsh)?.[1];
+  assert.ok(dshCandidateJob, 'DSH publish workflow must fetch drafts in a dedicated job');
+  assert.match(dshCandidateJob, /contents: write/u);
+  assert.match(dshCandidateJob, /gh release download/u);
+  const dshVerifyJob = /^  verify:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(publishDsh)?.[1];
+  assert.ok(dshVerifyJob);
+  assert.match(dshVerifyJob, /needs: candidate/u);
+  assert.match(dshVerifyJob, /download-artifact/u);
+  assert.doesNotMatch(dshVerifyJob, /contents: write/u);
+  assert.doesNotMatch(dshVerifyJob, /gh release download/u);
 
   const companionCandidate = readFileSync(
     path.join(root, '.github/workflows/build-companion.yml'),
@@ -447,21 +466,22 @@ test('main is the single candidate source and a protected product tag publishes 
   assert.match(extensionCandidate, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/);
   assert.match(extensionCandidate, /needs: preflight/);
   assert.match(extensionCandidate, /gh release create "\$TAG" --draft/);
-  assert.doesNotMatch(extensionCandidate, /publish-chrome-web-store\.mts publish/);
+  assert.doesNotMatch(extensionCandidate, /publish-chrome-web-store|CWS_/);
 
   const extensionPublisher = readFileSync(
     path.join(root, '.github/workflows/publish-browser-extension.yml'),
     'utf8',
   );
-  assert.match(extensionPublisher, /workflow_dispatch:/);
-  assert.match(extensionPublisher, /inputs:\s*\n\s*tag:/);
-  assert.match(extensionPublisher, /environment: chrome-web-store/);
+  assert.match(extensionPublisher, /tags:\s*\n\s*\s*- 'extension-v\*'/);
+  assert.doesNotMatch(extensionPublisher, /workflow_dispatch:/);
+  assert.doesNotMatch(extensionPublisher, /environment: chrome-web-store/);
+  assert.doesNotMatch(extensionPublisher, /publish-chrome-web-store|CWS_/);
   assert.match(extensionPublisher, /release-manifest\.mts verify/);
-  assert.match(extensionPublisher, /publish-chrome-web-store\.mts validate/);
-  assert.match(extensionPublisher, /publish-chrome-web-store\.mts publish/);
+  assert.match(extensionPublisher, /verify-release-provenance\.mts/);
+  assert.match(extensionPublisher, /-F draft=false/);
   assert.doesNotMatch(extensionPublisher, /npm run build:browser-extension/);
-  assert.doesNotMatch(extensionPublisher, /^\s{2}push:/m);
   assert.doesNotMatch(extensionPublisher, /smoke:browser-companion|agent-co-space/);
+  assert.equal(existsSync(path.join(root, 'scripts/publish-chrome-web-store.mts')), false);
   const companionAcceptance = readFileSync(
     path.join(root, '.github/workflows/e2e-companion.yml'),
     'utf8',
@@ -479,6 +499,19 @@ test('main is the single candidate source and a protected product tag publishes 
     /cargo build --locked --manifest-path apps\/cospace-companion\/Cargo\.toml/,
   );
   assert.match(roundTrip, /check-scope\.mts release extension/);
+  for (const [name, workflow] of [
+    ['dsh', publishDsh],
+    ['companion', companionPublisher],
+    ['extension', extensionPublisher],
+  ] as const) {
+    assert.doesNotMatch(
+      workflow,
+      /git cat-file -t/,
+      `${name} must not rely on the checkout action's rewritten tag ref`,
+    );
+    assert.match(workflow, /git\/ref\/tags\/\$tag/, `${name} must verify the remote tag object`);
+    assert.match(workflow, /git\/tags\/\$tag_sha/, `${name} must verify the annotated tag target`);
+  }
   // The Node MCP Companion is no longer an npm product: the Rust binary ships as
   // GitHub Release assets, so the retired publisher must stay gone.
   assert.doesNotMatch(publishDsh, /agent-co-space|publish-local-server/);
@@ -530,17 +563,25 @@ test('one-command installers install the Rust Companion without a Node runtime',
   }
 });
 
-test('market mirror checks stay out of the release path', () => {
-  const mirrorWorkflow = readFileSync(
-    path.join(root, '.github/workflows/verify-market-mirrors.yml'),
-    'utf8',
+test('successful product releases trigger the site deploy hook', () => {
+  const workflow = readFileSync(path.join(root, '.github/workflows/deploy-site.yml'), 'utf8');
+  assert.match(
+    workflow,
+    /on:\n  workflow_run:\n    workflows:\n      - ['"]Release: DSH plugin['"]\n      - ['"]Release: Browser extension['"]\n      - ['"]Release: Companion['"]\n    types: \[completed\]\n  workflow_dispatch:/u,
   );
-  assert.match(mirrorWorkflow, /scripts\/verify-market-mirrors\.mjs/);
-  // Retired GitHub Pages must not stay in the mirror list, or the check would
-  // keep probing a host that no longer serves the index.
-  const mirrorScript = readFileSync(path.join(root, 'scripts/verify-market-mirrors.mjs'), 'utf8');
-  assert.match(mirrorScript, /https:\/\/cospace\.hakov\.cn\/market\/index\.json/);
-  assert.doesNotMatch(mirrorScript, /github\.io/);
+  assert.match(workflow, /github\.event\.workflow_run\.conclusion == 'success'/u);
+  assert.match(workflow, /permissions:\n  contents: read/u);
+  assert.match(workflow, /persist-credentials: false/u);
+  assert.match(workflow, /EDGEONE_DEPLOY_HOOK_URL: \$\{\{ secrets\.EDGEONE_DEPLOY_HOOK_URL \}\}/u);
+  assert.match(workflow, /node scripts\/trigger-site-deploy\.mts/u);
+  assert.doesNotMatch(workflow, /method: ["']POST["']/u);
+});
+
+test('DSH publishing no longer waits on the retired market workflow', () => {
+  const publish = readFileSync(path.join(root, '.github/workflows/publish-dsh.yml'), 'utf8');
+  assert.doesNotMatch(publish, /market/iu);
+  assert.doesNotMatch(publish, /COSPACE_RELEASE_APP/u);
+  assert.doesNotMatch(publish, /actions\/create-github-app-token/u);
 });
 
 test('release CI uses one blocking runner and keeps platform checks separate', () => {
@@ -559,4 +600,62 @@ test('release CI uses one blocking runner and keeps platform checks separate', (
   assert.match(platformWorkflow, /ubuntu-latest/);
   assert.doesNotMatch(platformWorkflow, /continue-on-error|advisory/);
   assert.match(platformWorkflow, /node-version: 22\.22\.2/);
+});
+
+test('native rehearsal rejects prefixed and prerelease pointers before running the installer', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-pointer-'));
+  try {
+    for (const version of ['v0.3.7', '0.3.7-beta.1', '0.3.7\n0.3.8']) {
+      writeFileSync(path.join(directory, 'latest.txt'), version + '\n');
+      const result = spawnSync(
+        process.execPath,
+        ['scripts/rehearse-native-install.mts', directory],
+        { encoding: 'utf8' },
+      );
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /invalid stable pointer/);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('native upgrade rehearsal requires an independently rendered previous installer', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-upgrade-'));
+  try {
+    writeFileSync(path.join(directory, 'latest.txt'), '0.3.7\n');
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/rehearse-native-install.mts', directory, 'current.sh', '0.3.6'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /previous installer required/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('retained native installation must reject damaged bytes, altered host and broken MCP despite present files', async (t) => {
+  const { verifyNativeEntry } = await import('../scripts/rehearse-native-install.mts');
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'native-retained-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const entry = path.join(directory, 'cospace-companion');
+  const file = path.join(directory, 'host.json');
+  const expected = Buffer.from('#!/bin/sh\nexit 0\n');
+  const manifest = {
+    name: 'com.cospace.review_bridge',
+    type: 'stdio',
+    path: entry,
+    allowed_origins: ['chrome-extension://' + 'a'.repeat(32) + '/'],
+  };
+  const probe = () => verifyNativeEntry(entry, expected, [file], '0.3.7', process.env);
+  writeFileSync(entry, 'damaged', { mode: 0o700 });
+  writeFileSync(file, JSON.stringify(manifest));
+  assert.throws(probe, /entry differs/);
+  writeFileSync(entry, expected);
+  writeFileSync(file, JSON.stringify({ ...manifest, type: 'damaged' }));
+  assert.throws(probe, /registration mismatch/);
+  writeFileSync(file, JSON.stringify(manifest));
+  assert.throws(probe, /MCP initialization failed/);
 });

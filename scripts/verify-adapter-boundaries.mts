@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createDependencyCheck, moduleSource } from './lib/architecture-dependencies.mts';
@@ -178,6 +179,63 @@ export async function verifyAdapterBoundaries(
   assert.match(sqliteStorage, /assertReviewStorage\(this\)/);
   assert.match(indexedDbStorage, /transactDocument/);
   assert.match(await readText('packages/adapter-contract/src/review-api.ts'), /REVIEW_API_METHODS/);
+  // The retired Node Companion reference, its build entry and its capture-only
+  // adapters must not return to product source.
+  for (const retired of [
+    'apps/agent-co-space',
+    'apps/browser-extension/mcp-entry.mts',
+    'apps/browser-extension/mcp-service.ts',
+  ]) {
+    assert.equal(
+      existsSync(path.join(root, retired)),
+      false,
+      `retired Node Companion path must not remain: ${retired}`,
+    );
+  }
+  if (existsSync(path.join(root, 'test')))
+    assert.doesNotMatch(
+      await readText('apps/cospace-companion/contract/contract.json'),
+      /apps\/agent-co-space|dist\/mcp-entry/,
+      'fixed Companion contract fixture must not reference the removed Node build',
+    );
+  // Retired relational services live only in test support; product packages and
+  // published entries must never import or ship those historical fixtures.
+  const legacyFixtures = [
+    'space-service.ts',
+    'space-repository.ts',
+    'collaboration-store.ts',
+    'comments.ts',
+    'review-core.ts',
+  ];
+  for (const file of legacyFixtures) {
+    assert.equal(
+      existsSync(path.join(root, 'packages/storage-sqlite/src', file)),
+      false,
+      `legacy fixture ${file} must not remain in product source`,
+    );
+    if (existsSync(path.join(root, 'test')))
+      assert.equal(
+        existsSync(path.join(root, 'test/support/legacy-sqlite', file)),
+        true,
+        `legacy fixture ${file} must remain in test support`,
+      );
+  }
+  const legacyImport =
+    /(?:test\/support|legacy-sqlite|space-service|space-repository|collaboration-store|review-core\.ts|from\s+['"]\.\/comments)/u;
+  for (const file of [
+    'packages/storage-sqlite/src/review-storage.ts',
+    'packages/storage-sqlite/src/kernel-migration.ts',
+    'packages/storage-sqlite/src/migrations/index.ts',
+    'adapters/dsh/index.ts',
+    'adapters/dsh/server/local-space.ts',
+    'apps/browser-extension/background.ts',
+  ]) {
+    assert.doesNotMatch(
+      await readText(file),
+      legacyImport,
+      `${file} must not depend on retired SQLite service fixtures`,
+    );
+  }
   // The kernel runs in Node, a Chrome service worker and two storage backends at
   // once. The rule lives in `lib/kernel-purity.mts` so its counterexamples can be
   // exercised by the test suite too.

@@ -14,13 +14,13 @@
  *   node scripts/fetch-companion-assets.mts --check         # report availability only
  *   node scripts/fetch-companion-assets.mts --tag companion-v0.3.8
  *   node scripts/fetch-companion-assets.mts --base https://mirror.example/companion/v0.3.4
- *   node scripts/fetch-companion-assets.mts --skills apps/agent-co-space/dist/skills
+ *   node scripts/fetch-companion-assets.mts --skills apps/cospace-companion/skill
  *
  * The download source must be reachable from the build environment. When
  * GitHub is not reachable (or is rate limited), pass `--base` with a flat
  * mirror that serves the release assets, or commit the built tree instead.
  */
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { readFile, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -36,6 +36,7 @@ import {
   sha256Hex,
   type CompanionManifest,
 } from './build-companion-assets.mts';
+import { verifyInstallerManifest } from './verify-companion-assets.mts';
 import { verifySignedUpdateMetadata } from './verify-companion-update.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -264,10 +265,17 @@ async function missingReleaseAssets(
   return missing;
 }
 
-async function readManifest(release: Release): Promise<CompanionManifest> {
+async function readManifest(
+  release: Release,
+): Promise<{ manifest: CompanionManifest; installerSignature: Uint8Array | undefined }> {
   const url = release.assets?.get('manifest.json')?.url ?? `${release.base}/manifest.json`;
   const bytes = await download(url, 'manifest.json');
-  return parseCompanionManifest(JSON.parse(Buffer.from(bytes).toString('utf8')));
+  const signature = await optionalSignedFile(release, 'manifest.sig', 64);
+  verifyInstallerManifest(bytes, signature);
+  return {
+    manifest: parseCompanionManifest(JSON.parse(Buffer.from(bytes).toString('utf8'))),
+    installerSignature: signature,
+  };
 }
 
 async function main(): Promise<void> {
@@ -330,7 +338,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const manifest = await readManifest(release).catch((error: unknown) => {
+  const { manifest, installerSignature } = await readManifest(release).catch((error: unknown) => {
     throw new Error(
       `cannot read manifest.json from release ${tag} (${error instanceof Error ? error.message : String(error)}). ` +
         'The release must contain the archives, manifest.json, latest.json and ' +
@@ -382,6 +390,13 @@ async function main(): Promise<void> {
       output: path.resolve(root, values.output ?? 'apps/site/downloads/browser-companion'),
     });
     const output = path.resolve(root, values.output ?? 'apps/site/downloads/browser-companion');
+
+    verifyInstallerManifest(
+      await readFile(path.join(result.directory, 'manifest.json')),
+      installerSignature,
+    );
+    if (installerSignature)
+      await writeFile(path.join(result.directory, 'manifest.sig'), installerSignature);
     if (updateManifest && updateSignature) {
       const publicKeyHex = process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
       const keyId = process.env.COSPACE_UPDATE_KEY_ID;

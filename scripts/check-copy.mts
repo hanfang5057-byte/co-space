@@ -3,7 +3,7 @@
  *
  * CoSpace publishes two surfaces — a DSH plugin and a browser extension — that
  * describe the same product in separate READMEs, a Chrome Web Store listing and
- * the site. Facts such as the official host, the market index URL, the product
+ * the site. Facts such as the official host, the product
  * name, released versions, the backup limit, installer flags and privacy claims
  * must agree everywhere. Known divergences are recorded in
  * `docs/copy-drift.json`; an entry fails this check once the divergence is
@@ -20,7 +20,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** Facts every published surface must agree on. */
 export const TARGETS = Object.freeze({
   siteBase: 'https://cospace.hakov.cn',
-  marketIndex: 'https://cospace.hakov.cn/market/index.json',
   productName: 'CoSpace',
   storeName: 'CoSpace · AI 文档协作',
   storeNameEn: 'CoSpace · AI Document Workspace',
@@ -50,7 +49,6 @@ const SURFACES = Object.freeze([
   'packages/locales/review/en.json',
   'packages/locales/review/zh.json',
   'packages/brand/metadata.json',
-  'market/index.json',
 ] as const);
 
 /** Files whose numbers a user reads; every `N MB` must match the limit. */
@@ -64,14 +62,7 @@ const BACKUP_FILES = Object.freeze([
 
 /** Rules a reviewed drift entry may use. */
 const DRIFT_RULES = Object.freeze(
-  new Set([
-    'site-base',
-    'market-index',
-    'product-name',
-    'store-name',
-    'plugin-version',
-    'privacy-facts',
-  ]),
+  new Set(['site-base', 'product-name', 'store-name', 'plugin-version', 'privacy-facts']),
 );
 
 /** A divergence between a published surface and a target fact. */
@@ -155,51 +146,12 @@ async function readCargoVersion(file: string): Promise<string> {
   return version;
 }
 
-async function readMarketVersions(name: string): Promise<string[]> {
-  const value = await readJson('market/index.json');
-  if (!isRecord(value) || !Array.isArray(value.plugins)) {
-    throw new Error('market/index.json: expected a plugins array');
-  }
-  const plugin = value.plugins.find((entry) => isRecord(entry) && entry.name === name);
-  if (!isRecord(plugin) || !Array.isArray(plugin.versions) || plugin.versions.length === 0) {
-    throw new Error(`market/index.json: no published versions for ${name}`);
-  }
-  return plugin.versions.map((entry: unknown) => {
-    if (!isRecord(entry) || typeof entry.version !== 'string') {
-      throw new Error(`market/index.json: ${name} has an entry without a version string`);
-    }
-    return entry.version;
-  });
-}
-
 async function collectSiteBase(): Promise<Finding[]> {
   const found: Finding[] = [];
   for (const file of SURFACES) {
     found.push(
       ...(await scan('site-base', file, /hanfang5057-byte\.github\.io/, TARGETS.siteBase)),
     );
-  }
-  return found;
-}
-
-async function collectMarketIndex(): Promise<Finding[]> {
-  const found: Finding[] = [];
-  const pattern = /https?:\/\/[^\s)"'<>]*market\/index\.json/g;
-  for (const file of SURFACES) {
-    const lines = (await fileText(file)).split('\n');
-    for (const [index, line] of lines.entries()) {
-      for (const match of line.matchAll(pattern)) {
-        const url = match[0];
-        if (url.startsWith(TARGETS.siteBase) || url.startsWith('https://cdn.dsh.so/')) continue;
-        found.push({
-          rule: 'market-index',
-          file,
-          line: index + 1,
-          text: clip(line),
-          expected: TARGETS.marketIndex,
-        });
-      }
-    }
   }
   return found;
 }
@@ -225,29 +177,19 @@ async function collectStoreName(): Promise<Finding[]> {
 
 async function collectPluginVersion(): Promise<Finding[]> {
   const candidate = await readVersionField('release/npm-version.json');
-  const published = await readMarketVersions('dsh-plugin-space');
-  const latestPublished = published.at(-1);
   const found: Finding[] = [];
   const pattern = /dsh-plugin-space@(\d+\.\d+\.\d+)/g;
   for (const file of SURFACES) {
-    // The package README ships with the release that is being prepared, so it
-    // may name the release intent before npm publishes it. Public surfaces may
-    // name either that intent or the latest published version, but not an older
-    // published version: that is the drift this check exists to catch.
-    const versions =
-      file === 'adapters/dsh/README.md'
-        ? [candidate]
-        : [candidate, ...(latestPublished === undefined ? [] : [latestPublished])];
     const lines = (await fileText(file)).split('\n');
     for (const [index, line] of lines.entries()) {
       for (const match of line.matchAll(pattern)) {
-        if (match[1] !== undefined && versions.includes(match[1])) continue;
+        if (match[1] === candidate) continue;
         found.push({
           rule: 'plugin-version',
           file,
           line: index + 1,
           text: clip(line),
-          expected: `dsh-plugin-space@${candidate} or @${latestPublished ?? candidate}`,
+          expected: `dsh-plugin-space@${candidate}`,
         });
       }
     }
@@ -442,10 +384,10 @@ async function collectVersions(): Promise<Finding[]> {
       },
     ]),
   );
-  const companion = await readVersionField('release/agent-co-space-version.json');
+  const companion = await readVersionField('release/cospace-companion-version.json');
   found.push(
     ...compareChain('companion', [
-      { file: 'release/agent-co-space-version.json', version: companion },
+      { file: 'release/cospace-companion-version.json', version: companion },
       {
         file: 'apps/cospace-companion/Cargo.toml',
         version: await readCargoVersion('apps/cospace-companion/Cargo.toml'),
@@ -547,7 +489,6 @@ function parseDrift(value: unknown): DriftEntry[] {
 export async function collect(): Promise<Finding[]> {
   return [
     ...(await collectSiteBase()),
-    ...(await collectMarketIndex()),
     ...(await collectProductName()),
     ...(await collectStoreName()),
     ...(await collectPluginVersion()),
@@ -572,7 +513,7 @@ async function main(): Promise<void> {
   console.log(
     `copy-check: ${findings.length} finding(s), ${suppressed} reviewed drift, ${entries.length} entries`,
   );
-  const note = await stagingNote(await readVersionField('release/agent-co-space-version.json'));
+  const note = await stagingNote(await readVersionField('release/cospace-companion-version.json'));
   if (note) console.warn(`copy-check: note: ${note}`);
 }
 

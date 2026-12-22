@@ -484,18 +484,39 @@ test('client bundle registers Space panel, picker action, and reference serializ
   const navigation = mockField<MockRecord>(adapter, 'navigation');
   const getDocumentId = mockField<() => string | null>(navigation, 'getDocumentId');
   assert.equal(getDocumentId(), null);
-  mockField<(id: string) => void>(navigation, 'setDocumentId')('doc-3');
-  assert.equal(getDocumentId(), 'doc-3');
+  const createDocumentLink = mockField<(id: string) => string>(navigation, 'createDocumentLink');
+  const parseDocumentLink = mockField<(address: string) => string | null>(
+    navigation,
+    'parseDocumentLink',
+  );
+  const encodedId = '文档 / one?x=1';
+  const link = createDocumentLink(encodedId);
+  assert.equal(link, `dsh-resource://space/${encodeURIComponent(encodedId)}`);
+  assert.equal(parseDocumentLink(link), encodedId);
+  for (const invalid of ['', 'https://example.test/doc', 'dsh-resource://space/', 'not-a-link'])
+    assert.equal(parseDocumentLink(invalid), null);
+  const seen: Array<string | null> = [];
   let followed: string | null = null;
   const unsubscribe = mockField<(listener: (next: string | null) => void) => () => void>(
     navigation,
     'subscribeDocumentId',
   )((next: string | null) => {
+    seen.push(next);
     followed = next;
   });
+  const setDocumentId = mockField<(id: string | null) => void>(navigation, 'setDocumentId');
+  setDocumentId('doc-3');
+  assert.equal(getDocumentId(), 'doc-3');
   mockField<(id: string) => void>(navigation, 'openDocumentInPage')('doc-4');
+  assert.equal(getDocumentId(), 'doc-4');
   assert.equal(followed, 'doc-4');
+  setDocumentId(null);
+  assert.equal(getDocumentId(), null);
+  assert.equal(followed, null);
+  assert.deepEqual(seen, ['doc-3', 'doc-4', null]);
   unsubscribe();
+  setDocumentId('doc-5');
+  assert.deepEqual(seen, ['doc-3', 'doc-4', null]);
   assert.deepEqual(
     registrations
       .filter((x) => mockField<RegistrationOptions>(x, 'options').name === 'tool.call.toolview')

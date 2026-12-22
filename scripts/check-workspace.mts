@@ -124,6 +124,7 @@ const checkTasks: Task[] = [
     args: ['scripts/sync-install-commands.mts', '--check'],
   },
   { name: 'check:copy', command: node, args: ['scripts/check-copy.mts'] },
+  { name: 'check:residue', command: node, args: ['scripts/check-residue.mts'] },
 ];
 
 const staticTasks: Task[] = [...typecheckTasks, ...checkTasks];
@@ -147,7 +148,6 @@ const precheckTasks: Task[] = [
     command: node,
     args: ['scripts/generate-mcp-contract.mts', '--check'],
   },
-  { name: 'sync-market', command: node, args: ['scripts/sync-market.mts', '--check'] },
   { name: 'check-node-floor', command: node, args: ['scripts/check-node-floor.mts'] },
   { name: 'verify:architecture', command: node, args: ['scripts/verify-adapter-boundaries.mts'] },
 ];

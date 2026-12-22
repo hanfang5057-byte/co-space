@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -77,6 +77,7 @@ test('PR paths select only the relevant native checks', () => {
     'scripts/acceptance.mts',
     'scripts/lib/acceptance-page.mts',
     'scripts/lib/cdp-page.mts',
+    'scripts/e2e-profile-backup.mts',
     'scripts/lib/companion-e2e-report.mts',
     'scripts/verify-accepted-extension.mts',
   ])
@@ -94,6 +95,13 @@ test('PR paths select only the relevant native checks', () => {
     ...none,
     windowsUninstall: true,
   });
+  for (const path of [
+    'scripts/check-residue.mts',
+    'scripts/check-ui-usage.mts',
+    'knip.json',
+    'test/check-residue.test.ts',
+  ])
+    assert.deepEqual(prChecks([path]), { ...none, windowsUninstall: true }, path);
   assert.deepEqual(prChecks(['install/install.ps1']), {
     ...extension,
     installer: true,
@@ -109,6 +117,11 @@ test('PR paths select only the relevant native checks', () => {
     'test/install-concurrency.test.ts',
     'test/install-skill-update.test.ts',
     'test/release-install.test.ts',
+    'scripts/build-site.mts',
+    'scripts/fetch-companion-assets.mts',
+    'scripts/verify-companion-assets.mts',
+    'scripts/verify-site-install-command.mts',
+    'test/site-stable-install.test.ts',
   ])
     assert.deepEqual(prChecks([path]), { ...none, installer: true }, path);
 });
@@ -302,6 +315,7 @@ test('the extension round trip is selected without duplicating workspace test sc
   assert.match(e2e, /uses: \.\/\.github\/actions\/companion-round-trip/u);
   assert.match(e2e, /COSPACE_E2E_EXTENSION:.*\/extension-package/u);
   assert.match(e2e, /Build extension and Companion in parallel/u);
+  assert.match(e2e, /node scripts\/e2e-profile-backup\.mts[\s\S]*actions\/upload-artifact/u);
   assert.match(e2e, /prebuilt: 'true'/u);
   assert.match(tests, /node scripts\/check-workspace\.mts --stage coverage/u);
   assert.match(architectureCore, /node scripts\/check-workspace\.mts --stage architecture-core/u);
@@ -375,6 +389,10 @@ test('optional native jobs stay gated by scope and are checked by the protected 
   assert.ok(verify.includes('REQUIRED_INSTALLER_WINDOWS: ${{ ' + required + ' }}'));
   assert.match(installerWindows, /steps: \*installer-steps/u);
   assert.match(
+    workflow,
+    /name: Run residue scanner smoke on native Windows\n\s+if: runner\.os == 'Windows'\n\s+run: npm run check:residue/u,
+  );
+  assert.match(
     installerMacos,
     /check:case -- apps\/cospace-companion\/tests\/windows_uninstall.rs windows_uninstall_/u,
   );
@@ -428,6 +446,7 @@ test('extension acceptance covers push, pull request, manual prepare and reusabl
   assert.doesNotMatch(e2e, /if: github\.event_name == 'workflow_dispatch'/u);
   assert.match(e2e, /Build extension and Companion in parallel/u);
   assert.match(e2e, /cargo-cache/u);
+  assert.match(e2e, /node scripts\/e2e-profile-backup\.mts[\s\S]*actions\/upload-artifact/u);
   assert.match(e2e, /prebuilt: 'true'/u);
   assert.match(e2e, /permissions:\n  contents: read/u);
   assert.doesNotMatch(e2e, /CWS_|publish-chrome-web-store|contents: write/u);
@@ -440,11 +459,18 @@ test('extension acceptance covers push, pull request, manual prepare and reusabl
   assert.match(prepare, /uses: \.\/\.github\/workflows\/e2e-companion\.yml/u);
   assert.match(prepare, /ACCEPTED_SHA/u);
   assert.match(prepare, /sha256sum "\$archive"/u);
-  assert.match(publish, /workflow_dispatch:/u);
-  assert.match(publish, /inputs:\s*\n\s*tag:/u);
-  assert.doesNotMatch(publish, /^  push:/mu);
+  assert.match(publish, /tags:\s*\n\s*\s*- 'extension-v\*'/u);
+  assert.doesNotMatch(publish, /workflow_dispatch:/u);
   assert.doesNotMatch(publish, /^  pull_request:/mu);
-  assert.match(publish, /environment: chrome-web-store/u);
+  assert.doesNotMatch(publish, /environment: chrome-web-store/u);
+  assert.doesNotMatch(publish, /CWS_|publish-chrome-web-store/u);
+  assert.match(publish, /release-manifest\.mts verify/u);
+  assert.match(publish, /verify-release-provenance\.mts/u);
+  assert.match(publish, /-F draft=false/u);
+  assert.equal(
+    existsSync(new URL('../scripts/publish-chrome-web-store.mts', import.meta.url)),
+    false,
+  );
   assert.deepEqual(prChecks(['README.md', 'docs/acceptance.md']), {
     extension: false,
     browserDev: false,
@@ -487,4 +513,18 @@ test('packaged popup clipboard verification uses the installed browser before re
   const gate = action.indexOf('check-scope.mts release extension');
   assert.ok(install >= 0 && install < popup && popup < gate);
   assert.match(action.slice(install, popup), /COSPACE_E2E_EXTENSION/u);
+});
+
+test('release site builds fetch the Companion candidate and rehearse the built installers natively', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const builds = /^  builds:\n([\s\S]*?)(?=^  [\w-]+:\n)/mu.exec(ci)?.[1];
+  assert.ok(builds);
+  assert.match(builds, /fetch-companion-assets\.mts/u);
+  assert.match(builds, /npm run build:site:release -- --registry-latest/u);
+  assert.match(builds, /verify-site-install-command\.mts --built --wait-for-registry --rehearse/u);
+  const installerSteps = /steps: &installer-steps\n([\s\S]*?)(?=^  [\w-]+:)/mu.exec(ci)?.[1];
+  assert.ok(installerSteps);
+  assert.match(installerSteps, /fetch-companion-assets\.mts/u);
+  assert.match(installerSteps, /npm run build:site:release -- --offline/u);
+  assert.match(installerSteps, /verify-site-install-command\.mts --built --rehearse/u);
 });

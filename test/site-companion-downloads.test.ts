@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -22,9 +23,9 @@ test('the site release requires a complete Companion tree and preserves the last
     'apps/site',
     'packages/brand',
     'assets',
-    'market',
     'install',
     'release/npm-version.json',
+    'release/browser-extension-version.json',
   ]) {
     const destination = path.join(fixture, relative);
     await mkdir(path.dirname(destination), { recursive: true });
@@ -42,6 +43,10 @@ test('the site release requires a complete Companion tree and preserves the last
   await mkdir(output, { recursive: true });
   await writeFile(previousPage, previous);
 
+  let trustedKey = generateKeyPairSync('ed25519')
+    .publicKey.export({ format: 'der', type: 'spki' })
+    .subarray(-32)
+    .toString('hex');
   const build = (release = true) =>
     spawnSync(
       process.execPath,
@@ -50,7 +55,16 @@ test('the site release requires a complete Companion tree and preserves the last
         '--offline',
         ...(release ? ['--require-companion-downloads'] : []),
       ],
-      { cwd: fixture, encoding: 'utf8', timeout: 30_000 },
+      {
+        cwd: fixture,
+        env: {
+          ...process.env,
+          COSPACE_SITE_COMMIT: 'a'.repeat(40),
+          COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey,
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
     );
   const expectFailure = async (missing: RegExp, release = true) => {
     const result = build(release);
@@ -113,14 +127,6 @@ test('the site release requires a complete Companion tree and preserves the last
   await expectFailure(/\.sha256 must be/);
   await writeFile(checksum, checksumBytes);
 
-  const updateMetadata = [
-    path.join(downloads, 'update.json'),
-    path.join(current.directory, 'update.json'),
-  ];
-  for (const file of updateMetadata) await writeFile(file, '{}');
-  await expectFailure(/update\.sig is missing for signed Companion updates/);
-  for (const file of updateMetadata) await rm(file);
-
   const manifestPath = path.join(current.directory, 'manifest.json');
   const manifestBytes = await readFile(manifestPath);
   await writeFile(
@@ -130,10 +136,37 @@ test('the site release requires a complete Companion tree and preserves the last
   await expectFailure(/manifest\.json: does not list cospace-companion-darwin-arm64/);
   await writeFile(manifestPath, manifestBytes);
 
+  await expectFailure(/manifest.sig/);
+  const key = generateKeyPairSync('ed25519');
+  const signature = path.join(current.directory, 'manifest.sig');
+  await writeFile(signature, sign(null, manifestBytes, key.privateKey));
+  await expectFailure(/invalid installer signature/);
+  // Simulate rotating the root in a separately trusted checkout.
+  trustedKey = key.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+  await writeFile(manifestPath, Buffer.concat([manifestBytes, Buffer.from(' ')]));
+  await expectFailure(/invalid installer signature/);
+  await writeFile(manifestPath, manifestBytes);
+  const updateMetadata = [
+    path.join(downloads, 'update.json'),
+    path.join(current.directory, 'update.json'),
+  ];
+  for (const file of updateMetadata) await writeFile(file, '{}');
+  await expectFailure(/update\.sig is missing for signed Companion updates/);
+  for (const file of updateMetadata) await rm(file);
+
   const built = build();
   assert.ifError(built.error);
   assert.equal(built.status, 0, built.stdout + built.stderr);
   assert.match(built.stdout, /Copied Companion 1\.2\.3 downloads \(5 platform\(s\)\)/);
+  for (const name of ['install.sh', 'install.ps1']) {
+    const script = await readFile(path.join(output, 'install', name), 'utf8');
+    for (const asset of current.manifest.assets)
+      assert.ok(
+        script.includes(
+          ['1.2.3', asset.file, asset.sha256, current.manifest.skills[0]?.sha256].join('|'),
+        ),
+      );
+  }
   const published = path.join(output, 'downloads/browser-companion');
   for (const relative of [
     'latest.json',

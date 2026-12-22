@@ -20,6 +20,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     outputs:
       version: ${{ steps.check.outputs.version }}
@@ -33,13 +34,53 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Wait for complete CI on this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_COMMIT: ${{ github.sha }}
+          CI_BRANCH: main
+        run: |
+          runs="$RUNNER_TEMP/ci-runs.json"
+          deadline=$((SECONDS + 1800))
+          while true; do
+            gh run list --workflow ci.yml --commit "$CI_COMMIT" --branch "$CI_BRANCH" \
+              --limit 50 --json databaseId,headSha,headBranch,status,conclusion,url > "$runs"
+            CI_RUNS="$runs" node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { ciReleaseGate } from "./scripts/lib/release-acceptance.mts";
+              const gate = ciReleaseGate(JSON.parse(readFileSync(process.env.CI_RUNS, "utf8")), {
+                commit: process.env.CI_COMMIT,
+                branch: process.env.CI_BRANCH,
+              });
+              console.log(gate.ready ? "ready" : gate.pending ? "pending" : gate.reason);
+            ' > "$RUNNER_TEMP/ci-gate.txt"
+            gate="$(cat "$RUNNER_TEMP/ci-gate.txt")"
+            case "$gate" in
+              ready)
+                echo "Complete CI verified for $CI_COMMIT."
+                break
+                ;;
+              pending)
+                if [ "$SECONDS" -ge "$deadline" ]; then
+                  echo "::error::CI for $CI_COMMIT did not complete before timeout."
+                  exit 1
+                fi
+                sleep 15
+                ;;
+              *)
+                echo "::error::CI for $CI_COMMIT is not a completed success ($gate)."
+                exit 1
+                ;;
+            esac
+          done
       - name: Check for an existing complete candidate
         id: check
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="$(node -p "require('./release/agent-co-space-version.json').version")"
+          version="$(node -p "require('./release/cospace-companion-version.json').version")"
           tag="$(node scripts/release-manifest.mts tag companion "$version")"
           if git tag --list "$tag" "browser-companion-v$version" | grep -q .; then
             echo "::error::Version $version already has a release tag; advance the version before preparing."
@@ -139,21 +180,29 @@ jobs:
           cp "build-info-${{ matrix.platform }}.txt" \
             "artifacts/companion/${{ matrix.platform }}/build-info.txt"
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.platform != 'linux-arm64'
         with:
           node-version: 24
-      - name: Require native Linux Companion tests
+      - name: Require native Companion candidate acceptance
         id: native
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.platform != 'linux-arm64'
         timeout-minutes: 20
-        run: node scripts/check-scope.mts release companion artifacts/companion/linux-x64/cospace-companion
-      - name: Record accepted Linux binary
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          binary=cospace-companion
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then binary="$binary.exe"; fi
+          evidence="artifacts/companion/${{ matrix.platform }}/native-evidence.json"
+          node scripts/check-scope.mts release companion \
+            "artifacts/companion/${{ matrix.platform }}/$binary" > "$evidence"
+          cat "$evidence"
+      - name: Record accepted Companion binary
+        if: matrix.platform != 'linux-arm64'
+        shell: bash
         env:
           ACCEPTED_SHA: ${{ steps.native.outputs.artifact }}
         run: |
           test -n "$ACCEPTED_SHA"
-          echo "$ACCEPTED_SHA" > artifacts/companion/linux-x64/accepted.sha256
+          echo "$ACCEPTED_SHA" > "artifacts/companion/${{ matrix.platform }}/accepted.sha256"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: companion-${{ matrix.platform }}
@@ -190,15 +239,68 @@ jobs:
             mkdir -p "artifacts/companion/$platform"
             cp "$directory"/* "artifacts/companion/$platform/"
           done
-      - name: Require matching Linux acceptance before packaging
+      - name: Require matching native acceptance before packaging
+        shell: bash
         run: |
-          cd artifacts/companion/linux-x64
-          test "$(cat accepted.sha256)" = "$(sha256sum cospace-companion | cut -d' ' -f1)"
-          rm accepted.sha256
+          version="$(node -p "require('./release/cospace-companion-version.json').version")"
+          checks="$RUNNER_TEMP/native-acceptance-checks.txt"
+          : > "$checks"
+          accepted=0
+          for directory in artifacts/companion/*; do
+            platform="${directory##*/}"
+            if [ "$platform" = "linux-arm64" ]; then
+              test ! -f "$directory/accepted.sha256"
+              test ! -f "$directory/native-evidence.json"
+              echo "linux-arm64 cross-built only; no native evidence claimed" >> "$checks"
+              continue
+            fi
+            test -f "$directory/accepted.sha256"
+            test -f "$directory/native-evidence.json"
+            binary="$directory/cospace-companion"
+            if [ "$platform" = "windows-x64" ]; then binary="$binary.exe"; fi
+            digest="$(cat "$directory/accepted.sha256")"
+            test "$digest" = "$(sha256sum "$binary" | cut -d' ' -f1)"
+            EVIDENCE="$directory/native-evidence.json" PLATFORM="$platform" \
+              ARTIFACT_SHA="$digest" EXPECTED_VERSION="$version" \
+              node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                import { verifyCompanionEvidence } from "./scripts/lib/release-acceptance.mts";
+                const evidence = verifyCompanionEvidence(
+                  JSON.parse(readFileSync(process.env.EVIDENCE, "utf8")),
+                  {
+                    platform: process.env.PLATFORM,
+                    artifactSha256: process.env.ARTIFACT_SHA,
+                    version: process.env.EXPECTED_VERSION,
+                  },
+                );
+                console.log(
+                  `native acceptance ${evidence.platform} ${evidence.artifactSha256}: ${evidence.checks.join(", ")}`,
+                );
+              ' >> "$checks"
+            chmod +x "$binary"
+            rm "$directory/accepted.sha256"
+            accepted=$((accepted + 1))
+          done
+          test "$accepted" -eq 4
+          test "$(wc -l < "$checks")" -eq 5
+      - name: Build the packaged extension for candidate bridge acceptance
+        shell: bash
+        run: |
+          npm run build:browser-extension
+          package_dir="$RUNNER_TEMP/extension-package"
+          rm -rf "$package_dir"
+          mkdir -p "$package_dir"
+          unzip -q apps/browser-extension/dist/cospace-browser-extension.zip -d "$package_dir"
+          node scripts/verify-extension-package.mts "$package_dir" --store
+      - name: Verify extension bridge and doctor with the accepted Companion candidate
+        uses: ./.github/actions/companion-round-trip
+        with:
+          prebuilt: 'true'
+          companion: ${{ github.workspace }}/artifacts/companion/linux-x64/cospace-companion
+        env:
+          COSPACE_E2E_EXTENSION: ${{ runner.temp }}/extension-package
       - name: Generate the version manifest and archives
         run: node scripts/build-companion-assets.mts
-      - name: Verify every archive and skill digest
-        run: node scripts/verify-companion-assets.mts
       - name: Sign update metadata
         shell: bash
         env:
@@ -211,7 +313,7 @@ jobs:
             echo '::error::Configure the Companion signing key and public trust variables before preparing.'
             exit 1
           fi
-          version="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; process.stdout.write(JSON.parse(readFileSync('release/agent-co-space-version.json', 'utf8')).version)")"
+          version="$(node --input-type=module -e "import { readFileSync } from 'node:fs'; process.stdout.write(JSON.parse(readFileSync('release/cospace-companion-version.json', 'utf8')).version)")"
           expires="$(node -p 'Math.floor(Date.now()/1000)+180*24*60*60')"
           keyfile="$(mktemp "$RUNNER_TEMP/cospace-signing-key.XXXXXX")"
           trap 'rm -f "$keyfile"' EXIT
@@ -222,6 +324,9 @@ jobs:
             --sequence "$COSPACE_UPDATE_SEQUENCE" --expires "$expires" \
             --key-id "$COSPACE_UPDATE_KEY_ID" --private-key "$keyfile" \
             --public-key-hex "$COSPACE_UPDATE_PUBLIC_KEY_HEX"
+          cp "apps/site/downloads/browser-companion/$version"/update.{json,sig} apps/site/downloads/browser-companion/
+      - name: Verify every archive, skill digest and installer signature against the pinned key
+        run: node scripts/verify-companion-assets.mts
       - name: Stage the exact release assets and candidate manifest
         shell: bash
         run: |
@@ -233,18 +338,19 @@ jobs:
           cp "$directory"/cospace-companion-*.tar.gz "$stage/"
           cp "$directory"/cospace-companion-*.zip "$stage/"
           cp "$directory"/cospace-companion-*.sha256 "$stage/"
-          cp "$directory/manifest.json" "$directory/update.json" "$directory/update.sig" "$stage/"
+          cp "$directory/manifest.sig" "$directory/manifest.json" "$directory/update.json" "$directory/update.sig" "$stage/"
           cp apps/site/downloads/browser-companion/latest.json \
             apps/site/downloads/browser-companion/latest.txt "$stage/"
           cp "$directory/skills/cospace-review/SKILL.md" "$stage/SKILL.md"
           cp "$directory/skills/cospace-review/SKILL.md.sha256" "$stage/SKILL.md.sha256"
           args=()
+          while IFS= read -r line; do args+=(--check "$line"); done < "$RUNNER_TEMP/native-acceptance-checks.txt"
           for file in "$stage"/*; do args+=(--asset "$file"); done
           node scripts/release-manifest.mts create \
             --product companion --version "$version" --commit "$GITHUB_SHA" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --output "$stage/release-candidate.json" \
-            --check "native release scope on linux-x64" \
+            --check "extension bridge and doctor with the accepted linux-x64 Companion candidate" \
             --check "build-companion-assets and verify-companion-assets" \
             --check "signed update metadata" \
             "${args[@]}"

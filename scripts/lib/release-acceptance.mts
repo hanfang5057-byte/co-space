@@ -1,16 +1,19 @@
 /** Required, product-specific release evidence. Never replay raw host logs in CI. */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import type { Readable, Writable } from 'node:stream';
 import {
   accessSync,
   appendFileSync,
   constants,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -27,6 +30,15 @@ import { compareVersions } from '../compare-semver.mts';
 import { parseReleaseManifest, sha256File } from '../release-manifest.mts';
 
 const root = path.resolve(import.meta.dirname, '../..');
+
+const companionChecks = [
+  'candidate_reports_version',
+  'candidate_initializes_mcp',
+  'candidate_doctor_matches',
+  'candidate_native_install',
+  'candidate_bridge_readback',
+  'candidate_native_cleanup',
+] as const;
 
 const required = {
   dsh: [
@@ -49,11 +61,7 @@ const required = {
     'reconnected and issued a fresh preview link',
     'all assertions passed',
   ],
-  companion: [
-    'host_relays_mcp_requests_to_the_browser_and_back',
-    'rust_companion_matches_the_reference_wire_contract',
-    'registering_another_browser_preserves_existing_origins',
-  ],
+  companion: companionChecks,
 };
 type Product = keyof typeof required;
 
@@ -116,6 +124,61 @@ export function assess(product: Product, output: string, exit: number | null, di
     summary,
     exit,
     passed,
+  };
+}
+
+/** Require a complete successful CI run for one exact main commit. */
+export function ciReleaseGate(
+  runs: unknown,
+  expected: { readonly commit: string; readonly branch?: string },
+): {
+  ready: boolean;
+  pending: boolean;
+  reason: 'complete' | 'ci_missing' | 'ci_pending' | 'ci_failed';
+  run?: { id: number; url: string | null };
+} {
+  if (!shaPattern.test(expected.commit)) throw new Error('invalid_ci_expected');
+  if (!Array.isArray(runs)) throw new Error('invalid_ci_evidence');
+  const parsed = runs.map((run) => {
+    if (
+      !isRecord(run) ||
+      !Number.isSafeInteger(run.databaseId) ||
+      Number(run.databaseId) <= 0 ||
+      typeof run.headSha !== 'string' ||
+      !shaPattern.test(run.headSha) ||
+      typeof run.status !== 'string' ||
+      (run.conclusion !== null && typeof run.conclusion !== 'string') ||
+      (run.headBranch !== undefined &&
+        run.headBranch !== null &&
+        typeof run.headBranch !== 'string') ||
+      (run.url !== undefined && typeof run.url !== 'string')
+    )
+      throw new Error('invalid_ci_evidence');
+    return {
+      id: Number(run.databaseId),
+      headSha: run.headSha,
+      headBranch: typeof run.headBranch === 'string' ? run.headBranch : null,
+      status: run.status,
+      conclusion: run.conclusion,
+      url: typeof run.url === 'string' ? run.url : null,
+    };
+  });
+  const matching = parsed.filter(
+    (run) =>
+      run.headSha === expected.commit &&
+      (expected.branch === undefined || run.headBranch === expected.branch),
+  );
+  if (!matching.length) return { ready: false, pending: false, reason: 'ci_missing' };
+  if (matching.some((run) => run.status !== 'completed'))
+    return { ready: false, pending: true, reason: 'ci_pending' };
+  if (matching.some((run) => run.conclusion !== 'success'))
+    return { ready: false, pending: false, reason: 'ci_failed' };
+  const selected = [...matching].sort((left, right) => right.id - left.id)[0]!;
+  return {
+    ready: true,
+    pending: false,
+    reason: 'complete',
+    run: { id: selected.id, url: selected.url },
   };
 }
 
@@ -1421,7 +1484,7 @@ interface HostProbeOptions {
 }
 
 /** Boot one real DSH host against an isolated profile containing the candidate tarball. */
-export async function isolatedHostAcceptance(options: HostProbeOptions) {
+async function isolatedHostAcceptance(options: HostProbeOptions) {
   const checks: string[] = [];
   try {
     const home = path.join(options.isolationRoot, 'home');
@@ -1703,24 +1766,21 @@ function runIsolatedHostProbe(
       packageVersion,
       runtime,
     };
-    const script =
-      "const fs = await import('node:fs');" +
-      'const mod = await import(process.env.COSPACE_ACCEPTANCE_MODULE);' +
-      'const result = await mod.isolatedHostAcceptance(JSON.parse(process.env.COSPACE_ACCEPTANCE_OPTIONS));' +
-      'fs.writeSync(1, JSON.stringify(result));' +
-      'process.exit(0);';
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 180000,
-      killSignal: 'SIGKILL',
-      maxBuffer: 16 * 1024 * 1024,
-      env: {
-        ...process.env,
-        COSPACE_ACCEPTANCE_MODULE: import.meta.url,
-        COSPACE_ACCEPTANCE_OPTIONS: JSON.stringify(options),
+    const result = spawnSync(
+      process.execPath,
+      [path.join(root, 'scripts/lib/release-acceptance.mts')],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 180000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 16 * 1024 * 1024,
+        env: {
+          ...process.env,
+          COSPACE_ACCEPTANCE_OPTIONS: JSON.stringify(options),
+        },
       },
-    });
+    );
     const text = (result.stdout ?? '').trim();
     if (result.error || result.status !== 0 || !text) {
       return { ok: false, reason: 'host_runtime_failed', checks: [] };
@@ -1754,6 +1814,565 @@ function runIsolatedHostProbe(
   }
 }
 
+function expectedCompanionVersion(): string {
+  const configured = process.env.COSPACE_RELEASE_VERSION;
+  if (configured !== undefined && configured !== '') {
+    if (!versionPattern.test(configured)) throw new Error('invalid_release_version');
+    return configured;
+  }
+  try {
+    const marker: unknown = JSON.parse(
+      readFileSync(path.join(root, 'release/cospace-companion-version.json'), 'utf8'),
+    );
+    if (
+      isRecord(marker) &&
+      typeof marker.version === 'string' &&
+      versionPattern.test(marker.version)
+    )
+      return marker.version;
+  } catch {
+    /* fall through to the stable failure code */
+  }
+  throw new Error('invalid_release_version');
+}
+
+function companionPlatformName(): string {
+  const platform = process.platform === 'win32' ? 'windows' : process.platform;
+  return `${platform}-${process.arch}`;
+}
+
+/** Require one native platform's candidate-bound install and bridge evidence. */
+export function verifyCompanionEvidence(
+  value: unknown,
+  expected: {
+    readonly platform: string;
+    readonly artifactSha256: string;
+    readonly version: string;
+  },
+) {
+  if (!isRecord(value)) throw new Error('invalid_companion_evidence');
+  const checks = value.checks;
+  if (
+    value.schemaVersion !== 1 ||
+    value.product !== 'companion' ||
+    value.passed !== true ||
+    value.platform !== expected.platform ||
+    value.version !== expected.version ||
+    value.artifactSha256 !== expected.artifactSha256 ||
+    !Array.isArray(checks) ||
+    checks.some((check) => typeof check !== 'string') ||
+    !companionChecks.every((check) => checks.includes(check))
+  )
+    throw new Error('invalid_companion_evidence');
+  return {
+    schemaVersion: 1 as const,
+    product: 'companion' as const,
+    platform: expected.platform,
+    version: expected.version,
+    artifactSha256: expected.artifactSha256,
+    checks: [...companionChecks],
+  };
+}
+
+function frameReader(stream: Readable) {
+  let buffer = Buffer.alloc(0);
+  const frames: Buffer[] = [];
+  let waiter: { resolve: (value: Buffer) => void; reject: (error: Error) => void } | null = null;
+  let failed: Error | null = null;
+  const fail = (error: Error) => {
+    failed = error;
+    if (waiter) {
+      const current = waiter;
+      waiter = null;
+      current.reject(error);
+    }
+  };
+  stream.on('data', (chunk: Buffer | string) => {
+    if (failed) return;
+    buffer = Buffer.concat([buffer, typeof chunk === 'string' ? Buffer.from(chunk) : chunk]);
+    while (buffer.length >= 4) {
+      const length = buffer.readUInt32LE(0);
+      if (length <= 0 || length > 1024 * 1024) {
+        fail(new Error('candidate_bridge_readback'));
+        return;
+      }
+      if (buffer.length < 4 + length) return;
+      const frame = Buffer.from(buffer.subarray(4, 4 + length));
+      buffer = buffer.subarray(4 + length);
+      if (waiter) {
+        const current = waiter;
+        waiter = null;
+        current.resolve(frame);
+      } else frames.push(frame);
+    }
+  });
+  stream.on('error', () => fail(new Error('candidate_bridge_readback')));
+  stream.on('close', () => {
+    if (waiter) fail(new Error('candidate_bridge_readback'));
+  });
+  return (timeout = 10000) => {
+    const queued = frames.shift();
+    if (queued) return Promise.resolve(queued);
+    if (failed) return Promise.reject(failed);
+    return new Promise<Buffer>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waiter = null;
+        reject(new Error('candidate_bridge_readback'));
+      }, timeout);
+      waiter = {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+    });
+  };
+}
+
+function lineReader(stream: Readable) {
+  let buffer = '';
+  const lines: string[] = [];
+  let waiter: { resolve: (value: string) => void; reject: (error: Error) => void } | null = null;
+  let failed: Error | null = null;
+  const fail = (error: Error) => {
+    failed = error;
+    if (waiter) {
+      const current = waiter;
+      waiter = null;
+      current.reject(error);
+    }
+  };
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk: string) => {
+    if (failed) return;
+    buffer += chunk;
+    for (;;) {
+      const end = buffer.indexOf('\n');
+      if (end < 0) break;
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (!line) continue;
+      if (waiter) {
+        const current = waiter;
+        waiter = null;
+        current.resolve(line);
+      } else lines.push(line);
+    }
+  });
+  stream.on('error', () => fail(new Error('candidate_bridge_readback')));
+  stream.on('close', () => {
+    if (waiter) fail(new Error('candidate_bridge_readback'));
+  });
+  return (timeout = 10000) => {
+    const queued = lines.shift();
+    if (queued) return Promise.resolve(queued);
+    if (failed) return Promise.reject(failed);
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waiter = null;
+        reject(new Error('candidate_bridge_readback'));
+      }, timeout);
+      waiter = {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+    });
+  };
+}
+
+function writeNativeFrame(stream: Writable, message: unknown) {
+  const body = Buffer.from(JSON.stringify(message));
+  const header = Buffer.alloc(4);
+  header.writeUInt32LE(body.length, 0);
+  stream.write(Buffer.concat([header, body]));
+}
+
+async function stopChild(child: ChildProcess | undefined) {
+  if (!child) return;
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.stdin?.end();
+    } catch {
+      /* the child may already be gone */
+    }
+    const closed = once(child, 'close').then(
+      () => undefined,
+      () => undefined,
+    );
+    await Promise.race([closed, delay(1500, undefined, { ref: false })]);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await Promise.race([closed, delay(1000, undefined, { ref: false })]);
+    }
+  }
+}
+
+async function verifyInstalledBridge(
+  executable: string,
+  origin: string,
+  env: NodeJS.ProcessEnv,
+  version: string,
+) {
+  const host = spawn(executable, [origin], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  let mcp: ChildProcess | undefined;
+  try {
+    if (!host.stdin || !host.stdout) throw new Error('candidate_bridge_readback');
+    const hostFrames = frameReader(host.stdout);
+    writeNativeFrame(host.stdin, {
+      id: 'handshake',
+      method: 'ping',
+      payload: {
+        protocolVersion: 1,
+        extensionVersion: '0.1.7',
+        minSupportedProtocolVersion: 1,
+        maxSupportedProtocolVersion: 1,
+      },
+    });
+    const handshake = JSON.parse((await hostFrames()).toString('utf8')) as unknown;
+    if (
+      !isRecord(handshake) ||
+      handshake.id !== 'handshake' ||
+      !isRecord(handshake.result) ||
+      handshake.result.companionVersion !== version ||
+      handshake.result.extensionOrigin !== origin ||
+      typeof handshake.result.negotiatedProtocolVersion !== 'number'
+    )
+      throw new Error('candidate_bridge_readback');
+    mcp = spawn(executable, ['mcp'], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    if (!mcp.stdin || !mcp.stdout) throw new Error('candidate_bridge_readback');
+    const mcpLines = lineReader(mcp.stdout);
+    mcp.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          clientInfo: { name: 'release-probe', version: '1' },
+          capabilities: {},
+        },
+      }) + '\n',
+    );
+    const initialized = JSON.parse(await mcpLines()) as unknown;
+    if (
+      !isRecord(initialized) ||
+      initialized.id !== 1 ||
+      !isRecord(initialized.result) ||
+      !isRecord(initialized.result.serverInfo) ||
+      initialized.result.serverInfo.version !== version
+    )
+      throw new Error('candidate_bridge_readback');
+    mcp.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'space_document_read',
+          arguments: { id: 'doc-readback', version: 1, from: 0, to: 18 },
+        },
+      }) + '\n',
+    );
+    let request: Record<string, unknown> | undefined;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const frame = JSON.parse((await hostFrames()).toString('utf8')) as unknown;
+      if (isRecord(frame) && frame.kind === 'mcp-status') continue;
+      if (isRecord(frame) && frame.kind === 'mcp-request') {
+        request = frame;
+        break;
+      }
+      throw new Error('candidate_bridge_readback');
+    }
+    if (!request) throw new Error('candidate_bridge_readback');
+    if (
+      !request ||
+      typeof request.id !== 'string' ||
+      request.method !== 'readReviewDocument' ||
+      !isRecord(request.args) ||
+      !Array.isArray(request.args.kernelArguments) ||
+      request.args.kernelArguments[0] !== 'doc-readback'
+    )
+      throw new Error('candidate_bridge_readback');
+    writeNativeFrame(host.stdin, {
+      id: request.id,
+      result: {
+        id: 'doc-readback',
+        title: 'Synthetic',
+        content: 'synthetic-readback',
+        version: 1,
+        suggestions: [],
+        comments: [],
+      },
+    });
+    let response: Record<string, unknown> | undefined;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const message = JSON.parse(await mcpLines()) as unknown;
+      if (isRecord(message) && message.id === 2) {
+        response = message;
+        break;
+      }
+    }
+    if (
+      !response ||
+      'error' in response ||
+      !JSON.stringify(response).includes('synthetic-readback')
+    )
+      throw new Error('candidate_bridge_readback');
+  } catch (error) {
+    if (error instanceof Error && error.message === 'candidate_bridge_readback') throw error;
+    throw new Error('candidate_bridge_readback');
+  } finally {
+    await stopChild(mcp);
+    await stopChild(host);
+  }
+}
+
+async function probeCompanionCandidate(artifact: string, version: string) {
+  const executable = path.resolve(artifact);
+  let info;
+  try {
+    info = statSync(executable);
+    if (!info.isFile() || info.size === 0) throw new Error('invalid_artifact');
+    accessSync(executable, constants.X_OK);
+  } catch {
+    throw new Error('invalid_artifact');
+  }
+  const isolationRoot = mkdtempSync(
+    path.join(process.platform === 'win32' ? tmpdir() : '/tmp', 'csc-probe-'),
+  );
+  try {
+    const home = path.join(isolationRoot, 'home');
+    const temporary = path.join(isolationRoot, 'tmp');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(temporary, { recursive: true });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      LOCALAPPDATA: path.join(isolationRoot, 'local-app-data'),
+      APPDATA: path.join(isolationRoot, 'app-data'),
+      XDG_DATA_HOME: path.join(isolationRoot, 'data'),
+      XDG_CONFIG_HOME: path.join(isolationRoot, 'config'),
+      TMPDIR: temporary,
+      COSPACE_BROWSER_PROFILE: 'release-probe',
+    };
+    const run = (args: string[], input?: string) =>
+      spawnSync(executable, args, {
+        env,
+        encoding: 'utf8',
+        timeout: 20000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 4 * 1024 * 1024,
+        ...(input === undefined ? {} : { input }),
+      });
+    const reportedVersion = run(['version']);
+    if (reportedVersion.error || reportedVersion.status === null)
+      throw new Error('invalid_artifact');
+    if (reportedVersion.status !== 0 || reportedVersion.stdout.trim() !== version)
+      throw new Error('candidate_version_mismatch');
+    const init = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2024-11-05',
+        clientInfo: { name: 'release-probe', version: '1' },
+        capabilities: {},
+      },
+    };
+    const mcp = run(['mcp'], JSON.stringify(init) + '\n');
+    if (mcp.error || mcp.status === null) throw new Error('candidate_mcp_failed');
+    const lines = (mcp.stdout ?? '')
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    let mcpResponse: unknown;
+    try {
+      mcpResponse = mcp.status === 0 && lines.length === 1 ? JSON.parse(lines[0]!) : undefined;
+    } catch {
+      mcpResponse = undefined;
+    }
+    if (
+      !isRecord(mcpResponse) ||
+      mcpResponse.jsonrpc !== '2.0' ||
+      mcpResponse.id !== 1 ||
+      !isRecord(mcpResponse.result) ||
+      !isRecord(mcpResponse.result.serverInfo) ||
+      mcpResponse.result.serverInfo.version !== version
+    )
+      throw new Error('candidate_mcp_failed');
+    const doctor = run(['doctor', '--json']);
+    if (doctor.error || doctor.status === null || (doctor.status !== 0 && doctor.status !== 1))
+      throw new Error('candidate_doctor_failed');
+    let doctorReport: unknown;
+    try {
+      doctorReport = JSON.parse(doctor.stdout);
+    } catch {
+      throw new Error('candidate_doctor_failed');
+    }
+    if (
+      !isRecord(doctorReport) ||
+      doctorReport.version !== version ||
+      typeof doctorReport.executable !== 'string' ||
+      !isRecord(doctorReport.runtime) ||
+      typeof doctorReport.runtime.state !== 'string'
+    )
+      throw new Error('candidate_doctor_failed');
+    try {
+      if (realpathSync(doctorReport.executable) !== realpathSync(executable))
+        throw new Error('candidate_doctor_failed');
+    } catch {
+      throw new Error('candidate_doctor_failed');
+    }
+    const checks = [
+      'test candidate_reports_version ... ok',
+      'test candidate_initializes_mcp ... ok',
+      'test candidate_doctor_matches ... ok',
+    ];
+    if (
+      process.platform === 'win32' &&
+      !(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted')
+    )
+      throw new Error('disposable_runner_required');
+    const extensionId = 'a'.repeat(32);
+    const origin = `chrome-extension://${extensionId}/`;
+    const hostName = 'com.cospace.review_bridge';
+    if (process.platform === 'win32') {
+      const application = path.join(env.LOCALAPPDATA!, 'Google/Chrome/Application');
+      mkdirSync(application, { recursive: true });
+      writeFileSync(path.join(application, 'chrome.exe'), '');
+    } else if (process.platform === 'darwin') {
+      mkdirSync(path.join(home, 'Library/Application Support/Google/Chrome'), { recursive: true });
+    } else {
+      mkdirSync(path.join(env.XDG_CONFIG_HOME!, 'google-chrome'), { recursive: true });
+    }
+    const manifestPath =
+      process.platform === 'win32'
+        ? path.join(env.LOCALAPPDATA!, 'CoSpace/NativeMessagingHosts', hostName + '.json')
+        : process.platform === 'darwin'
+          ? path.join(
+              home,
+              'Library/Application Support/Google/Chrome/NativeMessagingHosts',
+              hostName + '.json',
+            )
+          : path.join(
+              env.XDG_CONFIG_HOME!,
+              'google-chrome/NativeMessagingHosts',
+              hostName + '.json',
+            );
+    const registryKey = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${hostName}`;
+    let installed = false;
+    try {
+      const install = run(['install-host', '--browser', 'chrome', '--extension-id', extensionId]);
+      if (install.error || install.status !== 0) throw new Error('candidate_native_install');
+      installed = true;
+      let manifest: unknown;
+      try {
+        manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      } catch {
+        throw new Error('candidate_native_install');
+      }
+      if (
+        !isRecord(manifest) ||
+        manifest.name !== hostName ||
+        manifest.type !== 'stdio' ||
+        typeof manifest.path !== 'string' ||
+        !Array.isArray(manifest.allowed_origins) ||
+        !manifest.allowed_origins.includes(origin)
+      )
+        throw new Error('candidate_native_install');
+      try {
+        if (realpathSync(manifest.path) !== realpathSync(executable))
+          throw new Error('candidate_native_install');
+      } catch {
+        throw new Error('candidate_native_install');
+      }
+      if (process.platform === 'win32') {
+        const registry = spawnSync('reg.exe', ['query', registryKey, '/ve'], {
+          env,
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        if (
+          registry.status !== 0 ||
+          !registry.stdout.toLowerCase().includes(manifestPath.toLowerCase())
+        )
+          throw new Error('candidate_native_install');
+      }
+      const installedDoctor = run(['doctor', '--json']);
+      if (installedDoctor.error || installedDoctor.status !== 0)
+        throw new Error('candidate_native_install');
+      let installedReport: unknown;
+      try {
+        installedReport = JSON.parse(installedDoctor.stdout);
+      } catch {
+        throw new Error('candidate_native_install');
+      }
+      if (
+        !isRecord(installedReport) ||
+        installedReport.ready !== true ||
+        installedReport.version !== version ||
+        typeof installedReport.executable !== 'string'
+      )
+        throw new Error('candidate_native_install');
+      try {
+        if (realpathSync(installedReport.executable) !== realpathSync(executable))
+          throw new Error('candidate_native_install');
+      } catch {
+        throw new Error('candidate_native_install');
+      }
+      checks.push('test candidate_native_install ... ok');
+      await verifyInstalledBridge(executable, origin, env, version);
+      checks.push('test candidate_bridge_readback ... ok');
+      const uninstall = run(['uninstall-host', '--browser', 'chrome']);
+      if (uninstall.error || uninstall.status !== 0) throw new Error('candidate_native_cleanup');
+      installed = false;
+      if (existsSync(manifestPath)) throw new Error('candidate_native_cleanup');
+      if (process.platform === 'win32') {
+        const registry = spawnSync('reg.exe', ['query', registryKey, '/ve'], {
+          env,
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        if (registry.status === 0) throw new Error('candidate_native_cleanup');
+      }
+      checks.push('test candidate_native_cleanup ... ok');
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        [
+          'candidate_native_install',
+          'candidate_bridge_readback',
+          'candidate_native_cleanup',
+        ].includes(error.message)
+      )
+        throw error;
+      throw new Error('candidate_native_install');
+    } finally {
+      if (installed) {
+        try {
+          run(['uninstall-host', '--browser', 'chrome']);
+        } catch {
+          /* best-effort cleanup in the disposable home */
+        }
+      }
+    }
+    return { output: checks.join('\n'), exit: 0 };
+  } finally {
+    rmSync(isolationRoot, { recursive: true, force: true });
+  }
+}
+
 function run(product: Product) {
   const opts = {
     encoding: 'utf8',
@@ -1761,12 +2380,6 @@ function run(product: Product) {
     killSignal: 'SIGKILL',
     maxBuffer: 16 * 1024 * 1024,
   } as const;
-  if (product === 'companion')
-    return spawnSync(
-      'cargo',
-      ['test', '--locked', '--manifest-path', 'apps/cospace-companion/Cargo.toml'],
-      opts,
-    );
   if (product === 'extension') {
     const chrome = process.env.COSPACE_E2E_CHROME ?? '';
     if (!path.isAbsolute(chrome) || !statSync(chrome, { throwIfNoEntry: false })?.isFile())
@@ -1781,7 +2394,7 @@ function run(product: Product) {
 }
 
 /** Run only the selected product gate and emit a bounded summary tied to the staged bytes. */
-export function releaseAcceptance(product: string, artifact: string) {
+export async function releaseAcceptance(product: string, artifact: string) {
   if (product !== 'dsh' && product !== 'extension' && product !== 'companion')
     throw new Error('unknown_product');
   const selected = product as Product;
@@ -1853,6 +2466,22 @@ export function releaseAcceptance(product: string, artifact: string) {
       if (passed) reason = 'complete';
       else if (reason === 'incomplete_evidence' && runtimeState === 'not_run')
         reason = 'incomplete_evidence';
+    } else if (selected === 'companion') {
+      const version = expectedCompanionVersion();
+      digest = fingerprint(artifact);
+      const result = await probeCompanionCandidate(artifact, version);
+      if (fingerprint(artifact) !== digest) throw new Error('artifact_changed');
+      output = result.output;
+      exit = result.exit;
+      const assessed = assess(selected, output, exit, digest);
+      report = {
+        ...assessed,
+        schemaVersion: 1,
+        platform: companionPlatformName(),
+        version,
+        checks: [...companionChecks],
+      };
+      if (report.passed) reason = 'complete';
     } else {
       digest = fingerprint(artifact);
       const result = run(selected);
@@ -2177,4 +2806,11 @@ export function verifyDshEvidence(env: NodeJS.ProcessEnv = process.env) {
     candidate,
     hosts,
   };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const raw = process.env.COSPACE_ACCEPTANCE_OPTIONS;
+  if (raw === undefined) throw new Error('missing_acceptance_options');
+  const result = await isolatedHostAcceptance(JSON.parse(raw));
+  process.stdout.write(JSON.stringify(result));
 }

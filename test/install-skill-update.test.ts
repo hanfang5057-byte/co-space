@@ -99,6 +99,13 @@ async function createSandbox(failing = false, shims: ShimOptions = {}): Promise<
   await writeFile(skill, desired);
   await writeFile(`${skill}.sha256`, `${digest(desired)}  SKILL.md\n`);
 
+  await writeFile(
+    path.join(root, 'install.sh'),
+    (await readFile(installer, 'utf8')).replace(
+      '__COSPACE_INSTALL_PINS__',
+      [VERSION, archiveName, digest(await readFile(archive)), digest(desired)].join('|'),
+    ),
+  );
   const curl = path.join(shim, 'curl');
   await writeFile(curl, FAKE_CURL);
   await chmod(curl, 0o755);
@@ -182,7 +189,7 @@ async function install(
 ): Promise<{ status: number; stdout: string; stderr: string }> {
   const result = spawnSync(
     'sh',
-    [installer, '--version', VERSION, '--extension-id', EXTENSION_ID],
+    [path.join(sandbox.root, 'install.sh'), '--version', VERSION, '--extension-id', EXTENSION_ID],
     {
       encoding: 'utf8',
       env: {
@@ -259,6 +266,23 @@ const powershellSkip = !powershellExecutable
   : typeof process.getuid === 'function' && process.getuid() === 0
     ? 'the unreadable-marker test cannot run as root'
     : false;
+
+test(
+  'installer rejects an archive replaced together with its checksum before extraction',
+  { skip },
+  async (t) => {
+    const sandbox = await createSandbox();
+    t.after(() => rm(sandbox.root, { recursive: true, force: true }));
+    const directory = path.join(sandbox.root, 'site/downloads/browser-companion', VERSION);
+    const file = (await readdir(directory)).find((name) => name.endsWith('.tar.gz'));
+    assert.ok(file);
+    await writeFile(path.join(directory, file), 'replacement');
+    await writeFile(path.join(directory, file + '.sha256'), digest('replacement'));
+    const result = await install(sandbox);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /trusted installer manifest/);
+  },
+);
 
 test('installer records a managed copy so a later run may update it', { skip }, async () => {
   const sandbox = await createSandbox();
@@ -606,6 +630,12 @@ test(
       assert.match(result.stderr, /checksum does not match the downloaded file/);
       await assert.rejects(lstat(installed), { code: 'ENOENT' });
 
+      await writeFile(skillPath, 'substituted');
+      await writeFile(checksumPath, digest('substituted'));
+      result = await install(sandbox);
+      assert.notEqual(result.status, 0);
+      await assert.rejects(lstat(installed), { code: 'ENOENT' });
+      await writeFile(skillPath, published);
       await writeFile(checksumPath, publishedChecksum);
       const retry = await install(sandbox);
       assert.equal(retry.status, 0, retry.stderr);
@@ -767,6 +797,7 @@ $env:USERPROFILE = $env:TEST_HOME
 $downloadBase = $env:TEST_SITE
 $versionValue = '9.9.9'
 $script:SkillInstalled = 0
+$pinnedSkill = (Get-FileHash -LiteralPath (Join-Path $env:TEST_SITE '9.9.9/skills/cospace-review/SKILL.md') -Algorithm SHA256).Hash.ToLowerInvariant()
 $script:SkillCurrent = 0
 $script:SkillSkipped = 0
 $script:SkillFailed = 0

@@ -16,12 +16,11 @@ CoSpace 提供两个产品入口，当前可用状态和安装方式见[官网](
 
 | 入口       | 适用场景                                                        | 安装与状态                                                                                                                                                                                                                                              |
 | ---------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DSH 插件   | 在 DSH 对话中引用文档，让 AI 助手提出修改建议，由你决定是否采纳 | DSH 宿主内运行 MCP 工具、认证 HTTP/SSE 和 SQLite profile；支持 DSH `0.2.3-alpha.2` 及以上（`0.2.3-alpha.2`–`0.3.0-rc.1` 已实测，后续版本同样加载）。安装稳定版：`dsh plugin add dsh-plugin-space@0.3.4`（旧稳定版 `0.2.5` 仅支持 `0.2.3-alpha.3`）。 |
+| DSH 插件   | 在 DSH 对话中引用文档，让 AI 助手提出修改建议，由你决定是否采纳 | DSH 宿主内运行 MCP 工具、认证 HTTP/SSE 和 SQLite profile；支持 DSH `0.2.3-alpha.2` 及以上（`0.2.3-alpha.2`–`0.3.0-rc.1` 已实测，后续版本同样加载）。安装当前已发布稳定版：`dsh plugin add dsh-plugin-space@<version>`（将 `<version>` 替换为[官网](https://cospace.hakov.cn/)或 npm 显示的版本；旧稳定版 `0.2.5` 仅支持 `0.2.3-alpha.3`）。 |
 | 浏览器扩展 | 在浏览器中本地管理文档和建议，由你逐条决定是否采纳              | 使用扩展自身的 IndexedDB profile，与 DSH 数据相互独立。首次使用：在扩展弹窗复制配置说明，交给 AI 助手安装本机连接器（单文件，不需要 Node.js）。                                                                                                         |
 
-从 0.3.x 之前的插件版本升级：0.3.x 宿主会拒绝 `engines.dsh` 不接受自身版本的插件，而 profile 里固定为 `^0.1.9` 的声明不会解析到 0.3.x。可以确认的症状是启动输出出现 `dsh: skipping profile bundle "dsh-plugin-space": …`，CoSpace 面板缺失或空白。此时在该 profile 里重新安装当前版本：`dsh plugin --profile <profile> add dsh-plugin-space@0.3.4`。
+从 0.3.x 之前的插件版本升级：0.3.x 宿主会拒绝 `engines.dsh` 不接受自身版本的插件，而 profile 里固定为 `^0.1.9` 的声明不会解析到 0.3.x。可以确认的症状是启动输出出现 `dsh: skipping profile bundle "dsh-plugin-space": …`，CoSpace 面板缺失或空白。此时在该 profile 里重新安装当前稳定版：`dsh plugin --profile <profile> add dsh-plugin-space@<version>`（将 `<version>` 替换为已发布版本）。
 
-想在插件市场里发现它，推荐添加 [dsh.so](https://www.dsh.so/) 的索引（`https://cdn.dsh.so/market/index.json`，覆盖面广、带安装验证）。本项目另外维护一份[自己的市场索引](https://cospace.hakov.cn/market/index.json)，随发布即时更新，需要最新版本与元数据时一并添加即可；两者可以同时存在，搜索结果会合并去重。
 
 在 DSH 中，同一套审阅是这样：
 

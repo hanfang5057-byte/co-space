@@ -35,7 +35,7 @@
  *                                           [--version <semver>] [--output <dir>]
  *
  * `--skills` defaults to `apps/cospace-companion/skill`, the skill the Rust
- * binary embeds; `apps/agent-co-space/dist/skills` is the legacy contract reference.
+ * binary embeds.
  */
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -296,7 +296,7 @@ export function parseCompanionLatest(value: unknown): CompanionLatestManifest {
 
 /** Use the release markers to avoid publishing a different version than the product advertises. */
 export async function readCompanionVersionMarker(): Promise<string> {
-  const markerPath = path.join(root, 'release/agent-co-space-version.json');
+  const markerPath = path.join(root, 'release/cospace-companion-version.json');
   const parsed: unknown = JSON.parse(await readFile(markerPath, 'utf8'));
   return assertCompanionVersion(expectRecord(parsed, markerPath).version);
 }

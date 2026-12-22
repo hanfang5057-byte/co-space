@@ -20,6 +20,8 @@ const extensionChrome =
   (chromeBinary && /chromium|chrome for testing/i.test(chromeBinary) ? chromeBinary : undefined);
 const TEST_EXTENSION_ID = 'a'.repeat(32);
 const TEST_EXECUTABLE = '/test/bin/cospace-companion';
+const TEST_CONFIGURE_SCRIPT = '/test/scripts/configure-workbuddy-browser-mcp.mts';
+const TEST_DEV_HOME = '/test/dev-home';
 const PROMPT_KEYS = {
   install: 'popup.prompt.text',
   update: 'popup.prompt.updateText',
@@ -40,6 +42,27 @@ async function expectedPrompt(
   return prompt
     .replaceAll('{extensionId}', extensionId)
     .replaceAll('<executable>', TEST_EXECUTABLE)
+    .replaceAll('<你的名字>', agent ?? '<你的名字>')
+    .replaceAll('<your-name>', agent ?? '<your-name>');
+}
+
+async function expectedDevelopmentPrompt(
+  language: 'en' | 'zh',
+  agent: string | null = null,
+): Promise<string> {
+  const catalog = JSON.parse(
+    await readFile(`packages/locales/extension/${language}.json`, 'utf8'),
+  ) as Record<string, string>;
+  const key =
+    agent === 'codex'
+      ? 'popup.prompt.developmentConfigureCodexText'
+      : 'popup.prompt.developmentConfigureText';
+  const prompt = catalog[key];
+  if (typeof prompt !== 'string') throw new Error(`missing ${key} in ${language}`);
+  return prompt
+    .replaceAll('<executable>', TEST_EXECUTABLE)
+    .replaceAll('<configure-script>', TEST_CONFIGURE_SCRIPT)
+    .replaceAll('<dev-home>', TEST_DEV_HOME)
     .replaceAll('<你的名字>', agent ?? '<你的名字>')
     .replaceAll('<your-name>', agent ?? '<your-name>');
 }
@@ -135,7 +158,10 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
         return [
           name,
           (values = []) =>
-            text.replace(/{(.*?)}/g, (_, key) => values[placeholders.indexOf(key)]),
+            text.replace(/{(.*?)}/g, (match, key) => {
+              const index = placeholders.indexOf(key);
+              return index === -1 ? match : values[index];
+            }),
         ];
       }),
     );
@@ -262,6 +288,8 @@ async function entry(language: 'en' | 'zh', initialMode = 'conflict', developmen
               ? undefined
               : ok({
                   executable: ${JSON.stringify(TEST_EXECUTABLE)},
+                  configureScript: ${JSON.stringify(TEST_CONFIGURE_SCRIPT)},
+                  developmentHome: ${JSON.stringify(TEST_DEV_HOME)},
                   agents: ['codex', 'workbuddy'].map((id, i) => ({
                     id,
                     installed: true,
@@ -632,16 +660,44 @@ describe('browser popup', { concurrency: 4 }, () => {
             ['.companion-version-status button'],
             ['.settings-first-run', '.copy-prompt-button', '.agent-other'],
           );
-          await run('change("partial")');
+          await run('change("none")');
           await until(
-            () => run('!!document.querySelector(".settings-list .status-chip.tone-success")'),
-            'connected',
+            () => run('document.querySelectorAll(".agent-copy").length===2'),
+            'unconfigured development Agents',
           );
           await expectView(
             page,
-            ['.settings-summary'],
-            ['.agent-copy', '.agent-other', '.copy-prompt-button'],
+            ['.settings-summary', '.agent-copy', '.agent-other'],
+            ['.copy-prompt-button', '.settings-first-run', '.agent-prompt'],
           );
+          await run('document.querySelectorAll(".agent-copy")[0].click()');
+          await until(() => run('!!window.copied'), 'copied Codex dev prompt');
+          const codexText = await run('window.copied');
+          if (typeof codexText !== 'string') throw new Error('expected copied Codex dev prompt');
+          assert.equal(codexText, await expectedDevelopmentPrompt(language, 'codex'));
+          assert.equal(codexText.includes('[mcp_servers."cospace-browser-test"]'), true);
+          assert.equal(codexText.includes('--restore'), true);
+          assert.equal(codexText.includes(TEST_CONFIGURE_SCRIPT), true);
+          await run(
+            'window.copied = undefined; document.querySelectorAll(".agent-copy")[1].click()',
+          );
+          await until(() => run('!!window.copied'), 'copied JSON dev prompt');
+          const agentText = await run('window.copied');
+          if (typeof agentText !== 'string') throw new Error('expected copied dev prompt');
+          assert.equal(agentText, await expectedDevelopmentPrompt(language, 'workbuddy'));
+          assert.equal(
+            agentText.includes('install-host --extension-id'),
+            false,
+            'the development prompt must not register the release Host',
+          );
+          assert.equal(agentText.includes(TEST_CONFIGURE_SCRIPT), true);
+          await run('window.copied = undefined; document.querySelector(".agent-other").click()');
+          await until(() => run('!!window.copied'), 'copied dev generic prompt');
+          const genericText = await run('window.copied');
+          if (typeof genericText !== 'string')
+            throw new Error('expected copied generic dev prompt');
+          assert.equal(genericText, await expectedDevelopmentPrompt(language));
+          assert.equal(genericText.includes('TOML'), true);
         });
       },
     );

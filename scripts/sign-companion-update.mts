@@ -132,8 +132,13 @@ async function main(): Promise<void> {
   if (!/^\d+$/.test(values.sequence) || !/^\d+$/.test(values.expires))
     throw new Error('sequence and expires must be decimal integers');
   const directory = path.resolve(values.directory);
-  const source: unknown = JSON.parse(await readFile(path.join(directory, 'manifest.json'), 'utf8'));
+  const manifestBytes = await readFile(path.join(directory, 'manifest.json'));
+  const source: unknown = JSON.parse(manifestBytes.toString('utf8'));
   const release = parseCompanionManifest(source);
+  for (const skill of release.skills) {
+    if (sha256Hex(await readFile(path.join(directory, skill.path))) !== skill.sha256)
+      throw new Error('invalid installer skill digest');
+  }
   const privateKey = createPrivateKey(await readFile(path.resolve(values['private-key'])));
   assertSigningKeyMatches(privateKey, values['public-key-hex']);
   const result = await createSignedUpdateMetadata({
@@ -155,6 +160,7 @@ async function main(): Promise<void> {
   for (const [name, bytes] of [
     ['update.json', result.manifest],
     ['update.sig', result.signature],
+    ['manifest.sig', sign(null, manifestBytes, privateKey)],
   ] as const) {
     const destination = path.join(directory, name);
     try {

@@ -60,11 +60,11 @@ const scopes: Record<string, string[]> = {
       '{space-*,markdown-*,annotation-*,document-*,hover-preview,home-documents,comment-range,theme-contract}',
     ),
   ],
-  site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
+  site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-metadata,build-version}')],
   installer: [rootTests('{install-*,release-install}')],
   tooling: [
     rootTests(
-      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,skill-lifecycle,typed-service-*}',
+      '{check-scope,check-pr-scope,check-coverage,agent-*,architecture-dependencies,domain-architecture,check-copy,check-residue,dependency-overrides,dev-*,install-skill-update,locale*,npm-prefer-online,release-install,release-tag,skill-lifecycle,typed-service-*}',
     ),
   ],
 };
@@ -139,9 +139,10 @@ const toolingATests = new Set([
 
 const toolingBTests = new Set([
   'test/acceptance-page',
-  'test/brand-market',
+  'test/brand-metadata',
   'test/build-version',
   'test/check-copy',
+  'test/check-residue',
   'test/check-coverage',
   'test/check-mutations',
   'test/check-pr-scope',
@@ -168,10 +169,12 @@ const toolingBTests = new Set([
   'test/npm-prefer-online',
   'test/release-install',
   'test/release-manifest',
+  'test/release-tag',
   'test/review-api-contract',
   'test/semver-order',
   'test/send-target',
   'test/service-state',
+  'test/site-deploy-trigger',
   'test/site-stable-install',
   'test/theme-contract',
 ]);
@@ -509,7 +512,7 @@ if (import.meta.main) {
   const [mode, selected, name, ...extra] = process.argv.slice(2);
   try {
     if (mode === 'release' && selected && name && !extra.length) {
-      process.exitCode = releaseAcceptance(selected, name);
+      process.exitCode = await releaseAcceptance(selected, name);
     } else if (mode === 'coverage' && selected === undefined) {
       process.exitCode = await runNodeChecks(
         globSync(scopes.node ?? [])
