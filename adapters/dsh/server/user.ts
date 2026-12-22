@@ -8,6 +8,7 @@
  */
 
 import manifest from '../package.json' with { type: 'json' };
+import { isOwnerPeer } from './peer.ts';
 
 const CACHE_MS = 60_000;
 // The account call is made by this plugin's own client surface, so its package
@@ -25,7 +26,7 @@ interface AccountClient {
   }) => Promise<unknown>;
 }
 interface UserContext {
-  get?: (name: string) => unknown;
+  get: (name: string) => unknown;
 }
 interface UserOptions {
   version?: string;
@@ -65,25 +66,15 @@ export function createUserResolver(ctx: UserContext, options: UserOptions = {}) 
   return async function currentUser(locale?: string, peer?: unknown) {
     // The Host fixes a Peer's identity when it creates the connection and no
     // wire field can set it, so only the local owner may read the owner's
-    // profile. A carrier without host admission passes no peer and keeps the
-    // previous behaviour.
-    const principal =
-      peer !== null && typeof peer === 'object' && 'principal' in peer ? peer.principal : undefined;
-    if (
-      principal !== undefined &&
-      (principal === null ||
-        typeof principal !== 'object' ||
-        !('kind' in principal) ||
-        principal.kind !== 'owner')
-    )
-      return null;
+    // profile.
+    if (!isOwnerPeer(peer)) return null;
 
     const language = normalizeLocale(locale ?? fallbackLocale);
     if (cached && cached.language === language && Date.now() - cached.at < CACHE_MS) {
       return cached.value;
     }
 
-    const accountValue = typeof ctx.get === 'function' ? ctx.get('deepseekAccount') : undefined;
+    const accountValue = ctx.get('deepseekAccount');
     const account =
       accountValue !== null && typeof accountValue === 'object'
         ? (accountValue as Partial<AccountClient>)

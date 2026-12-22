@@ -10,10 +10,10 @@
  * surfaces and the changelog's `## Unreleased` section are rewritten.
  *
  * Usage:
- *   npm run set:dsh-floor -- 0.2.3-alpha.4
+ *   npm run set:dsh-floor -- 0.3.0-rc.1
  *   npm run set:dsh-floor -- --installed   # read the DSH installed on this machine
  *   npm run check:dsh-floor                # verify consistency, write nothing
- *   npm run set:dsh-floor -- 0.2.3-alpha.4 --dry-run
+ *   npm run set:dsh-floor -- 0.3.0-rc.1 --dry-run
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -146,8 +146,7 @@ function readInUnreleasedPin(text: string): string | null {
 function setFloor(target: string, { dryRun }: { dryRun: boolean }): void {
   const manifestText = read(MANIFEST);
   const current = floorVersion(JSON.parse(manifestText).engines?.dsh);
-  if (!current)
-    usage(`${MANIFEST}: engines.dsh must be ">=<floor>" (for example ">=0.2.3-alpha.2")`);
+  if (!current) usage(`${MANIFEST}: engines.dsh must be ">=<floor>" (for example ">=0.3.0-rc.1")`);
 
   const installed = installedDsh();
   if (target === current) {

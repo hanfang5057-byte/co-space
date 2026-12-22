@@ -119,6 +119,7 @@ test('an admitted request reaches the CoSpace API without the connection service
     await Reflect.apply(route!.handler as (...args: never[]) => Promise<void>, undefined, [
       request({ method: 'listDocuments' }),
       res,
+      { principal: { kind: 'owner' } },
     ]);
     assert.equal(res.status, 200);
     assert.deepEqual(JSON.parse(res.body), { result: [] });
@@ -146,6 +147,7 @@ test('the handler never re-decides admission the Host already made', async () =>
         { origin: 'https://space.example', host: '127.0.0.1:3080' },
       ),
       res,
+      { principal: { kind: 'owner' } },
     ]);
     assert.equal(res.status, 200);
     assert.deepEqual(JSON.parse(res.body), { result: [] });
@@ -154,6 +156,30 @@ test('the handler never re-decides admission the Host already made', async () =>
     if (previous === undefined) delete process.env.DSH_SPACE_HOME;
     else process.env.DSH_SPACE_HOME = previous;
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a request without an admitted owner Peer cannot use the review profile', async () => {
+  const { route, dispose } = createHarness();
+  try {
+    const missing = response();
+    await Reflect.apply(route!.handler as (...args: never[]) => Promise<void>, undefined, [
+      request({ method: 'listDocuments' }),
+      missing,
+    ]);
+    assert.equal(missing.status, 403);
+    assert.equal(JSON.parse(missing.body).error.code, 'FORBIDDEN');
+
+    const malformed = response();
+    await Reflect.apply(route!.handler as (...args: never[]) => Promise<void>, undefined, [
+      request({ method: 'listDocuments' }),
+      malformed,
+      { admitted: true },
+    ]);
+    assert.equal(malformed.status, 403);
+    assert.equal(JSON.parse(malformed.body).error.code, 'FORBIDDEN');
+  } finally {
+    dispose();
   }
 });
 

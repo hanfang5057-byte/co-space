@@ -676,7 +676,7 @@ test('release CLI rejects plain text, wrong packages and damaged entries without
         name: 'dsh-plugin-space',
         version,
         type: 'module',
-        engines: { node: '^24.22.3 || >=26.13.1', dsh: '>=0.2.3-alpha.2' },
+        engines: { node: '^24.22.3 || >=26.13.1', dsh: '>=0.3.0-rc.1' },
         dependencies: {},
         dsh: { bundle: { patch: './cordis.patch.yml' }, client: { inject: [] } },
       }),

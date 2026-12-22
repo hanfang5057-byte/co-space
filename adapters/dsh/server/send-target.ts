@@ -236,8 +236,8 @@ export async function resolveSendTarget(
  * @param {object} ctx - Host plugin context.
  * @returns {(request?: {sessionId?: string}) => Promise<object>} resolver.
  */
-export function createSendTargetResolver(ctx: { get?: (name: string) => unknown }) {
-  const get = (name: string) => (typeof ctx.get === 'function' ? ctx.get(name) : undefined);
+export function createSendTargetResolver(ctx: { get: (name: string) => unknown }) {
+  const get = (name: string) => ctx.get(name);
   return (request: { sessionId?: string; excludeSessionId?: string; forceNew?: boolean } = {}) =>
     resolveSendTarget(request, {
       sessionController: get('sessionController'),

@@ -2,15 +2,15 @@
   "schema": 1,
   "repository": "deepseek-ai/deepseek-harness",
   "minimum": {
-    "version": "0.2.3-alpha.2",
-    "ref": "dsh-v0.2.3-alpha.2",
-    "sourceSha": "4b399c39a6d1479cd84ca591b4d7c88e24d38a96",
-    "runtimeIntegrity": "sha512-mi5hq96nk5x6HPU6gkcHSUZEKs0/xoyd8MV7GCTDpULYlcJVIUkfn5JiNv+UAMaV22VO4VQwbLWnjkFBV5b/ig=="
-  },
-  "current": {
     "version": "0.3.0-rc.1",
-    "ref": "bb6cdc38265d7e445b9ae6e18ff025cc918a9b87",
+    "ref": "dsh-v0.3.0-rc.1",
     "sourceSha": "bb6cdc38265d7e445b9ae6e18ff025cc918a9b87",
     "runtimeIntegrity": "sha512-phmaf91dmom0fQ7aHhLz37fV8jl6NAbpZYCUd3/g8AJ6ifwRvly5bWRr9nzgoAFPJ/n0SGiGgJG9ksaSLmWPKA=="
+  },
+  "current": {
+    "version": "0.3.0-rc.4",
+    "ref": "dsh-v0.3.0-rc.4",
+    "sourceSha": "22a53e17f6b4c38096bfa655da76c46f2f9887b3",
+    "runtimeIntegrity": "sha512-oFCpk2UMNSwwVECCq7HIbOD7zwg7z9CXkaDKXhUd00AdsE7fG6WFd4P32AN+qmO+uwvloK5QqHMReu1823p37Q=="
   }
 }
