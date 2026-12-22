@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -64,6 +64,7 @@ export interface BrowserPage {
 export async function withBrowserPage(
   entry: string,
   run: (page: BrowserPage) => Promise<void>,
+  packaged?: { directory: string; html: string; files: string[] },
 ): Promise<void> {
   if (!chromeBinary) throw new Error('Chrome binary is unavailable');
   const dir = await mkdtemp(path.join(tmpdir(), 'cospace-page-'));
@@ -83,10 +84,16 @@ export async function withBrowserPage(
     const css = existsSync(path.join(dir, 'app.css'))
       ? '<link rel="stylesheet" href="/app.css">'
       : '';
-    await writeFile(
-      path.join(dir, 'index.html'),
-      `<div id="root"></div>${css}<script>window.__errors=[];window.addEventListener("error",(event)=>window.__errors.push(String(event.error && event.error.stack || event.message)));window.addEventListener("unhandledrejection",(event)=>window.__errors.push(String(event.reason && event.reason.stack || event.reason)));</script><script src="app.js"></script>`,
-    );
+    const bootstrap = `<script>window.__errors=[];window.addEventListener("error",(event)=>window.__errors.push(String(event.error && event.error.stack || event.message)));window.addEventListener("unhandledrejection",(event)=>window.__errors.push(String(event.reason && event.reason.stack || event.reason)));</script><script src="/app.js"></script>`;
+    // Install the simulated host before executing the packaged page's own scripts.
+    if (packaged) {
+      for (const file of packaged.files)
+        await copyFile(path.join(packaged.directory, file), path.join(dir, file));
+    }
+    const html = packaged
+      ? packaged.html.replace('<script', bootstrap + '<script')
+      : `<div id="root"></div>${css}${bootstrap}`;
+    await writeFile(path.join(dir, 'index.html'), html);
     const server = createServer(async (request, response) => {
       try {
         const name = decodeURIComponent(request.url === '/' ? '/index.html' : (request.url ?? '/'));
@@ -184,6 +191,8 @@ export async function withBrowserPage(
         });
       },
       async forceHover(selector, hover) {
+        await command('CSS.disable', {});
+        if (!hover) return;
         await command('DOM.enable', {});
         await command('CSS.enable', {});
         const { root } = (await command('DOM.getDocument', {})) as { root: { nodeId: number } };
@@ -193,7 +202,7 @@ export async function withBrowserPage(
         })) as { nodeId: number };
         await command('CSS.forcePseudoState', {
           nodeId,
-          forcedPseudoClasses: hover ? ['hover'] : [],
+          forcedPseudoClasses: ['hover'],
         });
       },
       evaluate: (expression) =>

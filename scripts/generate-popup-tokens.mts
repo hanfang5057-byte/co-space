@@ -76,7 +76,7 @@ ${body}
   --popup-blue-soft: color-mix(in srgb, var(--cospace-accent) 10%, var(--cospace-surface-paper));
   --popup-green: var(--cospace-success);
   --popup-green-soft: color-mix(in srgb, var(--cospace-success) 12%, var(--cospace-surface-paper));
-  --popup-amber: var(--cospace-comment);
+  --popup-amber: color-mix(in srgb, var(--cospace-comment) 88%, var(--cospace-text-primary));
   --popup-amber-soft: color-mix(in srgb, var(--cospace-comment) 12%, var(--cospace-surface-paper));
   --popup-red: var(--cospace-danger);
   --popup-red-soft: color-mix(in srgb, var(--cospace-danger) 10%, var(--cospace-surface-paper));

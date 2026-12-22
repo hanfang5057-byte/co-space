@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { extensionColorProblems } from '../scripts/lib/extension-theme.mts';
 import { checkTheme } from '../scripts/check-theme.mts';
 import {
   PUBLIC_TOKENS,
@@ -143,4 +144,15 @@ test('extension rejects bypasses, literal artwork and missing dark tokens', asyn
       problems.some((p) => p.includes(reason)),
       reason,
     );
+});
+
+test('extension rejects named colors', () => {
+  assert.ok(extensionColorProblems('ui.css', '.item {color: rebeccapurple}', '').length);
+});
+test('extension consumers cannot override shared colors', () => {
+  assert.ok(
+    extensionColorProblems('ui.css', '.cospace-theme {--cospace-text-primary: Canvas}', '').some(
+      (p) => p.includes('override'),
+    ),
+  );
 });
