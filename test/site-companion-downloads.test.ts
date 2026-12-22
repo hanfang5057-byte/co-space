@@ -2,7 +2,17 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -79,6 +89,74 @@ test('the site release requires a complete Companion tree and preserves the last
   assert.equal(preview.status, 0, preview.stderr);
   assert.match(preview.stdout, /install page shows the pending state/);
   await writeFile(previousPage, previous);
+  const sourceBefore = await readFile(path.join(fixture, 'apps/site/Site.tsx'), 'utf8');
+  const refusedOutput = spawnSync(
+    process.execPath,
+    [
+      'scripts/build-site.mts',
+      '--offline',
+      '--skip-companion-downloads',
+      '--output',
+      path.join(fixture, 'apps/site'),
+    ],
+    {
+      cwd: fixture,
+      env: {
+        ...process.env,
+        COSPACE_SITE_COMMIT: 'a'.repeat(40),
+        COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey,
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    },
+  );
+  assert.equal(refusedOutput.status, 1);
+  assert.match(refusedOutput.stderr, /empty staging directory/u);
+  assert.equal(await readFile(path.join(fixture, 'apps/site/Site.tsx'), 'utf8'), sourceBefore);
+
+  const incompleteDownloads = path.join(downloads, 'browser-companion');
+  await mkdir(incompleteDownloads, { recursive: true });
+  await writeFile(path.join(incompleteDownloads, 'latest.txt'), '0.3.5\n');
+  const skipped = spawnSync(
+    process.execPath,
+    ['scripts/build-site.mts', '--offline', '--skip-companion-downloads'],
+    {
+      cwd: fixture,
+      env: {
+        ...process.env,
+        COSPACE_SITE_COMMIT: 'a'.repeat(40),
+        COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey,
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    },
+  );
+  assert.ifError(skipped.error);
+  assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr);
+  assert.match(skipped.stdout, /install page shows the pending state/);
+  await writeFile(previousPage, previous);
+  const conflicting = spawnSync(
+    process.execPath,
+    [
+      'scripts/build-site.mts',
+      '--offline',
+      '--require-companion-downloads',
+      '--skip-companion-downloads',
+    ],
+    {
+      cwd: fixture,
+      env: {
+        ...process.env,
+        COSPACE_SITE_COMMIT: 'a'.repeat(40),
+        COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey,
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    },
+  );
+  assert.equal(conflicting.status, 1);
+  assert.match(conflicting.stderr, /cannot be combined/);
+  await rm(incompleteDownloads, { recursive: true, force: true });
 
   const input = path.join(fixture, 'binaries');
   const skills = path.join(fixture, 'skills');
@@ -183,4 +261,44 @@ test('the site release requires a complete Companion tree and preserves the last
       relative,
     );
   }
+
+  await writeFile(
+    path.join(fixture, 'release/npm-version.json'),
+    `${JSON.stringify({ version: '9.9.9' }, null, 2)}\n`,
+  );
+  const fakeBin = path.join(fixture, 'fake-bin');
+  await mkdir(fakeBin, { recursive: true });
+  await writeFile(path.join(fakeBin, 'npm'), "#!/bin/sh\nprintf '8.8.8\\n'\n");
+  await chmod(path.join(fakeBin, 'npm'), 0o755);
+  await writeFile(path.join(fakeBin, 'npm.cmd'), '@echo off\r\necho 8.8.8\r\n');
+  const releaseBuild = spawnSync(
+    process.execPath,
+    ['scripts/build-site.mts', '--require-companion-downloads'],
+    {
+      cwd: fixture,
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
+        COSPACE_SITE_COMMIT: 'a'.repeat(40),
+        COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey,
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    },
+  );
+  assert.ifError(releaseBuild.error);
+  assert.equal(releaseBuild.status, 0, releaseBuild.stdout + releaseBuild.stderr);
+  assert.match(releaseBuild.stdout, /DSH install command pinned to 8\.8\.8/u);
+  const releaseHtml = await readFile(path.join(output, 'index.html'), 'utf8');
+  assert.match(releaseHtml, /dsh-plugin-space@8\.8\.8/u);
+  assert.doesNotMatch(releaseHtml, /dsh-plugin-space@9\.9\.9/u);
+});
+
+test('the install cards stretch to a shared row height', async () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const css = await readFile(path.join(root, 'apps/site/styles.css'), 'utf8');
+  const block = /\.cards\s*\{([^}]*)\}/u.exec(css)?.[1];
+  assert.ok(block, 'styles.css must define .cards');
+  assert.match(block, /align-items:\s*stretch/u);
+  assert.doesNotMatch(block, /align-items:\s*(?:start|flex-start)/u);
 });

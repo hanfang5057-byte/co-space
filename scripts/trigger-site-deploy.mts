@@ -2,9 +2,9 @@
 /**
  * Trigger the EdgeOne Makers production deployment only from trusted events.
  *
- * Automatic runs must be successful product publishers for this repository,
- * triggered by pushing a canonical product release tag whose annotated tag
- * still points at the published commit. Manual runs are accepted only from
+ * Automatic runs accept site-path pushes to `main`, successful Companion
+ * publishers for this repository triggered by pushing a canonical release tag
+ * whose annotated tag still points at the published commit, or manual runs from
  * `main`. The deploy hook URL is read from a secret and never logged.
  */
 import { readFile } from 'node:fs/promises';
@@ -21,6 +21,26 @@ const WORKFLOWS: Readonly<Record<ReleaseProduct, { name: string; path: string }>
 const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+const VERSION_PATTERN = /\b(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?\b/gu;
+const VERSION_METADATA_FILES = new Set([
+  'release/npm-version.json',
+  'release/browser-extension-version.json',
+  'adapters/dsh/package.json',
+  'adapters/dsh/adapter.json',
+  'adapters/dsh/README.md',
+  'README.md',
+  'README.en.md',
+  'apps/site/Site.tsx',
+  'apps/browser-extension/manifest.json',
+  'apps/browser-extension/package.json',
+  'apps/browser-extension/version.ts',
+]);
+
+interface ChangedFile {
+  readonly filename: string;
+  readonly status: string;
+  readonly patch: string;
+}
 
 interface JsonRecord {
   [key: string]: unknown;
@@ -61,6 +81,102 @@ async function githubJson(pathname: string, token: string | undefined): Promise<
   return response.json();
 }
 
+function onlyVersionChanged(before: string, after: string): boolean {
+  if (before === after) return false;
+  const versions = before.match(VERSION_PATTERN);
+  if (!versions || versions.length === 0) return false;
+  return (
+    before.replace(VERSION_PATTERN, '<version>') === after.replace(VERSION_PATTERN, '<version>')
+  );
+}
+
+function changedLines(patch: string): { removed: string[]; added: string[] } {
+  const removed: string[] = [];
+  const added: string[] = [];
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('---') || line.startsWith('+++')) continue;
+    if (line.startsWith('-')) removed.push(line.slice(1));
+    else if (line.startsWith('+')) added.push(line.slice(1));
+  }
+  return { removed, added };
+}
+
+function versionOnlyPatch(patch: string): boolean {
+  const { removed, added } = changedLines(patch);
+  if (removed.length === 0 || removed.length !== added.length) return false;
+  return removed.every((line, index) => onlyVersionChanged(line, added[index] ?? ''));
+}
+
+function lockfileVersionOnly(patch: string): boolean {
+  const hunks: { context: string[]; removed: string[]; added: string[] }[] = [];
+  let current = { context: [] as string[], removed: [] as string[], added: [] as string[] };
+  const push = () => {
+    if (current.context.length || current.removed.length || current.added.length)
+      hunks.push(current);
+    current = { context: [], removed: [], added: [] };
+  };
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('@@')) {
+      push();
+      continue;
+    }
+    if (line.startsWith('---') || line.startsWith('+++')) continue;
+    if (line.startsWith(' ')) current.context.push(line.slice(1));
+    else if (line.startsWith('-')) current.removed.push(line.slice(1));
+    else if (line.startsWith('+')) current.added.push(line.slice(1));
+  }
+  push();
+  if (hunks.length === 0) return false;
+  return hunks.every((hunk) => {
+    if (hunk.removed.length === 0 || hunk.removed.length !== hunk.added.length) return false;
+    if (!hunk.context.some((line) => line.includes('"adapters/dsh": {'))) return false;
+    return hunk.removed.every((line, index) => {
+      const next = hunk.added[index] ?? '';
+      return (
+        /^\s*"version":\s*"[^"]+",?$/u.test(line) &&
+        /^\s*"version":\s*"[^"]+",?$/u.test(next) &&
+        onlyVersionChanged(line, next)
+      );
+    });
+  });
+}
+
+/** Whether a push contains only DSH/extension version metadata sync changes. */
+export function isVersionMetadataOnlyChange(files: unknown): boolean {
+  if (!Array.isArray(files) || files.length === 0 || files.length >= 300) return false;
+  const changed: ChangedFile[] = [];
+  for (const file of files) {
+    if (
+      !isRecord(file) ||
+      typeof file.filename !== 'string' ||
+      file.status !== 'modified' ||
+      typeof file.patch !== 'string' ||
+      file.patch.length === 0
+    )
+      return false;
+    changed.push({ filename: file.filename, status: file.status, patch: file.patch });
+  }
+  return changed.every((file) => {
+    if (file.filename === 'package-lock.json') return lockfileVersionOnly(file.patch);
+    return VERSION_METADATA_FILES.has(file.filename) && versionOnlyPatch(file.patch);
+  });
+}
+
+async function versionMetadataOnlyPush(
+  repository: string,
+  before: string,
+  after: string,
+): Promise<boolean> {
+  if (!COMMIT.test(before) || !COMMIT.test(after) || before === after) return false;
+  const token = process.env.GITHUB_TOKEN || undefined;
+  try {
+    const compare = await githubJson(`/repos/${repository}/compare/${before}...${after}`, token);
+    return isRecord(compare) && isVersionMetadataOnlyChange(compare.files);
+  } catch {
+    return false;
+  }
+}
+
 async function verifyReleaseTag(repository: string, tag: string, commit: string): Promise<void> {
   const token = process.env.GITHUB_TOKEN || undefined;
   const ref = await githubJson(
@@ -90,7 +206,12 @@ async function verifyReleaseTag(repository: string, tag: string, commit: string)
   }
 }
 
-async function validateTrigger(): Promise<string> {
+interface TriggerDecision {
+  readonly deploy: boolean;
+  readonly reason: string;
+}
+
+async function validateTrigger(): Promise<TriggerDecision> {
   const repository = requireRepository(process.env.GITHUB_REPOSITORY);
   const eventName = process.env.GITHUB_EVENT_NAME;
   const eventPath = process.env.GITHUB_EVENT_PATH;
@@ -109,11 +230,27 @@ async function validateTrigger(): Promise<string> {
     throw new Error('Event repository does not match GITHUB_REPOSITORY');
   }
 
+  if (eventName === 'push') {
+    if (process.env.GITHUB_REF !== 'refs/heads/main' || event.ref !== 'refs/heads/main') {
+      throw new Error('Automatic site deployment is allowed only from refs/heads/main');
+    }
+    if (typeof event.after !== 'string' || !COMMIT.test(event.after)) {
+      throw new Error('Push event is missing a full commit SHA');
+    }
+    if (
+      typeof event.before === 'string' &&
+      COMMIT.test(event.before) &&
+      (await versionMetadataOnlyPush(repository, event.before, event.after))
+    ) {
+      return { deploy: false, reason: 'version metadata sync on main' };
+    }
+    return { deploy: true, reason: 'site changes on main' };
+  }
   if (eventName === 'workflow_dispatch') {
     if (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.GITHUB_REF_TYPE !== 'branch') {
       throw new Error('Manual site deployment is allowed only from refs/heads/main');
     }
-    return 'manual main retry';
+    return { deploy: true, reason: 'manual main retry' };
   }
   if (eventName !== 'workflow_run') throw new Error('Unsupported deployment trigger event');
 
@@ -135,12 +272,15 @@ async function validateTrigger(): Promise<string> {
   } catch {
     throw new Error('Release workflow run does not name a canonical product release tag');
   }
+  if (parsed.product !== 'companion') {
+    throw new Error('Only Companion releases change the published site');
+  }
   const expected = WORKFLOWS[parsed.product];
   if (run.name !== expected.name || run.path !== expected.path) {
     throw new Error('Release tag does not match the publishing workflow');
   }
   await verifyReleaseTag(repository, run.head_branch, run.head_sha);
-  return `${run.head_branch} published by ${expected.name}`;
+  return { deploy: true, reason: `${run.head_branch} published by ${expected.name}` };
 }
 
 async function postDeployHook(): Promise<void> {
@@ -174,11 +314,17 @@ async function postDeployHook(): Promise<void> {
   if (!response.ok) throw new Error(`EdgeOne deploy hook returned HTTP ${response.status}`);
 }
 
-try {
-  const reason = await validateTrigger();
-  await postDeployHook();
-  console.log(`Triggered EdgeOne Makers deployment after ${reason}.`);
-} catch (error) {
-  console.error(`::error::${error instanceof Error ? error.message : 'Site deployment failed'}`);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    const decision = await validateTrigger();
+    if (!decision.deploy) {
+      console.log(`Skipped EdgeOne Makers deployment after ${decision.reason}.`);
+    } else {
+      await postDeployHook();
+      console.log(`Triggered EdgeOne Makers deployment after ${decision.reason}.`);
+    }
+  } catch (error) {
+    console.error(`::error::${error instanceof Error ? error.message : 'Site deployment failed'}`);
+    process.exitCode = 1;
+  }
 }

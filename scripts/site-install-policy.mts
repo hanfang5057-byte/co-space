@@ -36,3 +36,26 @@ export function npmLatest(name: string): string {
   if (!STABLE.test(version)) throw new Error(`${name} latest does not resolve to a stable version`);
   return version;
 }
+
+/** Confirm one exact version is already published and therefore installable. */
+export function npmPublishedVersion(name: string, version: string): string {
+  if (!STABLE.test(version)) throw new Error(`${name}@${version} is not a stable version`);
+  const command = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  let resolved: string;
+  try {
+    resolved = execFileSync(command, ['view', `${name}@${version}`, 'version', '--prefer-online'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30000,
+    }).trim();
+  } catch (error: unknown) {
+    throw new Error(
+      `${name}@${version} is not published on npm (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    );
+  }
+  if (resolved !== version)
+    throw new Error(`${name}@${version} is not published on npm (resolved ${resolved})`);
+  return resolved;
+}

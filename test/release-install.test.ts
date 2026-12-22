@@ -563,12 +563,18 @@ test('one-command installers install the Rust Companion without a Node runtime',
   }
 });
 
-test('successful product releases trigger the site deploy hook', () => {
+test('site deployments follow site changes and Companion releases, not every product release', () => {
   const workflow = readFileSync(path.join(root, '.github/workflows/deploy-site.yml'), 'utf8');
   assert.match(
     workflow,
-    /on:\n  workflow_run:\n    workflows:\n      - ['"]Release: DSH plugin['"]\n      - ['"]Release: Browser extension['"]\n      - ['"]Release: Companion['"]\n    types: \[completed\]\n  workflow_dispatch:/u,
+    /on:\n  push:\n    branches:\n      - main\n    paths:\n(?:      - '[^']+'\n)+  workflow_run:\n    workflows:\n      - ['"]Release: Companion['"]\n    types: \[completed\]\n  workflow_dispatch:/u,
   );
+  assert.match(workflow, /'apps\/site\/\*\*'/u);
+  assert.doesNotMatch(workflow, /'release\/npm-version\.json'/u);
+  assert.match(workflow, /'scripts\/fetch-companion-assets\.mts'/u);
+  assert.match(workflow, /'package-lock\.json'/u);
+  assert.doesNotMatch(workflow, /Release: DSH plugin|Release: Browser extension/u);
+  assert.match(workflow, /github\.event_name != 'workflow_run'/u);
   assert.match(workflow, /github\.event\.workflow_run\.conclusion == 'success'/u);
   assert.match(workflow, /permissions:\n  contents: read/u);
   assert.match(workflow, /persist-credentials: false/u);

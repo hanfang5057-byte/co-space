@@ -1,19 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { DEFAULT_DSH_LATEST_URL, fetchLatestDshVersion } from './dsh-version.ts';
 import type { SiteCopy } from './copy.tsx';
 import { SITE_COPY } from './copy.tsx';
 import type { Lang } from './copy.tsx';
 
 declare global {
-  /** Replaced by the site build with the published DSH version. */
+  /** Replaced by the site build with the static fallback DSH version. */
   var __COSPACE_DSH_VERSION__: string | undefined;
+  /** Replaced by the site build with the registry endpoint for live version lookup. */
+  var __COSPACE_DSH_LATEST_URL__: string | undefined;
 }
 
 /**
  * Fallback pin for offline builds and tests.
  *
- * `scripts/sync-install-commands.mts` rewrites this literal with the release
- * version, and `scripts/build-site.mts` replaces it with the latest published
- * version at build time. It exists so the source is valid without a network.
+ * The published page refreshes this command from the npm registry in the
+ * browser. `scripts/build-site.mts` injects the repository marker as the
+ * initial static fallback; this literal keeps the source valid without a build.
  */
 const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.7';
 
@@ -24,6 +27,11 @@ const EXTENSION_RELEASES_URL = 'https://github.com/hanfang5057-byte/co-space/rel
 
 /** Version parsed from the fallback command, used when no build version is passed. */
 const DSH_PLUGIN_VERSION = /@([^\s]+)$/.exec(DSH_INSTALL_COMMAND)?.[1] ?? '0.3.3';
+
+const DSH_LATEST_URL =
+  typeof __COSPACE_DSH_LATEST_URL__ === 'undefined'
+    ? DEFAULT_DSH_LATEST_URL
+    : __COSPACE_DSH_LATEST_URL__;
 
 function Brand({ href }: { href: string }) {
   return (
@@ -110,10 +118,26 @@ export function SiteApp({
   version?: string;
 }) {
   const t = SITE_COPY[lang];
-  const heroImage = `/assets/extension-workbench-${lang}.png`;
-  // Kept out of the sync pattern on purpose: the build supplies the version,
-  // while `DSH_INSTALL_COMMAND` above is the checked-in offline fallback.
-  const command = ['dsh plugin add', `dsh-plugin-space@${version}`].join(' ');
+  const slides = t.hero.slides;
+  const [activeSlide, setActiveSlide] = useState(0);
+  const slide = slides[activeSlide] ?? slides[0];
+  const showSlide = (index: number): void => {
+    setActiveSlide((index + slides.length) % slides.length);
+  };
+  const [liveVersion, setLiveVersion] = useState(version);
+  useEffect(() => {
+    if (!DSH_LATEST_URL) return;
+    let active = true;
+    void fetchLatestDshVersion(fetch, DSH_LATEST_URL).then((latest) => {
+      if (active && latest !== null) setLiveVersion(latest);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  // Kept out of the sync pattern on purpose: the page supplies the build
+  // fallback and refreshes the version from the registry at runtime.
+  const command = ['dsh plugin add', `dsh-plugin-space@${liveVersion}`].join(' ');
   return (
     <>
       <a className="skip" href="#install">
@@ -164,14 +188,54 @@ export function SiteApp({
               <li key={item}>{item}</li>
             ))}
           </ul>
-          <figure className="shot">
-            <img src={heroImage} width="1280" height="800" alt={t.hero.figureAlt} />
+          <figure
+            className="shot carousel"
+            aria-roledescription="carousel"
+            aria-label={t.hero.carousel.label}
+          >
+            <div className="carousel-frame">
+              <img key={slide.image} src={slide.image} width="1280" height="800" alt={slide.alt} />
+              <button
+                type="button"
+                className="carousel-nav carousel-prev"
+                aria-label={t.hero.carousel.previous}
+                onClick={() => showSlide(activeSlide - 1)}
+              >
+                <span aria-hidden="true">&#8249;</span>
+              </button>
+              <button
+                type="button"
+                className="carousel-nav carousel-next"
+                aria-label={t.hero.carousel.next}
+                onClick={() => showSlide(activeSlide + 1)}
+              >
+                <span aria-hidden="true">&#8250;</span>
+              </button>
+            </div>
             <figcaption>
-              {t.hero.figureCaption}{' '}
-              <a className="zoom" href={heroImage} target="_blank" rel="noreferrer">
-                {t.hero.fullSize}
-                <span aria-hidden="true">&#8599;</span>
-              </a>
+              <span className="carousel-caption">{slide.caption}</span>
+              <div className="carousel-meta">
+                <span className="carousel-count" aria-live="polite">
+                  {String(activeSlide + 1).padStart(2, '0')} /{' '}
+                  {String(slides.length).padStart(2, '0')}
+                </span>
+                <div className="carousel-dots" role="group" aria-label={t.hero.carousel.label}>
+                  {slides.map((item, index) => (
+                    <button
+                      key={item.image}
+                      type="button"
+                      className="carousel-dot"
+                      aria-label={`${t.hero.carousel.goTo} ${index + 1}`}
+                      aria-current={index === activeSlide ? 'true' : undefined}
+                      onClick={() => showSlide(index)}
+                    />
+                  ))}
+                </div>
+                <a className="zoom" href={slide.image} target="_blank" rel="noreferrer">
+                  {t.hero.fullSize}
+                  <span aria-hidden="true">&#8599;</span>
+                </a>
+              </div>
             </figcaption>
           </figure>
         </section>
@@ -202,7 +266,7 @@ export function SiteApp({
               <div className="command">
                 <code>
                   <span>dsh plugin add </span>
-                  <span>{`dsh-plugin-space@${version}`}</span>
+                  <span>{`dsh-plugin-space@${liveVersion}`}</span>
                 </code>
                 <CopyButton command={command} labels={t.copy} />
               </div>
@@ -215,16 +279,27 @@ export function SiteApp({
               </div>
               <h3>{t.install.browser.title}</h3>
               <p className="card-lead">{t.install.browser.lead}</p>
-              <a
-                className="btn primary store-btn"
-                href={CHROME_WEB_STORE_URL}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t.install.browser.installLabel}
-                <span aria-hidden="true">&#8599;</span>
-              </a>
-              <p className="note">{t.install.browser.installNote}</p>
+              <p className="field-label">{t.install.browser.storesLabel}</p>
+              <div className="store-list">
+                <a
+                  className="btn primary store-btn"
+                  href={CHROME_WEB_STORE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {t.install.browser.installLabel}
+                  <span aria-hidden="true">&#8599;</span>
+                </a>
+                <div className="store-row">
+                  <span className="store-name">{t.install.browser.edgeLabel}</span>
+                  <span className="store-state">{t.install.browser.edgeState}</span>
+                </div>
+              </div>
+              <ul className="features" role="list">
+                {t.install.browser.features.map((feature) => (
+                  <li key={feature}>{feature}</li>
+                ))}
+              </ul>
               <p className="note zip-fallback">
                 <a href={EXTENSION_RELEASES_URL} target="_blank" rel="noreferrer">
                   {t.install.browser.zipLabel}

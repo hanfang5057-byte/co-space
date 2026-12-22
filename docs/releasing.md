@@ -53,17 +53,23 @@ from that Release in the Chrome Web Store Developer Dashboard. Store review and
 rollout remain controlled by Google; a public GitHub Release records the exact
 artifact, not store approval.
 
-When a product release workflow succeeds, `Deploy: Site` validates that the
-upstream run is a same-repository push of a canonical product release tag
-(`dsh-v*`, `extension-v*`, or `companion-v*`) from its matching publishing
-workflow, and that the annotated tag still points at the published commit. It
-then sends a POST request to the EdgeOne Makers deploy hook so the website
-rebuilds after the new npm version and Release assets are available. A manual
-`Deploy: Site` dispatch is accepted only from `refs/heads/main`. Configure the
-hook URL as the repository secret `EDGEONE_DEPLOY_HOOK_URL`; see [EdgeOne Makers
-deployment](edgeone-makers-deployment.md). An HTTP 2xx means Makers accepted the
-request, not that production updated: verify the deployed `site-release.json`
-and rendered pages afterwards.
+When a product release workflow succeeds, `Deploy: Site` only rebuilds for a
+Companion release, because the site serves the Companion downloads and
+installers. It validates that the upstream run is a same-repository push of a
+canonical Companion release tag (`companion-v*`) from its publishing workflow,
+and that the annotated tag still points at the published commit. It then sends a
+POST request to the EdgeOne Makers deploy hook so the site publishes the new
+downloads. DSH plugin and browser-extension releases do not trigger a site
+rebuild: the page resolves the latest stable DSH version from the npm registry
+in the browser, the version bump PR does not edit site files, and the site no
+longer hosts the extension ZIP. Site changes on `main` (site sources, assets,
+installers, brand assets, or site build scripts) also trigger the workflow. A
+manual `Deploy: Site`
+dispatch is accepted only from `refs/heads/main`. Configure the hook URL as the
+repository secret `EDGEONE_DEPLOY_HOOK_URL`, disable per-commit automatic Makers
+builds, and see [EdgeOne Makers deployment](edgeone-makers-deployment.md). An
+HTTP 2xx means Makers accepted the request, not that production updated: verify
+the deployed `site-release.json` and rendered pages afterwards.
 
 After a candidate draft is prepared, maintainers can verify it and create the
 annotated local tag with:

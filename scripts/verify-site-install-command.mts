@@ -8,7 +8,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { CompanionManifest } from './build-companion-assets.mts';
 import { sha256Hex } from './build-companion-assets.mts';
-import { npmLatest, validateStableSite } from './site-install-policy.mts';
+import { npmLatest, npmPublishedVersion, validateStableSite } from './site-install-policy.mts';
 import {
   verifyLocalCompanionDownloads,
   verifyPublishedCompanionDownloads,
@@ -347,10 +347,10 @@ async function verifySiteCore(
 
   if (options.waitForRegistry) {
     const latestDsh = npmLatest('dsh-plugin-space');
-    if (zhVersion !== latestDsh)
-      throw new Error(
-        `Pages DSH pin ${zhVersion} differs from latest ${latestDsh}; rebuild before deploying.`,
-      );
+    if (zhVersion !== latestDsh) npmPublishedVersion('dsh-plugin-space', zhVersion);
+    options.report(
+      `Registry latest DSH is ${latestDsh}; page fallback ${zhVersion} is published and the browser refreshes at runtime.`,
+    );
   }
   options.report(
     `Verified site source ${record.sourceCommit}: DSH ${zhVersion}, Companion ${

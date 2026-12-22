@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
@@ -7,16 +7,63 @@ import { pathToFileURL } from 'node:url';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
 import { fileURLToPath } from 'node:url';
 import { verifyLocalCompanionDownloads } from './verify-companion-assets.mts';
-import type { CompanionDownloads, ExtensionDownload } from '../apps/site/companion-downloads.ts';
+import type { CompanionDownloads } from '../apps/site/companion-downloads.ts';
+import { DEFAULT_DSH_LATEST_URL } from '../apps/site/dsh-version.ts';
 import { npmLatest, validateStableSite } from './site-install-policy.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const output = path.join(root, 'apps/site/dist');
+const defaultOutput = path.join(root, 'apps/site/dist');
+const outputOption = optionValue('output');
+const output = outputOption === undefined ? defaultOutput : path.resolve(root, outputOption);
 const downloads = path.join(root, 'apps/site/downloads');
 const STABLE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const COMMIT = /^[a-f0-9]{40}$/;
 const RELEASE_BUILD = process.argv.includes('--require-companion-downloads');
+const REGISTRY_LATEST = process.argv.includes('--registry-latest');
+const OFFLINE = process.argv.includes('--offline');
+const SKIP_DOWNLOADS = process.argv.includes('--skip-companion-downloads');
 const RELEASE_RECORD = 'site-release.json';
+if (OFFLINE && REGISTRY_LATEST)
+  throw new Error('--offline cannot be combined with --registry-latest');
+if (SKIP_DOWNLOADS && RELEASE_BUILD)
+  throw new Error(
+    '--skip-companion-downloads cannot be combined with --require-companion-downloads',
+  );
+/** Registry endpoint the browser queries to keep the install command current. */
+const DSH_LATEST_URL = process.env.COSPACE_SITE_DSH_LATEST_URL ?? DEFAULT_DSH_LATEST_URL;
+if (DSH_LATEST_URL !== '') {
+  let parsed: URL;
+  try {
+    parsed = new URL(DSH_LATEST_URL);
+  } catch {
+    throw new Error(
+      `COSPACE_SITE_DSH_LATEST_URL is not a valid URL: ${JSON.stringify(DSH_LATEST_URL)}`,
+    );
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    throw new Error(
+      `COSPACE_SITE_DSH_LATEST_URL must use http or https; received ${parsed.protocol}`,
+    );
+}
+
+/** Custom outputs must be empty, caller-owned staging directories, never source trees. */
+async function validateOutputOption(): Promise<void> {
+  if (outputOption === undefined) return;
+  const message = '--output must name an empty staging directory outside the repository root';
+  if (
+    output === defaultOutput ||
+    output === root ||
+    output.startsWith(`${root}${path.sep}`) ||
+    root.startsWith(`${output}${path.sep}`)
+  )
+    throw new Error(message);
+  const info = await lstat(output).catch(() => null);
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) throw new Error(message);
+  const entries = await readdir(output);
+  if (entries.length > 0) throw new Error(message);
+}
+await validateOutputOption();
+
 /** Where the published site lives; overridable for an EdgeOne Makers domain. */
 const DEFAULT_SITE_BASE_URL = 'https://cospace.hakov.cn';
 
@@ -88,6 +135,7 @@ async function fileExists(target: string): Promise<boolean> {
 /** Validate downloads before replacing the existing site output. */
 let installerPins = '';
 async function prepareCompanionDownloads(): Promise<CompanionDownloads | null> {
+  if (SKIP_DOWNLOADS) return null;
   const companionDirectory = path.join(downloads, 'browser-companion');
   if (!(await fileExists(companionDirectory))) {
     if (RELEASE_BUILD)
@@ -134,12 +182,12 @@ async function prepareCompanionDownloads(): Promise<CompanionDownloads | null> {
 }
 
 /**
- * Resolve the DSH version the page advertises.
+ * Resolve the DSH version the page advertises as its static fallback.
  *
- * The default is the latest published npm version, not the checked-in literal:
- * a deploy built without the flag used to keep an old pin and silently send
- * users to a stale release. `--offline` keeps local/offline builds working and
- * pins the release intent instead.
+ * Published builds use the latest published npm version, never the repository
+ * release marker, so an unreleased bump cannot become a copyable command. The
+ * page then refreshes the command from the registry in the browser. `--offline`
+ * pins the repository marker for local/offline builds only.
  */
 async function resolveDshVersion(): Promise<string> {
   const marker = JSON.parse(
@@ -148,7 +196,7 @@ async function resolveDshVersion(): Promise<string> {
   const releaseVersion = marker.version;
   if (typeof releaseVersion !== 'string' || !STABLE.test(releaseVersion))
     throw new Error('release/npm-version.json does not contain a stable version');
-  if (process.argv.includes('--offline')) {
+  if (OFFLINE) {
     console.warn(
       `build-site: --offline pins dsh-plugin-space@${releaseVersion}; the page may lag the registry.`,
     );
@@ -163,47 +211,6 @@ async function resolveDshVersion(): Promise<string> {
       }). Re-run with --offline to pin ${releaseVersion}, or fix registry access.`,
     );
   }
-}
-
-/**
- * Publish the browser-extension archive beside the page.
- *
- * The stores are still reviewing the extension, so the page offers the same
- * package the store submission uses. The package must match the release marker:
- * serving a stale zip is the same class of bug as a stale DSH pin.
- */
-async function prepareExtensionDownload(
-  outputDirectory: string,
-): Promise<ExtensionDownload | null> {
-  const archive = path.join(root, 'apps/browser-extension/dist/cospace-browser-extension.zip');
-  if (!(await fileExists(archive))) return null;
-  const manifestPath = path.join(root, 'apps/browser-extension/dist/unpacked/manifest.json');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { version?: unknown };
-  const version = manifest.version;
-  if (typeof version !== 'string' || !STABLE.test(version))
-    throw new Error(`${path.relative(root, manifestPath)} does not contain a stable version`);
-  const marker = JSON.parse(
-    await readFile(path.join(root, 'release/browser-extension-version.json'), 'utf8'),
-  ) as { version?: unknown };
-  if (marker.version !== version)
-    throw new Error(
-      `The extension archive is ${version} but release/browser-extension-version.json is ${String(
-        marker.version,
-      )}; rebuild the extension before building the site.`,
-    );
-  const directory = path.join(outputDirectory, 'downloads/browser-extension');
-  await mkdir(directory, { recursive: true });
-  const file = `cospace-browser-extension-${version}.zip`;
-  const target = path.join(directory, file);
-  await cp(archive, target);
-  const bytes = await readFile(target);
-  return {
-    version,
-    href: new URL(`downloads/browser-extension/${file}`, siteBaseUrl()).href,
-    file,
-    size: bytes.length,
-    sha256: createHash('sha256').update(bytes).digest('hex'),
-  };
 }
 
 /** Token the installers carry until a deployment pins its own host. */
@@ -269,14 +276,30 @@ await Promise.all([
     path.join(root, 'assets/extension-workbench-en.png'),
     path.join(output, 'assets/extension-workbench-en.png'),
   ),
+  cp(
+    path.join(root, 'assets/extension-library-zh.png'),
+    path.join(output, 'assets/extension-library-zh.png'),
+  ),
+  cp(
+    path.join(root, 'assets/extension-library-en.png'),
+    path.join(output, 'assets/extension-library-en.png'),
+  ),
+  cp(
+    path.join(root, 'assets/extension-backup-zh.png'),
+    path.join(output, 'assets/extension-backup-zh.png'),
+  ),
+  cp(
+    path.join(root, 'assets/extension-backup-en.png'),
+    path.join(output, 'assets/extension-backup-en.png'),
+  ),
 ]);
 await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true });
 if (companion) await cp(downloads, path.join(output, 'downloads'), { recursive: true });
-const extension = await prepareExtensionDownload(output);
 const installerBase = await publishInstallers(output);
 const dshVersion = await resolveDshVersion();
 const companionDefine = {
   __COSPACE_DSH_VERSION__: JSON.stringify(dshVersion),
+  __COSPACE_DSH_LATEST_URL__: JSON.stringify(DSH_LATEST_URL),
 };
 for (const [entry, outfile] of [
   ['site-entry.tsx', 'site.js'],
@@ -379,14 +402,7 @@ const releaseRecord = {
   sourceCommit,
   siteBaseUrl: installerBase,
   dshVersion,
-  extension: extension
-    ? {
-        version: extension.version,
-        file: extension.file,
-        sha256: extension.sha256,
-        size: extension.size,
-      }
-    : null,
+  extension: null,
   companion: companionRelease,
   installers: installerHashes,
   pages: pageHashes,
@@ -395,11 +411,6 @@ await writeFile(path.join(output, RELEASE_RECORD), `${JSON.stringify(releaseReco
 
 console.log(`Built static site at ${path.relative(root, output)}`);
 console.log(`DSH install command pinned to ${dshVersion}`);
-console.log(
-  extension
-    ? `Copied browser-extension ${extension.version} (${extension.file})`
-    : 'No browser-extension archive built; the install page points at the source tree.',
-);
 console.log(
   companion
     ? `Copied Companion ${companion.companionVersion} downloads (${companion.assets.length} platform(s))`

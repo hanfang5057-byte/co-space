@@ -180,6 +180,9 @@ async function collectPluginVersion(): Promise<Finding[]> {
   const found: Finding[] = [];
   const pattern = /dsh-plugin-space@(\d+\.\d+\.\d+)/g;
   for (const file of SURFACES) {
+    // The site resolves the latest stable release at runtime; its checked-in
+    // literal is only a source fallback and must not track every version bump.
+    if (file === 'apps/site/Site.tsx') continue;
     const lines = (await fileText(file)).split('\n');
     for (const [index, line] of lines.entries()) {
       for (const match of line.matchAll(pattern)) {
