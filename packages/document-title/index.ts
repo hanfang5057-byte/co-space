@@ -17,10 +17,7 @@ export function validateDocumentTitle(title: unknown): string {
   const value = title.trim();
   if (!value) fail('INVALID_INPUT', 'Title must be non-empty');
   if ([...value].length > MAX_DOCUMENT_TITLE_LENGTH)
-    fail(
-      'TITLE_TOO_LONG',
-      `Title must be ${MAX_DOCUMENT_TITLE_LENGTH} characters or fewer`,
-    );
+    fail('TITLE_TOO_LONG', `Title must be ${MAX_DOCUMENT_TITLE_LENGTH} characters or fewer`);
   return value;
 }
 
@@ -79,9 +76,7 @@ export function documentTitle(content: string, fallback = 'Untitled document'): 
   if (explicit !== undefined)
     return [...explicit].slice(0, MAX_DOCUMENT_TITLE_LENGTH).join('') || fallback;
   const raw =
-    content.match(/^#{1,6}\s+(.+)$/m)?.[1] ||
-    content.trim().split(/\r?\n/)[0] ||
-    fallback;
+    content.match(/^#{1,6}\s+(.+)$/m)?.[1] || content.trim().split(/\r?\n/)[0] || fallback;
   const clean = raw.replace(/[*_`~\[\]#>]/g, '');
   return [...clean].slice(0, MAX_DOCUMENT_TITLE_LENGTH).join('') || fallback;
 }
