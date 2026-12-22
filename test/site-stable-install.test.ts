@@ -715,6 +715,14 @@ test(
             const releaseFocus = await focusPage(debuggerUrl);
             const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
             try {
+              await until(
+                async () =>
+                  (await evaluate(
+                    'String(document.readyState === "complete" && Boolean(document.querySelector(".command .copy")))',
+                  )) === 'true',
+                `${language} did not hydrate`,
+              );
+              await new Promise((resolve) => setTimeout(resolve, 300));
               const command = await until(async () => {
                 const text = await evaluate(
                   'document.querySelector(".command code")?.textContent.replace(/\\s+/g," ").trim() ?? ""',
