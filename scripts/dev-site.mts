@@ -1,9 +1,10 @@
 /**
  * Local preview server for the static site.
  *
- * Builds `apps/site/dist` with the offline release pin while skipping local
- * Companion downloads, serves it on localhost, watches the site inputs, and
- * reloads connected browsers after a successful rebuild.
+ * Builds into a private staging directory with the offline release pin while
+ * skipping local Companion downloads, serves the last successful build on
+ * localhost, watches the site inputs, and reloads connected browsers after a
+ * successful rebuild. The release output under `apps/site/dist` is untouched.
  *
  * Usage:
  *   npm run dev:site
@@ -11,8 +12,9 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, watch, type FSWatcher } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -62,6 +64,7 @@ interface DevSiteServer {
   url: string;
   host: string;
   port: number;
+  setDirectory(directory: string): void;
   notifyReload(): void;
   close(): Promise<void>;
 }
@@ -163,7 +166,7 @@ function contentType(filePath: string): string {
 
 /** Serve one static directory with directory indexes and SSE live reload. */
 export async function startDevSiteServer(options: DevSiteServerOptions): Promise<DevSiteServer> {
-  const directory = path.resolve(options.directory);
+  let directory = path.resolve(options.directory);
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
   const clients = new Set<ServerResponse>();
@@ -302,6 +305,9 @@ export async function startDevSiteServer(options: DevSiteServerOptions): Promise
     url: `http://${displayHost}:${address.port}/`,
     host,
     port: address.port,
+    setDirectory(nextDirectory: string) {
+      directory = path.resolve(nextDirectory);
+    },
     notifyReload() {
       if (closing) return;
       for (const client of clients) client.write('data: reload\n\n');
@@ -320,7 +326,7 @@ export async function startDevSiteServer(options: DevSiteServerOptions): Promise
   };
 }
 
-function runBuild(): Promise<boolean> {
+function runBuild(outputDirectory: string): Promise<boolean> {
   console.log('[dev:site] Building site...');
   return new Promise((resolve) => {
     let settled = false;
@@ -331,7 +337,13 @@ function runBuild(): Promise<boolean> {
     };
     const child = spawn(
       process.execPath,
-      [path.join(root, 'scripts/build-site.mts'), '--offline', '--skip-companion-downloads'],
+      [
+        path.join(root, 'scripts/build-site.mts'),
+        '--offline',
+        '--skip-companion-downloads',
+        '--output',
+        outputDirectory,
+      ],
       {
         cwd: root,
         env: process.env,
@@ -377,10 +389,12 @@ async function main(): Promise<void> {
     return;
   }
 
+  let previewRoot: string;
   let server: DevSiteServer;
   try {
+    previewRoot = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-site-'));
     server = await startDevSiteServer({
-      directory: path.join(root, 'apps/site/dist'),
+      directory: path.join(previewRoot, 'pending'),
       host: command.options.host,
       port: command.options.port,
     });
@@ -396,6 +410,27 @@ async function main(): Promise<void> {
   let building = false;
   let queued = false;
   let debounce: NodeJS.Timeout | undefined;
+  let buildNumber = 0;
+  let activeDirectory: string | undefined;
+  const buildOnce = async (): Promise<void> => {
+    if (stopping) return;
+    const outputDirectory = path.join(previewRoot, `build-${++buildNumber}`);
+    const succeeded = await runBuild(outputDirectory);
+    if (stopping) {
+      await rm(outputDirectory, { recursive: true, force: true }).catch(() => {});
+      return;
+    }
+    if (!succeeded) {
+      await rm(outputDirectory, { recursive: true, force: true }).catch(() => {});
+      console.error('[dev:site] Build failed; waiting for another change.');
+      return;
+    }
+    const previous = activeDirectory;
+    activeDirectory = outputDirectory;
+    server.setDirectory(outputDirectory);
+    server.notifyReload();
+    if (previous) void rm(previous, { recursive: true, force: true }).catch(() => {});
+  };
   const rebuild = async (): Promise<void> => {
     if (stopping) return;
     if (building) {
@@ -404,20 +439,12 @@ async function main(): Promise<void> {
     }
     building = true;
     try {
-      const succeeded = await runBuild();
-      if (!stopping) {
-        if (succeeded) {
-          server.notifyReload();
-        } else {
-          console.error('[dev:site] Build failed; waiting for another change.');
-        }
-      }
+      do {
+        queued = false;
+        await buildOnce();
+      } while (queued && !stopping);
     } finally {
       building = false;
-      if (queued && !stopping) {
-        queued = false;
-        void rebuild();
-      }
     }
   };
   const schedule = (): void => {
@@ -433,8 +460,8 @@ async function main(): Promise<void> {
   console.log(`[dev:site] Serving ${server.url}`);
   console.log(`[dev:site] Chinese: ${server.url} English: ${new URL('en/', server.url).href}`);
   console.log('[dev:site] Watching site sources; edits rebuild and reload the browser.');
-  const initial = await runBuild();
-  if (!initial) console.error('[dev:site] Initial build failed; waiting for changes.');
+  await rebuild();
+  if (!activeDirectory) console.error('[dev:site] Initial build failed; waiting for changes.');
 
   const stop = async (): Promise<void> => {
     if (stopping) return;
@@ -442,6 +469,7 @@ async function main(): Promise<void> {
     if (debounce) clearTimeout(debounce);
     for (const watcher of watchers) watcher.close();
     await server.close();
+    await rm(previewRoot, { recursive: true, force: true }).catch(() => {});
     console.log('\n[dev:site] stopped.');
   };
   const shutdown = (): void => {

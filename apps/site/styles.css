@@ -450,11 +450,88 @@
   .shot img {
     width: 100%;
   }
+  .carousel-frame {
+    position: relative;
+    background: var(--canvas);
+  }
+  .carousel-nav {
+    position: absolute;
+    top: 50%;
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    color: var(--ink);
+    font-size: 1.5rem;
+    line-height: 1;
+    box-shadow: var(--shadow-1);
+    cursor: pointer;
+    transform: translateY(-50%);
+    transition:
+      border-color 0.18s,
+      background 0.18s;
+  }
+  .carousel-nav:hover {
+    border-color: var(--accent);
+    background: var(--surface);
+    color: var(--accent);
+  }
+  .carousel-prev {
+    left: 0.75rem;
+  }
+  .carousel-next {
+    right: 0.75rem;
+  }
   .shot figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
     padding: 0.7rem 1.1rem;
     border-top: 1px solid var(--line-soft);
     font-size: 0.75rem;
     color: var(--muted);
+  }
+  .carousel-caption {
+    flex: 1 1 16rem;
+  }
+  .carousel-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .carousel-count {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .carousel-dots {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .carousel-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: var(--line);
+    cursor: pointer;
+    transition:
+      background 0.18s,
+      transform 0.18s;
+  }
+  .carousel-dot:hover {
+    background: var(--muted);
+  }
+  .carousel-dot[aria-current="true"] {
+    background: var(--accent);
+    transform: scale(1.2);
   }
   .shot figcaption .zoom {
     color: var(--accent);
@@ -878,6 +955,21 @@
   }
   .copy {
     margin-left: auto;
+  }
+  .carousel-nav {
+    width: 2.25rem;
+    height: 2.25rem;
+    font-size: 1.3rem;
+  }
+  .carousel-prev {
+    left: 0.5rem;
+  }
+  .carousel-next {
+    right: 0.5rem;
+  }
+  .carousel-meta {
+    width: 100%;
+    justify-content: space-between;
   }
   .install {
     padding-block: 3.25rem 4rem;

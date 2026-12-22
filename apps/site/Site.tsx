@@ -118,7 +118,12 @@ export function SiteApp({
   version?: string;
 }) {
   const t = SITE_COPY[lang];
-  const heroImage = `/assets/extension-workbench-${lang}.png`;
+  const slides = t.hero.slides;
+  const [activeSlide, setActiveSlide] = useState(0);
+  const slide = slides[activeSlide] ?? slides[0];
+  const showSlide = (index: number): void => {
+    setActiveSlide((index + slides.length) % slides.length);
+  };
   const [liveVersion, setLiveVersion] = useState(version);
   useEffect(() => {
     if (!DSH_LATEST_URL) return;
@@ -183,14 +188,54 @@ export function SiteApp({
               <li key={item}>{item}</li>
             ))}
           </ul>
-          <figure className="shot">
-            <img src={heroImage} width="1280" height="800" alt={t.hero.figureAlt} />
+          <figure
+            className="shot carousel"
+            aria-roledescription="carousel"
+            aria-label={t.hero.carousel.label}
+          >
+            <div className="carousel-frame">
+              <img key={slide.image} src={slide.image} width="1280" height="800" alt={slide.alt} />
+              <button
+                type="button"
+                className="carousel-nav carousel-prev"
+                aria-label={t.hero.carousel.previous}
+                onClick={() => showSlide(activeSlide - 1)}
+              >
+                <span aria-hidden="true">&#8249;</span>
+              </button>
+              <button
+                type="button"
+                className="carousel-nav carousel-next"
+                aria-label={t.hero.carousel.next}
+                onClick={() => showSlide(activeSlide + 1)}
+              >
+                <span aria-hidden="true">&#8250;</span>
+              </button>
+            </div>
             <figcaption>
-              {t.hero.figureCaption}{' '}
-              <a className="zoom" href={heroImage} target="_blank" rel="noreferrer">
-                {t.hero.fullSize}
-                <span aria-hidden="true">&#8599;</span>
-              </a>
+              <span className="carousel-caption">{slide.caption}</span>
+              <div className="carousel-meta">
+                <span className="carousel-count" aria-live="polite">
+                  {String(activeSlide + 1).padStart(2, '0')} /{' '}
+                  {String(slides.length).padStart(2, '0')}
+                </span>
+                <div className="carousel-dots" role="group" aria-label={t.hero.carousel.label}>
+                  {slides.map((item, index) => (
+                    <button
+                      key={item.image}
+                      type="button"
+                      className="carousel-dot"
+                      aria-label={`${t.hero.carousel.goTo} ${index + 1}`}
+                      aria-current={index === activeSlide ? 'true' : undefined}
+                      onClick={() => showSlide(index)}
+                    />
+                  ))}
+                </div>
+                <a className="zoom" href={slide.image} target="_blank" rel="noreferrer">
+                  {t.hero.fullSize}
+                  <span aria-hidden="true">&#8599;</span>
+                </a>
+              </div>
             </figcaption>
           </figure>
         </section>

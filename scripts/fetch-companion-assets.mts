@@ -2,15 +2,14 @@
  * Populate `apps/site/downloads` from a published GitHub Release.
  *
  * EdgeOne Makers builds the site without a Rust toolchain, so it cannot run
- * `cargo`. This script downloads the release for one tag
- * (`companion-v<version>` by default, with legacy `browser-companion-v*` still
- * readable), verifies every archive against
- * the release manifest, extracts the binaries, and then runs the same layout
- * and manifest generation as `build-companion-assets.mts`. The result is the
- * static tree Makers serves beside the page.
+ * `cargo`. By default this script resolves the latest published Companion
+ * release from GitHub (never an unpublished version marker), verifies every
+ * archive against the release manifest, extracts the binaries, and then runs
+ * the same layout and manifest generation as `build-companion-assets.mts`. The
+ * result is the static tree Makers serves beside the page.
  *
  * Usage:
- *   node scripts/fetch-companion-assets.mts                 # fetch and rebuild
+ *   node scripts/fetch-companion-assets.mts                 # latest published release
  *   node scripts/fetch-companion-assets.mts --check         # report availability only
  *   node scripts/fetch-companion-assets.mts --tag companion-v0.3.8
  *   node scripts/fetch-companion-assets.mts --base https://mirror.example/companion/v0.3.4
@@ -38,6 +37,7 @@ import {
 } from './build-companion-assets.mts';
 import { verifyInstallerManifest } from './verify-companion-assets.mts';
 import { verifySignedUpdateMetadata } from './verify-companion-update.mts';
+import { compareVersions } from './compare-semver.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 /** Repository that publishes the Companion release. */
@@ -143,13 +143,18 @@ async function optionalSignedFile(
   return Buffer.concat(chunks);
 }
 
+/** GitHub API origin, overridable only for isolated tests. */
+function githubApiBase(): string {
+  return (process.env.GITHUB_API_URL ?? 'https://api.github.com').replace(/\/+$/u, '');
+}
+
 /** Read the release listing for one tag from the GitHub REST API. */
 async function loadRelease(repository: string, tag: string): Promise<Release> {
-  const url = `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`;
+  const url = `${githubApiBase()}/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`;
   const response = await request(url, `read release ${tag}`);
   if (response.status === 404)
     throw new Error(
-      `Release ${tag} was not found in ${repository} (HTTP 404). Publish it with the "Release: Companion assets" workflow, or pass --base with a mirror that serves the release assets.`,
+      `Release ${tag} was not found in ${repository} (HTTP 404). Publish it with the "Release: Companion" workflow, or pass --base with a mirror that serves the release assets.`,
     );
   if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
   const payload: unknown = JSON.parse(await response.text());
@@ -165,6 +170,69 @@ async function loadRelease(repository: string, tag: string): Promise<Release> {
     });
   }
   return { tag, base: `https://github.com/${repository}/releases/download/${tag}`, assets };
+}
+
+/** Select the highest stable, non-draft Companion release from a releases listing. */
+export function selectLatestPublishedCompanionRelease(
+  releases: unknown,
+): { tag: string; version: string } | null {
+  if (!Array.isArray(releases)) throw new Error('GitHub releases response must be an array');
+  let latest: { tag: string; version: string } | null = null;
+  for (const entry of releases) {
+    if (!isRecord(entry) || entry.draft !== false || entry.prerelease === true) continue;
+    const tag = entry.tag_name;
+    if (typeof tag !== 'string') continue;
+    const prefix = tag.startsWith(TAG_PREFIX)
+      ? TAG_PREFIX
+      : tag.startsWith(LEGACY_TAG_PREFIX)
+        ? LEGACY_TAG_PREFIX
+        : undefined;
+    if (!prefix) continue;
+    const version = tag.slice(prefix.length);
+    try {
+      assertCompanionVersion(version);
+    } catch {
+      continue;
+    }
+    if (latest === null || compareVersions(version, latest.version) > 0) {
+      latest = { tag, version };
+    }
+  }
+  return latest;
+}
+
+/** Resolve and read the latest published Companion release from GitHub. */
+export async function loadLatestPublishedRelease(
+  repository: string,
+): Promise<Release & { version: string }> {
+  const url = `${githubApiBase()}/repos/${repository}/releases?per_page=100`;
+  const response = await request(url, 'list published releases');
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+  const payload: unknown = JSON.parse(await response.text());
+  const selected = selectLatestPublishedCompanionRelease(payload);
+  if (!selected) throw new Error(`No published Companion release was found in ${repository}`);
+  const release = await loadRelease(repository, selected.tag);
+  return { ...release, version: selected.version };
+}
+
+function parseTagOption(
+  tagValue: string,
+  versionValue: string | undefined,
+): { tag: string; version: string } {
+  const prefix = tagValue.startsWith(LEGACY_TAG_PREFIX)
+    ? LEGACY_TAG_PREFIX
+    : tagValue.startsWith(TAG_PREFIX)
+      ? TAG_PREFIX
+      : undefined;
+  if (!prefix)
+    throw new Error(
+      `--tag must start with ${TAG_PREFIX} (or legacy ${LEGACY_TAG_PREFIX}); received ${JSON.stringify(tagValue)}`,
+    );
+  const derived = tagValue.slice(prefix.length);
+  const version = assertCompanionVersion(versionValue ?? derived);
+  if (version !== derived)
+    throw new Error(`--tag ${tagValue} does not match --version ${versionValue}`);
+  return { tag: tagValue, version };
 }
 
 /** Write one extracted binary where `buildCompanionAssets` expects it. */
@@ -293,49 +361,40 @@ async function main(): Promise<void> {
     allowPositionals: false,
   });
 
-  let version: string;
-  let tag: string;
-  if (values.tag !== undefined) {
-    const prefix = values.tag.startsWith(LEGACY_TAG_PREFIX)
-      ? LEGACY_TAG_PREFIX
-      : values.tag.startsWith(TAG_PREFIX)
-        ? TAG_PREFIX
-        : undefined;
-    if (!prefix)
-      throw new Error(
-        `--tag must start with ${TAG_PREFIX} (or legacy ${LEGACY_TAG_PREFIX}); received ${JSON.stringify(values.tag)}`,
-      );
-    const derived = values.tag.slice(prefix.length);
-    version = assertCompanionVersion(values.version ?? derived);
-    if (version !== derived)
-      throw new Error(`--tag ${values.tag} does not match --version ${values.version}`);
-    tag = values.tag;
-  } else {
-    version = assertCompanionVersion(values.version ?? (await readCompanionVersionMarker()));
-    tag = `${TAG_PREFIX}${version}`;
-  }
-
   const repository = values.repo ?? DEFAULT_REPOSITORY;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository))
     throw new Error(`--repo must look like owner/name; received ${JSON.stringify(repository)}`);
   const base = values.base?.replace(/\/+$/, '');
+  let version: string;
+  let tag: string;
   let release: Release;
   if (base) {
+    if (values.tag !== undefined) {
+      ({ tag, version } = parseTagOption(values.tag, values.version));
+    } else {
+      version = assertCompanionVersion(values.version ?? (await readCompanionVersionMarker()));
+      tag = `${TAG_PREFIX}${version}`;
+    }
     release = { tag, base };
-  } else {
+  } else if (values.tag !== undefined) {
+    ({ tag, version } = parseTagOption(values.tag, values.version));
+    release = await loadRelease(repository, tag);
+  } else if (values.version !== undefined) {
+    version = assertCompanionVersion(values.version);
+    tag = `${TAG_PREFIX}${version}`;
     try {
       release = await loadRelease(repository, tag);
     } catch (error: unknown) {
-      if (
-        values.tag !== undefined ||
-        !(error instanceof Error) ||
-        !error.message.includes('HTTP 404')
-      )
-        throw error;
+      if (!(error instanceof Error) || !error.message.includes('HTTP 404')) throw error;
       const legacyTag = `${LEGACY_TAG_PREFIX}${version}`;
       release = await loadRelease(repository, legacyTag);
       tag = legacyTag;
     }
+  } else {
+    const published = await loadLatestPublishedRelease(repository);
+    release = published;
+    tag = published.tag;
+    version = published.version;
   }
 
   const { manifest, installerSignature } = await readManifest(release).catch((error: unknown) => {

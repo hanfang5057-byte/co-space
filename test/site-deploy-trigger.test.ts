@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -331,6 +332,33 @@ test('automatic deployment rejects untrusted or mismatched runs without calling 
     assert.notEqual(unsupported.status, 0);
     assert.equal(state.hookRequests.length, 0);
   });
+});
+
+test('deploy workflow paths trigger real site inputs but not a version-only bump', () => {
+  const workflow = readFileSync(path.join(root, '.github/workflows/deploy-site.yml'), 'utf8');
+  const pathsBlock =
+    /  push:\n    branches:\n      - main\n    paths:\n((?:      - '[^']+'\n)+)/u.exec(
+      workflow,
+    )?.[1];
+  assert.ok(pathsBlock, 'deploy-site.yml must define push path filters');
+  const patterns = [...pathsBlock.matchAll(/      - '([^']+)'/gu)].map((match) => match[1]);
+  assert.ok(patterns.length > 0);
+  const matches = (file: string) =>
+    patterns.some((pattern) => {
+      const source = pattern
+        ?.replace(/[.+^${}()|[\]\\]/gu, '\\$&')
+        .replaceAll('**', '\u0000')
+        .replaceAll('*', '[^/]*')
+        .replaceAll('\u0000', '.*');
+      return new RegExp(`^${source}$`, 'u').test(file);
+    });
+  assert.equal(matches('release/npm-version.json'), false);
+  assert.equal(matches('apps/site/Site.tsx'), true);
+  assert.equal(matches('assets/extension-workbench-zh.png'), true);
+  assert.equal(matches('scripts/fetch-companion-assets.mts'), true);
+  assert.equal(matches('package.json'), true);
+  assert.equal(matches('package-lock.json'), true);
+  assert.equal(matches('scripts/verify-dsh-package.mts'), false);
 });
 
 test('manual deployment accepts only the trusted main branch', async (t) => {

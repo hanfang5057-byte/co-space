@@ -571,6 +571,8 @@ test('site deployments follow site changes and Companion releases, not every pro
   );
   assert.match(workflow, /'apps\/site\/\*\*'/u);
   assert.doesNotMatch(workflow, /'release\/npm-version\.json'/u);
+  assert.match(workflow, /'scripts\/fetch-companion-assets\.mts'/u);
+  assert.match(workflow, /'package-lock\.json'/u);
   assert.doesNotMatch(workflow, /Release: DSH plugin|Release: Browser extension/u);
   assert.match(workflow, /github\.event_name != 'workflow_run'/u);
   assert.match(workflow, /github\.event\.workflow_run\.conclusion == 'success'/u);

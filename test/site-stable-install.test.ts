@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -34,7 +34,14 @@ interface BuiltSite {
 let fixtureSite: Promise<BuiltSite> | undefined;
 let builtSite: Promise<BuiltSite> | undefined;
 
-async function buildFixtureSite(options: { latestUrl?: string } = {}): Promise<string> {
+async function buildFixtureSite(
+  options: {
+    latestUrl?: string;
+    markerVersion?: string;
+    npmLatestVersion?: string;
+    production?: boolean;
+  } = {},
+): Promise<string> {
   const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-fixture-'));
   process.once('exit', () => rmSync(fixture, { recursive: true, force: true }));
   for (const relative of [
@@ -55,6 +62,26 @@ async function buildFixtureSite(options: { latestUrl?: string } = {}): Promise<s
     });
   }
   await symlink(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), 'junction');
+  if (options.markerVersion !== undefined) {
+    await writeFile(
+      path.join(fixture, 'release/npm-version.json'),
+      `${JSON.stringify({ version: options.markerVersion }, null, 2)}\n`,
+    );
+  }
+  let fakeBin: string | undefined;
+  if (options.npmLatestVersion !== undefined) {
+    fakeBin = path.join(fixture, 'fake-bin');
+    await mkdir(fakeBin, { recursive: true });
+    await writeFile(
+      path.join(fakeBin, 'npm'),
+      `#!/bin/sh\nprintf '${options.npmLatestVersion}\\n'\n`,
+    );
+    await chmod(path.join(fakeBin, 'npm'), 0o755);
+    await writeFile(
+      path.join(fakeBin, 'npm.cmd'),
+      `@echo off\r\necho ${options.npmLatestVersion}\r\n`,
+    );
+  }
   const binaries = path.join(fixture, 'fixture-binaries');
   const skills = path.join(fixture, 'fixture-skills');
   const currentPlatform = `${process.platform === 'win32' ? 'windows' : process.platform}-${
@@ -90,17 +117,25 @@ exit 0
     .subarray(-32)
     .toString('hex');
   process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX = publicKeyHex;
-  const build = spawnSync(process.execPath, ['scripts/build-site.mts', '--offline'], {
-    cwd: fixture,
-    env: {
-      ...process.env,
-      COSPACE_SITE_COMMIT: 'a'.repeat(40),
-      COSPACE_UPDATE_PUBLIC_KEY_HEX: publicKeyHex,
-      COSPACE_SITE_DSH_LATEST_URL: options.latestUrl ?? '',
+  const build = spawnSync(
+    process.execPath,
+    [
+      'scripts/build-site.mts',
+      ...(options.production ? ['--require-companion-downloads'] : ['--offline']),
+    ],
+    {
+      cwd: fixture,
+      env: {
+        ...process.env,
+        ...(fakeBin ? { PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}` } : {}),
+        COSPACE_SITE_COMMIT: 'a'.repeat(40),
+        COSPACE_UPDATE_PUBLIC_KEY_HEX: publicKeyHex,
+        COSPACE_SITE_DSH_LATEST_URL: options.latestUrl ?? '',
+      },
+      encoding: 'utf8',
+      timeout: 60_000,
     },
-    encoding: 'utf8',
-    timeout: 60_000,
-  });
+  );
   assert.equal(build.status, 0, build.stderr || build.stdout);
   return fixture;
 }
@@ -225,14 +260,14 @@ test('Pages rejects prerelease and floating DSH versions', () => {
   assert.throws(() => validateStableSite(source.replace('0.2.5', 'rc')));
 });
 
-test('release site builds pin the repository marker and CI opts into registry latest', async () => {
+test('release site builds use published npm latest and offline builds pin the marker', async () => {
   const build = await readFile('scripts/build-site.mts', 'utf8');
   assert.match(build, /async function resolveDshVersion/u);
-  assert.match(build, /--registry-latest/u);
+  assert.match(build, /if \(OFFLINE\)/u);
   assert.match(build, /npmLatest\('dsh-plugin-space'\)/u);
-  assert.match(build, /RELEASE_BUILD/u);
   assert.match(build, /return releaseVersion/u);
   assert.match(build, /__COSPACE_DSH_LATEST_URL__/u);
+  assert.doesNotMatch(build, /if \(!REGISTRY_LATEST && \(RELEASE_BUILD \|\| OFFLINE\)\)/u);
 });
 
 test('the site publishes paired Chinese and English pages', async () => {
@@ -527,6 +562,97 @@ test(
 );
 
 test(
+  'built site carousel switches between three localized screenshots',
+  {
+    skip: siteChrome
+      ? false
+      : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the built site',
+    timeout: 120_000,
+  },
+  async () => {
+    if (!siteChrome) throw new Error('A Chromium executable is unavailable');
+    const { directory } = await ensureBuiltSite();
+    await withStaticSite(directory, async (base) => {
+      await withSiteBrowser(base, async (browserPort) => {
+        for (const language of ['zh', 'en'] as const) {
+          const pageUrl = language === 'zh' ? `${base}/` : `${base}/en/`;
+          const debuggerUrl = await openTab(browserPort, pageUrl);
+          const releaseFocus = await focusPage(debuggerUrl);
+          const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
+          const state = () =>
+            evaluate(`
+              JSON.stringify((() => {
+                const figure = document.querySelector('.shot.carousel');
+                const image = figure?.querySelector('.carousel-frame img');
+                const active = figure?.querySelector('.carousel-dot[aria-current="true"]');
+                return {
+                  src: image?.getAttribute('src') ?? '',
+                  alt: image?.getAttribute('alt') ?? '',
+                  caption: figure?.querySelector('.carousel-caption')?.textContent ?? '',
+                  count: figure?.querySelector('.carousel-count')?.textContent?.replace(/\\s+/g, ' ').trim() ?? '',
+                  dots: figure?.querySelectorAll('.carousel-dot').length ?? 0,
+                  active: active ? [...figure.querySelectorAll('.carousel-dot')].indexOf(active) : -1,
+                };
+              })())
+            `);
+          try {
+            await until(
+              async () =>
+                (await evaluate('String(Boolean(document.querySelector(".shot.carousel")))')) ===
+                'true',
+              'built site carousel did not hydrate',
+            );
+            const first = JSON.parse(await state()) as {
+              src: string;
+              alt: string;
+              caption: string;
+              count: string;
+              dots: number;
+              active: number;
+            };
+            assert.equal(first.src, `/assets/extension-workbench-${language}.png`);
+            assert.ok(first.alt.length > 0);
+            assert.equal(first.count, '01 / 03');
+            assert.equal(first.dots, 3);
+            assert.equal(first.active, 0);
+            await evaluate('document.querySelector(".carousel-next").click(); "clicked"');
+            await until(async () => {
+              const next = JSON.parse(await state()) as { src: string };
+              return next.src === `/assets/extension-library-${language}.png` ? true : undefined;
+            }, `${language} carousel did not advance to the library screenshot`);
+            const second = JSON.parse(await state()) as {
+              caption: string;
+              count: string;
+              active: number;
+            };
+            assert.notEqual(second.caption, first.caption);
+            assert.equal(second.count, '02 / 03');
+            assert.equal(second.active, 1);
+            await evaluate('document.querySelector(".carousel-next").click(); "clicked"');
+            await until(async () => {
+              const next = JSON.parse(await state()) as { src: string };
+              return next.src === `/assets/extension-backup-${language}.png` ? true : undefined;
+            }, `${language} carousel did not advance to the backup screenshot`);
+            await evaluate('document.querySelector(".carousel-next").click(); "clicked"');
+            await until(async () => {
+              const next = JSON.parse(await state()) as { src: string };
+              return next.src === `/assets/extension-workbench-${language}.png` ? true : undefined;
+            }, `${language} carousel did not wrap around`);
+            await evaluate('document.querySelector(".carousel-prev").click(); "clicked"');
+            await until(async () => {
+              const next = JSON.parse(await state()) as { src: string };
+              return next.src === `/assets/extension-backup-${language}.png` ? true : undefined;
+            }, `${language} carousel previous did not wrap around`);
+          } finally {
+            releaseFocus();
+          }
+        }
+      });
+    });
+  },
+);
+
+test(
   'built site resolves the latest stable DSH version from the registry at runtime',
   {
     skip: siteChrome
@@ -584,6 +710,69 @@ test(
   },
 );
 
+test(
+  'production build keeps a published fallback when the marker is ahead and the registry is unreachable',
+  {
+    skip: siteChrome
+      ? false
+      : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the built site',
+    timeout: 120_000,
+  },
+  async () => {
+    if (!siteChrome) throw new Error('A Chromium executable is unavailable');
+    const previousPublicKey = process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+    let fixture: string | undefined;
+    try {
+      fixture = await buildFixtureSite({
+        production: true,
+        markerVersion: '9.9.9',
+        npmLatestVersion: '8.8.8',
+        latestUrl: 'http://127.0.0.1:1/latest',
+      });
+      const { directory, version, html } = await readBuiltSite(
+        path.join(fixture, 'apps/site/dist'),
+      );
+      assert.equal(version, '8.8.8');
+      for (const page of Object.values(html)) {
+        assert.match(page, /dsh-plugin-space@8\.8\.8/u);
+        assert.doesNotMatch(page, /dsh-plugin-space@9\.9\.9/u);
+      }
+      await withStaticSite(directory, async (base) => {
+        await withSiteBrowser(base, async (browserPort) => {
+          for (const language of ['zh', 'en'] as const) {
+            const debuggerUrl = await openTab(
+              browserPort,
+              language === 'zh' ? `${base}/` : `${base}/en/`,
+            );
+            const releaseFocus = await focusPage(debuggerUrl);
+            const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
+            try {
+              const command = await until(async () => {
+                const text = await evaluate(
+                  'document.querySelector(".command code")?.textContent.replace(/\\s+/g," ").trim() ?? ""',
+                );
+                return text === 'dsh plugin add dsh-plugin-space@8.8.8' ? text : undefined;
+              }, `${language} did not keep the published fallback`);
+              await evaluate('document.querySelector(".command .copy").click(); "clicked"');
+              const copied = await until(async () => {
+                const text = await evaluate('navigator.clipboard.readText()');
+                return text === command ? text : undefined;
+              }, `${language} did not copy the published fallback`);
+              assert.equal(copied, command);
+            } finally {
+              releaseFocus();
+            }
+          }
+        });
+      });
+    } finally {
+      if (previousPublicKey === undefined) delete process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+      else process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX = previousPublicKey;
+      if (fixture) await rm(fixture, { recursive: true, force: true });
+    }
+  },
+);
+
 test('offline fixture site keeps published downloads without rendering manual install steps', async () => {
   const { directory, html } = await ensureFixtureSite();
   for (const page of Object.values(html)) {
@@ -601,6 +790,16 @@ test('offline fixture site keeps published downloads without rendering manual in
     await readFile(path.join(directory, 'downloads/browser-companion/1.2.3/manifest.json'), 'utf8'),
   ) as { assets?: unknown[] };
   assert.ok((manifest.assets?.length ?? 0) >= 5);
+  for (const name of [
+    'extension-workbench-zh.png',
+    'extension-workbench-en.png',
+    'extension-library-zh.png',
+    'extension-library-en.png',
+    'extension-backup-zh.png',
+    'extension-backup-en.png',
+  ]) {
+    assert.equal(existsSync(path.join(directory, 'assets', name)), true, name);
+  }
 });
 
 test('ZIP fallback links public Releases without publishing an extension archive on the site', async () => {

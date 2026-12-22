@@ -12,7 +12,9 @@ import { DEFAULT_DSH_LATEST_URL } from '../apps/site/dsh-version.ts';
 import { npmLatest, validateStableSite } from './site-install-policy.mts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const output = path.join(root, 'apps/site/dist');
+const outputOption = optionValue('output');
+const output =
+  outputOption === undefined ? path.join(root, 'apps/site/dist') : path.resolve(root, outputOption);
 const downloads = path.join(root, 'apps/site/downloads');
 const STABLE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const COMMIT = /^[a-f0-9]{40}$/;
@@ -161,14 +163,12 @@ async function prepareCompanionDownloads(): Promise<CompanionDownloads | null> {
 }
 
 /**
- * Resolve the DSH version the page advertises.
+ * Resolve the DSH version the page advertises as its static fallback.
  *
- * Release builds pin the repository release marker (`release/npm-version.json`)
- * as the static fallback; the page then refreshes the command from the npm
- * registry in the browser. That keeps a version bump PR from needing to touch
- * or rebuild the site. CI passes `--registry-latest` to gate the built static
- * fallback against the published npm latest, and `--offline` pins the same
- * marker for local builds.
+ * Published builds use the latest published npm version, never the repository
+ * release marker, so an unreleased bump cannot become a copyable command. The
+ * page then refreshes the command from the registry in the browser. `--offline`
+ * pins the repository marker for local/offline builds only.
  */
 async function resolveDshVersion(): Promise<string> {
   const marker = JSON.parse(
@@ -177,12 +177,10 @@ async function resolveDshVersion(): Promise<string> {
   const releaseVersion = marker.version;
   if (typeof releaseVersion !== 'string' || !STABLE.test(releaseVersion))
     throw new Error('release/npm-version.json does not contain a stable version');
-  if (!REGISTRY_LATEST && (RELEASE_BUILD || OFFLINE)) {
-    if (OFFLINE) {
-      console.warn(
-        `build-site: --offline pins dsh-plugin-space@${releaseVersion}; the page may lag the registry.`,
-      );
-    }
+  if (OFFLINE) {
+    console.warn(
+      `build-site: --offline pins dsh-plugin-space@${releaseVersion}; the page may lag the registry.`,
+    );
     return releaseVersion;
   }
   try {
@@ -258,6 +256,22 @@ await Promise.all([
   cp(
     path.join(root, 'assets/extension-workbench-en.png'),
     path.join(output, 'assets/extension-workbench-en.png'),
+  ),
+  cp(
+    path.join(root, 'assets/extension-library-zh.png'),
+    path.join(output, 'assets/extension-library-zh.png'),
+  ),
+  cp(
+    path.join(root, 'assets/extension-library-en.png'),
+    path.join(output, 'assets/extension-library-en.png'),
+  ),
+  cp(
+    path.join(root, 'assets/extension-backup-zh.png'),
+    path.join(output, 'assets/extension-backup-zh.png'),
+  ),
+  cp(
+    path.join(root, 'assets/extension-backup-en.png'),
+    path.join(output, 'assets/extension-backup-en.png'),
   ),
 ]);
 await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true });

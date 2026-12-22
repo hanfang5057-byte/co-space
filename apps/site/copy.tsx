@@ -29,8 +29,17 @@ export interface SiteCopy {
     readonly primary: string;
     readonly secondary: string;
     readonly trust: readonly string[];
-    readonly figureAlt: string;
-    readonly figureCaption: string;
+    readonly slides: readonly [
+      { readonly image: string; readonly alt: string; readonly caption: string },
+      { readonly image: string; readonly alt: string; readonly caption: string },
+      { readonly image: string; readonly alt: string; readonly caption: string },
+    ];
+    readonly carousel: {
+      readonly label: string;
+      readonly previous: string;
+      readonly next: string;
+      readonly goTo: string;
+    };
     readonly fullSize: string;
   };
   readonly install: {
@@ -101,9 +110,29 @@ const ZH: SiteCopy = {
     primary: '安装 DSH 插件',
     secondary: '了解浏览器扩展',
     trust: ['本地优先', '无需账号', '开源 MIT'],
-    figureAlt:
-      'CoSpace 浏览器工作台：左侧是文档树，正文用红色删除线和绿色新增文字标出 AI 建议，右侧是带采纳和拒绝按钮的建议卡片，以及一条用户评论。',
-    figureCaption: '浏览器工作台：AI 建议逐条标出，右侧卡片可直接采纳或拒绝。',
+    slides: [
+      {
+        image: '/assets/extension-workbench-zh.png',
+        alt: 'CoSpace 浏览器工作台：左侧是文档树，正文用红色删除线和绿色新增文字标出 AI 建议，右侧是带采纳和拒绝按钮的建议卡片，以及一条用户评论。',
+        caption: '浏览器工作台：AI 建议逐条标出，右侧卡片可直接采纳或拒绝。',
+      },
+      {
+        image: '/assets/extension-library-zh.png',
+        alt: 'CoSpace 浏览器工作台的文档首页：左侧是文件夹与文档树，右侧是新建文档、文件夹入口和最近文档列表。',
+        caption: '文档首页：在文件夹和最近文档之间快速开始。',
+      },
+      {
+        image: '/assets/extension-backup-zh.png',
+        alt: 'CoSpace 浏览器资料备份对话框：可以下载完整备份，或选择备份文件恢复到空资料库。',
+        caption: '数据备份：完整导出与恢复浏览器资料库。',
+      },
+    ],
+    carousel: {
+      label: '产品截图',
+      previous: '上一张截图',
+      next: '下一张截图',
+      goTo: '查看截图',
+    },
     fullSize: '查看大图',
   },
   install: {
@@ -202,10 +231,30 @@ const EN: SiteCopy = {
     primary: 'Install the DSH plugin',
     secondary: 'Explore the browser extension',
     trust: ['Local-first', 'No account', 'Open source (MIT)'],
-    figureAlt:
-      'The CoSpace browser workbench: a document tree on the left, AI edits marked with red strikethrough and green inserted text, and suggestion cards with accept and reject buttons plus a user comment on the right.',
-    figureCaption:
-      'The browser workbench: every AI edit is marked inline, and each card can be accepted or rejected on its own.',
+    slides: [
+      {
+        image: '/assets/extension-workbench-en.png',
+        alt: 'The CoSpace browser workbench: a document tree on the left, AI edits marked with red strikethrough and green inserted text, and suggestion cards with accept and reject buttons plus a user comment on the right.',
+        caption:
+          'The browser workbench: every AI edit is marked inline, and each card can be accepted or rejected on its own.',
+      },
+      {
+        image: '/assets/extension-library-en.png',
+        alt: 'The CoSpace browser workbench home: folders and a document tree on the left, with quick-create actions and a list of recent documents on the right.',
+        caption: 'Document home: start quickly from folders and recent documents.',
+      },
+      {
+        image: '/assets/extension-backup-en.png',
+        alt: 'The CoSpace browser profile backup dialog: download a full backup or choose a backup file to restore into an empty profile.',
+        caption: 'Data backup: export and restore the complete browser profile.',
+      },
+    ],
+    carousel: {
+      label: 'Product screenshots',
+      previous: 'Previous screenshot',
+      next: 'Next screenshot',
+      goTo: 'Show screenshot',
+    },
     fullSize: 'Open full size',
   },
   install: {

@@ -2,7 +2,17 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -232,6 +242,11 @@ test('the site release requires a complete Companion tree and preserves the last
     path.join(fixture, 'release/npm-version.json'),
     `${JSON.stringify({ version: '9.9.9' }, null, 2)}\n`,
   );
+  const fakeBin = path.join(fixture, 'fake-bin');
+  await mkdir(fakeBin, { recursive: true });
+  await writeFile(path.join(fakeBin, 'npm'), "#!/bin/sh\nprintf '8.8.8\\n'\n");
+  await chmod(path.join(fakeBin, 'npm'), 0o755);
+  await writeFile(path.join(fakeBin, 'npm.cmd'), '@echo off\r\necho 8.8.8\r\n');
   const releaseBuild = spawnSync(
     process.execPath,
     ['scripts/build-site.mts', '--require-companion-downloads'],
@@ -239,6 +254,7 @@ test('the site release requires a complete Companion tree and preserves the last
       cwd: fixture,
       env: {
         ...process.env,
+        PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
         COSPACE_SITE_COMMIT: 'a'.repeat(40),
         COSPACE_UPDATE_PUBLIC_KEY_HEX: trustedKey,
       },
@@ -248,11 +264,10 @@ test('the site release requires a complete Companion tree and preserves the last
   );
   assert.ifError(releaseBuild.error);
   assert.equal(releaseBuild.status, 0, releaseBuild.stdout + releaseBuild.stderr);
-  assert.match(releaseBuild.stdout, /DSH install command pinned to 9\.9\.9/u);
-  assert.match(
-    await readFile(path.join(output, 'index.html'), 'utf8'),
-    /dsh-plugin-space@9\.9\.9/u,
-  );
+  assert.match(releaseBuild.stdout, /DSH install command pinned to 8\.8\.8/u);
+  const releaseHtml = await readFile(path.join(output, 'index.html'), 'utf8');
+  assert.match(releaseHtml, /dsh-plugin-space@8\.8\.8/u);
+  assert.doesNotMatch(releaseHtml, /dsh-plugin-space@9\.9\.9/u);
 });
 
 test('the install cards stretch to a shared row height', async () => {

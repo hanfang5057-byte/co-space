@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -158,3 +159,106 @@ test('dev:site serves built pages, assets and blocks traversal', async (t) => {
   assert.match(new TextDecoder().decode(first.value), /retry:/u);
   await reader.cancel();
 });
+
+test(
+  'dev:site keeps the release directory intact and serves the last successful build across failures',
+  { skip: process.platform === 'win32' && 'POSIX fixture CLI', timeout: 60_000 },
+  async (t) => {
+    const root = path.resolve(import.meta.dirname, '..');
+    const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-dev-site-cli-'));
+    t.after(() => rm(fixture, { recursive: true, force: true }));
+    for (const relative of [
+      'package.json',
+      'tsconfig.json',
+      'scripts',
+      'apps/site',
+      'packages/brand',
+      'assets',
+      'install',
+      'release/npm-version.json',
+    ]) {
+      const destination = path.join(fixture, relative);
+      await mkdir(path.dirname(destination), { recursive: true });
+      await cp(path.join(root, relative), destination, {
+        recursive: true,
+        filter: (source) => !['dist', 'downloads'].includes(path.basename(source)),
+      });
+    }
+    await symlink(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), 'junction');
+    const releaseDirectory = path.join(fixture, 'apps/site/dist');
+    await mkdir(releaseDirectory, { recursive: true });
+    const releaseSentinel = path.join(releaseDirectory, 'index.html');
+    await writeFile(releaseSentinel, 'release candidate sentinel');
+
+    const child = spawn(process.execPath, ['scripts/dev-site.mts', '--port', '0'], {
+      cwd: fixture,
+      env: { ...process.env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
+    const waitFor = async (pattern: RegExp, timeout = 20_000): Promise<RegExpExecArray> => {
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        const match = pattern.exec(output);
+        if (match) return match;
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${pattern}: ${output}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    const fetchPage = async (url: string): Promise<{ status: number; text: string }> => {
+      const response = await fetch(url);
+      return { status: response.status, text: await response.text() };
+    };
+    const waitForPage = async (
+      url: string,
+      needle: RegExp,
+      timeout = 20_000,
+    ): Promise<{ status: number; text: string }> => {
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        const page = await fetchPage(url);
+        if (page.status === 200 && needle.test(page.text)) return page;
+        if (Date.now() > deadline)
+          throw new Error(`timed out waiting for ${needle} from ${url}: ${page.status}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    try {
+      const serving = await waitFor(/Serving (http:\/\/127\.0\.0\.1:\d+\/)/u);
+      const base = serving[1];
+      assert.ok(base);
+      await waitFor(/Built static site/u);
+      let page = await waitForPage(base, /选择你的入口/u);
+      assert.equal(page.status, 200);
+      assert.equal(await readFile(releaseSentinel, 'utf8'), 'release candidate sentinel');
+
+      const siteSource = path.join(fixture, 'apps/site/Site.tsx');
+      const original = await readFile(siteSource, 'utf8');
+      await writeFile(siteSource, `${original}\nconst broken = ;\n`);
+      await waitFor(/Build failed/u);
+      page = await fetchPage(base);
+      assert.equal(page.status, 200);
+      assert.match(page.text, /选择你的入口/u);
+
+      const copySource = path.join(fixture, 'apps/site/copy.tsx');
+      const originalCopy = await readFile(copySource, 'utf8');
+      await writeFile(siteSource, original);
+      output = '';
+      await writeFile(copySource, originalCopy.replace('跳到安装', '跳到安装 fixed-preview'));
+      const fixed = await waitFor(/Built static site/u, 20_000);
+      assert.ok(fixed);
+      const updated = await waitForPage(base, /fixed-preview/u);
+      assert.equal(updated.status, 200);
+      assert.equal(await readFile(releaseSentinel, 'utf8'), 'release candidate sentinel');
+    } finally {
+      child.kill('SIGINT');
+      await new Promise<void>((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) resolve();
+        else child.once('close', () => resolve());
+      });
+    }
+    assert.equal(await readFile(releaseSentinel, 'utf8'), 'release candidate sentinel');
+  },
+);
