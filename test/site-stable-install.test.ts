@@ -20,7 +20,6 @@ import {
   rehearseSiteInstallation,
   verifyBuiltSite,
   verifyPublishedSite,
-  verifySiteDownloads,
 } from '../scripts/verify-site-install-command.mts';
 import { SURFACES } from '../scripts/sync-install-commands.mts';
 import { chromeBinary, until } from './support/browser.ts';
@@ -35,7 +34,9 @@ interface BuiltSite {
 let fixtureSite: Promise<BuiltSite> | undefined;
 let builtSite: Promise<BuiltSite> | undefined;
 
-async function buildFixtureSite(): Promise<string> {
+async function buildFixtureSite(
+  options: { extensionVersion?: string; includeExtensionArchive?: boolean } = {},
+): Promise<string> {
   const fixture = await mkdtemp(path.join(os.tmpdir(), 'cospace-site-fixture-'));
   process.once('exit', () => rmSync(fixture, { recursive: true, force: true }));
   for (const relative of [
@@ -45,7 +46,6 @@ async function buildFixtureSite(): Promise<string> {
     'apps/site',
     'packages/brand',
     'assets',
-    'market',
     'install',
     'release/npm-version.json',
     'release/browser-extension-version.json',
@@ -83,16 +83,21 @@ exit 0
     output: path.join(fixture, 'apps/site/downloads/browser-companion'),
     version: '1.2.3',
   });
-  const marker = JSON.parse(
-    await readFile(path.join(fixture, 'release/browser-extension-version.json'), 'utf8'),
-  ) as { version: string };
-  const extension = path.join(fixture, 'apps/browser-extension/dist');
-  await mkdir(path.join(extension, 'unpacked'), { recursive: true });
-  await writeFile(
-    path.join(extension, 'unpacked/manifest.json'),
-    JSON.stringify({ manifest_version: 3, name: 'CoSpace', version: marker.version }),
-  );
-  await writeFile(path.join(extension, 'cospace-browser-extension.zip'), 'fixture extension zip');
+  const markerPath = path.join(fixture, 'release/browser-extension-version.json');
+  const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { version: string };
+  if (options.extensionVersion) {
+    marker.version = options.extensionVersion;
+    await writeFile(markerPath, `${JSON.stringify(marker, null, 2)}\n`);
+  }
+  if (options.includeExtensionArchive !== false) {
+    const extension = path.join(fixture, 'apps/browser-extension/dist');
+    await mkdir(path.join(extension, 'unpacked'), { recursive: true });
+    await writeFile(
+      path.join(extension, 'unpacked/manifest.json'),
+      JSON.stringify({ manifest_version: 3, name: 'CoSpace', version: marker.version }),
+    );
+    await writeFile(path.join(extension, 'cospace-browser-extension.zip'), 'fixture extension zip');
+  }
   const keys = generateKeyPairSync('ed25519');
   await writeFile(
     path.join(release.directory, 'manifest.sig'),
@@ -266,13 +271,14 @@ test('site links the published Chrome Web Store listing in both languages', asyn
   for (const page of Object.values(html)) {
     const anchor = new RegExp(`<a[^>]*href="${storeUrl}"[^>]*>`).exec(page)?.[0];
     assert.ok(anchor, 'Chrome Web Store link is missing');
-    assert.match(anchor, /class="store store-link"/u);
+    assert.match(anchor, /class="btn primary store-btn"/u);
     assert.match(anchor, /target="_blank"/u);
     assert.match(anchor, /rel="noreferrer"/u);
     assert.doesNotMatch(page, /两个商店都在审核中|Both stores are still reviewing/u);
   }
   assert.match(html.zh, /Chrome 应用商店已上架/u);
   assert.match(html.en, /Available on Chrome Web Store/u);
+  assert.doesNotMatch(html.zh, /浏览器插件/u);
 });
 
 test('built site release record binds commit, scripts, extension and Companion versions', async (t) => {
@@ -334,100 +340,11 @@ test('published site verification locates cache mix and passes after rollback', 
     await assert.rejects(verifyPublishedSite(base), /Published pages disagree on the DSH pin/);
     await writeFile(english, originalEnglish);
 
-    const releasePath = path.join(served, 'site-release.json');
-    const releaseText = await readFile(releasePath, 'utf8');
-    const release = JSON.parse(releaseText) as {
-      companion: unknown;
-      extension: unknown;
-    };
-    for (const component of ['companion', 'extension'] as const) {
-      const mismatched = { ...release, [component]: null };
-      await writeFile(releasePath, JSON.stringify(mismatched, null, 2));
-      await assert.rejects(
-        verifyPublishedSite(base),
-        new RegExp(`site-release\\.json\\.${component} is null.*advertises`, 'u'),
-      );
-    }
-    await writeFile(releasePath, releaseText);
-
-    const zhPage = path.join(served, 'index.html');
-    const enPage = path.join(served, 'en/index.html');
-    const originalZh = await readFile(zhPage, 'utf8');
-    const originalEn = await readFile(enPage, 'utf8');
-    const hideExtension = (html: string) =>
-      html.replace(
-        /<a\b[^>]*href="[^"]*\/downloads\/browser-extension\/[^"]*"[^>]*>[\s\S]*?<\/a>/u,
-        '',
-      );
-    const zhWithout = hideExtension(originalZh);
-    const enWithout = hideExtension(originalEn);
-    assert.notEqual(zhWithout, originalZh);
-    assert.notEqual(enWithout, originalEn);
-    const missingPageRecord = JSON.parse(releaseText) as {
-      pages: Record<string, string>;
-    };
-    missingPageRecord.pages['index.html'] = createHash('sha256').update(zhWithout).digest('hex');
-    missingPageRecord.pages['en/index.html'] = createHash('sha256').update(enWithout).digest('hex');
-    await writeFile(zhPage, zhWithout);
-    await writeFile(enPage, enWithout);
-    await writeFile(releasePath, JSON.stringify(missingPageRecord, null, 2));
-    await assert.rejects(
-      verifyPublishedSite(base),
-      /site-release\.json\.extension records a release component.*does not advertise/u,
-    );
-    await writeFile(zhPage, originalZh);
-    await writeFile(enPage, originalEn);
-    await writeFile(releasePath, releaseText);
-
     // Rollback serves the complete previous verified snapshot again.
     await rm(served, { recursive: true, force: true });
     await cp(previous, served, { recursive: true });
     await verifyPublishedSite(base);
   });
-});
-
-test('built pages reject missing packages and broken download links', async () => {
-  const { directory, html } = await ensureBuiltSite();
-  for (const page of [html.zh, html.en]) {
-    const verified = await verifySiteDownloads(page, directory);
-    assert.ok(verified.files.length >= 1);
-    if (verified.manifestUrl) {
-      assert.ok(verified.files.length >= 5);
-      assert.ok(verified.manifestUrl.startsWith('https://cospace.hakov.cn/'));
-    }
-  }
-  assert.deepEqual(await verifySiteDownloads('<p>pending publication</p>', directory), {
-    files: [],
-  });
-  const missing = html.zh.replace(
-    /(<a\b[^>]*\bdownload[^>]*\bhref=")([^"]+)"/u,
-    (_, prefix: string, href: string) => `${prefix}${href.replace(/[^/]+$/u, 'missing.tar.gz')}"`,
-  );
-  await assert.rejects(verifySiteDownloads(missing, directory), /missing or empty/u);
-  const foreign = html.zh.replace(
-    /(<a\b[^>]*\bdownload[^>]*\bhref=")([^"]+)"/u,
-    (_, prefix: string, href: string) =>
-      `${prefix}${href.replace('https://cospace.hakov.cn', 'https://evil.example')}"`,
-  );
-  await assert.rejects(verifySiteDownloads(foreign, directory), /unexpected origin/u);
-  const withoutManifest = html.zh.includes('<pre>')
-    ? html.zh.replace(/<pre>[\s\S]*?<\/pre>/u, '<pre>missing manifest</pre>')
-    : html.zh.replace('</body>', '<pre>missing manifest</pre></body>');
-  await assert.rejects(
-    verifySiteDownloads(withoutManifest, directory),
-    /without a version manifest/u,
-  );
-  const companionWithoutManifest = html.zh
-    .replace(/<pre>[\s\S]*?<\/pre>/gu, '')
-    .replace(/<p class="version">[\s\S]*?<\/p>/u, '')
-    .replace(
-      '</body>',
-      '<a href="https://cospace.hakov.cn/downloads/browser-companion/1.2.3/cospace-companion-linux-x64.tar.gz" download>archive</a></body>',
-    );
-  await assert.rejects(
-    verifySiteDownloads(companionWithoutManifest, directory),
-    /without a version manifest/u,
-  );
 });
 
 async function withSiteBrowser(base: string, run: (port: number) => Promise<void>): Promise<void> {
@@ -468,7 +385,7 @@ async function withSiteBrowser(base: string, run: (port: number) => Promise<void
 }
 
 test(
-  'built site copies bilingual commands and downloads real assets in Chromium',
+  'built site copies bilingual DSH commands and links the extension store and ZIP fallback in Chromium',
   {
     skip: siteChrome
       ? false
@@ -477,11 +394,14 @@ test(
   },
   async () => {
     if (!siteChrome) throw new Error('A Chromium executable is unavailable');
-    const { directory, version } = await ensureBuiltSite();
-    await withStaticSite(directory, async (base) => {
+    const { version } = await ensureBuiltSite();
+    const expectedZipUrl = 'https://github.com/hanfang5057-byte/co-space/releases';
+    await withStaticSite((await ensureBuiltSite()).directory, async (base) => {
       await withSiteBrowser(base, async (browserPort) => {
         const port = String(browserPort);
         const expectedCommand = `dsh plugin add dsh-plugin-space@${version}`;
+        const storeUrl =
+          'https://chromewebstore.google.com/detail/cospace-%C2%B7-ai-document-wor/jockepmekohomfpoeckifgcmigffigak';
         for (const language of ['zh', 'en'] as const) {
           const pageUrl = language === 'zh' ? `${base}/` : `${base}/en/`;
           const debuggerUrl = await openTab(Number(port), pageUrl);
@@ -546,184 +466,55 @@ test(
               labels.copied,
             );
 
-            const manifestHref = await evaluate('document.querySelector(".version a")?.href ?? ""');
-            const instruction = await evaluate(
-              'document.querySelector(".guide pre")?.textContent ?? ""',
-            );
-            let manifest: { assets: { os: string; arch: string; file: string }[] } | undefined;
-            const hasManifest = Boolean(manifestHref);
-            if (hasManifest) {
-              assert.match(
-                manifestHref,
-                /^https:\/\/cospace\.hakov\.cn\/downloads\/browser-companion\/[^/]+\/manifest\.json$/u,
-              );
-              assert.ok(
-                instruction.includes(manifestHref),
-                `${language} instruction misses the domain`,
-              );
-              const manifestPath = path.join(
-                directory,
-                decodeURIComponent(new URL(manifestHref).pathname),
-              );
-              manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as typeof manifest;
-              const labelsByOs: Record<string, string> = {
-                darwin: 'macOS',
-                linux: 'Linux',
-                windows: 'Windows',
-              };
-              for (const asset of manifest!.assets)
-                assert.ok(
-                  instruction.includes(
-                    `- ${labelsByOs[asset.os] ?? asset.os} ${asset.arch}: ${asset.file}`,
-                  ),
-                  `${language} instruction misses ${asset.file}`,
-                );
-              await evaluate('document.querySelector(".guide .copy").click(); "clicked"');
-              await until(
-                async () =>
-                  (await evaluate('document.querySelector(".guide .copy").textContent')) ===
-                  labels.copied,
-                `${language} instruction copy did not succeed`,
-              );
-              assert.equal(await evaluate('navigator.clipboard.readText()'), instruction);
-            }
-
-            const links = JSON.parse(
+            const browserCard = JSON.parse(
               await evaluate(`
-              JSON.stringify([...document.querySelectorAll('a[download]')].map((anchor) => ({
-                href: anchor.href,
-                text: anchor.textContent ?? '',
-                extension: anchor.classList.contains('download-btn'),
-              })))
-            `),
-            ) as { href: string; text: string; extension: boolean }[];
-            assert.ok(links.length >= (manifest?.assets.length ?? 1));
-            assert.ok(
-              links.some((link) => link.extension),
-              'built release site misses extension download',
-            );
-            for (const link of links) {
-              const url = new URL(link.href);
-              assert.equal(url.origin, 'https://cospace.hakov.cn');
-              const response = await fetch(`${base}${url.pathname}`);
-              assert.equal(response.status, 200, link.href);
-              const bytes = Buffer.from(await response.arrayBuffer());
-              assert.ok(bytes.length > 0, link.href);
-              const digest = createHash('sha256').update(bytes).digest('hex');
-              const displayed = /sha256\s+([0-9a-f]{12})/u.exec(link.text)?.[1];
-              if (displayed) assert.equal(digest.slice(0, 12), displayed, link.href);
-              assert.deepEqual(
-                bytes,
-                await readFile(path.join(directory, url.pathname)),
-                link.href,
-              );
-            }
-          } finally {
-            releaseFocus();
-          }
-        }
-      });
-    });
-  },
-);
-
-test(
-  'offline fixture site requires Companion manifest and copies every Agent asset in both languages',
-  {
-    skip: siteChrome
-      ? false
-      : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the fixture site',
-    timeout: 120_000,
-  },
-  async () => {
-    if (!siteChrome) throw new Error('A Chromium executable is unavailable');
-    const { directory } = await ensureFixtureSite();
-    await withStaticSite(directory, async (base) => {
-      await withSiteBrowser(base, async (port) => {
-        for (const language of ['zh', 'en'] as const) {
-          const pageUrl = language === 'zh' ? `${base}/` : `${base}/en/`;
-          const debuggerUrl = await openTab(port, pageUrl);
-          const releaseFocus = await focusPage(debuggerUrl);
-          const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
-          try {
-            await until(
-              async () =>
-                (await evaluate(
-                  'String(document.readyState === "complete" && Boolean(document.querySelector(".guide pre")) && Boolean(document.querySelector(".guide .copy")))',
-                )) === 'true',
-              `${language} fixture Companion instructions did not render`,
-            );
-            await new Promise((resolve) => setTimeout(resolve, 300));
-            const manifestHref = await evaluate('document.querySelector(".version a").href');
-            assert.equal(
-              manifestHref,
-              'https://cospace.hakov.cn/downloads/browser-companion/1.2.3/manifest.json',
-            );
-            const instruction = await evaluate('document.querySelector(".guide pre").textContent');
-            assert.ok(instruction.includes(manifestHref), `${language} instruction misses domain`);
-            const manifest = JSON.parse(
-              await readFile(
-                path.join(directory, decodeURIComponent(new URL(manifestHref).pathname)),
-                'utf8',
-              ),
-            ) as {
-              assets: { os: string; arch: string; file: string; sha256: string }[];
-            };
-            assert.ok(manifest.assets.length >= 5);
-            const labelsByOs: Record<string, string> = {
-              darwin: 'macOS',
-              linux: 'Linux',
-              windows: 'Windows',
-            };
-            for (const asset of manifest.assets)
-              assert.ok(
-                instruction.includes(
-                  `- ${labelsByOs[asset.os] ?? asset.os} ${asset.arch}: ${asset.file}`,
-                ),
-                `${language} instruction misses ${asset.file}`,
-              );
-            await evaluate('document.querySelector(".guide .copy").click(); "clicked"');
-            const copiedLabel = language === 'zh' ? '已复制' : 'Copied';
-            await until(
-              async () =>
-                (await evaluate('document.querySelector(".guide .copy").textContent')) ===
-                copiedLabel,
-              `${language} Agent instruction copy did not succeed`,
-            );
-            assert.equal(await evaluate('navigator.clipboard.readText()'), instruction);
-            const links = JSON.parse(
-              await evaluate(`
-                JSON.stringify([...document.querySelectorAll('a[download]')].map((anchor) => ({
-                  href: anchor.href,
-                  text: anchor.textContent ?? '',
-                  extension: anchor.classList.contains('download-btn'),
-                })))
+                JSON.stringify((() => {
+                  const card = document.querySelector('#browser-extension');
+                  const link = card?.querySelector('.store-btn');
+                  const zip = card?.querySelector('.zip-fallback a');
+                  if (!card || !link) return null;
+                  return {
+                    href: link.href,
+                    target: link.target,
+                    rel: link.rel,
+                    text: link.textContent?.trim() ?? '',
+                    zipHref: zip?.href ?? '',
+                    zipText: zip?.textContent?.trim() ?? '',
+                    mark: card.querySelector('.mark')?.textContent ?? '',
+                    steps: card.querySelectorAll('.steps, .guide, pre').length,
+                  };
+                })())
               `),
-            ) as { href: string; text: string; extension: boolean }[];
-            assert.equal(links.filter((link) => link.extension).length, 1);
-            for (const asset of manifest.assets) {
-              const link = links.find((item) =>
-                new URL(item.href).pathname.endsWith(`/${asset.file}`),
-              );
-              assert.ok(link, `${language} page does not link ${asset.file}`);
-              const url = new URL(link.href);
-              assert.equal(url.origin, 'https://cospace.hakov.cn');
-              const response = await fetch(`${base}${url.pathname}`);
-              assert.equal(response.status, 200, link.href);
-              const bytes = Buffer.from(await response.arrayBuffer());
-              const digest = createHash('sha256').update(bytes).digest('hex');
-              assert.equal(digest, asset.sha256, `${language} ${asset.file} checksum`);
-              assert.equal(
-                /sha256\s+([0-9a-f]{12})/u.exec(link.text)?.[1],
-                digest.slice(0, 12),
-                `${language} ${asset.file} displayed checksum`,
-              );
-              assert.deepEqual(
-                bytes,
-                await readFile(path.join(directory, url.pathname)),
-                `${language} ${asset.file} served bytes`,
-              );
-            }
+            ) as {
+              href: string;
+              target: string;
+              rel: string;
+              text: string;
+              zipHref: string;
+              zipText: string;
+              mark: string;
+              steps: number;
+            } | null;
+            assert.ok(
+              browserCard,
+              `${language} browser extension card is missing the store button`,
+            );
+            assert.equal(browserCard.href, storeUrl);
+            assert.equal(browserCard.target, '_blank');
+            assert.equal(browserCard.rel, 'noreferrer');
+            assert.equal(browserCard.mark, language === 'zh' ? '浏览器扩展' : 'Browser extension');
+            assert.match(
+              browserCard.text,
+              language === 'zh' ? /从 Chrome 应用商店安装/u : /Install from Chrome Web Store/u,
+            );
+            assert.equal(browserCard.zipHref, expectedZipUrl);
+            assert.match(
+              browserCard.zipText,
+              language === 'zh'
+                ? /在 GitHub Releases 下载 ZIP/u
+                : /Download ZIP from GitHub Releases/u,
+            );
+            assert.equal(browserCard.steps, 0, `${language} browser card still has manual steps`);
           } finally {
             releaseFocus();
           }
@@ -732,6 +523,50 @@ test(
     });
   },
 );
+
+test('offline fixture site keeps published downloads without rendering manual install steps', async () => {
+  const { directory, html } = await ensureFixtureSite();
+  for (const page of Object.values(html)) {
+    assert.doesNotMatch(page, /<pre>/u);
+    assert.doesNotMatch(page, /downloads\/browser-(?:companion|extension)/u);
+    assert.doesNotMatch(page, /class="[^"]*(?:guide|downloads|store-link)[^"]*"/u);
+    assert.ok(page.includes('href="https://github.com/hanfang5057-byte/co-space/releases"'));
+  }
+  assert.ok(
+    existsSync(
+      path.join(directory, 'downloads/browser-extension/cospace-browser-extension-0.1.9.zip'),
+    ),
+  );
+  const manifest = JSON.parse(
+    await readFile(path.join(directory, 'downloads/browser-companion/1.2.3/manifest.json'), 'utf8'),
+  ) as { assets?: unknown[] };
+  assert.ok((manifest.assets?.length ?? 0) >= 5);
+});
+
+test('ZIP fallback stays on public Releases when main is ahead of the published ZIP', async () => {
+  const previousPublicKey = process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+  let fixture: string | undefined;
+  try {
+    fixture = await buildFixtureSite({
+      extensionVersion: '0.1.10',
+      includeExtensionArchive: false,
+    });
+    const { html } = await readBuiltSite(path.join(fixture, 'apps/site/dist'));
+    for (const [language, page] of Object.entries(html)) {
+      assert.ok(page.includes('href="https://github.com/hanfang5057-byte/co-space/releases"'));
+      assert.doesNotMatch(page, /releases\/download/u);
+      assert.doesNotMatch(page, /extension-v0\.1\.10/u);
+      assert.match(
+        page,
+        language === 'zh' ? /在 GitHub Releases 下载 ZIP/u : /Download ZIP from GitHub Releases/u,
+      );
+    }
+  } finally {
+    if (previousPublicKey === undefined) delete process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX;
+    else process.env.COSPACE_UPDATE_PUBLIC_KEY_HEX = previousPublicKey;
+    if (fixture) await rm(fixture, { recursive: true, force: true });
+  }
+});
 
 test(
   'built site scripts install the fixture candidate in isolation and reject bad version, missing files and bad digests',

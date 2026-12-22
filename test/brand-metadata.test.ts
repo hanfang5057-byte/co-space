@@ -8,13 +8,6 @@ interface BrandMetadata {
   description: Record<'zh' | 'en', string>;
   icon: string;
 }
-interface MarketEntry {
-  name: string;
-  title?: unknown;
-  description?: unknown;
-  versions?: unknown[];
-  icon: string;
-}
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -40,23 +33,8 @@ function parseBrand(value: unknown): BrandMetadata {
     icon: candidate.icon,
   };
 }
-function parseMarketEntries(value: unknown): MarketEntry[] {
-  if (!Array.isArray(value)) throw new TypeError('Expected plugins array');
-  return value.map((entry) => {
-    const candidate = record(entry);
-    if (typeof candidate.name !== 'string' || typeof candidate.icon !== 'string')
-      throw new TypeError('Expected market name and icon');
-    return {
-      name: candidate.name,
-      icon: candidate.icon,
-      title: candidate.title,
-      description: candidate.description,
-      versions: Array.isArray(candidate.versions) ? candidate.versions : undefined,
-    };
-  });
-}
 
-test('brand metadata drives plugin, package, and market display strings', async () => {
+test('brand metadata drives plugin and package display strings', async () => {
   const brand = parseBrand(await readJson('packages/brand/metadata.json'));
   const manifest = record(await readJson('adapters/dsh/package.json'));
   if (typeof manifest.name !== 'string') throw new TypeError('Expected package name');
@@ -81,24 +59,4 @@ test('brand metadata drives plugin, package, and market display strings', async 
       `adapters/dsh/locale/${locale}.json must not hardcode a description`,
     );
   }
-
-  const market = record(await readJson('market/index.json'));
-  const plugin = parseMarketEntries(market.plugins).find((entry) => entry.name === manifest.name);
-  assert.ok(plugin, 'market/index.json must list the DSH plugin');
-  assert.deepEqual(plugin.title, brand.name, 'market title must come from the brand metadata');
-  assert.deepEqual(
-    plugin.description,
-    brand.description,
-    'market description must come from the brand metadata',
-  );
-  assert.ok(
-    plugin.versions && plugin.versions.length > 0,
-    'market/index.json must keep its publish history',
-  );
-
-  const [marketIcon, brandIcon] = await Promise.all([
-    readFile(new URL(`market/${plugin.icon}`, root)),
-    readFile(new URL(brand.icon, root)),
-  ]);
-  assert.deepEqual(marketIcon, brandIcon, 'the market icon must be a copy of the brand icon');
 });

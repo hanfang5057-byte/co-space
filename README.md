@@ -21,7 +21,6 @@ CoSpace 提供两个产品入口，当前可用状态和安装方式见[官网](
 
 从 0.3.x 之前的插件版本升级：0.3.x 宿主会拒绝 `engines.dsh` 不接受自身版本的插件，而 profile 里固定为 `^0.1.9` 的声明不会解析到 0.3.x。可以确认的症状是启动输出出现 `dsh: skipping profile bundle "dsh-plugin-space": …`，CoSpace 面板缺失或空白。此时在该 profile 里重新安装当前稳定版：`dsh plugin --profile <profile> add dsh-plugin-space@<version>`（将 `<version>` 替换为已发布版本）。
 
-想在插件市场里发现它，推荐添加 [dsh.so](https://www.dsh.so/) 的索引（`https://cdn.dsh.so/market/index.json`，覆盖面广、带安装验证）。本项目另外维护一份[自己的市场索引](https://cospace.hakov.cn/market/index.json)，随发布即时更新，需要最新版本与元数据时一并添加即可；两者可以同时存在，搜索结果会合并去重。
 
 在 DSH 中，同一套审阅是这样：
 

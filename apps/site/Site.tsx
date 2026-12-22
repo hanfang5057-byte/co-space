@@ -1,7 +1,6 @@
 import { useState } from 'react';
-import { companionDownloads, extensionDownload } from './companion-downloads.ts';
 import type { SiteCopy } from './copy.tsx';
-import { SITE_COPY, agentInstallInstruction, osLabel } from './copy.tsx';
+import { SITE_COPY } from './copy.tsx';
 import type { Lang } from './copy.tsx';
 
 declare global {
@@ -21,15 +20,10 @@ const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.7';
 /** Published Chrome Web Store listing for the browser extension. */
 const CHROME_WEB_STORE_URL =
   'https://chromewebstore.google.com/detail/cospace-%C2%B7-ai-document-wor/jockepmekohomfpoeckifgcmigffigak';
+const EXTENSION_RELEASES_URL = 'https://github.com/hanfang5057-byte/co-space/releases';
 
 /** Version parsed from the fallback command, used when no build version is passed. */
 const DSH_PLUGIN_VERSION = /@([^\s]+)$/.exec(DSH_INSTALL_COMMAND)?.[1] ?? '0.3.3';
-
-function formatBytes(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
 
 function Brand({ href }: { href: string }) {
   return (
@@ -116,12 +110,10 @@ export function SiteApp({
   version?: string;
 }) {
   const t = SITE_COPY[lang];
-  const downloads = companionDownloads;
   const heroImage = `/assets/extension-workbench-${lang}.png`;
   // Kept out of the sync pattern on purpose: the build supplies the version,
   // while `DSH_INSTALL_COMMAND` above is the checked-in offline fallback.
   const command = ['dsh plugin add', `dsh-plugin-space@${version}`].join(' ');
-  const instruction = downloads ? agentInstallInstruction(lang, downloads) : '';
   return (
     <>
       <a className="skip" href="#install">
@@ -215,8 +207,6 @@ export function SiteApp({
                 <CopyButton command={command} labels={t.copy} />
               </div>
               <p className="note">{t.install.dsh.supportNote}</p>
-              <p className="note">{t.install.dsh.runtimeNote}</p>
-              <p className="note">{t.install.dsh.marketNote}</p>
             </article>
             <article className="card" id="browser-extension">
               <div className="card-head">
@@ -225,94 +215,21 @@ export function SiteApp({
               </div>
               <h3>{t.install.browser.title}</h3>
               <p className="card-lead">{t.install.browser.lead}</p>
-              <ol className="steps" role="list">
-                {t.install.browser.steps.map((step, index) => (
-                  <li key={index}>{step}</li>
-                ))}
-              </ol>
-              <p className="field-label">{t.install.browser.storesLabel}</p>
-              <div className="stores">
-                <a
-                  className="store store-link"
-                  href={CHROME_WEB_STORE_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <span className="store-name">{t.install.browser.chrome}</span>
-                  <span className="store-state">
-                    {t.install.browser.available}
-                    <span aria-hidden="true">&#8599;</span>
-                  </span>
+              <a
+                className="btn primary store-btn"
+                href={CHROME_WEB_STORE_URL}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t.install.browser.installLabel}
+                <span aria-hidden="true">&#8599;</span>
+              </a>
+              <p className="note">{t.install.browser.installNote}</p>
+              <p className="note zip-fallback">
+                <a href={EXTENSION_RELEASES_URL} target="_blank" rel="noreferrer">
+                  {t.install.browser.zipLabel}
                 </a>
-                <div className="store">
-                  <span className="store-name">{t.install.browser.edge}</span>
-                  <span className="store-state">{t.install.browser.pending}</span>
-                </div>
-              </div>
-              <p className="note">{t.install.browser.storeNote}</p>
-              {extensionDownload ? (
-                <>
-                  <a className="btn primary download-btn" href={extensionDownload.href} download>
-                    {t.install.browser.downloadLabel}
-                  </a>
-                  <p className="note">{t.install.browser.downloadMeta}</p>
-                  <p className="note">
-                    {t.install.browser.extensionVersionLabel} {extensionDownload.version} ·{' '}
-                    {formatBytes(extensionDownload.size)} · sha256{' '}
-                    {extensionDownload.sha256.slice(0, 12)}
-                  </p>
-                </>
-              ) : (
-                <p className="note">
-                  {t.install.browser.downloadPending}{' '}
-                  <a
-                    href="https://github.com/hanfang5057-byte/co-space/tree/main/apps/browser-extension"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {t.install.browser.sourceLink}
-                    <span aria-hidden="true">&#8599;</span>
-                  </a>
-                </p>
-              )}
-              {downloads ? (
-                <>
-                  <p className="version">
-                    {t.install.browser.versionLabel} <code>{downloads.companionVersion}</code> ·{' '}
-                    <a href={downloads.manifestUrl}>{t.install.browser.manifestLabel}</a>
-                  </p>
-                  <details className="guide">
-                    <summary>{t.install.browser.guideSummary}</summary>
-                    <p className="note">{t.install.browser.guideHint}</p>
-                    <div className="guide-prompt">
-                      <pre>{instruction}</pre>
-                      <div className="prompt-actions">
-                        <CopyButton command={instruction} labels={t.copy} />
-                      </div>
-                    </div>
-                  </details>
-                  <details className="guide">
-                    <summary>{t.install.browser.manualHeading}</summary>
-                    <div className="downloads">
-                      {downloads.assets.map((asset) => (
-                        <a className="dl" key={asset.file} href={asset.href} download>
-                          <span className="dl-name">
-                            {osLabel(asset.os)} · {asset.arch}
-                          </span>
-                          <span className="dl-meta">{asset.file}</span>
-                          <span className="dl-meta">
-                            {formatBytes(asset.size)} · sha256 {asset.sha256.slice(0, 12)}
-                          </span>
-                        </a>
-                      ))}
-                    </div>
-                    <p className="note">{t.install.browser.downloadNote}</p>
-                  </details>
-                </>
-              ) : (
-                <p className="note">{t.install.browser.pendingNote}</p>
-              )}
-              <p className="note">{t.install.browser.dataNote}</p>
+              </p>
             </article>
           </div>
         </section>

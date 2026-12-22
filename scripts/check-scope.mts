@@ -60,7 +60,7 @@ const scopes: Record<string, string[]> = {
       '{space-*,markdown-*,annotation-*,document-*,hover-preview,home-documents,comment-range,theme-contract}',
     ),
   ],
-  site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-market,build-version}')],
+  site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-metadata,build-version}')],
   installer: [rootTests('{install-*,release-install}')],
   tooling: [
     rootTests(
@@ -139,7 +139,7 @@ const toolingATests = new Set([
 
 const toolingBTests = new Set([
   'test/acceptance-page',
-  'test/brand-market',
+  'test/brand-metadata',
   'test/build-version',
   'test/check-copy',
   'test/check-residue',
@@ -174,6 +174,7 @@ const toolingBTests = new Set([
   'test/semver-order',
   'test/send-target',
   'test/service-state',
+  'test/site-deploy-trigger',
   'test/site-stable-install',
   'test/theme-contract',
 ]);

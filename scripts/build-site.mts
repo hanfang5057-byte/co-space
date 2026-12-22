@@ -271,18 +271,11 @@ await Promise.all([
   ),
 ]);
 await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true });
-// Serve the plugin market from this host as well: the documented index currently
-// lives on raw.githubusercontent.com, which mainland users cannot reach reliably.
-await mkdir(path.join(output, 'market'), { recursive: true });
-await cp(path.join(root, 'market/icons'), path.join(output, 'market/icons'), { recursive: true });
-await cp(path.join(root, 'market/index.json'), path.join(output, 'market/index.json'));
 if (companion) await cp(downloads, path.join(output, 'downloads'), { recursive: true });
 const extension = await prepareExtensionDownload(output);
 const installerBase = await publishInstallers(output);
 const dshVersion = await resolveDshVersion();
 const companionDefine = {
-  __COSPACE_COMPANION_DOWNLOADS__: JSON.stringify(companion),
-  __COSPACE_EXTENSION_DOWNLOAD__: JSON.stringify(extension),
   __COSPACE_DSH_VERSION__: JSON.stringify(dshVersion),
 };
 for (const [entry, outfile] of [
