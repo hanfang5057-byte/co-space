@@ -24,6 +24,10 @@ export {
 export { applyTreeCommand, validateTreeParent } from './src/tree.ts';
 export { canEditDocument as canEditDocumentState } from './src/suggestions.ts';
 export {
+  MAX_DOCUMENT_TITLE_LENGTH,
+  validateDocumentTitle,
+  findDocumentTitle,
+  renameDocumentTitle,
   normalizeDocumentContent,
   documentTitle,
   nextTreeOrder,

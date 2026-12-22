@@ -2,12 +2,16 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { DraftGuardContext } from './service-context.ts';
 import { useCurrentUser } from './current-user.ts';
 import { supportsCapability } from '../../adapter-contract/src/index.ts';
-import { SpaceAlertDialog } from './SpaceDialog.tsx';
+import { SpaceAlertDialog, SpaceDialog } from './SpaceDialog.tsx';
 import type { ReviewController } from './use-space-review.ts';
 import type { SpaceAdapter } from './space-adapter.ts';
 import type { Translator } from './locale.ts';
 import { defaultT } from './locale.ts';
-import { SpaceAgentPromptDialog, useDocumentExport } from './DocumentActions.tsx';
+import {
+  SpaceAgentPromptDialog,
+  copyTextWithFallback,
+  useDocumentExport,
+} from './DocumentActions.tsx';
 import { SpaceDocumentPreferencesDialog, useDocumentPreferences } from './DocumentPreferences.tsx';
 import type { DocumentPreferences } from './DocumentPreferences.tsx';
 import { ModeSwitch, ReviewToolsMenu, SpaceSurfaceHeader } from './ReviewControls.tsx';
@@ -98,6 +102,57 @@ export function SpaceDocumentView({
     docId?: string;
   } | null>(null);
   const [exportError, setExportError] = useState('');
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [confirmLoadOpen, setConfirmLoadOpen] = useState(false);
+  const [loadingLatest, setLoadingLatest] = useState(false);
+  const [loadLatestError, setLoadLatestError] = useState('');
+  const [draftCopyState, setDraftCopyState] = useState<'copied' | 'failed' | ''>('');
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    setCompareOpen(false);
+    setConfirmLoadOpen(false);
+    setLoadingLatest(false);
+    setLoadLatestError('');
+    setDraftCopyState('');
+    setRetrying(false);
+  }, [docId]);
+  const draftText = () =>
+    review.editorRef.current?.getMarkdown?.() ??
+    review.editInitialContent ??
+    review.doc?.content ??
+    '';
+  const copyDraft = async () => {
+    try {
+      await copyTextWithFallback(draftText(), adapter.clipboard?.writeText);
+      setDraftCopyState('copied');
+    } catch {
+      setDraftCopyState('failed');
+    }
+  };
+  const retrySave = async () => {
+    setRetrying(true);
+    try {
+      await review.persistEdit({ showError: true });
+    } catch {
+      // The save error dialog owns the failure text; the draft stays intact.
+    } finally {
+      setRetrying(false);
+    }
+  };
+  const loadLatest = async () => {
+    setLoadingLatest(true);
+    setLoadLatestError('');
+    try {
+      if (await review.discardEditDraftAndReload()) {
+        setConfirmLoadOpen(false);
+        setCompareOpen(false);
+      } else setLoadLatestError(t('edit.loadLatestFailed'));
+    } catch {
+      setLoadLatestError(t('edit.loadLatestFailed'));
+    } finally {
+      setLoadingLatest(false);
+    }
+  };
   const visibleComments = review.comments.filter(
     (comment) => !['sent', 'processed'].includes(comment.status),
   );
@@ -130,7 +185,20 @@ export function SpaceDocumentView({
         surface={surface}
         leading={leading}
         tools={tools}
-        viewTools={review.doc ? <ModeSwitch review={review} busy={busy} t={t} /> : null}
+        viewTools={
+          review.doc ? (
+            <ModeSwitch
+              review={review}
+              busy={busy}
+              t={t}
+              onRequestReview={
+                adapter.prompts
+                  ? () => setPromptTask({ kind: 'review', docId: docId ?? undefined })
+                  : undefined
+              }
+            />
+          ) : null
+        }
         review={review}
         sessionId={sessionId}
         adapter={adapter}
@@ -143,14 +211,49 @@ export function SpaceDocumentView({
         </main>
       ) : (
         <main className="space-main">
+          {review.editing && (review.editDirty || review.editSaveState === 'error') && (
+            <div className="space-draft-safety" role="status">
+              <span>
+                {review.editSaveState === 'error'
+                  ? t('edit.autoSaveFailed')
+                  : t('edit.draftLocalNote')}
+              </span>
+              <div className="space-draft-safety-actions">
+                {review.editSaveState === 'error' && (
+                  <button type="button" disabled={retrying} onClick={() => void retrySave()}>
+                    {t('edit.retrySave')}
+                  </button>
+                )}
+                <button type="button" onClick={() => void copyDraft()}>
+                  {t('edit.copyDraft')}
+                </button>
+                {draftCopyState && (
+                  <span role="status">
+                    {draftCopyState === 'copied' ? t('edit.draftCopied') : t('edit.copyFailed')}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
           {review.editing && review.editDirty && review.remoteVersion !== null && (
             <div className="space-remote-change" role="status">
-              <span>{t('edit.remoteChanged')}</span>
+              <span>{review.remoteKept ? t('edit.remoteKept') : t('edit.remoteChanged')}</span>
               <div>
-                <button type="button" onClick={review.keepEditDraft}>
-                  {t('edit.keepDraft')}
+                {!review.remoteKept && (
+                  <button type="button" onClick={review.keepEditDraft}>
+                    {t('edit.keepDraft')}
+                  </button>
+                )}
+                <button type="button" onClick={() => setCompareOpen(true)}>
+                  {t('edit.compare')}
                 </button>
-                <button type="button" onClick={() => review.discardEditDraftAndReload()}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoadLatestError('');
+                    setConfirmLoadOpen(true);
+                  }}
+                >
                   {t('edit.loadLatest')}
                 </button>
               </div>
@@ -165,6 +268,88 @@ export function SpaceDocumentView({
           />
         </main>
       )}
+      <SpaceDialog
+        open={compareOpen && review.remoteVersion !== null}
+        onClose={() => setCompareOpen(false)}
+        labelledBy={`${docId ?? 'doc'}-compare-title`}
+        title={t('edit.compareTitle')}
+        closeLabel={t('dialog.close')}
+        className="space-compare-dialog"
+        actions={
+          <>
+            <button type="button" autoFocus onClick={() => setCompareOpen(false)}>
+              {t('edit.keepEditing')}
+            </button>
+            <button
+              type="button"
+              className="is-danger"
+              onClick={() => {
+                setCompareOpen(false);
+                setLoadLatestError('');
+                setConfirmLoadOpen(true);
+              }}
+            >
+              {t('edit.loadLatest')}
+            </button>
+          </>
+        }
+      >
+        <p>{t('edit.compareHint', { version: review.remoteVersion ?? '' })}</p>
+        <div className="space-compare-columns">
+          <section>
+            <h3>{t('edit.compareLocal')}</h3>
+            <pre>{review.editInitialContent ?? ''}</pre>
+          </section>
+          <section>
+            <h3>{t('edit.compareRemote', { version: review.remoteVersion ?? '' })}</h3>
+            <pre>{review.remoteContent ?? ''}</pre>
+          </section>
+        </div>
+      </SpaceDialog>
+      <SpaceDialog
+        open={confirmLoadOpen && review.remoteVersion !== null}
+        onClose={() => {
+          if (loadingLatest) return;
+          setConfirmLoadOpen(false);
+          setLoadLatestError('');
+        }}
+        labelledBy={`${docId ?? 'doc'}-discard-title`}
+        title={t('edit.discardConfirmTitle')}
+        closeLabel={t('dialog.close')}
+        className="space-discard-draft-dialog"
+        actions={
+          <>
+            <button
+              type="button"
+              autoFocus
+              disabled={loadingLatest}
+              onClick={() => {
+                setConfirmLoadOpen(false);
+                setLoadLatestError('');
+              }}
+            >
+              {t('home.cancel')}
+            </button>
+            <button
+              type="button"
+              className="is-danger"
+              disabled={loadingLatest}
+              onClick={() => void loadLatest()}
+            >
+              {t('edit.discardConfirmAction')}
+            </button>
+          </>
+        }
+      >
+        <p role="alert">
+          {t('edit.discardConfirmDescription', { version: review.remoteVersion ?? '' })}
+        </p>
+        {loadLatestError && (
+          <p className="space-draft-error" role="alert">
+            {loadLatestError}
+          </p>
+        )}
+      </SpaceDialog>
       <SpaceAlertDialog
         open={Boolean(exportError)}
         title={t('dialog.errorTitle')}

@@ -28,6 +28,17 @@ import { sortHomeDocuments } from './home-documents.ts';
 import { useCurrentUser } from './current-user.ts';
 import { themeRootProps } from './theme/index.ts';
 import type { ReviewTreeNode } from '@cospace/review-core';
+import {
+  MAX_DOCUMENT_TITLE_LENGTH,
+  findDocumentTitle,
+  renameDocumentTitle,
+  validateDocumentTitle,
+} from './document-rename.ts';
+import {
+  documentEditBlockers,
+  EDIT_BLOCKER_KEYS,
+  type EditBlocker,
+} from './document-session-state.ts';
 import { SpaceAlertDialog, SpaceDialog } from './SpaceDialog.tsx';
 import type { SpaceAdapter, SpaceApi } from './space-adapter.ts';
 import type { Translator } from './locale.ts';
@@ -65,7 +76,7 @@ type TreeDialog =
       name: string;
       operationId: string;
     }
-  | { kind: 'renameDocument'; doc: HomeDocument; name: string };
+  | { kind: 'renameDocument'; doc: HomeDocument; name: string; content: string };
 
 interface DropTarget {
   nodeId?: string;
@@ -75,19 +86,12 @@ interface DropTarget {
 
 type DiagnosticSummary = string;
 
+/**
+ * Backwards-compatible export of the core rename rule. Only an explicit
+ * leading title changes; all other body text is preserved byte for byte.
+ */
 export function renameMarkdownTitle(content: string, title: unknown): string {
-  const value = String(title ?? '')
-    .trim()
-    .slice(0, 100);
-  if (!value) throw Object.assign(new Error('Invalid title'), { code: 'INVALID_INPUT' });
-  const heading = /^(#{1,6})[ \t]+(.+)$/m.exec(content);
-  if (heading)
-    return (
-      content.slice(0, heading.index) +
-      `${heading[1]} ${value}` +
-      content.slice(heading.index + heading[0].length)
-    );
-  return `# ${value}\n\n${content}`;
+  return renameDocumentTitle(content, title);
 }
 
 const localBuildVersion =
@@ -142,6 +146,11 @@ function SpaceAppContent({
     [sort, setSort] = useState<HomeSort>('recent');
   const [deleteTarget, setDeleteTarget] = useState<HomeDocument | null>(null);
   const [treeDialog, setTreeDialog] = useState<TreeDialog | null>(null);
+  const [treeDialogError, setTreeDialogError] = useState('');
+  const [renameRestriction, setRenameRestriction] = useState<{
+    doc: HomeDocument;
+    blockers: EditBlocker[];
+  } | null>(null);
   const [promptTask, setPromptTask] = useState<{
     kind: 'create' | 'review';
     docId?: string;
@@ -295,13 +304,44 @@ function SpaceAppContent({
     setTreeDialog({ kind: 'createFolder', name: '', parentId: null, operationId: requestId() });
   const renameFolder = (node: Extract<SpaceTreeNode, { kind: 'folder' }>) =>
     setTreeDialog({ kind: 'renameFolder', node, name: node.name, operationId: requestId() });
-  const renameDocument = (doc: HomeDocument) =>
-    setTreeDialog({ kind: 'renameDocument', doc, name: doc.title || '' });
+  const renameDocument = async (doc: HomeDocument) => {
+    setBusy(true);
+    setError('');
+    try {
+      const current = await call('readDocument', { docId: doc.id });
+      if (!current)
+        throw Object.assign(new Error(t('tree.titleError')), { code: 'DOCUMENT_NOT_FOUND' });
+      const blockers = documentEditBlockers(current);
+      if (!current.editable || blockers.length > 0) {
+        setRenameRestriction({ doc, blockers });
+        return;
+      }
+      setTreeDialogError('');
+      setTreeDialog({
+        kind: 'renameDocument',
+        doc,
+        name: current.title || doc.title || '',
+        content: current.content,
+      });
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(false);
+    }
+  };
   const saveTreeDialog = async () => {
     if (!treeDialog) return;
     const name = treeDialog.name?.trim();
     if (['createFolder', 'renameFolder', 'renameDocument'].includes(treeDialog.kind) && !name)
       return;
+    if (treeDialog.kind === 'renameDocument') {
+      try {
+        validateDocumentTitle(name);
+      } catch (error) {
+        setTreeDialogError(errorText(error, t));
+        return;
+      }
+    }
     setBusy(true);
     try {
       if (treeDialog.kind === 'createFolder')
@@ -327,7 +367,7 @@ function SpaceAppContent({
         await call('updateDocument', {
           docId: treeDialog.doc.id,
           baseVersion: current.version,
-          content: renameMarkdownTitle(current.content, name),
+          content: renameDocumentTitle(current.content, name),
           operationId: requestId(),
         });
       }
@@ -336,6 +376,10 @@ function SpaceAppContent({
     } catch (e) {
       if (treeDialog.kind === 'createFolder' && errorHasCode(e, 'TREE_CONFLICT'))
         await reloadDocs().catch(() => {});
+      if (treeDialog.kind === 'renameDocument' && errorHasCode(e, 'TITLE_TOO_LONG')) {
+        setTreeDialogError(errorText(e, t));
+        return;
+      }
       setError(errorText(e, t));
     } finally {
       setBusy(false);
@@ -648,7 +692,7 @@ function SpaceAppContent({
                   <button
                     type="button"
                     className="space-tree-action"
-                    onClick={() => renameDocument(doc!)}
+                    onClick={() => void renameDocument(doc!)}
                     aria-label={t('tree.renameDocument')}
                     title={t('tree.renameDocument')}
                   >
@@ -931,7 +975,10 @@ function SpaceAppContent({
       />
       <SpaceDialog
         open={Boolean(treeDialog)}
-        onClose={() => setTreeDialog(null)}
+        onClose={() => {
+          setTreeDialog(null);
+          setTreeDialogError('');
+        }}
         labelledBy={treeDialogTitleId}
         title={
           treeDialog?.kind === 'createFolder'
@@ -945,13 +992,26 @@ function SpaceAppContent({
         className="space-tree-dialog"
         actions={
           <>
-            <button type="button" disabled={busy} onClick={() => setTreeDialog(null)}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setTreeDialog(null);
+                setTreeDialogError('');
+              }}
+            >
               {t('home.cancel')}
             </button>
             <button
               type="button"
               className="is-primary"
-              disabled={busy || !treeDialog?.name?.trim()}
+              disabled={
+                busy ||
+                !treeDialog?.name?.trim() ||
+                (treeDialog?.kind === 'renameDocument' &&
+                  ([...treeDialog.name.trim()].length > MAX_DOCUMENT_TITLE_LENGTH ||
+                    Boolean(treeDialogError)))
+              }
               onClick={() => void saveTreeDialog()}
             >
               {busy ? t('home.processing') : t('home.save')}
@@ -966,10 +1026,18 @@ function SpaceAppContent({
           <input
             id={treeDialogNameId}
             autoFocus
-            maxLength={120}
+            maxLength={MAX_DOCUMENT_TITLE_LENGTH * 2}
+            aria-invalid={
+              treeDialog?.kind === 'renameDocument' &&
+              ([...treeDialog.name.trim()].length > MAX_DOCUMENT_TITLE_LENGTH ||
+                Boolean(treeDialogError))
+                ? true
+                : undefined
+            }
             value={treeDialog?.name || ''}
             onChange={(event) => {
               const name = event.target.value;
+              setTreeDialogError('');
               setTreeDialog((current) => {
                 if (!current) return null;
                 if (current.kind === 'renameDocument') return { ...current, name };
@@ -988,6 +1056,40 @@ function SpaceAppContent({
             }}
           />
         </label>
+        {treeDialog?.kind === 'renameDocument' && (
+          <>
+            <p className="space-tree-dialog-help">
+              {t('home.titleCount', {
+                count: [...treeDialog.name.trim()].length,
+                max: MAX_DOCUMENT_TITLE_LENGTH,
+              })}
+            </p>
+            {([...treeDialog.name.trim()].length > MAX_DOCUMENT_TITLE_LENGTH ||
+              Boolean(treeDialogError)) && (
+              <p className="space-tree-dialog-error" role="alert">
+                {treeDialogError || t('home.titleTooLong', { max: MAX_DOCUMENT_TITLE_LENGTH })}
+              </p>
+            )}
+            {treeDialog.name.trim() &&
+              [...treeDialog.name.trim()].length <= MAX_DOCUMENT_TITLE_LENGTH &&
+              (() => {
+                const existing = findDocumentTitle(treeDialog.content);
+                return (
+                  <>
+                    <p className="space-tree-dialog-help">
+                      {existing ? t('home.renameWillReplace') : t('home.renameWillInsert')}
+                    </p>
+                    <pre className="space-tree-dialog-preview">
+                      {existing
+                        ? `# ${existing.title} → # ${treeDialog.name.trim()}`
+                        : `+ # ${treeDialog.name.trim()}`}
+                    </pre>
+                    <p className="space-tree-dialog-help">{t('home.renameBodyUnchanged')}</p>
+                  </>
+                );
+              })()}
+          </>
+        )}
         {treeDialog?.kind === 'createFolder' && (
           <p className="space-tree-dialog-help">
             {t('home.createLocation', {
@@ -995,6 +1097,43 @@ function SpaceAppContent({
             })}
           </p>
         )}
+      </SpaceDialog>
+      <SpaceDialog
+        open={Boolean(renameRestriction)}
+        onClose={() => setRenameRestriction(null)}
+        labelledBy={treeDialogTitleId}
+        title={t('tree.renameBlockedTitle')}
+        closeLabel={t('dialog.close')}
+        className="space-tree-dialog"
+        actions={
+          <>
+            <button type="button" onClick={() => setRenameRestriction(null)}>
+              {t('home.cancel')}
+            </button>
+            <button
+              type="button"
+              className="is-primary"
+              autoFocus
+              onClick={() => {
+                const target = renameRestriction?.doc;
+                setRenameRestriction(null);
+                if (target) void selectDocument(target.id);
+              }}
+            >
+              {t('tree.renameBlockedOpen')}
+            </button>
+          </>
+        }
+      >
+        <p>{t('tree.renameBlockedDescription')}</p>
+        <ul className="space-edit-blocker-list">
+          {renameRestriction?.blockers.map((blocker) => (
+            <li key={blocker.kind}>
+              <span>{t(EDIT_BLOCKER_KEYS[blocker.kind], { count: blocker.count })}</span>
+            </li>
+          ))}
+        </ul>
+        {renameRestriction?.blockers.length === 0 && <p>{t('edit.unavailableReason')}</p>}
       </SpaceDialog>
       <SpaceDialog
         open={Boolean(deleteTarget)}

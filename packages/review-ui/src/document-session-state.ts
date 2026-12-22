@@ -174,16 +174,72 @@ export function selectSuggestions(
   );
 }
 
-/** Unannotated documents can be edited; pending review objects hold the lock. */
+export type EditBlockerKind =
+  | 'pending-suggestions'
+  | 'conflicted-suggestions'
+  | 'pending-comments'
+  | 'sending-comments'
+  | 'failed-comments'
+  | 'unknown-comments';
+
+export interface EditBlocker {
+  readonly kind: EditBlockerKind;
+  readonly count: number;
+  readonly ids: readonly string[];
+}
+
+const SUGGESTION_BLOCKERS: ReadonlyArray<[EditBlockerKind, string]> = [
+  ['pending-suggestions', 'pending'],
+  ['conflicted-suggestions', 'conflicted'],
+];
+
+const COMMENT_BLOCKERS: ReadonlyArray<[EditBlockerKind, string]> = [
+  ['pending-comments', 'pending'],
+  ['sending-comments', 'sending'],
+  ['failed-comments', 'failed'],
+  ['unknown-comments', 'unknown'],
+];
+
+/** Concrete text keys for each blocking review item kind. */
+export const EDIT_BLOCKER_KEYS: Record<EditBlockerKind, string> = {
+  'pending-suggestions': 'edit.blocker.pendingSuggestions',
+  'conflicted-suggestions': 'edit.blocker.conflictedSuggestions',
+  'pending-comments': 'edit.blocker.pendingComments',
+  'sending-comments': 'edit.blocker.sendingComments',
+  'failed-comments': 'edit.blocker.failedComments',
+  'unknown-comments': 'edit.blocker.unknownComments',
+};
+
+/** Group every unfinished review item by its concrete reason, preserving order. */
+export function documentEditBlockers(
+  document: Pick<ReviewDocument, 'suggestions' | 'comments'> | null | undefined,
+): EditBlocker[] {
+  if (!document) return [];
+  const blockers: EditBlocker[] = [];
+  for (const [kind, status] of SUGGESTION_BLOCKERS) {
+    const ids = document.suggestions
+      .filter((item) => item.status === status)
+      .map((item) => String(item.id));
+    if (ids.length > 0) blockers.push({ kind, count: ids.length, ids });
+  }
+  for (const [kind, status] of COMMENT_BLOCKERS) {
+    const ids = (document.comments ?? [])
+      .filter((item) => item.status === status)
+      .map((item) => item.id);
+    if (ids.length > 0) blockers.push({ kind, count: ids.length, ids });
+  }
+  return blockers;
+}
+
+/** Unannotated documents can be edited; unfinished review items hold the lock. */
 export function selectCanEdit(state: DocumentSessionSnapshot): boolean {
   const loadedDocument = selectDocument(state);
-  return (
-    Boolean(loadedDocument) &&
-    !loadedDocument!.suggestions.some((item) => ['pending', 'conflicted'].includes(item.status)) &&
-    !loadedDocument!.comments.some((item) =>
-      ['pending', 'sending', 'failed', 'unknown'].includes(item.status),
-    )
-  );
+  return Boolean(loadedDocument) && documentEditBlockers(loadedDocument).length === 0;
+}
+
+/** Concrete reasons the loaded document cannot enter direct edit mode. */
+export function selectEditBlockers(state: DocumentSessionSnapshot) {
+  return documentEditBlockers(selectDocument(state));
 }
 
 export function selectEditing(state: DocumentSessionSnapshot): boolean {
@@ -204,6 +260,20 @@ export function selectEditSaveError(state: DocumentSessionSnapshot): SessionErro
 
 export function selectRemoteVersion(state: DocumentSessionSnapshot): number | null {
   return state.draft.status === 'open' ? (state.draft.remote?.version ?? null) : null;
+}
+
+/** The newest remote snapshot kept for comparison while a local draft stays protected. */
+export function selectRemoteContent(state: DocumentSessionSnapshot): string | null {
+  return state.draft.status === 'open' ? (state.draft.remote?.content ?? null) : null;
+}
+
+/** Whether the user already chose to keep this draft over the recorded remote version. */
+export function selectRemoteKept(state: DocumentSessionSnapshot): boolean {
+  return (
+    state.draft.status === 'open' &&
+    state.draft.remote !== null &&
+    state.draft.dismissedRemoteVersion === state.draft.remote.version
+  );
 }
 
 export function selectEditingContent(state: DocumentSessionSnapshot): string | null {
@@ -670,12 +740,14 @@ export function settleSavedState(state: DocumentSessionSnapshot): DocumentSessio
 
 export function keepDraftOverRemote(state: DocumentSessionSnapshot): DocumentSessionSnapshot {
   if (state.draft.status !== 'open' || state.draft.remote === null) return state;
+  if (state.draft.dismissedRemoteVersion === state.draft.remote.version) return state;
   return {
     ...state,
     draft: {
       ...state.draft,
       dismissedRemoteVersion: state.draft.remote.version,
-      remote: null,
+      // Keep the snapshot so the user can compare the new version again and
+      // reload it explicitly after keeping the draft on this page.
     },
   };
 }

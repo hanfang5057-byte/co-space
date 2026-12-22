@@ -197,6 +197,10 @@ function activate(ctx: DshContext, config: DshConfig = {}): ReturnType<typeof cr
   });
   registerReviewCard(ctx, {
     space: {
+      readDocument: async (docId) =>
+        (await runtime.dispatchRaw('readDocument', { docId })) as {
+          suggestions?: Array<{ id: string | number; status?: string }>;
+        } | null,
       decideBatch: async (decisions) => {
         const { kernel } = await runtime.ensure();
         return kernel.decideBatch(

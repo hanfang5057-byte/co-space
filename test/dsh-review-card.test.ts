@@ -55,6 +55,75 @@ test('accepting a card decides every listed suggestion with a replayable id', as
   assert.equal(recorded.length, 2);
 });
 
+test('a stale card accepts only suggestions that are still pending now', async () => {
+  const calls: Array<Array<{ suggestionId: string | number }>> = [];
+  const kind = createReviewCardKind({
+    space: {
+      readDocument: async () => ({
+        suggestions: [
+          { id: 's3', status: 'pending' },
+          { id: 's4', status: 'pending' },
+          { id: 's5', status: 'conflicted' },
+        ],
+      }),
+      decideBatch: async (decisions) => {
+        calls.push(decisions);
+        return decisions.map((item) => ({ id: item.suggestionId, status: 'accepted' }));
+      },
+    },
+    record: () => {},
+  });
+
+  const result = await kind.act({}, proposal(['s1', 's2', 's3', 's4', 's5']));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    calls[0]!.map((item) => item.suggestionId),
+    ['s3', 's4'],
+  );
+  assert.equal(result.decision.phase, 'accepted');
+  assert.deepEqual(result.decision.data, { docId: 'doc-1', accepted: 2, failed: 0 });
+});
+
+test('a card with nothing still pending never calls decideBatch', async () => {
+  let calls = 0;
+  const kind = createReviewCardKind({
+    space: {
+      readDocument: async () => ({
+        suggestions: [{ id: 's1', status: 'conflicted' }],
+      }),
+      decideBatch: async () => {
+        calls += 1;
+        return [];
+      },
+    },
+    record: () => {},
+  });
+  const result = await kind.act({}, proposal(['s1', 's2']));
+  assert.equal(calls, 0);
+  assert.equal(result.decision.phase, 'failed');
+  assert.equal(result.decision.data.accepted, 0);
+});
+
+test('a card that cannot verify the document refuses to accept anything', async () => {
+  let calls = 0;
+  const kind = createReviewCardKind({
+    space: {
+      readDocument: async () => {
+        throw Object.assign(new Error('offline'), { code: 'REQUEST_FAILED' });
+      },
+      decideBatch: async () => {
+        calls += 1;
+        return [];
+      },
+    },
+    record: () => {},
+  });
+  const result = await kind.act({}, proposal(['s1', 's2']));
+  assert.equal(calls, 0);
+  assert.equal(result.decision.phase, 'failed');
+  assert.deepEqual(result.decision.data, { docId: 'doc-1', accepted: 0, failed: 2 });
+});
+
 test('a refused card rolls back all decisions instead of partially accepting', async () => {
   const recorded: unknown[] = [];
   const kind = createReviewCardKind({

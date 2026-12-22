@@ -16,6 +16,7 @@ import {
   selectEditing,
   selectError,
   selectRemoteVersion,
+  selectSyncError,
   type DocumentSessionSnapshot,
 } from '../packages/review-ui/src/document-session-state.ts';
 import {
@@ -314,9 +315,42 @@ test('a reload received while a draft is dirty cannot overwrite the draft', asyn
   assert.equal(selectRemoteVersion(snapshot), 2);
   controller.keepEditDraft();
   snapshot = controller.getSnapshot();
-  assert.equal(selectRemoteVersion(snapshot), null);
+  assert.equal(selectRemoteVersion(snapshot), 2);
+  assert.equal(
+    snapshot.draft.status === 'open' ? snapshot.draft.remote?.content : null,
+    'remote content',
+  );
   assert.equal(snapshot.draft.status === 'open' ? snapshot.draft.dismissedRemoteVersion : null, 2);
   assert.equal(snapshot.draft.status === 'open' ? snapshot.draft.content : '', 'my local edit');
+  // Keeping the draft does not close the comparison path; a later explicit
+  // reload still replaces it only after the caller confirms.
+  const discarding = controller.discardEditDraftAndReload();
+  await microtasks();
+  reads[1]!.resolve(
+    documentFixture({ id: 'doc-1', version: 2, revision: 2, content: 'remote content' }),
+  );
+  assert.equal(await discarding, true);
+  assert.equal(selectDocument(controller.getSnapshot())?.content, 'remote content');
+  assert.equal(selectRemoteVersion(controller.getSnapshot()), null);
+  controller.dispose();
+});
+
+test('a failed load-latest attempt keeps the unsaved draft intact and reportable', async () => {
+  const server = new FakeReviewServer();
+  const initial = documentFixture({ id: 'doc-1', version: 1, content: 'base' });
+  oneDocument(server, initial);
+  const controller = makeController(server);
+  await controller.openDocument('doc-1');
+  controller.startEditing();
+  controller.updateDraft('my local edit');
+  server.on('readDocument', () => {
+    throw Object.assign(new Error('offline'), { code: 'REQUEST_FAILED' });
+  });
+  assert.equal(await controller.discardEditDraftAndReload(), false);
+  const snapshot = controller.getSnapshot();
+  assert.equal(snapshot.draft.status === 'open' ? snapshot.draft.content : '', 'my local edit');
+  assert.equal(selectEditDirty(snapshot), true);
+  assert.equal(selectSyncError(snapshot)?.code, 'REQUEST_FAILED');
   controller.dispose();
 });
 

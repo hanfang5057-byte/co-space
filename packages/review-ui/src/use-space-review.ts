@@ -16,7 +16,7 @@ import { errorText, defaultT } from './locale.ts';
 import type { Translator } from './locale.ts';
 import { capturePreviewSelection, scrollToSourceOffset } from './markdown-dom.ts';
 import { rememberDocumentTitle } from './document-titles.ts';
-import { statusKeys } from './review-comments.ts';
+import { commentRange, statusKeys } from './review-comments.ts';
 import type { ChangeSyncFailure } from './document-change-sync.ts';
 import {
   createDocumentSessionController,
@@ -30,18 +30,22 @@ import {
   selectCanEdit,
   selectComments,
   selectDocument,
+  selectEditBlockers,
   selectEditDirty,
   selectEditSaveError,
   selectEditSaveState,
   selectEditing,
   selectEditingContent,
   selectError,
+  selectRemoteContent,
+  selectRemoteKept,
   selectRemoteVersion,
   selectSuggestions,
   selectSyncError,
   type DocumentSessionSnapshot,
 } from './document-session-state.ts';
 import type { ReviewSendAdapter, SpaceApi, SpaceReviewAdapter } from './space-adapter.ts';
+import type { EditBlocker } from './document-session-state.ts';
 
 const EMPTY_SESSION = createDocumentSessionState();
 const failureReportWindowMs = 60_000;
@@ -277,7 +281,10 @@ export function useSpaceReview(
   const editSaveError = editSaveErrorState
     ? errorText(editSaveErrorState.cause, latest.current.t)
     : '';
+  const editBlockers = selectEditBlockers(view);
   const remoteVersion = selectRemoteVersion(view);
+  const remoteContent = selectRemoteContent(view);
+  const remoteKept = selectRemoteKept(view);
   const editInitialContent = selectEditingContent(view);
   const sessionError = selectError(view);
   const error = sessionError ? errorText(sessionError.cause, latest.current.t) : '';
@@ -321,6 +328,20 @@ export function useSpaceReview(
     const item = doc?.suggestions?.find((suggestion) => suggestion.id === id);
     if (!item || !scrollToSourceOffset(surface.current, item.from, doc?.content || ''))
       setMessage(t('suggestion.unavailable'));
+  };
+  const focusEditBlocker = (blocker: EditBlocker) => {
+    const id = blocker.ids[0];
+    if (!id || !doc) return;
+    if (blocker.kind.endsWith('-suggestions')) {
+      chooseCard(id);
+      return;
+    }
+    setActive(null);
+    setActiveComment(id);
+    const comment = doc.comments.find((item) => item.id === id);
+    const range = comment ? commentRange(comment) : null;
+    if (!range || !scrollToSourceOffset(surface.current, range.from, doc.content))
+      setMessage(t('comment.staleGroup'));
   };
   const captureModeScroll = () => {
     const positions = [];
@@ -506,7 +527,11 @@ export function useSpaceReview(
     autoFocus,
     editSaveError,
     editDirty,
+    editBlockers,
+    focusEditBlocker,
     remoteVersion,
+    remoteContent,
+    remoteKept,
     keepEditDraft,
     editSaveState,
     editInitialContent,

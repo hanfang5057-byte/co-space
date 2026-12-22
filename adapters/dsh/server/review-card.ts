@@ -34,6 +34,14 @@ interface ReviewCardSpace {
       operationId: string;
     }>,
   ) => unknown | Promise<unknown>;
+  /** Optional fresh read used to accept only suggestions still pending now. */
+  readDocument?: (
+    docId: string,
+  ) =>
+    | { suggestions?: Array<{ id: string | number; status?: string }> }
+    | null
+    | undefined
+    | Promise<{ suggestions?: Array<{ id: string | number; status?: string }> } | null | undefined>;
 }
 interface ReviewCardDecision {
   cardId: string;
@@ -96,6 +104,7 @@ Rules:
 - \`action\` is always \`cospace-review\`.
 - \`docId\` and every \`suggestionIds\` entry come from this turn's tool results; never invent them. Convert numeric suggestion IDs to decimal strings for the card.
 - List at most 50 suggestion ids and only successfully submitted suggestions whose current status is pending or conflicted. Omit failed batch items.
+- The card accepts only listed suggestions that are still pending when the user confirms; conflicted suggestions must be reviewed or discarded in the document first.
 - The card's accept action is a user decision and is atomic: if any listed suggestion cannot be accepted, none are accepted. Never claim suggestions were accepted unless the action reports success.
 - Keep the title and brief in the user's language. Do not repeat the card anywhere else in the answer.`;
 
@@ -123,36 +132,60 @@ export function createReviewCardKind({
     statusFields: ['docId', 'accepted', 'failed'],
     async act(agent: unknown, proposal: CardProposal) {
       const { docId, suggestionIds } = proposal.details;
-      const decisions = suggestionIds.map((suggestionId: string) => ({
-        docId,
-        // Card JSON carries ids as strings; the store keys them as integers.
-        suggestionId: /^\d+$/.test(suggestionId) ? Number(suggestionId) : suggestionId,
-        decision: 'accept' as const,
-        // Deterministic per card and suggestion, so a retried action replays
-        // instead of deciding twice.
-        operationId: `cospace-review:${proposal.cardId}:${suggestionId}`.slice(0, 200),
-      }));
-      let accepted = [];
-      let failed = [];
+      let actionableIds = [...suggestionIds];
+      let acceptedCount = 0;
+      let failedCount = 0;
       try {
-        await space.decideBatch(decisions);
-        accepted = [...suggestionIds];
-      } catch (error: unknown) {
-        const code =
-          error !== null &&
-          typeof error === 'object' &&
-          'code' in error &&
-          typeof error.code === 'string'
-            ? error.code
-            : 'FAILED';
-        failed = suggestionIds.map((suggestionId: string) => ({ suggestionId, code }));
+        if (typeof space.readDocument === 'function') {
+          const document = await space.readDocument(docId);
+          if (!document || !Array.isArray(document.suggestions))
+            throw Object.assign(new Error('Document unavailable'), {
+              code: 'DOCUMENT_NOT_FOUND',
+            });
+          const pending = new Set(
+            document.suggestions
+              .filter((item) => item && item.status === 'pending')
+              .map((item) => String(item.id)),
+          );
+          // Another window may have accepted or rejected some listed items.
+          // Only the still-pending remainder can be accepted; conflicts stay
+          // for an explicit review in the document.
+          actionableIds = suggestionIds.filter((id) => pending.has(id));
+        }
+        if (actionableIds.length === 0)
+          throw Object.assign(new Error('No pending suggestions'), {
+            code: 'SUGGESTION_CONFLICT',
+          });
+        const decisions = actionableIds.map((suggestionId: string) => ({
+          docId,
+          // Card JSON carries ids as strings; the store keys them as integers.
+          suggestionId: /^\d+$/.test(suggestionId) ? Number(suggestionId) : suggestionId,
+          decision: 'accept' as const,
+          // Deterministic per card and suggestion, so a retried action replays
+          // instead of deciding twice.
+          operationId: `cospace-review:${proposal.cardId}:${suggestionId}`.slice(0, 200),
+        }));
+        const result = await space.decideBatch(decisions);
+        if (Array.isArray(result) && result.length > 0) {
+          const results = result as Array<{ status?: unknown }>;
+          acceptedCount = results.filter((item) => item && item.status === 'accepted').length;
+          failedCount = results.filter(
+            (item) => item && item.status !== 'accepted' && item.status !== 'already_decided',
+          ).length;
+        } else {
+          acceptedCount = decisions.length;
+          failedCount = 0;
+        }
+      } catch {
+        acceptedCount = 0;
+        failedCount = suggestionIds.length;
       }
-      const phase = failed.length === 0 ? 'accepted' : 'failed';
+      const phase = failedCount === 0 ? 'accepted' : 'failed';
       const decision = {
         cardId: proposal.cardId,
         action: REVIEW_CARD_ACTION,
         phase,
-        data: { docId, accepted: accepted.length, failed: failed.length },
+        data: { docId, accepted: acceptedCount, failed: failedCount },
       };
       record(agent, decision);
       return { status: 'settled', decision };
