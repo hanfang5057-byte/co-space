@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { DEFAULT_DSH_LATEST_URL, fetchLatestDshVersion } from './dsh-version.ts';
 import type { SiteCopy } from './copy.tsx';
 import { SITE_COPY } from './copy.tsx';
@@ -24,6 +24,8 @@ const DSH_INSTALL_COMMAND = 'dsh plugin add dsh-plugin-space@0.3.7';
 const CHROME_WEB_STORE_URL =
   'https://chromewebstore.google.com/detail/cospace-%C2%B7-ai-document-wor/jockepmekohomfpoeckifgcmigffigak';
 const EXTENSION_RELEASES_URL = 'https://github.com/hanfang5057-byte/co-space/releases';
+const REPOSITORY_URL = 'https://github.com/hanfang5057-byte/co-space';
+const ISSUES_URL = `${REPOSITORY_URL}/issues`;
 
 /** Version parsed from the fallback command, used when no build version is passed. */
 const DSH_PLUGIN_VERSION = /@([^\s]+)$/.exec(DSH_INSTALL_COMMAND)?.[1] ?? '0.3.3';
@@ -33,46 +35,248 @@ const DSH_LATEST_URL =
     ? DEFAULT_DSH_LATEST_URL
     : __COSPACE_DSH_LATEST_URL__;
 
+function ArrowRightIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 18 18"
+      fill="none"
+    >
+      <path
+        d="M3 9h12M10 4l5 5-5 5"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function CheckIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+    >
+      <circle cx="7" cy="7" r="6" stroke="currentColor" strokeWidth="1" />
+      <path
+        d="M4 7l2 2 4-4"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function CrossIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+    >
+      <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CopyIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+    >
+      <rect x="4.5" y="4.5" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.2" />
+      <path
+        d="M9.5 4.5V3.4A1.4 1.4 0 0 0 8.1 2H3.4A1.4 1.4 0 0 0 2 3.4v4.7a1.4 1.4 0 0 0 1.4 1.4h1.1"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function MenuIcon() {
+  return (
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22" fill="none">
+      <path
+        d="M3 6h16M3 11h16M3 16h10"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 function Brand({ href }: { href: string }) {
   return (
     <a className="brand" href={href}>
-      <img src="/assets/cospace-icon.svg" alt="" />
+      <img src="/assets/cospace-icon.svg" alt="" width="36" height="36" />
       <span>CoSpace</span>
     </a>
   );
 }
 
-function Footer({ lang = 'zh', privacy = false }: { lang?: Lang; privacy?: boolean }) {
+function LangSwitch({ lang }: { lang: Lang }) {
   const t = SITE_COPY[lang];
   return (
-    <footer className="foot">
-      <div className="foot-inner">
+    <a
+      className="lang-switch"
+      href={lang === 'zh' ? '/en/' : '/'}
+      hrefLang={t.lang.hreflang}
+      lang={t.lang.hreflang}
+      aria-label={t.lang.aria}
+    >
+      {t.lang.label}
+    </a>
+  );
+}
+
+function SiteHeader({ lang = 'zh', privacy = false }: { lang?: Lang; privacy?: boolean }) {
+  const t = SITE_COPY[lang];
+  const privacyLinks = [
+    { href: '/', label: '返回首页' },
+    { href: ISSUES_URL, label: '联系支持', external: true },
+  ] as const;
+  const productLinks = [
+    { href: '#why', label: t.nav.why },
+    { href: '#use', label: t.nav.use },
+    { href: '#install', label: t.nav.install },
+    { href: REPOSITORY_URL, label: t.nav.github, external: true },
+  ] as const;
+  const links = privacy ? privacyLinks : productLinks;
+  return (
+    <header className="site-header">
+      <div className="shell site-header__inner">
         <Brand href={privacy ? '/' : '#top'} />
-        <span className="foot-note">{t.footer.note}</span>
-        {!privacy && (
-          <div className="foot-links">
-            <a href="/privacy/browser-extension/">{t.footer.privacy}</a>
-            <a href="https://github.com/hanfang5057-byte/co-space" target="_blank" rel="noreferrer">
-              {t.footer.github}
-            </a>
+        <nav className="site-nav" aria-label={privacy ? '主导航' : t.nav.aria}>
+          {links.map((link) => (
             <a
-              href="https://www.npmjs.com/package/dsh-plugin-space"
-              target="_blank"
-              rel="noreferrer"
+              key={link.href}
+              href={link.href}
+              {...('external' in link && link.external
+                ? { target: '_blank', rel: 'noreferrer' }
+                : {})}
             >
-              {t.footer.npm}
+              {link.label}
             </a>
-            <a
-              href="https://github.com/hanfang5057-byte/co-space/blob/main/LICENSE"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t.footer.license}
+          ))}
+        </nav>
+        <div className="site-header__actions">
+          {!privacy && <LangSwitch lang={lang} />}
+          {!privacy && (
+            <a className="site-header__cta" href="#install">
+              {t.nav.cta}
+              <ArrowRightIcon className="button__icon" />
             </a>
-          </div>
-        )}
+          )}
+          {!privacy && (
+            <a className="site-header__install" href="#install">
+              {t.nav.installShort}
+            </a>
+          )}
+          <details className="site-menu">
+            <summary aria-label={privacy ? '打开导航菜单' : t.nav.menu}>
+              <MenuIcon />
+            </summary>
+            <div className="site-menu__panel">
+              {links.map((link) => (
+                <a
+                  key={`menu-${link.href}`}
+                  href={link.href}
+                  {...('external' in link && link.external
+                    ? { target: '_blank', rel: 'noreferrer' }
+                    : {})}
+                >
+                  {link.label}
+                </a>
+              ))}
+              {!privacy && <LangSwitch lang={lang} />}
+            </div>
+          </details>
+        </div>
       </div>
-    </footer>
+    </header>
+  );
+}
+
+function HeroProof({ proof }: { proof: SiteCopy['hero']['proof'] }) {
+  return (
+    <div className="hero__visual" aria-hidden="true">
+      <div className="proof-wrap">
+        <div className="proof">
+          <div className="proof__content">
+            <div className="proof__meta">
+              <span className="proof__label">{proof.label}</span>
+              <span className="proof__index">{proof.index}</span>
+            </div>
+            <span className="proof__rule" />
+            <div className="proof__title-block">
+              <p className="proof__title">{proof.title}</p>
+              <p className="proof__meta-line">{proof.meta}</p>
+            </div>
+            <p className="proof__section">{proof.section}</p>
+            <div className="proof__diff">
+              <del className="proof__old">{proof.before}</del>
+              <ins className="proof__new">{proof.after}</ins>
+            </div>
+            <p className="proof__reason">{proof.reason}</p>
+          </div>
+          <div className="proof__decision">
+            <span className="proof__rule" />
+            <div className="proof__decision-meta">
+              <span className="proof__label">{proof.decision}</span>
+              <span className="proof__index">{proof.decisionIndex}</span>
+            </div>
+            <div className="proof__actions">
+              <span className="proof__button proof__button--reject">
+                <CrossIcon />
+                {proof.reject}
+              </span>
+              <span className="proof__button proof__button--accept">
+                <CheckIcon />
+                {proof.accept}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Ticker({ desktop, mobile }: { desktop: readonly string[]; mobile: readonly string[] }) {
+  const render = (items: readonly string[]) =>
+    items.map((item, index) => (
+      <Fragment key={item}>
+        {index > 0 && <span className="ticker__dot" />}
+        <span className="ticker__item">{item}</span>
+      </Fragment>
+    ));
+  return (
+    <div className="ticker" aria-hidden="true">
+      <div className="shell ticker__inner ticker__desktop">{render(desktop)}</div>
+      <div className="shell ticker__inner ticker__mobile">{render(mobile)}</div>
+    </div>
   );
 }
 
@@ -89,24 +293,65 @@ function CopyButton({ command, labels }: { command: string; labels: SiteCopy['co
   }
   return (
     <button className="copy" type="button" onClick={() => void copy()}>
+      <CopyIcon />
       {label}
     </button>
   );
 }
 
-/** Link to the same page in the other language. */
-function LangSwitch({ lang }: { lang: Lang }) {
+function FeatureList({ items }: { items: readonly string[] }) {
+  return (
+    <ul className="install-features features" role="list">
+      {items.map((item) => (
+        <li key={item}>
+          <CheckIcon className="check-icon" />
+          <span>{item}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SiteFooter({ lang = 'zh', privacy = false }: { lang?: Lang; privacy?: boolean }) {
   const t = SITE_COPY[lang];
   return (
-    <a
-      className="lang-switch"
-      href={lang === 'zh' ? '/en/' : '/'}
-      hrefLang={t.lang.hreflang}
-      lang={t.lang.hreflang}
-      aria-label={t.lang.aria}
-    >
-      {t.lang.label}
-    </a>
+    <footer className="site-footer">
+      <div className="shell site-footer__inner">
+        <div className="site-footer__top">
+          <div className="site-footer__brand">
+            <Brand href={privacy ? '/' : '#top'} />
+            <p className="site-footer__tagline">{t.footer.tagline}</p>
+            <p className="site-footer__blurb">{t.footer.blurb}</p>
+          </div>
+          <nav className="site-footer__links" aria-label={t.nav.aria}>
+            {t.footer.groups.map((group) => (
+              <div className="site-footer__group" key={group.title}>
+                <p className="site-footer__group-title">{group.title}</p>
+                {group.links.map((link) => (
+                  <a
+                    key={link.label}
+                    href={privacy && link.href.startsWith('#') ? `/${link.href}` : link.href}
+                    {...(link.href.startsWith('http')
+                      ? { target: '_blank', rel: 'noreferrer' }
+                      : {})}
+                  >
+                    {link.label}
+                  </a>
+                ))}
+              </div>
+            ))}
+          </nav>
+        </div>
+        <span className="site-footer__rule" />
+        <div className="site-footer__bottom">
+          <p>{t.footer.copyright}</p>
+          <p className="site-footer__colophon">{t.footer.colophon}</p>
+        </div>
+        <p className="site-footer__ghost" aria-hidden="true">
+          CoSpace
+        </p>
+      </div>
+    </footer>
   );
 }
 
@@ -118,12 +363,6 @@ export function SiteApp({
   version?: string;
 }) {
   const t = SITE_COPY[lang];
-  const slides = t.hero.slides;
-  const [activeSlide, setActiveSlide] = useState(0);
-  const slide = slides[activeSlide] ?? slides[0];
-  const showSlide = (index: number): void => {
-    setActiveSlide((index + slides.length) % slides.length);
-  };
   const [liveVersion, setLiveVersion] = useState(version);
   useEffect(() => {
     if (!DSH_LATEST_URL) return;
@@ -138,206 +377,256 @@ export function SiteApp({
   // Kept out of the sync pattern on purpose: the page supplies the build
   // fallback and refreshes the version from the registry at runtime.
   const command = ['dsh plugin add', `dsh-plugin-space@${liveVersion}`].join(' ');
+  const screenshot = `/assets/extension-workbench-${lang}.png`;
   return (
     <>
       <a className="skip" href="#install">
         {t.skip}
       </a>
-      <header className="bar">
-        <div className="bar-sticky">
-          <div className="bar-inner">
-            <Brand href="#top" />
-            <nav aria-label={t.nav.aria}>
-              <a href="#install">{t.nav.install}</a>
-              <a href="#use">{t.nav.use}</a>
-              <a
-                href="https://github.com/hanfang5057-byte/co-space"
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t.nav.github}
-                <span aria-hidden="true">&#8599;</span>
-              </a>
-            </nav>
-            <div className="bar-actions">
-              <LangSwitch lang={lang} />
-              <a className="bar-cta" href="#dsh">
-                {t.nav.cta}
-              </a>
-            </div>
-          </div>
-          <span className="bar-shadow" aria-hidden="true" />
-        </div>
-      </header>
-
+      <SiteHeader lang={lang} />
       <main id="top">
         <section className="hero">
-          <p className="tag">{t.hero.tag}</p>
-          <h1>{t.hero.title}</h1>
-          <p className="lead">{t.hero.lead}</p>
-          <div className="cta-row">
-            <a className="btn primary" href="#dsh">
-              {t.hero.primary}
-            </a>
-            <a className="btn ghost" href="#browser-extension">
-              {t.hero.secondary}
-            </a>
-          </div>
-          <ul className="trust" role="list">
-            {t.hero.trust.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-          <figure
-            className="shot carousel"
-            aria-roledescription="carousel"
-            aria-label={t.hero.carousel.label}
-          >
-            <div className="carousel-frame">
-              <img key={slide.image} src={slide.image} width="1280" height="800" alt={slide.alt} />
-              <button
-                type="button"
-                className="carousel-nav carousel-prev"
-                aria-label={t.hero.carousel.previous}
-                onClick={() => showSlide(activeSlide - 1)}
-              >
-                <span aria-hidden="true">&#8249;</span>
-              </button>
-              <button
-                type="button"
-                className="carousel-nav carousel-next"
-                aria-label={t.hero.carousel.next}
-                onClick={() => showSlide(activeSlide + 1)}
-              >
-                <span aria-hidden="true">&#8250;</span>
-              </button>
-            </div>
-            <figcaption>
-              <span className="carousel-caption">{slide.caption}</span>
-              <div className="carousel-meta">
-                <span className="carousel-count" aria-live="polite">
-                  {String(activeSlide + 1).padStart(2, '0')} /{' '}
-                  {String(slides.length).padStart(2, '0')}
-                </span>
-                <div className="carousel-dots" role="group" aria-label={t.hero.carousel.label}>
-                  {slides.map((item, index) => (
-                    <button
-                      key={item.image}
-                      type="button"
-                      className="carousel-dot"
-                      aria-label={`${t.hero.carousel.goTo} ${index + 1}`}
-                      aria-current={index === activeSlide ? 'true' : undefined}
-                      onClick={() => showSlide(index)}
-                    />
-                  ))}
-                </div>
-                <a className="zoom" href={slide.image} target="_blank" rel="noreferrer">
-                  {t.hero.fullSize}
-                  <span aria-hidden="true">&#8599;</span>
+          <div className="shell hero__grid">
+            <div className="hero__copy">
+              <p className="hero__eyebrow">
+                <span className="signal-dot" aria-hidden="true" />
+                <span>{t.hero.eyebrow}</span>
+                <span className="hero__eyebrow-index">/ {t.hero.volume}</span>
+              </p>
+              <h1 className="hero__title">{t.hero.title}</h1>
+              <p className="hero__lead">{t.hero.lead}</p>
+              <div className="cta-row hero__cta">
+                <a className="button button--paper" href="#dsh">
+                  {t.hero.primary}
+                  <ArrowRightIcon className="button__icon" />
+                </a>
+                <a className="button button--outline-light" href="#browser-extension">
+                  {t.hero.secondary}
+                  <ArrowRightIcon className="button__icon" />
                 </a>
               </div>
-            </figcaption>
-          </figure>
+              <ul className="hero__trust" role="list">
+                {t.hero.trust.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+            <HeroProof proof={t.hero.proof} />
+          </div>
+        </section>
+
+        <Ticker desktop={t.ticker.desktop} mobile={t.ticker.mobile} />
+
+        <section className="values" id="why">
+          <div className="shell values__inner">
+            <header className="values__header">
+              <div className="values__heading">
+                <p className="eyebrow">{t.values.eyebrow}</p>
+                <h2 className="values__title">{t.values.title}</h2>
+              </div>
+              <div className="values__intro">
+                <span className="values__rule" aria-hidden="true" />
+                <p>{t.values.intro}</p>
+              </div>
+            </header>
+            <div className="values__grid">
+              <article className="pillar pillar--dark">
+                <div className="pillar__top">
+                  <p className="eyebrow eyebrow--dark">{t.values.proposal.label}</p>
+                  <h3 className="pillar__title">{t.values.proposal.title}</h3>
+                  <p className="pillar__body">{t.values.proposal.body}</p>
+                </div>
+                <div className="pillar__flow" aria-hidden="true">
+                  <span className="pillar__flow-proposal">{t.values.proposal.flow[0]}</span>
+                  <span className="pillar__flow-line" />
+                  <span className="pillar__flow-decide">{t.values.proposal.flow[1]}</span>
+                  <span className="pillar__flow-line" />
+                  <span className="pillar__flow-doc">{t.values.proposal.flow[2]}</span>
+                </div>
+              </article>
+              <div className="values__stack">
+                <article className="pillar pillar--clear">
+                  <p className="eyebrow">{t.values.diffs.label}</p>
+                  <h3 className="pillar__subtitle">{t.values.diffs.title}</h3>
+                  <p className="pillar__copy">{t.values.diffs.body}</p>
+                  <p className="mini-diff">
+                    <del>{t.values.diffs.before}</del>
+                    <ArrowRightIcon className="mini-diff__arrow" />
+                    <ins>{t.values.diffs.after}</ins>
+                  </p>
+                </article>
+                <article className="pillar pillar--local">
+                  <p className="eyebrow">{t.values.local.label}</p>
+                  <h3 className="pillar__subtitle">{t.values.local.title}</h3>
+                  <p className="pillar__copy">{t.values.local.body}</p>
+                  <ul className="tag-list" role="list">
+                    {t.values.local.tags.map((tag) => (
+                      <li className="tag-item" key={tag}>
+                        {tag}
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="demo" id="use">
+          <div className="shell demo__inner">
+            <header className="demo__header">
+              <div className="demo__heading">
+                <p className="eyebrow eyebrow--dark">{t.demo.eyebrow}</p>
+                <h2 className="demo__title">{t.demo.title}</h2>
+              </div>
+              <p className="demo__intro">{t.demo.intro}</p>
+            </header>
+            <figure className="product-shot">
+              <div className="product-shot__frame">
+                <img
+                  src={screenshot}
+                  width="1280"
+                  height="800"
+                  alt={t.demo.alt}
+                  loading="lazy"
+                  decoding="async"
+                />
+              </div>
+              <figcaption className="product-shot__caption">
+                <span>{t.demo.caption}</span>
+                <span className="product-shot__meta">{t.demo.meta}</span>
+              </figcaption>
+            </figure>
+            <ol className="steps demo__steps" role="list">
+              {t.demo.steps.map((step, index) => (
+                <li className="step" key={step.title}>
+                  <span className="step__rule" />
+                  <span className="step__number">{String(index + 1).padStart(2, '0')}</span>
+                  <h3 className="step__title">{step.title}</h3>
+                  <p className="step__body">{step.body}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
         </section>
 
         <section className="install" id="install" tabIndex={-1}>
-          <header className="section-head">
-            <h2>{t.install.heading}</h2>
-            <p>{t.install.sub}</p>
-          </header>
-          <div className="cards">
-            <article className="card" id="dsh">
-              <div className="card-head">
-                <span className="mark">{t.install.dsh.mark}</span>
+          <div className="shell install__inner">
+            <header className="install__header">
+              <div className="install__heading">
+                <p className="eyebrow">{t.install.eyebrow}</p>
+                <h2 className="install__title">{t.install.title}</h2>
               </div>
-              <h3>{t.install.dsh.title}</h3>
-              <p className="card-lead">{t.install.dsh.lead}</p>
-              <ol className="steps" role="list">
-                {t.install.dsh.steps.map((step, index) => (
-                  <li key={index}>{step}</li>
-                ))}
-              </ol>
-              <ul className="features" role="list">
-                {t.install.dsh.features.map((feature) => (
-                  <li key={feature}>{feature}</li>
-                ))}
-              </ul>
-              <p className="field-label">{t.install.dsh.commandLabel}</p>
-              <div className="command">
-                <code>
-                  <span>dsh plugin add </span>
-                  <span>{`dsh-plugin-space@${liveVersion}`}</span>
-                </code>
-                <CopyButton command={command} labels={t.copy} />
-              </div>
-              <p className="note">{t.install.dsh.supportNote}</p>
-            </article>
-            <article className="card" id="browser-extension">
-              <div className="card-head">
-                <span className="mark">{t.install.browser.mark}</span>
-                <span className="badge">{t.install.browser.badge}</span>
-              </div>
-              <h3>{t.install.browser.title}</h3>
-              <p className="card-lead">{t.install.browser.lead}</p>
-              <p className="field-label">{t.install.browser.storesLabel}</p>
-              <div className="store-list">
-                <a
-                  className="btn primary store-btn"
-                  href={CHROME_WEB_STORE_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {t.install.browser.installLabel}
-                  <span aria-hidden="true">&#8599;</span>
-                </a>
-                <div className="store-row">
-                  <span className="store-name">{t.install.browser.edgeLabel}</span>
-                  <span className="store-state">{t.install.browser.edgeState}</span>
+              <p className="install__intro">{t.install.intro}</p>
+            </header>
+            <div className="install__grid">
+              <article className="install-card install-card--dark" id="dsh">
+                <div className="install-card__intro">
+                  <div className="install-card__label-row">
+                    <span className="install-card__label mark">{t.install.dsh.label}</span>
+                    <span className="install-card__version">{`v${liveVersion}`}</span>
+                  </div>
+                  <h3 className="install-card__title">{t.install.dsh.title}</h3>
+                  <p className="install-card__copy">{t.install.dsh.lead}</p>
                 </div>
-              </div>
-              <ul className="features" role="list">
-                {t.install.browser.features.map((feature) => (
-                  <li key={feature}>{feature}</li>
-                ))}
-              </ul>
-              <p className="note zip-fallback">
-                <a href={EXTENSION_RELEASES_URL} target="_blank" rel="noreferrer">
-                  {t.install.browser.zipLabel}
-                </a>
-              </p>
-            </article>
+                <FeatureList items={t.install.dsh.features} />
+                <div className="install-card__bottom">
+                  <div className="command">
+                    <code>
+                      <span>dsh plugin add </span>
+                      <span>{`dsh-plugin-space@${liveVersion}`}</span>
+                    </code>
+                    <CopyButton command={command} labels={t.copy} />
+                  </div>
+                  <p className="note">{t.install.dsh.support}</p>
+                </div>
+              </article>
+              <article className="install-card install-card--light" id="browser-extension">
+                <div className="install-card__intro">
+                  <div className="install-card__label-row">
+                    <span className="install-card__label mark">{t.install.browser.label}</span>
+                    <span className="badge">{t.install.browser.badge}</span>
+                  </div>
+                  <h3 className="install-card__title">{t.install.browser.title}</h3>
+                  <p className="install-card__copy">{t.install.browser.lead}</p>
+                </div>
+                <FeatureList items={t.install.browser.features} />
+                <div className="install-card__bottom">
+                  <a
+                    className="button button--blue store-btn"
+                    href={CHROME_WEB_STORE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t.install.browser.install}
+                    <ArrowRightIcon className="button__icon" />
+                  </a>
+                  <div className="install-links store-row">
+                    <span className="install-links__edge">
+                      {t.install.browser.edge} · {t.install.browser.edgeState}
+                    </span>
+                    <p className="zip-fallback">
+                      <a href={EXTENSION_RELEASES_URL} target="_blank" rel="noreferrer">
+                        {t.install.browser.zip}
+                      </a>
+                    </p>
+                  </div>
+                </div>
+              </article>
+            </div>
           </div>
         </section>
 
-        <section className="use" id="use">
-          <header className="section-head">
-            <h2>{t.use.heading}</h2>
-          </header>
-          <ol className="flow" role="list">
-            {t.use.steps.map((step, index) => (
-              <li key={step.title}>
-                <span>{String(index + 1).padStart(2, '0')}</span>
-                <h3>{step.title}</h3>
-                <p>{step.body}</p>
-              </li>
-            ))}
-          </ol>
-          <figure className="demo">
-            <div className="demo-doc" aria-hidden="true">
-              <p className="demo-line">
-                <del>{t.use.demoBefore}</del> <ins>{t.use.demoAfter}</ins>
-              </p>
-              <div className="demo-actions">
-                <span className="chip primary">{t.use.demoKeep}</span>
-                <span className="chip">{t.use.demoReject}</span>
-              </div>
+        <section className="faq" id="faq">
+          <div className="shell faq__grid">
+            <div className="faq__intro">
+              <p className="eyebrow">{t.faq.eyebrow}</p>
+              <h2 className="faq__title">{t.faq.title}</h2>
+              <p className="faq__lead">{t.faq.intro}</p>
+              <a className="faq__link" href={REPOSITORY_URL} target="_blank" rel="noreferrer">
+                {t.faq.link}
+              </a>
             </div>
-            <figcaption>{t.use.demoCaption}</figcaption>
-          </figure>
-          <p className="privacy">{t.use.privacyNote}</p>
+            <div className="faq-list">
+              {t.faq.items.map((item, index) => (
+                <article className="faq-item" key={item.q}>
+                  <div className="faq-item__question-row">
+                    <span className="faq-item__num">{String(index + 1).padStart(2, '0')}</span>
+                    <h3 className="faq-item__question">
+                      <span className="desktop-only">{item.q}</span>
+                      <span className="mobile-only">{item.shortQ ?? item.q}</span>
+                    </h3>
+                  </div>
+                  <p className="faq-item__answer">{item.a}</p>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="final-cta">
+          <span className="final-cta__watermark" aria-hidden="true">
+            {lang === 'zh' ? '定' : 'Decide'}
+          </span>
+          <div className="shell final-cta__inner">
+            <p className="final-cta__eyebrow">{t.cta.eyebrow}</p>
+            <h2 className="final-cta__title">{t.cta.title}</h2>
+            <p className="final-cta__sub">{t.cta.sub}</p>
+            <div className="cta-row final-cta__buttons">
+              <a className="button button--paper" href="#dsh">
+                {t.cta.primary}
+                <ArrowRightIcon className="button__icon" />
+              </a>
+              <a className="button button--outline-light" href="#browser-extension">
+                {t.cta.secondary}
+                <ArrowRightIcon className="button__icon" />
+              </a>
+            </div>
+            <p className="final-cta__trust">{t.cta.trust.join('   /   ')}</p>
+          </div>
         </section>
       </main>
-      <Footer lang={lang} />
+      <SiteFooter lang={lang} />
     </>
   );
 }
@@ -345,24 +634,7 @@ export function SiteApp({
 export function PrivacyPage() {
   return (
     <>
-      <header className="bar">
-        <div className="bar-sticky">
-          <div className="bar-inner">
-            <Brand href="/" />
-            <nav aria-label="主导航">
-              <a href="/">返回首页</a>
-              <a
-                href="https://github.com/hanfang5057-byte/co-space/issues"
-                target="_blank"
-                rel="noreferrer"
-              >
-                联系支持
-              </a>
-            </nav>
-          </div>
-          <span className="bar-shadow" aria-hidden="true" />
-        </div>
-      </header>
+      <SiteHeader privacy />
       <main className="privacy-page">
         <p className="tag">隐私与数据</p>
         <h1>CoSpace 隐私说明 / Privacy Notice</h1>
@@ -563,7 +835,7 @@ export function PrivacyPage() {
           </p>
         </article>
       </main>
-      <Footer privacy />
+      <SiteFooter privacy />
     </>
   );
 }

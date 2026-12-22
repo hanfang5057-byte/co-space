@@ -23,7 +23,7 @@ const DEFAULT_PORT = 4173;
 const LIVE_RELOAD_PATH = '/__dev_site/events';
 const IGNORED_SEGMENTS = new Set(['node_modules', 'dist', '.git']);
 const SOURCE_EXTENSIONS =
-  /\.(?:ts|tsx|mts|cts|js|mjs|cjs|jsx|css|html|json|svg|png|webp|jpe?g|ico|sh|ps1|txt)$/i;
+  /\.(?:ts|tsx|mts|cts|js|mjs|cjs|jsx|css|html|json|svg|png|webp|jpe?g|ico|sh|ps1|txt|woff2)$/i;
 const WATCH_PREFIXES = ['apps/site', 'assets', 'install', 'packages/brand'];
 const WATCH_FILES = new Set([
   'release/npm-version.json',
@@ -152,6 +152,8 @@ function contentType(filePath: string): string {
       return 'image/jpeg';
     case '.webp':
       return 'image/webp';
+    case '.woff2':
+      return 'font/woff2';
     case '.ico':
       return 'image/x-icon';
     case '.txt':

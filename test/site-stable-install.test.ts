@@ -291,18 +291,61 @@ test('site links the published Chrome Web Store listing in both languages', asyn
   for (const page of Object.values(html)) {
     const anchor = new RegExp(`<a[^>]*href="${storeUrl}"[^>]*>`).exec(page)?.[0];
     assert.ok(anchor, 'Chrome Web Store link is missing');
-    assert.match(anchor, /class="btn primary store-btn"/u);
+    assert.match(anchor, /class="[^"]*\bstore-btn\b[^"]*"/u);
     assert.match(anchor, /target="_blank"/u);
     assert.match(anchor, /rel="noreferrer"/u);
     assert.doesNotMatch(page, /两个商店都在审核中|Both stores are still reviewing/u);
   }
-  assert.match(html.zh, /Chrome 应用商店已上架/u);
-  assert.match(html.en, /Available on Chrome Web Store/u);
+  assert.match(html.zh, /Chrome 已上架/u);
+  assert.match(html.en, /Available on Chrome/u);
   assert.match(html.zh, /Microsoft Edge 应用商店/u);
   assert.match(html.zh, /审核中/u);
   assert.match(html.en, /Microsoft Edge Add-ons/u);
   assert.match(html.en, /Under review/u);
   assert.doesNotMatch(html.zh, /浏览器插件/u);
+});
+
+test('built site leads with both install paths and the existing brand logo', async () => {
+  const { html } = await ensureFixtureSite();
+  for (const page of Object.values(html)) {
+    assert.match(page, /<img[^>]+src="\/assets\/cospace-icon\.svg"/u);
+    assert.match(page, /<a(?=[^>]*href="#dsh")(?=[^>]*class="[^"]*button--paper)[^>]*>/u);
+    assert.match(
+      page,
+      /<a(?=[^>]*href="#browser-extension")(?=[^>]*class="[^"]*button--outline-light)[^>]*>/u,
+    );
+    assert.doesNotMatch(page, /class="[^"]*carousel/u);
+  }
+  assert.match(
+    html.zh,
+    /<h1[^>]*class="hero__title"[^>]*>[\s\S]*?AI 起草。[\s\S]*?定稿[\s\S]*?<\/h1>/u,
+  );
+  assert.match(html.zh, /两种入口，[\s\S]*?同一种掌控。/u);
+  assert.match(
+    html.en,
+    /<h1[^>]*class="hero__title"[^>]*>[\s\S]*?AI drafts\.[\s\S]*?<em[^>]*>decide<\/em>/u,
+  );
+});
+
+test('built site self-hosts its display and body fonts', async () => {
+  const { directory, html } = await ensureFixtureSite();
+  for (const font of [
+    'noto-serif-sc-700-900.woff2',
+    'noto-sans-sc-400-600.woff2',
+    'jetbrains-mono-400-700.woff2',
+  ]) {
+    assert.equal(existsSync(path.join(directory, 'fonts', font)), true, font);
+  }
+  for (const page of Object.values(html)) {
+    assert.match(
+      page,
+      /<link[^>]+rel="preload"[^>]+href="\/fonts\/noto-serif-sc-700-900\.woff2"[^>]*>/u,
+    );
+    assert.match(
+      page,
+      /<link[^>]+rel="preload"[^>]+href="\/fonts\/noto-sans-sc-400-600\.woff2"[^>]*>/u,
+    );
+  }
 });
 
 test('built site release record binds commit, scripts and Companion versions', async (t) => {
@@ -506,7 +549,7 @@ test(
                     text: link.textContent?.trim() ?? '',
                     zipHref: zip?.href ?? '',
                     zipText: zip?.textContent?.trim() ?? '',
-                    mark: card.querySelector('.mark')?.textContent ?? '',
+                    mark: card.querySelector('.mark')?.textContent?.replace(/\\s+/g, ' ').trim() ?? '',
                     edge: card.querySelector('.store-row')?.textContent?.replace(/\\s+/g, ' ').trim() ?? '',
                     features: card.querySelectorAll('.features li').length,
                     steps: card.querySelectorAll('.steps, .guide, pre').length,
@@ -532,7 +575,7 @@ test(
             assert.equal(browserCard.href, storeUrl);
             assert.equal(browserCard.target, '_blank');
             assert.equal(browserCard.rel, 'noreferrer');
-            assert.equal(browserCard.mark, language === 'zh' ? '浏览器扩展' : 'Browser extension');
+            assert.equal(browserCard.mark, 'BROWSER EXTENSION / 02');
             assert.match(
               browserCard.text,
               language === 'zh' ? /从 Chrome 应用商店安装/u : /Install from Chrome Web Store/u,
@@ -561,96 +604,21 @@ test(
   },
 );
 
-test(
-  'built site carousel switches between three localized screenshots',
-  {
-    skip: siteChrome
-      ? false
-      : 'Set COSPACE_E2E_CHROME or CHROME_BIN to Chrome or Chromium to verify the built site',
-    timeout: 120_000,
-  },
-  async () => {
-    if (!siteChrome) throw new Error('A Chromium executable is unavailable');
-    const { directory } = await ensureBuiltSite();
-    await withStaticSite(directory, async (base) => {
-      await withSiteBrowser(base, async (browserPort) => {
-        for (const language of ['zh', 'en'] as const) {
-          const pageUrl = language === 'zh' ? `${base}/` : `${base}/en/`;
-          const debuggerUrl = await openTab(browserPort, pageUrl);
-          const releaseFocus = await focusPage(debuggerUrl);
-          const evaluate = (expression: string) => evaluatePage({ debuggerUrl }, expression);
-          const state = () =>
-            evaluate(`
-              JSON.stringify((() => {
-                const figure = document.querySelector('.shot.carousel');
-                const image = figure?.querySelector('.carousel-frame img');
-                const active = figure?.querySelector('.carousel-dot[aria-current="true"]');
-                return {
-                  src: image?.getAttribute('src') ?? '',
-                  alt: image?.getAttribute('alt') ?? '',
-                  caption: figure?.querySelector('.carousel-caption')?.textContent ?? '',
-                  count: figure?.querySelector('.carousel-count')?.textContent?.replace(/\\s+/g, ' ').trim() ?? '',
-                  dots: figure?.querySelectorAll('.carousel-dot').length ?? 0,
-                  active: active ? [...figure.querySelectorAll('.carousel-dot')].indexOf(active) : -1,
-                };
-              })())
-            `);
-          try {
-            await until(
-              async () =>
-                (await evaluate('String(Boolean(document.querySelector(".shot.carousel")))')) ===
-                'true',
-              'built site carousel did not hydrate',
-            );
-            const first = JSON.parse(await state()) as {
-              src: string;
-              alt: string;
-              caption: string;
-              count: string;
-              dots: number;
-              active: number;
-            };
-            assert.equal(first.src, `/assets/extension-workbench-${language}.png`);
-            assert.ok(first.alt.length > 0);
-            assert.equal(first.count, '01 / 03');
-            assert.equal(first.dots, 3);
-            assert.equal(first.active, 0);
-            await evaluate('document.querySelector(".carousel-next").click(); "clicked"');
-            await until(async () => {
-              const next = JSON.parse(await state()) as { src: string };
-              return next.src === `/assets/extension-library-${language}.png` ? true : undefined;
-            }, `${language} carousel did not advance to the library screenshot`);
-            const second = JSON.parse(await state()) as {
-              caption: string;
-              count: string;
-              active: number;
-            };
-            assert.notEqual(second.caption, first.caption);
-            assert.equal(second.count, '02 / 03');
-            assert.equal(second.active, 1);
-            await evaluate('document.querySelector(".carousel-next").click(); "clicked"');
-            await until(async () => {
-              const next = JSON.parse(await state()) as { src: string };
-              return next.src === `/assets/extension-backup-${language}.png` ? true : undefined;
-            }, `${language} carousel did not advance to the backup screenshot`);
-            await evaluate('document.querySelector(".carousel-next").click(); "clicked"');
-            await until(async () => {
-              const next = JSON.parse(await state()) as { src: string };
-              return next.src === `/assets/extension-workbench-${language}.png` ? true : undefined;
-            }, `${language} carousel did not wrap around`);
-            await evaluate('document.querySelector(".carousel-prev").click(); "clicked"');
-            await until(async () => {
-              const next = JSON.parse(await state()) as { src: string };
-              return next.src === `/assets/extension-backup-${language}.png` ? true : undefined;
-            }, `${language} carousel previous did not wrap around`);
-          } finally {
-            releaseFocus();
-          }
-        }
-      });
-    });
-  },
-);
+test('built site shows the localized workbench screenshot without the retired carousel', async () => {
+  const { html } = await ensureFixtureSite();
+  for (const language of ['zh', 'en'] as const) {
+    const page = html[language];
+    assert.match(
+      page,
+      new RegExp(
+        `<figure[^>]*class="[^"]*product-shot[^"]*"[^>]*>[\\s\\S]*?<img[^>]*src="/assets/extension-workbench-${language}\\.png"`,
+      ),
+    );
+    assert.match(page, /<img[^>]*width="1280"[^>]*height="800"/u);
+    assert.match(page, /loading="lazy"/u);
+    assert.doesNotMatch(page, /shot carousel|carousel-dot|carousel-next|carousel-prev/u);
+  }
+});
 
 test(
   'built site resolves the latest stable DSH version from the registry at runtime',

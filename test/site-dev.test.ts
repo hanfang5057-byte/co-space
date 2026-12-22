@@ -76,6 +76,7 @@ test('dev:site watches only site build inputs', () => {
     'apps/site/Site.tsx',
     'apps/site/styles.css',
     'apps/site/index.html',
+    'apps/site/fonts/noto-serif-sc-700-900.woff2',
     'apps/site/downloads/browser-companion/latest.txt',
     'assets/extension-workbench-zh.png',
     'install/install.sh',
@@ -247,7 +248,7 @@ test(
       const base = serving[1];
       assert.ok(base);
       await waitFor(/Built static site/u);
-      let page = await waitForPage(base, /选择你的入口/u);
+      let page = await waitForPage(base, /两种入口，/u);
       assert.equal(page.status, 200);
       assert.equal(await readFile(releaseSentinel, 'utf8'), 'release candidate sentinel');
 
@@ -257,7 +258,7 @@ test(
       await waitFor(/Build failed/u);
       page = await fetchPage(base);
       assert.equal(page.status, 200);
-      assert.match(page.text, /选择你的入口/u);
+      assert.match(page.text, /两种入口，/u);
 
       const copySource = path.join(fixture, 'apps/site/copy.tsx');
       const originalCopy = await readFile(copySource, 'utf8');

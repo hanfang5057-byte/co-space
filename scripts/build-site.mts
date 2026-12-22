@@ -267,6 +267,7 @@ await mkdir(path.join(output, 'assets'), { recursive: true });
 await mkdir(path.join(output, 'privacy/browser-extension'), { recursive: true });
 await Promise.all([
   cp(path.join(root, 'apps/site/styles.css'), path.join(output, 'styles.css')),
+  cp(path.join(root, 'apps/site/fonts'), path.join(output, 'fonts'), { recursive: true }),
   cp(path.join(root, brand.icon), path.join(output, 'assets/cospace-icon.svg')),
   cp(
     path.join(root, 'assets/extension-workbench-zh.png'),
