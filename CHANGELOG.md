@@ -4,7 +4,16 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+## DSH 0.4.0, Browser extension 0.1.10 and Companion 0.3.8
+
+- DSH users on older hosts should upgrade DSH before installing the plugin. Stay on plugin 0.3.7 if the host cannot yet be upgraded.
+- Browser extension 0.1.10 improves dark-mode contrast and keeps the popup, workbench and preview themes consistent. Development setup now distinguishes development and release Agent configurations.
+- Companion 0.3.8 checks Agent configuration against the active environment, improves native host diagnostics and hardens Windows uninstall handling.
+
+
 - Raise the DSH host floor to `0.3.0-rc.1` (including `0.3.0` and later): `engines.dsh` is now `>=0.3.0-rc.1`, and the release host policy pins `0.3.0-rc.1` as the minimum and `0.3.0-rc.4` as current. Remove the fallbacks for hosts without `ctx.get`, the unadmitted-peer fallback, and the pre-0.3.0 tool-registration signature allowance.
+## Earlier 0.3.x changes
+
 - Finish the Phase 3 persistence boundary: revisions and tree revisions are finalized before strict validation, and values that would overflow JavaScript's safe integer range now roll back atomically. The shared decoder keeps one parser with explicit historical and canonical modes, so current writes reject legacy aliases/defaults, never infer empty context, and preserve legal canonical objects across SQLite and IndexedDB round trips.
 - Close the Phase 3 domain-invariant loop: a send's recipient list is now treated as immutable history when a sent comment is deleted, delivery results such as failed or unknown no longer block later Agent processing, and replaying send completion cannot downgrade a processed comment. Both storage adapters now validate the modified domain objects strictly before writing; invalid mutations roll back with `INVALID_DOMAIN_STATE` without losing content, revision, operation replay records, or change publication.
 - Make the Review Kernel model the single owner of comment text, anchors, context, suggestion links and send/processing state. The shared domain decoder now validates both SQLite and IndexedDB records, rejects conflicting historical aliases, and normalizes legacy data on read and on the next write without a database version change. Both storage adapters pass the expanded shared contract suite; the compiler architecture gate blocks local domain type guards and unsafe assertions in the persistence boundary.
