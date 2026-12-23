@@ -1045,6 +1045,14 @@ test(
         false,
       );
       assert.equal(await page.evaluate("!!bar.querySelector('[aria-label=Divider]')"), true);
+      for (const width of [320, 600, 960, 104]) {
+        await page.evaluate(`bar.style.inlineSize='${width}px';true`);
+        await wait(`bar.clientWidth===${width} && bar.scrollWidth<=bar.clientWidth &&
+          !!bar.querySelector('[aria-label="More tools"]')===${width < 586}`);
+      }
+      await page.evaluate("tool('More tools');true");
+      await wait("!!bar.querySelector('.space-format-menu [aria-label=Undo]')");
+      await page.evaluate("tool('More tools');bar.style.inlineSize='';true");
       await page.setViewport(360, 800);
       await wait('!!bar.querySelector(\'[aria-label="More tools"]\')');
       await page.evaluate("tool('More tools');true");
@@ -1466,5 +1474,231 @@ test(
       },
       dshLinks,
     );
+  },
+);
+
+// Opt in locally. Timing varies by machine and is not a CI assertion.
+if (process.env.COSPACE_EDITOR_BENCH === '1') {
+  for (const surface of ['page', 'sidebar'] as const) {
+    test('editor performance ' + surface, { timeout: 600000 }, async () => {
+      for (const kind of ['5000', '50000', '200000', 'list', 'table']) {
+        const text =
+          kind === 'list'
+            ? '- short task item\n'.repeat(500)
+            : kind === 'table'
+              ? (
+                  '| name | value |\n| --- | --- |\n' +
+                  '| item | value |\n'.repeat(20) +
+                  '\n'
+                ).repeat(20)
+              : ('abcdefgh'.repeat(31) + '\n\n').repeat(Number(kind) / 250);
+        const entry = surfaceEntry(surface).replace(
+          'window.probeDoc = documentState;',
+          'documentState.content=' +
+            JSON.stringify('Example\n\n' + text) +
+            ';window.probeDoc = documentState;',
+        );
+        await withBrowserPage(entry, async (page) => {
+          await page.setViewport(surface === 'page' ? 1280 : 600, 850);
+          await until(
+            async () =>
+              Boolean(await page.evaluate("!!document.querySelector('.space-markdown-review')")),
+            'loaded',
+          );
+          const result = await page.evaluate(`(async()=>{
+ const frame=()=>new Promise(r=>requestAnimationFrame(r)), now=()=>performance.now(),q=s=>document.querySelector(s);
+ const open=[],close=[],input=[],command=[],long=[];
+ const observer=new PerformanceObserver(records=>{for(const entry of records.getEntries())long.push(entry.duration)});
+ observer.observe({type:'longtask'});
+ const enter=async edit=>{
+ const start=now();q('.space-mode-switch').click();
+ const target=edit?'.space-format-bar [aria-label=Link]':'.space-markdown-review';
+ for(let n=0;!q(target);n++){if(n>240)throw Error('mode change failed');await frame()}
+ await frame();
+ if(document.querySelectorAll('.ProseMirror').length!==Number(edit)||document.querySelectorAll('.space-format-bar').length!==Number(edit))throw Error('unexpected editor count');
+ return now()-start;
+ };
+ const first=await enter(true);await enter(false);
+ for(let n=0;n<20;n++){open.push(await enter(true));close.push(await enter(false))}
+ await enter(true);const el=q('.ProseMirror');el.focus();getSelection().collapse(el.querySelector('p').firstChild,0);
+ await frame();long.length=0;
+ for(let n=0;n<105;n++){
+ await frame();const start=now();
+ if(!document.execCommand('insertText',false,'X'))throw Error('input failed');
+ const sync=now()-start;
+ await frame();await frame();
+ if(n>=5){input.push(now()-start);command.push(sync)}
+ }
+ observer.disconnect();
+ if(!el.textContent.includes('X'.repeat(105))||window.__errors.length)throw Error('input mismatch');
+ const stats=values=>[.5,.95].map(p=>Math.round(values.sort((a,b)=>a-b)[Math.ceil(p*values.length)-1]*10)/10);
+ const flush=await enter(false);
+ if(!probeDoc.content.includes('X'.repeat(105)))throw Error('save mismatch');
+ return {first:Math.round(first),open:stats(open),close:stats(close),input:stats(input),command:stats(command),long:long.length,flush:Math.round(flush)};
+ })()`);
+          console.log(JSON.stringify({ surface, kind, result }));
+        });
+      }
+    });
+  }
+}
+
+for (const side of ['page', 'sidebar'] as const) {
+  test(
+    'mode changes retain the visible repeated paragraph in both directions ' + side,
+    writingOptions,
+    async () => {
+      const entry = surfaceEntry(side).replace(
+        'window.probeDoc = documentState;',
+        'documentState.content=Array.from({length:120},(_,i)=>i%4?"Repeated paragraph":"## Section").join("\\n\\n");window.probeDoc = documentState;',
+      );
+      await withBrowserPage(entry, async (page) => {
+        await page.setViewport(side === 'page' ? 1200 : 480, 740);
+        const wait = (expression: string) =>
+          until(async () => Boolean(await page.evaluate(expression)), expression);
+        await wait("document.querySelectorAll('.space-paper p').length===90");
+        await page.evaluate(`
+ window.wrap=document.querySelector('.space-paper-wrap');
+ window.edge=()=>document.querySelector('.space-format-bar')?.getBoundingClientRect().bottom??wrap.getBoundingClientRect().top;
+ window.offset=i=>wrap.querySelectorAll('.space-paper p')[i].getBoundingClientRect().top-edge();
+ window.place=i=>wrap.scrollTop+=offset(i)-5;
+ window.settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))));
+ window.flip=()=>document.querySelector('.space-mode-switch').click();place(48);settle()`);
+        for (const [index, ready] of [
+          [48, '.space-format-bar [aria-label=Bold]'],
+          [61, '.space-markdown-review p'],
+        ] as const) {
+          await page.evaluate('place(' + index + ');settle()');
+          const before = Number(await page.evaluate('offset(' + index + ')'));
+          await page.evaluate('flip();true');
+          await wait("!!document.querySelector('" + ready + "')");
+          await page.evaluate('settle()');
+          const delta = Math.abs(Number(await page.evaluate('offset(' + index + ')')) - before);
+          assert.ok(
+            delta <=
+              Number(
+                await page.evaluate(
+                  "parseFloat(getComputedStyle(wrap.querySelector('.space-paper p')).lineHeight)",
+                ),
+              ),
+            side + ' paragraph drift in px: ' + delta,
+          );
+        }
+      });
+    },
+  );
+}
+test('layout-only updates do not reparse unchanged review markdown', writingOptions, async () => {
+  const entry = surfaceEntry('page').replace(
+    "    import React from 'react';",
+    `
+ import React from 'react';
+ import MarkdownIt from 'markdown-it';
+ const original=MarkdownIt.prototype.parse;
+ window.parses=0;
+ MarkdownIt.prototype.parse=function(...args){window.parses++;return original.apply(this,args)};
+ `,
+  );
+  await withBrowserPage(entry, async (page) => {
+    await until(
+      async () =>
+        Boolean(
+          await page.evaluate(
+            "window.parses>0&&!!document.querySelector('.space-markdown-review')",
+          ),
+        ),
+      'review mounted',
+    );
+    await page.evaluate(
+      'window.settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))));settle()',
+    );
+    await page.evaluate("window.parses=0;window.dispatchEvent(new Event('resize'));settle()");
+    assert.equal(await page.evaluate('window.parses'), 0);
+  });
+});
+
+test(
+  'delayed save restores the last reading position and respects scroll limits',
+  writingOptions,
+  async () => {
+    await writingPage(
+      Array.from({ length: 120 }, (_, i) => 'Line ' + i + ' word '.repeat(12)).join('\n\n'),
+      async (page) => {
+        const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+        await page.evaluate(`window.wrap=el.closest('.space-paper-wrap');window.flip=()=>document.querySelector('.space-mode-switch').click();
+ window.settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))));
+ window.hold=true;pick('p',0);document.execCommand('insertText',false,'x');flip();true`);
+        await wait('!!window.release');
+        await page.evaluate(
+          `wrap.scrollTop+=el.querySelectorAll('p')[72].getBoundingClientRect().top-document.querySelector('.space-format-bar').getBoundingClientRect().bottom-3;window.hold=false;window.release();true`,
+        );
+        await wait("!!document.querySelector('.space-markdown-review')");
+        await page.evaluate('settle()');
+        assert.ok(
+          Number(
+            await page.evaluate(
+              "Math.abs(wrap.querySelectorAll('.space-paper p')[72].getBoundingClientRect().top-wrap.getBoundingClientRect().top-3)",
+            ),
+          ) < 3,
+        );
+        await page.evaluate('wrap.scrollTop=wrap.scrollHeight;flip();true');
+        await wait("!!document.querySelector('.space-format-bar [aria-label=Bold]')");
+        await page.evaluate('settle()');
+        assert.ok(
+          Number(await page.evaluate('wrap.scrollHeight-wrap.scrollTop-wrap.clientHeight')) <= 1,
+        );
+        await page.evaluate('wrap.scrollTop=0;flip();true');
+        await wait("!!document.querySelector('.space-markdown-review')");
+        await page.evaluate('settle()');
+        assert.equal(await page.evaluate('wrap.scrollTop'), 0);
+      },
+    );
+  },
+);
+
+test(
+  'thirty mode cycles dispose editor views and leave one working toolbar',
+  writingOptions,
+  async () => {
+    const entry = surfaceEntry('page').replace(
+      "    import React from 'react';",
+      `
+ import React from 'react';
+ import {EditorView} from '@milkdown/kit/prose/view';
+ const destroy=EditorView.prototype.destroy;
+ window.disposed=0;
+ EditorView.prototype.destroy=function(){destroy.call(this);if(this.isDestroyed)window.disposed++};
+ `,
+    );
+    await withBrowserPage(entry, async (page) => {
+      await page.setViewport(1100, 800);
+      await until(
+        async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-markdown-review')")),
+        'loaded',
+      );
+      const result = await page.evaluate(`(async()=>{
+ const frame=()=>new Promise(r=>requestAnimationFrame(r));
+ async function change(selector){
+ document.querySelector('.space-mode-switch').click();
+ for(let i=0;i<100&&!document.querySelector(selector);i++)await frame();
+ if(!document.querySelector(selector))throw Error('mode unavailable');
+ }
+ for(let i=0;i<30;i++){
+ await change('.space-format-bar [aria-label=Bold]');
+ if(document.querySelectorAll('.space-format-bar').length!==1||document.querySelectorAll('.ProseMirror').length!==1)throw Error('duplicate editing surface');
+ await change('.space-markdown-review');
+ if(document.querySelector('.space-format-bar,.ProseMirror'))throw Error('stale editing surface');
+ }
+ await change('.space-format-bar [aria-label=Bold]');
+ const el=document.querySelector('.ProseMirror');el.focus();
+ const text=el.querySelector('p').firstChild;
+ getSelection().setBaseAndExtent(text,0,text,5);document.dispatchEvent(new Event('selectionchange'));
+ document.querySelector('.space-format-bar [aria-label=Bold]').click();
+ await frame();
+ return [window.disposed,el.querySelectorAll('strong').length,window.__errors.length];
+ })()`);
+      assert.deepEqual(result, [30, 1, 0]);
+    });
   },
 );

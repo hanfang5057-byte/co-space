@@ -165,7 +165,9 @@ export function EditorToolbar({
   const actions = items.slice(0, -levels.length);
   const slots = Math.floor((width - 110) / 34);
   const overflow = slots < actions.length;
-  const count = overflow ? Math.max(2, slots - 1) : actions.length;
+  // A collapsed heading and More need 78px including padding and gap.
+  const historySlots = Math.min(2, Math.floor((width - 78) / 34));
+  const count = overflow ? Math.max(0, historySlots, slots - 1) : actions.length;
   useLayoutEffect(() => {
     if (!overflow && menu === 'more') {
       setMenu(null);
@@ -283,12 +285,12 @@ export function EditorToolbar({
         ]?.focus();
       }}
     >
-      {items.slice(0, 2).map((i) => button(i))}
+      {actions.slice(0, Math.min(2, count)).map((i) => button(i))}
       <button className="space-format-heading" {...open('heading')}>
         <span>{heading}</span>
         <ChevronDown size={14} />
       </button>
-      {items.slice(2, count).map((i) => button(i))}
+      {actions.slice(2, count).map((i) => button(i))}
       {overflow && (
         <button {...open('more')} aria-label={t('toolbar.more')}>
           <Ellipsis size={17} />

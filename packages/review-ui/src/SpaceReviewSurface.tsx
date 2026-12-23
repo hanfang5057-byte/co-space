@@ -1,3 +1,4 @@
+import { restoreModeScroll as restoreViewport } from './mode-scroll.ts';
 import { classifyLink } from './markdown-link.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
@@ -121,21 +122,10 @@ export function SpaceReviewSurface({
     editorRef,
     markEditDirty,
   } = review;
-  // The controller captures scroll synchronously before changing mode. Restore
-  // it once the asynchronously recreated Milkdown editor is ready.
   const restoreModeScroll = () => {
-    const positions = modeScrollPositions.current;
-    if (!positions?.length) return;
+    const snapshot = modeScrollPositions.current;
     modeScrollPositions.current = null;
-    const restore = () => {
-      for (const { element, top, left } of positions) {
-        if (!element.isConnected) continue;
-        element.scrollTop = top;
-        element.scrollLeft = left;
-      }
-    };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore);
-    else setTimeout(restore, 0);
+    restoreViewport(snapshot);
   };
   const visibleComments = useMemo(
     () => comments.filter((comment) => !['sent', 'processed'].includes(comment.status)),

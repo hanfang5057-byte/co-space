@@ -14,6 +14,7 @@ import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
 import { safeErrorCode, safeFaultDomain, safeOperation } from '../../diagnostics/src/index.ts';
 import { errorText, defaultT } from './locale.ts';
 import type { Translator } from './locale.ts';
+import { captureModeScroll } from './mode-scroll.ts';
 import { capturePreviewSelection, scrollToSourceOffset } from './markdown-dom.ts';
 import { rememberDocumentTitle } from './document-titles.ts';
 import { commentRange, statusKeys } from './review-comments.ts';
@@ -195,11 +196,7 @@ export function useSpaceReview(
   const surface = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const commentRefs = useRef(new Map<string, HTMLElement>());
-  const modeScrollPositions = useRef<Array<{
-    element: HTMLElement;
-    top: number;
-    left: number;
-  }> | null>(null);
+  const modeScrollPositions = useRef<ReturnType<typeof captureModeScroll>>(null);
   const editorRef = useRef<{
     getMarkdown(): string;
     snapshot?(): string | null;
@@ -234,8 +231,20 @@ export function useSpaceReview(
       onDocumentDeleted: (id) => latest.current.options.onDocumentDeleted?.(id),
       onFailure: (failure) => reportSyncFailure(reportedAt, failure),
     });
+    // Capture just before React receives a committed mode change, including
+    // the return trip after an async save. Failed saves keep the same mode.
+    let previous = controller.getSnapshot();
+    const stopTracking = controller.subscribe(() => {
+      const next = controller.getSnapshot();
+      if (previous.docId !== next.docId || previous.sessionGeneration !== next.sessionGeneration)
+        modeScrollPositions.current = null;
+      else if (selectEditing(previous) !== selectEditing(next))
+        modeScrollPositions.current = captureModeScroll(surface.current);
+      previous = next;
+    });
     store.setController(controller);
     return () => {
+      stopTracking();
       store.setController(null);
       controller.dispose();
     };
@@ -349,24 +358,6 @@ export function useSpaceReview(
     if (!range || !scrollToSourceOffset(surface.current, range.from, doc.content))
       setMessage(t('comment.staleGroup'));
   };
-  const captureModeScroll = () => {
-    const positions = [];
-    for (
-      let element: HTMLElement | null = surface.current;
-      element && element !== document.documentElement;
-      element = element.parentElement
-    ) {
-      const overflowY = getComputedStyle(element).overflowY;
-      if (
-        (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
-        element.scrollHeight > element.clientHeight
-      ) {
-        positions.push({ element, top: element.scrollTop, left: element.scrollLeft });
-      }
-    }
-    modeScrollPositions.current = positions.length ? positions : null;
-  };
-
   const decide = (suggestionId: string, decision: 'accept' | 'reject') => {
     const controller = store.controller;
     if (!controller) return Promise.resolve(null);
@@ -438,7 +429,6 @@ export function useSpaceReview(
       setMessage(t('edit.unavailable'));
       return;
     }
-    captureModeScroll();
     setMessage('');
     setSelection(null);
   };

@@ -1,5 +1,5 @@
 import type { DocumentLinkParser } from './markdown-link.ts';
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import type { Suggestion } from '@cospace/review-core';
 import { renderMarkdown } from './markdown.ts';
 
@@ -26,7 +26,10 @@ export function MarkdownReview({
   onRendered,
   onReady,
 }: MarkdownReviewProps) {
-  const html = renderMarkdown(markdown, suggestions, parseDocumentLink);
+  const html = useMemo(
+    () => renderMarkdown(markdown, suggestions, parseDocumentLink),
+    [markdown, suggestions, parseDocumentLink],
+  );
   const callbacksRef = useRef({ onRendered, onReady });
   callbacksRef.current = { onRendered, onReady };
 
