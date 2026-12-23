@@ -44,6 +44,8 @@ import {
   keepDraftOverRemote,
   markDocumentDeleted,
   markDraftRemoteFailure,
+  markInputPending,
+  selectEditDirty,
   openDocumentState,
   resetDraftFromDocument,
   selectRevision,
@@ -117,9 +119,11 @@ export interface DocumentSessionController {
   openDocument(docId: string | null): Promise<void>;
   reload(docId?: string): Promise<ReviewDocument | null>;
   startEditing(): boolean;
+  inputPending(): void;
+  flushEditor(snapshot: () => string | null, options?: { showError?: boolean }): Promise<boolean>;
   updateDraft(content: string): void;
   saveDraft(options?: { showError?: boolean }): Promise<boolean>;
-  switchToReview(): Promise<boolean>;
+  switchToReview(snapshot?: () => string | null): Promise<boolean>;
   discardEditDraftAndReload(): Promise<boolean>;
   discardEditDraft(): boolean;
   keepEditDraft(): void;
@@ -193,10 +197,7 @@ function sameIntentOwner(left: IntentOwner, right: IntentOwner): boolean {
 }
 
 function protectsLocalDraft(state: DocumentSessionSnapshot): boolean {
-  return (
-    state.draft.status === 'open' &&
-    (state.draft.content !== state.draft.baseContent || state.draft.save.status === 'saving')
-  );
+  return selectEditDirty(state);
 }
 
 const defaultTimers: SessionTimerSet = {
@@ -275,11 +276,13 @@ export function createDocumentSessionController(
     clearAutosaveTimer();
     if (disposed || autosaveDelayMs <= 0) return;
     if (state.draft.status !== 'open') return;
+    if (state.draft.inputPending || state.draft.remote || state.draft.remoteFailure) return;
     if (state.draft.content === state.draft.baseContent) return;
     const draftId = state.draft.id;
     autosaveTimer = timers.setTimeout(() => {
       autosaveTimer = null;
       if (disposed || state.draft.status !== 'open' || state.draft.id !== draftId) return;
+      if (state.draft.inputPending || state.draft.remote || state.draft.remoteFailure) return;
       if (state.draft.content === state.draft.baseContent) return;
       void saveDraft().catch(() => {});
     }, autosaveDelayMs);
@@ -566,6 +569,7 @@ export function createDocumentSessionController(
       if (disposed) return false;
       if (state.draft.status !== 'open' || state.draft.id !== draftId) return false;
       const draft = state.draft;
+      if (draft.inputPending) return false;
       if (draft.content === draft.baseContent) return true;
       const docId = state.docId;
       if (docId === null) return false;
@@ -654,20 +658,43 @@ export function createDocumentSessionController(
     return promise;
   }
 
-  async function switchToReview(): Promise<boolean> {
+  async function flushEditor(
+    snapshot: () => string | null,
+    options: { showError?: boolean } = {},
+  ): Promise<boolean> {
+    const owner = currentOwner();
+    if (!owner || state.draft.status !== 'open') return false;
+    const draftOwner = { ...owner, draftId: state.draft.id };
+    // Re-read after each acknowledgement, including a joined autosave.
+    while (ownsDraft(draftOwner)) {
+      // Let ProseMirror consume DOM mutations queued by this input event.
+      await Promise.resolve();
+      if (!ownsDraft(draftOwner)) return false;
+      const latest = snapshot();
+      if (latest === null) return false;
+      updateDraft(latest);
+      // Cancelling composition or undoing to the base needs no remote write.
+      if (!selectEditDirty(state)) return true;
+      if (state.draft.remote || state.draft.remoteFailure) return false;
+      if (!(await saveDraft(options))) return false;
+    }
+    return false;
+  }
+
+  async function switchToReview(snapshot?: () => string | null): Promise<boolean> {
     const owner = currentOwner();
     if (!owner) return false;
     let draftOwner: DraftOwner | null = null;
     if (state.draft.status === 'open') {
       draftOwner = { ...owner, draftId: state.draft.id };
-      let saved = false;
       try {
-        saved = await saveDraft({ showError: true });
+        const saved = snapshot
+          ? await flushEditor(snapshot, { showError: true })
+          : await saveDraft({ showError: true });
+        if (!saved || !ownsDraft(draftOwner) || selectEditDirty(state)) return false;
       } catch {
         return false;
       }
-      if (!saved) return false;
-      if (!ownsDraft(draftOwner)) return false;
     }
     if (!ownsSession(owner)) return false;
     clearAutosaveTimer();
@@ -1025,6 +1052,11 @@ export function createDocumentSessionController(
     openDocument,
     reload,
     startEditing,
+    inputPending() {
+      clearAutosaveTimer();
+      commit(markInputPending(state));
+    },
+    flushEditor,
     updateDraft,
     saveDraft,
     switchToReview,

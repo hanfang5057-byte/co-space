@@ -672,3 +672,54 @@ test('a draft owner and an operation owner with the same number cannot clear eac
   assert.equal(await retry, true);
   controller.dispose();
 });
+
+test('return to review waits for composition and captures edits made while saving', async () => {
+  const server = new FakeReviewServer();
+  let content = 'initial';
+  let version = 0;
+  let editor: string | null = null;
+  const writes: string[] = [];
+  server.on('readDocument', () => read(documentFixture({ id: 'doc-1', content, version })));
+  server.on('updateDocument', (input) => {
+    writes.push(input.content);
+    content = input.content;
+    editor = 'second';
+    return { id: 'doc-1', version: ++version, content };
+  });
+  const controller = makeController(server);
+  await controller.openDocument('doc-1');
+  assert.equal(controller.startEditing(), true);
+  assert.equal(await controller.switchToReview(() => editor), false);
+  assert.deepEqual(writes, []);
+  editor = 'first';
+  assert.equal(await controller.switchToReview(() => editor), true);
+  assert.deepEqual(writes, ['first', 'second']);
+  controller.dispose();
+});
+
+test('cancelled composition can leave without overwriting a newer remote version', async () => {
+  const server = new FakeReviewServer();
+  let version = 0;
+  server.on('readDocument', () =>
+    read(
+      documentFixture({
+        id: 'doc-1',
+        version,
+        revision: version + 1,
+        content: version ? 'remote' : 'initial',
+      }),
+    ),
+  );
+  const controller = makeController(server);
+  await controller.openDocument('doc-1');
+  controller.startEditing();
+  controller.inputPending();
+  version = 1;
+  await controller.reload('doc-1');
+  const draft = controller.getSnapshot().draft;
+  assert.equal(draft.status === 'open' && draft.remote?.version, 1);
+  assert.equal(await controller.switchToReview(() => null), false);
+  assert.equal(await controller.switchToReview(() => 'initial'), true);
+  assert.equal(selectDocument(controller.getSnapshot())?.content, 'remote');
+  controller.dispose();
+});

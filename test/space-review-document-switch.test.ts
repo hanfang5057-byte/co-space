@@ -67,7 +67,7 @@ test(
       await page.evaluate(
         `window.__review.editorRef.current = {getMarkdown: () => 'edited first body'}`,
       );
-      await page.evaluate(`window.__review.markEditDirty()`);
+      await page.evaluate(`window.oldReview=window.__review;window.__review.markEditDirty()`);
       await page.evaluate(`void window.__review.persistEdit().catch(() => {})`);
       await until(
         async () => Number(await page.evaluate('window.__updates.length')) === 1,
@@ -90,6 +90,16 @@ test(
         'the late save must not write again',
       );
       assert.equal(await page.evaluate('window.__review.editing'), false);
+      assert.equal(await page.evaluate('window.__review.editDirty'), false);
+      await page.evaluate('window.__review.startEditing();true');
+      await until(
+        async () => Boolean(await page.evaluate('window.__review.editing')),
+        'second draft',
+      );
+      await page.evaluate(
+        "window.oldReview.onInputPending();window.oldReview.markEditDirty('late delivery');true",
+      );
+      assert.equal(await page.evaluate('window.__review.editInitialContent'), 'second body');
       assert.equal(await page.evaluate('window.__review.editDirty'), false);
     });
   },

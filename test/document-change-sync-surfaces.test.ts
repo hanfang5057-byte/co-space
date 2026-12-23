@@ -156,7 +156,8 @@ test('without a feed the surface falls back to summary polling', async () => {
   assert.equal(summaryCalls, callsAtStop, 'stop must cancel the fallback timer');
 });
 
-test('a feed without connection status keeps snapshot polling for missed browser messages', async () => {
+test('a feed without connection status keeps snapshot polling for missed browser messages', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const documents = [
     { id: 'doc-1', revision: 3 },
     { id: 'doc-created-by-agent', revision: 0 },
@@ -198,7 +199,12 @@ test('a feed without connection status keeps snapshot polling for missed browser
     isHidden: () => false,
   });
   sync.start();
-  await settle(110);
+  t.after(() => sync.stop());
+  // Advance exactly 110 ms, allowing each asynchronous poll to reschedule.
+  for (let elapsed = 0; elapsed < 110; elapsed += 10) {
+    t.mock.timers.tick(10);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
 
   assert.ok(summaryCalls > 0, 'a listener without connected status must keep polling summaries');
   assert.ok(treeCalls >= 4, 'the fallback must keep polling at a predictable interval');
@@ -211,7 +217,6 @@ test('a feed without connection status keeps snapshot polling for missed browser
     ['doc-1'],
     'the fallback must reload a document with newer suggestions',
   );
-  sync.stop();
 });
 
 test('the snapshot poll satisfies the shared Review API argument contract', async () => {

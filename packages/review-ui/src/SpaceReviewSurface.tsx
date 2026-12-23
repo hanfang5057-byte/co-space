@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import { errorText, defaultT } from './locale.ts';
+import { EditorToolbar } from './EditorToolbar.tsx';
 import { MarkdownEditor } from './markdown-editor.tsx';
 import { MarkdownReview } from './MarkdownReview.tsx';
 import { measureAnnotationRail } from './annotation-layout.ts';
@@ -77,7 +78,9 @@ export function SpaceReviewSurface({
     stageRef = useRef<HTMLDivElement | null>(null),
     railRef = useRef<HTMLElement | null>(null),
     fabRef = useRef<HTMLButtonElement | null>(null),
-    toolbarHostRef = useRef<HTMLDivElement | null>(null);
+    [toolbar, setToolbar] = useState<Omit<React.ComponentProps<typeof EditorToolbar>, 't'> | null>(
+      null,
+    );
   // Both measure the selected range: `fabPosition` also remembers which range it
   // was measured for, and `selectionHints` is re-derived while the dialog is open.
   const [fabPosition, setFabPosition] = useState<{
@@ -654,7 +657,7 @@ export function SpaceReviewSurface({
     >
       {editing && dockEditorToolbar && (
         <div className="space-editor-toolbar-host">
-          <div className="milkdown" ref={toolbarHostRef} />
+          {toolbar && <EditorToolbar {...toolbar} t={t} />}
         </div>
       )}
       <div
@@ -672,9 +675,10 @@ export function SpaceReviewSurface({
         >
           {editing ? (
             <MarkdownEditor
-              key="edit"
+              key={review.editorKey}
+              onInputPending={review.onInputPending}
               markdown={editInitialContent ?? doc.content}
-              toolbarHostRef={dockEditorToolbar ? toolbarHostRef : null}
+              onToolbar={dockEditorToolbar ? setToolbar : undefined}
               editorRef={editorRef}
               onChange={(markdown) => markEditDirty(markdown)}
               onEditorReady={restoreModeScroll}

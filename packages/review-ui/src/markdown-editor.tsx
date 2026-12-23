@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { editorInput } from './editor-input.ts';
+import { EditorToolbar } from './EditorToolbar.tsx';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
 import { CrepeBuilder } from '@milkdown/crepe/builder';
 import { Plugin, Selection } from '@milkdown/kit/prose/state';
@@ -12,7 +14,6 @@ import { linkTooltip } from '@milkdown/crepe/feature/link-tooltip';
 import { listItem } from '@milkdown/crepe/feature/list-item';
 import { placeholder } from '@milkdown/crepe/feature/placeholder';
 import { table } from '@milkdown/crepe/feature/table';
-import { topBar } from '@milkdown/crepe/feature/top-bar';
 import '@milkdown/crepe/theme/common/prosemirror.css';
 import '@milkdown/crepe/theme/common/reset.css';
 import '@milkdown/crepe/theme/common/block-edit.css';
@@ -20,7 +21,6 @@ import '@milkdown/crepe/theme/common/cursor.css';
 import '@milkdown/crepe/theme/common/link-tooltip.css';
 import '@milkdown/crepe/theme/common/list-item.css';
 import '@milkdown/crepe/theme/common/placeholder.css';
-import '@milkdown/crepe/theme/common/top-bar.css';
 import '@milkdown/crepe/theme/common/table.css';
 import '@milkdown/crepe/theme/classic.css';
 import { readSourceSpans, sourceRangeToDom } from './markdown-dom.ts';
@@ -447,13 +447,35 @@ function suggestionPlugin(
   });
 }
 
+// Milkdown strips trailing spaces even in untouched paragraphs. Only
+// restore matching lines if they preserve the serialized document structure.
+// Lists, HTML and other structural rewrites stay with the Markdown serializer.
+function preserveLineEndings(source: string, next: string, parse: (text: string) => ProseNode) {
+  const original = source.split(/\r?\n/);
+  const lines = next.split('\n');
+  const candidate = lines
+    .map((line, i) => {
+      const raw = original[i];
+      return raw !== undefined && raw.trimEnd() === line ? raw : line;
+    })
+    .join(source.includes('\r\n') ? '\r\n' : '\n');
+  if (candidate === next) return next;
+  try {
+    return parse(candidate).eq(parse(next)) ? candidate : next;
+  } catch {
+    return next;
+  }
+}
+
+type ToolbarBinding = Omit<React.ComponentProps<typeof EditorToolbar>, 't'>;
 interface MarkdownEditorProps {
   markdown: string;
   editorRef: React.MutableRefObject<{ getMarkdown(): string; focus?(): void } | null>;
   onChange(markdown: string): void;
+  onInputPending?(): void;
   onDecorationsReady?(): void;
   onEditorReady?(): void;
-  toolbarHostRef?: React.RefObject<HTMLDivElement | null> | null;
+  onToolbar?: (toolbar: ToolbarBinding | null) => void;
   t(key: string, vars?: Record<string, string | number>): string;
   readOnly?: boolean;
   suggestions?: Suggestion[];
@@ -463,14 +485,17 @@ export function MarkdownEditor({
   markdown,
   editorRef,
   onChange,
+  onInputPending,
   onDecorationsReady,
   onEditorReady,
-  toolbarHostRef = null,
+  onToolbar,
   t,
   readOnly = false,
   suggestions = [],
   autoFocus = false,
 }: MarkdownEditorProps) {
+  const [flattened, setFlattened] = useState(false);
+  const [toolbar, setToolbar] = useState<ToolbarBinding | null>(null);
   const rootRef = useRef<EditorSurface | null>(null);
   const configRef = useRef<{
     markdown: string;
@@ -478,15 +503,17 @@ export function MarkdownEditor({
     t: MarkdownEditorProps['t'];
   } | null>(null);
   const syncRef = useRef<((markdown: string) => void) | null>(null);
-  const suppressedMarkdownRef = useRef<string | null>(null);
-  const callbacksRef = useRef({ onChange, onDecorationsReady, onEditorReady, t });
-  callbacksRef.current = { onChange, onDecorationsReady, onEditorReady, t };
+
+  const callbacksRef = useRef({ onChange, onInputPending, onDecorationsReady, onEditorReady, t });
+  callbacksRef.current = { onChange, onInputPending, onDecorationsReady, onEditorReady, t };
   const activeSuggestions = readOnly ? suggestions : NO_SUGGESTIONS;
   configRef.current = { markdown, suggestions: activeSuggestions, t };
 
   useEffect(() => {
     let cancelled = false;
     let ready = false;
+    let composing = false;
+    let delivery: ReturnType<typeof setTimeout> | undefined;
     let created = false;
     let builder: CrepeBuilder | null = null;
 
@@ -511,29 +538,36 @@ export function MarkdownEditor({
         .addFeature(listItem)
         .addFeature(linkTooltip)
         .addFeature(blockEdit)
-        .addFeature(topBar)
         .addFeature(table)
         .addFeature(placeholder, {
           text: callbacksRef.current.t('edit.placeholder'),
           mode: 'block',
         });
-      builder.on((listener) =>
-        listener.markdownUpdated((_ctx, next, previous) => {
-          if (!ready || next === previous) return;
-          const suppressed = suppressedMarkdownRef.current;
-          suppressedMarkdownRef.current = null;
-          if (suppressed !== null && next === suppressed) return;
-          callbacksRef.current.onChange(next);
-        }),
-      );
+      // Protect the draft synchronously. Only serialization is debounced.
+      const changed = (composition?: boolean) => {
+        if (cancelled || !ready) return;
+        if (composition !== undefined) composing = composition;
+        clearTimeout(delivery);
+        callbacksRef.current.onInputPending?.();
+        if (composing) return;
+        delivery = setTimeout(() => {
+          if (cancelled || composing || view.composing) return;
+          const content = snapshot();
+          if (content !== null) callbacksRef.current.onChange(content);
+        }, 200);
+      };
+      let notify = () => {};
+      if (!readOnly)
+        builder.editor.use(
+          $prose(() =>
+            editorInput(
+              () => notify(),
+              () => setFlattened(true),
+              changed,
+            ),
+          ),
+        );
       await builder.create();
-      const toolbarElement = rootRef.current?.querySelector('.milkdown-top-bar');
-      if (
-        toolbarElement &&
-        toolbarHostRef?.current &&
-        !toolbarHostRef.current.contains(toolbarElement)
-      )
-        toolbarHostRef.current.append(toolbarElement);
       created = true;
       if (cancelled) {
         await builder.destroy();
@@ -552,28 +586,70 @@ export function MarkdownEditor({
           }
         });
       ready = true;
-      editorRef.current = builder;
+      // The debounced Markdown listener can still be pending on exit.
+      // Preserve original bytes for untouched or fully undone documents.
+      const view = builder.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
+      if (!readOnly)
+        setToolbar({
+          view,
+          ctx: builder.editor.ctx,
+          subscribe(fn) {
+            notify = fn;
+            return () => {
+              notify = () => {};
+            };
+          },
+        });
+      const parse = builder.editor.action((ctx: MilkdownContext) => ctx.get(parserCtx));
+      let baseline = view.state.doc;
+      let baselineText = initialMarkdown;
+      let published = initialMarkdown;
+      let captured = baseline;
+      const snapshot = () => {
+        if (cancelled || composing || view.composing) return null;
+        if (captured !== view.state.doc) {
+          published = view.state.doc.eq(baseline)
+            ? baselineText
+            : preserveLineEndings(baselineText, builder!.getMarkdown(), parse);
+          captured = view.state.doc;
+        }
+        clearTimeout(delivery);
+        return published;
+      };
+      editorRef.current = Object.assign(builder, { snapshot });
+      // Editable drafts are keyed by session and clean rebase. Their own
+      // delayed Markdown echo must never be parsed back into the live view.
       const syncDocument = (nextMarkdown: string) => {
         if (!created || cancelled) return;
+        if (
+          !readOnly &&
+          (published === nextMarkdown || composing || view.composing || captured !== view.state.doc)
+        )
+          return;
         try {
-          const view = builder!.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
-          const parse = builder!.editor.action((ctx: MilkdownContext) => ctx.get(parserCtx));
           const nextDoc = parse(nextMarkdown);
           if (nextDoc) {
+            ready = false;
             const currentDoc = view.state.doc;
             const start = currentDoc.content.findDiffStart(nextDoc.content);
             if (start !== null) {
               const end = currentDoc.content.findDiffEnd(nextDoc.content);
               if (end) {
-                view.dispatch(view.state.tr.replace(start, end.a, nextDoc.slice(start, end.b)));
-                suppressedMarkdownRef.current = builder!.getMarkdown();
+                view.dispatch(
+                  view.state.tr
+                    .replace(start, end.a, nextDoc.slice(start, end.b))
+                    .setMeta('addToHistory', false),
+                );
               }
             }
+            baseline = captured = view.state.doc;
+            baselineText = published = nextMarkdown;
           }
         } catch {
           // A parser failure leaves the current view intact; the next document
           // update can retry without destroying the editor instance.
         } finally {
+          ready = true;
           rootRef.current?.__spaceSuggestionRefresh?.();
         }
       };
@@ -602,6 +678,7 @@ export function MarkdownEditor({
 
     return () => {
       cancelled = true;
+      clearTimeout(delivery);
       ready = false;
       syncRef.current = null;
       if (editorRef.current === builder) editorRef.current = null;
@@ -613,11 +690,27 @@ export function MarkdownEditor({
     syncRef.current?.(markdown);
   }, [markdown, activeSuggestions]);
 
+  useLayoutEffect(() => {
+    if (!onToolbar || !toolbar || readOnly) return;
+    onToolbar(toolbar);
+    return () => onToolbar(null);
+  }, [toolbar, onToolbar, readOnly]);
   return (
-    <div
-      ref={rootRef}
-      className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
-      aria-label={t('edit.contentLabel')}
-    />
+    <>
+      {!onToolbar && toolbar && !readOnly && <EditorToolbar {...toolbar} t={t} />}
+      <div
+        ref={rootRef}
+        className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
+        aria-label={t('edit.contentLabel')}
+      />
+      {flattened && (
+        <div className="space-paste-notice" role="status">
+          {t('format.flattened')}{' '}
+          <button type="button" onClick={() => setFlattened(false)}>
+            {t('dialog.close')}
+          </button>
+        </div>
+      )}
+    </>
   );
 }

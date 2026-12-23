@@ -55,14 +55,15 @@ export function SpaceDocumentView({
       (preferences.busy || preferences.text !== (preferences.saved?.content || ''))),
   );
   useEffect(() => {
-    if (!hasDraft) return;
+    if (!hasDraft && !review.editing) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!hasDraft && !draftState.current?.review.hasUnsavedInput()) return;
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', beforeUnload);
     return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [hasDraft]);
+  }, [hasDraft, review.editing]);
   useEffect(
     () =>
       registerDraftGuard?.({
@@ -71,7 +72,7 @@ export function SpaceDocumentView({
           if (!state) return false;
           const { review: current, preferences: prefs } = state;
           return Boolean(
-            current.editDirty ||
+            current.hasUnsavedInput() ||
             current.draft.trim() ||
             (prefs.open && (prefs.busy || prefs.text !== (prefs.saved?.content || ''))),
           );
@@ -85,7 +86,7 @@ export function SpaceDocumentView({
             (prefs.open && (prefs.busy || prefs.text !== (prefs.saved?.content || '')))
           )
             return false;
-          if (current.editDirty) {
+          if (current.editing) {
             try {
               if (!(await current.persistEdit({ showError: true }))) return false;
             } catch {
