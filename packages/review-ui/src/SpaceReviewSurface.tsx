@@ -127,6 +127,11 @@ export function SpaceReviewSurface({
     modeScrollPositions.current = null;
     restoreViewport(snapshot);
   };
+  // Milkdown can be ready a frame before React commits the docked toolbar.
+  // Its height is part of the reading edge, so wait for that commit.
+  useLayoutEffect(() => {
+    if (editing && dockEditorToolbar && toolbar) restoreModeScroll();
+  }, [editing, dockEditorToolbar, toolbar]);
   const visibleComments = useMemo(
     () => comments.filter((comment) => !['sent', 'processed'].includes(comment.status)),
     [comments],
@@ -666,7 +671,7 @@ export function SpaceReviewSurface({
               onToolbar={dockEditorToolbar ? setToolbar : undefined}
               editorRef={editorRef}
               onChange={(markdown) => markEditDirty(markdown)}
-              onEditorReady={restoreModeScroll}
+              onEditorReady={dockEditorToolbar ? undefined : restoreModeScroll}
               t={t}
               autoFocus={review.autoFocus}
             />
