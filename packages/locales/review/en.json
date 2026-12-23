@@ -391,5 +391,7 @@
   "format.text": "Display text",
   "format.invalid": "Enter a valid web address, email link, phone link or page anchor.",
   "format.remove": "Remove link",
-  "format.apply": "Apply"
+  "format.apply": "Apply",
+  "edit.saveDetails": "Draft and save options",
+  "edit.remoteNotice": "New version available"
 }

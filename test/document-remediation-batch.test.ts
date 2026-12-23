@@ -423,6 +423,13 @@ test(
       await page.evaluate(`window.__review.markEditDirty('local draft')`);
       await until(
         async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-save-trigger:enabled')")),
+        'draft details available',
+      );
+      assert.equal(await page.evaluate("!!document.querySelector('.space-draft-safety')"), false);
+      await page.evaluate("document.querySelector('.space-save-trigger').click();true");
+      await until(
+        async () =>
           String(
             await page.evaluate(`document.querySelector('.space-draft-safety')?.textContent || ''`),
           ).includes('edit.draftLocalNote'),

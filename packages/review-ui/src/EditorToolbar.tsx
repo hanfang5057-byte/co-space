@@ -161,7 +161,17 @@ export function EditorToolbar({
   const items = controls(view, ctx, t, openLink);
   const tools = tableTools(view.state, t);
   const levels = items.slice(-7);
-  const count = Math.min(12, Math.max(2, Math.floor((width - 150) / 34)));
+  // 12px padding, 98px style picker, then 32px per icon plus its 2px gap.
+  const actions = items.slice(0, -levels.length);
+  const slots = Math.floor((width - 110) / 34);
+  const overflow = slots < actions.length;
+  const count = overflow ? Math.max(2, slots - 1) : actions.length;
+  useLayoutEffect(() => {
+    if (!overflow && menu === 'more') {
+      setMenu(null);
+      if (!view.isDestroyed) view.focus();
+    }
+  }, [overflow, menu, view]);
   const heading = blockLabel(view, t);
   useLayoutEffect(
     () =>
@@ -279,12 +289,14 @@ export function EditorToolbar({
         <ChevronDown size={14} />
       </button>
       {items.slice(2, count).map((i) => button(i))}
-      <button {...open('more')} aria-label={t('toolbar.more')}>
-        <Ellipsis size={17} />
-      </button>
+      {overflow && (
+        <button {...open('more')} aria-label={t('toolbar.more')}>
+          <Ellipsis size={17} />
+        </button>
+      )}
       {menu && (
         <div className="space-format-menu" data-menu={menu}>
-          {(menu === 'table' ? tools : menu === 'heading' ? levels : items.slice(count, -7)).map(
+          {(menu === 'table' ? tools : menu === 'heading' ? levels : actions.slice(count)).map(
             (i) => button(i, true),
           )}
         </div>

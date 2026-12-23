@@ -253,18 +253,28 @@ export function ModeSwitch({
       .map((blocker) => t(EDIT_BLOCKER_KEYS[blocker.kind], { count: blocker.count }))
       .join(' · ') || t('edit.unavailableReason');
   const hasConflict = blockers.some((blocker) => blocker.kind === 'conflicted-suggestions');
-  const state = documentSaveState(review);
+  const newer = editing && review.editDirty && review.remoteVersion != null;
+  const state = editing && (review.remoteFailure || newer) ? 'error' : documentSaveState(review);
   const StateIcon = saveStateIcons[state];
-  const status = t(saveStateKeys[state]);
+  const status =
+    review.remoteFailure && editing
+      ? review.remoteFailure.code === 'DOCUMENT_NOT_FOUND'
+        ? t('edit.remoteDeleted')
+        : t('edit.remoteUnavailable')
+      : newer
+        ? t('edit.remoteNotice')
+        : t(saveStateKeys[state]);
   const mode = editing ? t('edit.editMode') : t('edit.reviewMode');
   const hint =
-    state === 'error'
-      ? t('edit.autoSaveFailed')
-      : unavailable
-        ? blockerSummary
-        : editing
-          ? t('edit.autoSaveHint')
-          : undefined;
+    editing && (review.remoteFailure || newer)
+      ? status
+      : state === 'error'
+        ? t('edit.autoSaveFailed')
+        : unavailable
+          ? blockerSummary
+          : editing
+            ? t('edit.autoSaveHint')
+            : undefined;
   const toggle = () => {
     if (unavailable) {
       setBlockedOpen(true);

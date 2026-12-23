@@ -391,5 +391,7 @@
   "format.text": "显示文字",
   "format.invalid": "请输入有效的网址、邮件链接、电话链接或页内锚点。",
   "format.remove": "移除链接",
-  "format.apply": "应用"
+  "format.apply": "应用",
+  "edit.saveDetails": "草稿与保存选项",
+  "edit.remoteNotice": "有新版本"
 }

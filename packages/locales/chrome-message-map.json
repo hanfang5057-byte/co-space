@@ -1681,6 +1681,14 @@
     "name": "review_format_apply",
     "placeholders": []
   },
+  "review.edit.saveDetails": {
+    "name": "review_edit_saveDetails",
+    "placeholders": []
+  },
+  "review.edit.remoteNotice": {
+    "name": "review_edit_remoteNotice",
+    "placeholders": []
+  },
   "extension.name": {
     "name": "extension_name",
     "placeholders": []

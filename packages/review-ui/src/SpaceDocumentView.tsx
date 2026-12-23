@@ -1,3 +1,4 @@
+import { DraftOptions } from './DraftOptions.tsx';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { DraftGuardContext } from './service-context.ts';
 import { useCurrentUser } from './current-user.ts';
@@ -109,6 +110,11 @@ export function SpaceDocumentView({
   const [loadingLatest, setLoadingLatest] = useState(false);
   const [loadLatestError, setLoadLatestError] = useState('');
   const [draftCopyState, setDraftCopyState] = useState<'copied' | 'failed' | ''>('');
+  useEffect(() => {
+    if (draftCopyState !== 'copied') return;
+    const timer = setTimeout(() => setDraftCopyState(''), 2000);
+    return () => clearTimeout(timer);
+  }, [draftCopyState]);
   const [retrying, setRetrying] = useState(false);
   useEffect(() => {
     setCompareOpen(false);
@@ -169,9 +175,93 @@ export function SpaceDocumentView({
     setConfirmDiscardDraftOpen(false);
     void retryReload();
   };
+  const notice =
+    review.remoteFailure?.code ??
+    (review.editDirty && review.remoteVersion !== null
+      ? 'version-' + review.remoteVersion
+      : review.editSaveState === 'error'
+        ? 'error'
+        : '');
   const remoteDeleted = review.remoteFailure?.code === 'DOCUMENT_NOT_FOUND';
   const visibleComments = review.comments.filter(
     (comment) => !['sent', 'processed'].includes(comment.status),
+  );
+  const draftOptions = review.editing && (
+    <DraftOptions key={docId} notice={notice} t={t}>
+      {!review.remoteFailure && (!review.editDirty || review.remoteVersion === null) && (
+        <div className="space-draft-safety" role="status">
+          <span>
+            {review.editSaveState === 'error'
+              ? t('edit.autoSaveFailed')
+              : review.editDirty
+                ? t('edit.draftLocalNote')
+                : t('edit.autoSaveHint')}
+          </span>
+          <div className="space-draft-safety-actions">
+            {review.editSaveState === 'error' && (
+              <button type="button" disabled={retrying} onClick={() => void retrySave()}>
+                {t('edit.retrySave')}
+              </button>
+            )}
+            <button type="button" onClick={() => void copyDraft()}>
+              {t('edit.copyDraft')}
+            </button>
+          </div>
+        </div>
+      )}
+      {review.remoteFailure !== null && (
+        <div className="space-remote-change is-remote-failure" role="alert">
+          <span>{remoteDeleted ? t('edit.remoteDeleted') : t('edit.remoteUnavailable')}</span>
+          <div>
+            <button type="button" onClick={() => void copyDraft()}>
+              {t('edit.copyDraft')}
+            </button>
+            {!remoteDeleted && (
+              <button type="button" onClick={() => void retryReload()}>
+                {t('edit.retryLoad')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setLoadLatestError('');
+                setConfirmDiscardDraftOpen(true);
+              }}
+            >
+              {t('edit.discardDraft')}
+            </button>
+          </div>
+        </div>
+      )}
+      {!review.remoteFailure && review.editDirty && review.remoteVersion !== null && (
+        <div className="space-remote-change" role="status">
+          <span>{review.remoteKept ? t('edit.remoteKept') : t('edit.remoteChanged')}</span>
+          <div>
+            <button type="button" onClick={() => void copyDraft()}>
+              {t('edit.copyDraft')}
+            </button>
+            {!review.remoteKept && (
+              <button type="button" onClick={review.keepEditDraft}>
+                {t('edit.keepDraft')}
+              </button>
+            )}
+            <button type="button" onClick={() => setCompareOpen(true)}>
+              {t('edit.compare')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadLatestError('');
+                setConfirmLoadOpen(true);
+              }}
+            >
+              {t('edit.loadLatest')}
+            </button>
+          </div>
+        </div>
+      )}
+      {draftCopyState === 'failed' && <p role="alert">{t('edit.copyFailed')}</p>}
+    </DraftOptions>
   );
   const tools = review.doc ? (
     <ReviewToolsMenu
@@ -204,16 +294,20 @@ export function SpaceDocumentView({
         tools={tools}
         viewTools={
           review.doc ? (
-            <ModeSwitch
-              review={review}
-              busy={busy}
-              t={t}
-              onRequestReview={
-                adapter.prompts
-                  ? () => setPromptTask({ kind: 'review', docId: docId ?? undefined })
-                  : undefined
-              }
-            />
+            <>
+              {' '}
+              <ModeSwitch
+                review={review}
+                busy={busy}
+                t={t}
+                onRequestReview={
+                  adapter.prompts
+                    ? () => setPromptTask({ kind: 'review', docId: docId ?? undefined })
+                    : undefined
+                }
+              />
+              {draftOptions}
+            </>
           ) : null
         }
         review={review}
@@ -222,89 +316,17 @@ export function SpaceDocumentView({
         t={t}
         showSend={!review.editing && visibleComments.length > 0}
       />
+      {draftCopyState === 'copied' && (
+        <div className="space-copy-toast" role="status">
+          {t('edit.draftCopied')}
+        </div>
+      )}
       {!review.doc ? (
         <main className="space-preview-loading" aria-live="polite">
           {review.message || t('empty.loading')}
         </main>
       ) : (
         <main className="space-main">
-          {review.editing && (review.editDirty || review.editSaveState === 'error') && (
-            <div className="space-draft-safety" role="status">
-              <span>
-                {review.editSaveState === 'error'
-                  ? t('edit.autoSaveFailed')
-                  : t('edit.draftLocalNote')}
-              </span>
-              <div className="space-draft-safety-actions">
-                {review.editSaveState === 'error' && (
-                  <button type="button" disabled={retrying} onClick={() => void retrySave()}>
-                    {t('edit.retrySave')}
-                  </button>
-                )}
-                <button type="button" onClick={() => void copyDraft()}>
-                  {t('edit.copyDraft')}
-                </button>
-                {draftCopyState && (
-                  <span role="status">
-                    {draftCopyState === 'copied' ? t('edit.draftCopied') : t('edit.copyFailed')}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-          {review.editing && review.remoteFailure !== null && (
-            <div className="space-remote-change is-remote-failure" role="alert">
-              <span>{remoteDeleted ? t('edit.remoteDeleted') : t('edit.remoteUnavailable')}</span>
-              <div>
-                <button type="button" onClick={() => void copyDraft()}>
-                  {t('edit.copyDraft')}
-                </button>
-                {!remoteDeleted && (
-                  <button type="button" onClick={() => void retryReload()}>
-                    {t('edit.retryLoad')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLoadLatestError('');
-                    setConfirmDiscardDraftOpen(true);
-                  }}
-                >
-                  {t('edit.discardDraft')}
-                </button>
-                {draftCopyState && (
-                  <span role="status">
-                    {draftCopyState === 'copied' ? t('edit.draftCopied') : t('edit.copyFailed')}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-          {review.editing && review.editDirty && review.remoteVersion !== null && (
-            <div className="space-remote-change" role="status">
-              <span>{review.remoteKept ? t('edit.remoteKept') : t('edit.remoteChanged')}</span>
-              <div>
-                {!review.remoteKept && (
-                  <button type="button" onClick={review.keepEditDraft}>
-                    {t('edit.keepDraft')}
-                  </button>
-                )}
-                <button type="button" onClick={() => setCompareOpen(true)}>
-                  {t('edit.compare')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLoadLatestError('');
-                    setConfirmLoadOpen(true);
-                  }}
-                >
-                  {t('edit.loadLatest')}
-                </button>
-              </div>
-            </div>
-          )}
           <SpaceReviewSurface
             review={review}
             user={user}

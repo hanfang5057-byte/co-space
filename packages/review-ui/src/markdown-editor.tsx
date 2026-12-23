@@ -493,7 +493,12 @@ export function MarkdownEditor({
   suggestions = [],
   autoFocus = false,
 }: MarkdownEditorProps) {
-  const [flattened, setFlattened] = useState(false);
+  const [flattened, setFlattened] = useState(0);
+  useEffect(() => {
+    if (!flattened) return;
+    const timer = setTimeout(() => setFlattened(0), 5000);
+    return () => clearTimeout(timer);
+  }, [flattened]);
   const [target, setTarget] = useState<ReturnType<typeof linkTarget>>(null);
   const [toolbar, setToolbar] = useState<ToolbarBinding | null>(null);
   const rootRef = useRef<EditorSurface | null>(null);
@@ -562,7 +567,7 @@ export function MarkdownEditor({
             editorInput(
               ctx,
               () => notify(),
-              () => setFlattened(true),
+              () => setFlattened((n) => n + 1),
               changed,
               (v) => setTarget(linkTarget(v)),
             ),
@@ -715,10 +720,10 @@ export function MarkdownEditor({
           }}
         />
       )}
-      {flattened && (
+      {flattened > 0 && (
         <div className="space-paste-notice" role="status">
           {t('format.flattened')}{' '}
-          <button type="button" onClick={() => setFlattened(false)}>
+          <button type="button" onClick={() => setFlattened(0)}>
             {t('dialog.close')}
           </button>
         </div>

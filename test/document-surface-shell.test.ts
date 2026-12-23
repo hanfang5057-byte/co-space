@@ -677,6 +677,9 @@ for (const mode of ['equivalent', 'input', 'composition']) {
         await page.evaluate("document.querySelector('.space-mode-switch').click();true");
         await wait("!!document.querySelector('.ProseMirror p')");
         await page.evaluate(
+          "window.topBefore=document.querySelector('.space-format-bar').getBoundingClientRect().top;true",
+        );
+        await page.evaluate(
           `window.bump();window.pauseRemote=true;window.feed({type:'changed',documentId:'doc-1',revision:2,kinds:['content']});true`,
         );
         await wait('!!window.deliver');
@@ -702,6 +705,16 @@ for (const mode of ['equivalent', 'input', 'composition']) {
             ),
             true,
           );
+          await wait("!!document.querySelector('.space-remote-change')");
+          assert.equal(
+            await page.evaluate(
+              "topBefore===document.querySelector('.space-format-bar').getBoundingClientRect().top && document.activeElement===el",
+            ),
+            true,
+          );
+          await page.evaluate("document.querySelector('.space-save-popover button').click();true");
+          await wait("!document.querySelector('.space-save-popover')");
+          await page.evaluate("document.querySelector('.space-save-trigger').click();true");
           await wait("!!document.querySelector('.space-remote-change')");
           if (mode === 'composition') await page.evaluate("window.navigate('doc-2');true");
           assert.equal(await page.evaluate('window.writes.length'), 0);
@@ -1007,6 +1020,99 @@ test(
         'firstsecond',
       );
       assert.equal(await page.evaluate("pick(':scope > p',1);key('Tab',{keyCode:9})"), true);
+    });
+  },
+);
+test(
+  'editor shows every fitting tool and only overflows on narrow screens',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await page.evaluate("window.bar=document.querySelector('.space-format-bar');true");
+      await wait('bar.clientWidth>590');
+      assert.equal(
+        await page.evaluate('!!bar.querySelector(\'[aria-label="More tools"]\')'),
+        false,
+      );
+      assert.equal(await page.evaluate("!!bar.querySelector('[aria-label=Divider]')"), true);
+      await page.setViewport(360, 800);
+      await wait('!!bar.querySelector(\'[aria-label="More tools"]\')');
+      await page.evaluate("tool('More tools');true");
+      await wait("!!bar.querySelector('.space-format-menu [aria-label=Divider]')");
+      await page.setViewport(1440, 900);
+      await wait(
+        "!bar.querySelector('.space-format-menu') && !bar.querySelector('[aria-label=\"More tools\"]')",
+      );
+    });
+  },
+);
+test(
+  'autosave and status details keep toolbar, caret and scroll anchored',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      assert.equal(
+        await page.evaluate("!!document.querySelector('.space-save-trigger:enabled')"),
+        true,
+      );
+      await page.evaluate(
+        `window.hold=true;pick('p',1);window.geometry=()=>[document.querySelector('.space-format-bar').getBoundingClientRect().top,el.querySelector('p').getBoundingClientRect().top,document.querySelector('.space-paper-wrap').scrollTop];window.before=geometry();document.execCommand('insertText',false,'Z');true`,
+      );
+      await wait('!!window.release');
+      assert.equal(await page.evaluate('String(before)===String(geometry())'), true);
+      await page.evaluate("document.querySelector('.space-save-trigger').click();true");
+      await wait("!!document.querySelector('.space-draft-safety')");
+      assert.equal(
+        await page.evaluate('String(before)===String(geometry()) && document.activeElement===el'),
+        true,
+      );
+      await page.evaluate("key('Escape');window.hold=false;window.release();true");
+      await wait("!!document.querySelector('.space-mode-switch-knob.is-saved')");
+      assert.equal(
+        await page.evaluate(
+          "String(before)===String(geometry()) && !document.querySelector('.space-save-popover')",
+        ),
+        true,
+      );
+    });
+  },
+);
+test(
+  'failed autosave opens nonmodal options without moving the narrow editor',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      await page.setViewport(320, 740);
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await wait('!!document.querySelector(\'.space-format-bar [aria-label="More tools"]\')');
+      await page.evaluate(
+        `window.fail='INVALID_RESPONSE';pick('p',2);window.topY=el.getBoundingClientRect().top;document.execCommand('insertText',false,'Z');true`,
+      );
+      await wait("!!document.querySelector('.space-save-popover .space-draft-safety')");
+      assert.equal(
+        await page.evaluate(
+          `topY===el.getBoundingClientRect().top && document.activeElement===el && getSelection().anchorOffset===3`,
+        ),
+        true,
+      );
+      assert.equal(
+        await page.evaluate(
+          `(()=>{const p=document.querySelector('.space-save-popover'),r=p.getBoundingClientRect();return r.x>=0&&r.right<=innerWidth&&p.scrollWidth<=p.clientWidth&&p.contains(document.elementFromPoint(r.x+20,r.y+20))})()`,
+        ),
+        true,
+      );
+      await page.evaluate("key('Escape');true");
+      await wait("!document.querySelector('.space-save-popover')");
+      assert.equal(
+        await page.evaluate(
+          "!!document.querySelector('.space-mode-switch-knob.is-error') && document.activeElement===el",
+        ),
+        true,
+      );
+      await page.evaluate("document.querySelector('.space-save-trigger').click();true");
+      await wait("!!document.querySelector('.space-save-popover')");
     });
   },
 );
