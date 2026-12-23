@@ -297,8 +297,8 @@ test('the site release requires a complete Companion tree and preserves the last
 test('the install cards stretch to a shared row height', async () => {
   const root = path.resolve(import.meta.dirname, '..');
   const css = await readFile(path.join(root, 'apps/site/styles.css'), 'utf8');
-  const block = /\.cards\s*\{([^}]*)\}/u.exec(css)?.[1];
-  assert.ok(block, 'styles.css must define .cards');
+  const block = /\.install__grid\s*\{([^}]*)\}/u.exec(css)?.[1];
+  assert.ok(block, 'styles.css must define .install__grid');
   assert.match(block, /align-items:\s*stretch/u);
   assert.doesNotMatch(block, /align-items:\s*(?:start|flex-start)/u);
 });
