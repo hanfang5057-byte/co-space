@@ -45,6 +45,8 @@ export type EditorDraftState =
       /** Identity of this edit session; distinguishes a reopened draft of the same document. */
       readonly id: number;
       readonly docId: string;
+      readonly inputPending: boolean;
+      readonly rebase: number;
       readonly baseVersion: number;
       readonly baseContent: string;
       /** Latest editor content, updated by the controller without React involvement. */
@@ -249,10 +251,21 @@ export function selectEditing(state: DocumentSessionSnapshot): boolean {
 }
 
 export function selectEditDirty(state: DocumentSessionSnapshot): boolean {
-  return state.draft.status === 'open' && state.draft.content !== state.draft.baseContent;
+  return (
+    state.draft.status === 'open' &&
+    (state.draft.inputPending ||
+      state.draft.content !== state.draft.baseContent ||
+      state.draft.save.status === 'saving')
+  );
 }
 
 export function selectEditSaveState(state: DocumentSessionSnapshot): EditorSaveStatus {
+  if (
+    state.draft.status === 'open' &&
+    state.draft.inputPending &&
+    state.draft.save.status !== 'error'
+  )
+    return 'unsaved';
   return state.draft.status === 'open' ? state.draft.save.status : 'idle';
 }
 
@@ -439,11 +452,12 @@ function reconcileDraft(
   if (draft.docId !== reviewDocument.id) return draft;
   if (reviewDocument.version === draft.baseVersion)
     return draft.remoteFailure === null ? draft : { ...draft, remoteFailure: null };
-  const dirty = draft.content !== draft.baseContent;
+  const dirty = draft.inputPending || draft.content !== draft.baseContent;
   const saving = draft.save.status === 'saving';
   if (!dirty && !saving) {
     return {
       ...draft,
+      rebase: draft.rebase + 1,
       baseVersion: reviewDocument.version,
       baseContent: reviewDocument.content,
       content: reviewDocument.content,
@@ -588,6 +602,8 @@ export function startEditingState(
     draft: {
       status: 'open',
       id: draftId,
+      inputPending: false,
+      rebase: 0,
       docId: loadedDocument.id,
       baseVersion: loadedDocument.version,
       baseContent: loadedDocument.content,
@@ -601,11 +617,20 @@ export function startEditingState(
   };
 }
 
+export function markInputPending(state: DocumentSessionSnapshot): DocumentSessionSnapshot {
+  if (state.draft.status !== 'open' || state.draft.inputPending) return state;
+  return { ...state, draft: { ...state.draft, inputPending: true } };
+}
+
 export function updateDraftState(
   state: DocumentSessionSnapshot,
   content: string,
 ): DocumentSessionSnapshot {
-  if (state.draft.status !== 'open' || state.draft.content === content) return state;
+  if (state.draft.status !== 'open') return state;
+  if (state.draft.content === content)
+    return state.draft.inputPending
+      ? { ...state, draft: { ...state.draft, inputPending: false } }
+      : state;
   const draft = state.draft;
   const clean = content === draft.baseContent;
   const saving = draft.save.status === 'saving';
@@ -614,6 +639,7 @@ export function updateDraftState(
     draft: {
       ...draft,
       content,
+      inputPending: false,
       revision: draft.revision + 1,
       save: {
         ...draft.save,
@@ -794,6 +820,8 @@ export function resetDraftFromDocument(
     draft: {
       status: 'open',
       id: draftId,
+      inputPending: false,
+      rebase: 0,
       docId: reviewDocument.id,
       baseVersion: reviewDocument.version,
       baseContent: reviewDocument.content,

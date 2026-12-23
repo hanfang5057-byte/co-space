@@ -696,3 +696,30 @@ test('return to review waits for composition and captures edits made while savin
   assert.deepEqual(writes, ['first', 'second']);
   controller.dispose();
 });
+
+test('cancelled composition can leave without overwriting a newer remote version', async () => {
+  const server = new FakeReviewServer();
+  let version = 0;
+  server.on('readDocument', () =>
+    read(
+      documentFixture({
+        id: 'doc-1',
+        version,
+        revision: version + 1,
+        content: version ? 'remote' : 'initial',
+      }),
+    ),
+  );
+  const controller = makeController(server);
+  await controller.openDocument('doc-1');
+  controller.startEditing();
+  controller.inputPending();
+  version = 1;
+  await controller.reload('doc-1');
+  const draft = controller.getSnapshot().draft;
+  assert.equal(draft.status === 'open' && draft.remote?.version, 1);
+  assert.equal(await controller.switchToReview(() => null), false);
+  assert.equal(await controller.switchToReview(() => 'initial'), true);
+  assert.equal(selectDocument(controller.getSnapshot())?.content, 'remote');
+  controller.dispose();
+});

@@ -675,7 +675,8 @@ export function SpaceReviewSurface({
         >
           {editing ? (
             <MarkdownEditor
-              key="edit"
+              key={review.editorKey}
+              onInputPending={review.onInputPending}
               markdown={editInitialContent ?? doc.content}
               onToolbar={dockEditorToolbar ? setToolbar : undefined}
               editorRef={editorRef}

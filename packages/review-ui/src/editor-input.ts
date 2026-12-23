@@ -1,11 +1,32 @@
 import { Plugin } from '@milkdown/kit/prose/state';
 import { addRowAfter, goToNextCell, isInTable } from '@milkdown/kit/prose/tables';
 
-export function editorInput(onUpdate: () => void, onFlatten: () => void) {
+export function editorInput(
+  onUpdate: () => void,
+  onFlatten: () => void,
+  onInput: (composing?: boolean) => void,
+) {
   return new Plugin({
-    view: () => ({ update: onUpdate }),
+    view: () => ({
+      update(view, previous) {
+        if (view.state.doc !== previous.doc) onInput();
+        onUpdate();
+      },
+    }),
     props: {
       handleDOMEvents: {
+        input() {
+          onInput();
+          return false;
+        },
+        compositionstart() {
+          onInput(true);
+          return false;
+        },
+        compositionend() {
+          onInput(false);
+          return false;
+        },
         keydown(view, e) {
           if (
             e.key !== 'Tab' ||

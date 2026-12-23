@@ -443,32 +443,43 @@ export function useSpaceReview(
     setSelection(null);
   };
 
+  const activeController = store.controller;
+  const editorKey =
+    view.draft.status === 'open'
+      ? [view.sessionGeneration, view.draft.id, view.draft.rebase].join('/')
+      : null;
+  const ownsEditor = () => {
+    const live = store.controller?.getSnapshot();
+    return (
+      activeController === store.controller &&
+      live?.docId === docId &&
+      live?.draft.status === 'open' &&
+      editorKey === [live.sessionGeneration, live.draft.id, live.draft.rebase].join('/')
+    );
+  };
+  const onInputPending = () => {
+    if (ownsEditor()) store.controller?.inputPending();
+  };
+  const hasUnsavedInput = () =>
+    !!store.controller && selectEditDirty(store.controller.getSnapshot());
   const markEditDirty = (markdown?: string) => {
     const controller = store.controller;
     if (!controller) return;
     const value = typeof markdown === 'string' ? markdown : editorRef.current?.getMarkdown?.();
-    if (typeof value === 'string') controller.updateDraft(value);
+    if (ownsEditor() && typeof value === 'string') controller.updateDraft(value);
   };
 
-  const persistEdit = async (saveOptions: { showError?: boolean } = {}) => {
-    const controller = store.controller;
-    if (!controller) {
-      throw Object.assign(new Error(t('edit.unavailable')), {
-        code: 'EDIT_REQUIRES_UNANNOTATED_DOCUMENT',
-      });
-    }
+  const captureEditor = () => {
     const editor = editorRef.current;
-    const value = editor?.snapshot ? editor.snapshot() : editor?.getMarkdown();
-    if (value === null) return false;
-    if (typeof value === 'string') controller.updateDraft(value);
-    return controller.saveDraft(saveOptions);
+    return () => {
+      if (!editor || editor !== editorRef.current || !ownsEditor()) return null;
+      return editor.snapshot ? editor.snapshot() : editor.getMarkdown();
+    };
   };
-
-  const switchToReview = () => {
-    const controller = store.controller;
-    if (!controller) return Promise.resolve(false);
-    return controller.switchToReview(editorRef.current?.snapshot);
-  };
+  const persistEdit = (options: { showError?: boolean } = {}) =>
+    store.controller?.flushEditor(captureEditor(), options) ?? Promise.resolve(false);
+  const switchToReview = () =>
+    store.controller?.switchToReview(captureEditor()) ?? Promise.resolve(false);
 
   const discardEditDraftAndReload = () => {
     const controller = store.controller;
@@ -547,6 +558,9 @@ export function useSpaceReview(
     discardEditDraft,
     editSaveState,
     editInitialContent,
+    editorKey,
+    onInputPending,
+    hasUnsavedInput,
     dismissEditSaveError,
     discardEditDraftAndReload,
     editorRef,
