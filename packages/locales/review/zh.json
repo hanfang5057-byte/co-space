@@ -378,5 +378,22 @@
   "format.heading": "标题 {level}",
   "format.mixed": "混合格式",
   "format.flattened": "Markdown 不支持合并单元格，已将表格内容粘贴为文本。",
-  "format.body": "正文"
+  "format.body": "正文",
+  "format.tools": "表格工具",
+  "format.above": "在上方插入行",
+  "format.below": "在下方插入行",
+  "format.left": "在左侧插入列",
+  "format.right": "在右侧插入列",
+  "format.deleteRow": "删除行",
+  "format.deleteColumn": "删除列",
+  "format.exit": "退出表格",
+  "format.url": "链接地址",
+  "format.text": "显示文字",
+  "format.invalid": "请输入网址、邮件或电话链接、相对路径或页内锚点。",
+  "format.remove": "移除链接",
+  "format.apply": "应用",
+  "edit.saveDetails": "草稿与保存选项",
+  "edit.remoteNotice": "有新版本",
+  "format.linkFallback": "不支持的链接已粘贴为文字。",
+  "format.listFallback": "无法表示的列表编号已保留为文字。"
 }

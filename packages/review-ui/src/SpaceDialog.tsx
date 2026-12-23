@@ -59,6 +59,7 @@ export function SpaceDialog({
           })
         : null;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onCloseRef.current?.();
@@ -90,7 +91,12 @@ export function SpaceDialog({
       if (focusFrame !== null) cancelAnimationFrame(focusFrame);
       document.removeEventListener('keydown', onKeyDown);
       document.body.style.overflow = previousOverflow;
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+      if (
+        previousFocus instanceof HTMLElement &&
+        previousFocus.isConnected &&
+        (dialog.contains(document.activeElement) || document.activeElement === document.body)
+      )
+        previousFocus.focus({ preventScroll: true });
     };
   }, [visible, initialFocusRef]);
   if (!visible || typeof document === 'undefined') return null;

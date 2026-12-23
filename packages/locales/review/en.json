@@ -378,5 +378,22 @@
   "format.heading": "Heading {level}",
   "format.mixed": "Mixed",
   "format.flattened": "Merged cells were pasted as text to preserve their content in Markdown.",
-  "format.body": "Paragraph"
+  "format.body": "Paragraph",
+  "format.tools": "Table tools",
+  "format.above": "Insert row above",
+  "format.below": "Insert row below",
+  "format.left": "Insert column left",
+  "format.right": "Insert column right",
+  "format.deleteRow": "Delete row",
+  "format.deleteColumn": "Delete column",
+  "format.exit": "Exit table",
+  "format.url": "Link address",
+  "format.text": "Display text",
+  "format.invalid": "Use a web, email or phone link, a relative path or a page anchor.",
+  "format.remove": "Remove link",
+  "format.apply": "Apply",
+  "edit.saveDetails": "Draft and save options",
+  "edit.remoteNotice": "New version available",
+  "format.linkFallback": "Unsupported links were pasted as text.",
+  "format.listFallback": "Unsupported list numbering was kept as text."
 }

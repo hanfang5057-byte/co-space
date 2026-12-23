@@ -1,3 +1,8 @@
+import { linkSchema } from '@milkdown/kit/preset/commonmark';
+import type { Ctx } from '@milkdown/kit/ctx';
+import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
+import type { PasteNotice } from './editor-paste.ts';
+import { EditorLink, linkTarget } from './editor-link.tsx';
 import { editorInput } from './editor-input.ts';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
@@ -6,11 +11,10 @@ import { CrepeBuilder } from '@milkdown/crepe/builder';
 import { Plugin, Selection } from '@milkdown/kit/prose/state';
 import { editorViewCtx, parserCtx } from '@milkdown/core';
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
-import { DOMSerializer } from '@milkdown/kit/prose/model';
+import { DOMSerializer, type MarkSpec } from '@milkdown/kit/prose/model';
 import { $prose } from '@milkdown/utils';
 import { blockEdit } from '@milkdown/crepe/feature/block-edit';
 import { cursor } from '@milkdown/crepe/feature/cursor';
-import { linkTooltip } from '@milkdown/crepe/feature/link-tooltip';
 import { listItem } from '@milkdown/crepe/feature/list-item';
 import { placeholder } from '@milkdown/crepe/feature/placeholder';
 import { table } from '@milkdown/crepe/feature/table';
@@ -18,7 +22,6 @@ import '@milkdown/crepe/theme/common/prosemirror.css';
 import '@milkdown/crepe/theme/common/reset.css';
 import '@milkdown/crepe/theme/common/block-edit.css';
 import '@milkdown/crepe/theme/common/cursor.css';
-import '@milkdown/crepe/theme/common/link-tooltip.css';
 import '@milkdown/crepe/theme/common/list-item.css';
 import '@milkdown/crepe/theme/common/placeholder.css';
 import '@milkdown/crepe/theme/common/table.css';
@@ -469,6 +472,7 @@ function preserveLineEndings(source: string, next: string, parse: (text: string)
 
 type ToolbarBinding = Omit<React.ComponentProps<typeof EditorToolbar>, 't'>;
 interface MarkdownEditorProps {
+  parseDocumentLink?: DocumentLinkParser;
   markdown: string;
   editorRef: React.MutableRefObject<{ getMarkdown(): string; focus?(): void } | null>;
   onChange(markdown: string): void;
@@ -482,6 +486,7 @@ interface MarkdownEditorProps {
   autoFocus?: boolean;
 }
 export function MarkdownEditor({
+  parseDocumentLink,
   markdown,
   editorRef,
   onChange,
@@ -494,7 +499,15 @@ export function MarkdownEditor({
   suggestions = [],
   autoFocus = false,
 }: MarkdownEditorProps) {
-  const [flattened, setFlattened] = useState(false);
+  const parserRef = useRef(parseDocumentLink);
+  parserRef.current = parseDocumentLink;
+  const [notice, setNotice] = useState<PasteNotice | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const [target, setTarget] = useState<ReturnType<typeof linkTarget>>(null);
   const [toolbar, setToolbar] = useState<ToolbarBinding | null>(null);
   const rootRef = useRef<EditorSurface | null>(null);
   const configRef = useRef<{
@@ -522,6 +535,28 @@ export function MarkdownEditor({
       if (!rootRef.current) return;
       builder = new CrepeBuilder({ root: rootRef.current, defaultValue: initialMarkdown });
       builder.setReadonly(readOnly);
+      const parseResource = (href: string) => parserRef.current?.(href) ?? null;
+      // ProseMirror uses the schema serializer for both the editor DOM and
+      // clipboard HTML. Milkdown's default serializer blanks custom schemes.
+      builder.editor.config((ctx: Ctx) => {
+        ctx.update(
+          linkSchema.key,
+          (previous: (ctx: Ctx) => MarkSpec) =>
+            (context: Ctx): MarkSpec => {
+              const spec = previous(context);
+              return {
+                ...spec,
+                toDOM(mark, inline) {
+                  const target = classifyLink(String(mark.attrs.href ?? ''), parseResource);
+                  if (target.kind === 'blocked') return ['span', 0];
+                  if (target.kind === 'document')
+                    return ['a', { href: target.href, title: mark.attrs.title }, 0];
+                  return spec.toDOM!(mark, inline);
+                },
+              };
+            },
+        );
+      });
       if (readOnly)
         builder.editor.use(
           $prose((ctx) =>
@@ -536,7 +571,6 @@ export function MarkdownEditor({
       builder
         .addFeature(cursor)
         .addFeature(listItem)
-        .addFeature(linkTooltip)
         .addFeature(blockEdit)
         .addFeature(table)
         .addFeature(placeholder, {
@@ -559,11 +593,14 @@ export function MarkdownEditor({
       let notify = () => {};
       if (!readOnly)
         builder.editor.use(
-          $prose(() =>
+          $prose((ctx) =>
             editorInput(
+              ctx,
               () => notify(),
-              () => setFlattened(true),
+              setNotice,
               changed,
+              (v) => setTarget(linkTarget(v)),
+              parseResource,
             ),
           ),
         );
@@ -591,6 +628,7 @@ export function MarkdownEditor({
       const view = builder.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
       if (!readOnly)
         setToolbar({
+          openLink: () => setTarget(linkTarget(view)),
           view,
           ctx: builder.editor.ctx,
           subscribe(fn) {
@@ -703,10 +741,27 @@ export function MarkdownEditor({
         className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
         aria-label={t('edit.contentLabel')}
       />
-      {flattened && (
+      {target && !readOnly && (
+        <EditorLink
+          target={target}
+          parseDocumentLink={parseDocumentLink}
+          t={t}
+          close={() => {
+            setTarget(null);
+            if (!target.view.isDestroyed) target.view.focus();
+          }}
+        />
+      )}
+      {notice && (
         <div className="space-paste-notice" role="status">
-          {t('format.flattened')}{' '}
-          <button type="button" onClick={() => setFlattened(false)}>
+          {[
+            notice.tables && t('format.flattened'),
+            notice.links && t('format.linkFallback'),
+            notice.lists && t('format.listFallback'),
+          ]
+            .filter(Boolean)
+            .join(' ')}{' '}
+          <button type="button" onClick={() => setNotice(null)}>
             {t('dialog.close')}
           </button>
         </div>

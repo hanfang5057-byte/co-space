@@ -423,6 +423,13 @@ test(
       await page.evaluate(`window.__review.markEditDirty('local draft')`);
       await until(
         async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-save-trigger:enabled')")),
+        'draft details available',
+      );
+      assert.equal(await page.evaluate("!!document.querySelector('.space-draft-safety')"), false);
+      await page.evaluate("document.querySelector('.space-save-trigger').click();true");
+      await until(
+        async () =>
           String(
             await page.evaluate(`document.querySelector('.space-draft-safety')?.textContent || ''`),
           ).includes('edit.draftLocalNote'),
@@ -577,14 +584,36 @@ test(
           String((await page.evaluate('window.__copied')) ?? '').trim() === 'second draft',
         'the full draft was not copied',
       );
+      const retry = async () => {
+        await page.evaluate(
+          `[...document.querySelectorAll('.space-draft-safety button')].find(item=>item.textContent==='edit.retrySave').focus();true`,
+        );
+        await page.pressEnter();
+      };
+      await retry();
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(
+              "document.activeElement.matches('.space-save-trigger') && !!document.querySelector('.space-draft-safety') && !document.querySelector('.space-dialog-backdrop')",
+            ),
+          ),
+        'failed keyboard retry keeps options reachable',
+      );
       await page.evaluate('window.__failUpdates = false');
-      await page.evaluate(`(() => {
-        const button = [...document.querySelectorAll('.space-draft-safety button')].find((item) => item.textContent === 'edit.retrySave');
-        button?.click();
-      })()`);
+      await retry();
       await until(
         async () => (await page.evaluate('window.__review.editDirty')) === false,
         'retrying the save did not complete in edit mode',
+      );
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(
+              "document.activeElement.matches('.space-save-trigger') && !document.querySelector('.space-save-popover')",
+            ),
+          ),
+        'successful retry returns focus',
       );
     });
   },

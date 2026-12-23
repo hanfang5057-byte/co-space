@@ -677,6 +677,9 @@ for (const mode of ['equivalent', 'input', 'composition']) {
         await page.evaluate("document.querySelector('.space-mode-switch').click();true");
         await wait("!!document.querySelector('.ProseMirror p')");
         await page.evaluate(
+          "window.topBefore=document.querySelector('.space-format-bar').getBoundingClientRect().top;true",
+        );
+        await page.evaluate(
           `window.bump();window.pauseRemote=true;window.feed({type:'changed',documentId:'doc-1',revision:2,kinds:['content']});true`,
         );
         await wait('!!window.deliver');
@@ -703,6 +706,16 @@ for (const mode of ['equivalent', 'input', 'composition']) {
             true,
           );
           await wait("!!document.querySelector('.space-remote-change')");
+          assert.equal(
+            await page.evaluate(
+              "topBefore===document.querySelector('.space-format-bar').getBoundingClientRect().top && document.activeElement===el",
+            ),
+            true,
+          );
+          await page.evaluate("document.querySelector('.space-save-popover button').click();true");
+          await wait("!document.querySelector('.space-save-popover')");
+          await page.evaluate("document.querySelector('.space-save-trigger').click();true");
+          await wait("!!document.querySelector('.space-remote-change')");
           if (mode === 'composition') await page.evaluate("window.navigate('doc-2');true");
           assert.equal(await page.evaluate('window.writes.length'), 0);
         }
@@ -710,3 +723,748 @@ for (const mode of ['equivalent', 'input', 'composition']) {
     },
   );
 }
+
+async function writingPage(
+  source: string,
+  run: (page: BrowserPage) => Promise<void>,
+  navigation = '',
+) {
+  await withBrowserPage(
+    surfaceEntry('page')
+      .replace('const root = createRoot', navigation + ';const root = createRoot')
+      .replace(
+        'window.probeDoc = documentState;',
+        'documentState.content=' + JSON.stringify(source) + ';window.probeDoc = documentState;',
+      ),
+    async (page) => {
+      await page.setViewport(1440, 900);
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.space-mode-switch')")),
+        'document loaded',
+      );
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate("!!document.querySelector('.space-format-bar [aria-label=Link]')"),
+          ),
+        'editor ready',
+      );
+      await page.evaluate(`
+ window.el=document.querySelector('.ProseMirror');
+ window.pick=(selector,start=0,end=start)=>{
+ el.focus();const target=selector==='second'?el.querySelectorAll('li p')[1]:el.querySelector(selector);const node=target.firstChild?.nodeType===3?target.firstChild:target;
+ getSelection().setBaseAndExtent(node,start,node,end); document.dispatchEvent(new Event('selectionchange'));
+ };
+ window.key=(key,options={})=>el.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...options}));
+ window.tool=name=>document.querySelector('.space-format-bar [aria-label="'+name+'"]')?.click();
+ window.paste=(html,text='')=>{const d=new DataTransfer();if(html)d.setData('text/html',html);if(text)d.setData('text/plain',text);el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))};
+ true`);
+      await run(page);
+      assert.equal(await page.evaluate('window.__errors.length'), 0);
+    },
+  );
+}
+const writingOptions = { skip: !chromeBinary, timeout: 30000 };
+test(
+  'writing keyboard indents lists, exits a code block and preserves literal code',
+  writingOptions,
+  async () => {
+    await writingPage('- Alpha\n- Beta\n\n```js\nfoo\n```', async (page) => {
+      // Move before Crepe's newly mounted list items restore their old selection.
+      assert.equal(
+        await page.evaluate(`
+        pick('second',1);key('Tab');
+        const nested=!!el.querySelector('li li');
+        key('Tab',{shiftKey:true});
+        const lifted=!el.querySelector('li li');
+        pick('pre code',3);key('Tab');
+        new Promise(resolve=>requestAnimationFrame(()=>resolve(nested&&lifted)))
+      `),
+        true,
+      );
+      assert.equal(await page.evaluate('getSelection().anchorNode.parentElement.tagName'), 'CODE');
+      assert.equal(await page.evaluate("el.querySelector('pre').textContent"), 'foo    ');
+      await page.evaluate("paste('<b>bold</b>','**bold**');true");
+      assert.equal(await page.evaluate("el.querySelector('pre').textContent"), 'foo    **bold**');
+      await page.evaluate("key('Enter',{ctrlKey:true});true");
+      assert.equal(
+        await page.evaluate("getSelection().anchorNode.parentElement.closest('pre')===null"),
+        true,
+      );
+    });
+  },
+);
+test(
+  'link shortcut validates URLs, edits the full link and restores editor focus',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha beta', async (page) => {
+      await page.evaluate("pick('p',0,5);key('k',{ctrlKey:true});true");
+      const wait = (expr: string) =>
+        until(async () => Boolean(await page.evaluate(expr)), expr, 30);
+      await wait("!!document.querySelector('.space-link-editor input')");
+      await page.evaluate(
+        `window.applyHref=value=>{const input=document.querySelector('.space-link-editor input');input.value=value;input.form.requestSubmit()};applyHref('javascript:alert(1)');true`,
+      );
+      await wait("!!document.querySelector('.space-link-editor [role=alert]')");
+      await page.evaluate("applyHref('https://example.org/a');true");
+      await wait("el.querySelector('a')?.textContent==='Alpha' && document.activeElement===el");
+      await page.evaluate("pick('a',2);tool('Link');true");
+      await wait(
+        "document.querySelector('.space-link-editor input')?.value==='https://example.org/a'",
+      );
+      await page.evaluate("applyHref('https://example.org/b');true");
+      await wait("el.querySelector('a')?.href==='https://example.org/b'");
+      await page.evaluate("pick('a',1);tool('Link');true");
+      await wait("!!document.querySelector('.space-link-editor button[data-remove]')");
+      await page.evaluate(
+        "document.querySelector('.space-link-editor button[data-remove]').click();true",
+      );
+      await wait("!el.querySelector('a') && el.textContent==='Alpha beta'");
+    });
+  },
+);
+test(
+  'Word and Docs paste preserves structure without remote media or unsafe links',
+  writingOptions,
+  async () => {
+    await writingPage('Start', async (page) => {
+      await page.evaluate(
+        `pick('p',5);paste('<b id="docs-internal-guid-x" style="font-weight:normal"><h2>Title</h2><p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">1. </span><strong>First</strong></p><p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">2. </span>Second</p><p><a href="javascript:alert(1)">Unsafe</a><img src="https://example.invalid/pixel" alt="Diagram"></p></b>');true`,
+      );
+      assert.equal(await page.evaluate("el.querySelectorAll('ol li').length"), 2);
+      assert.equal(
+        await page.evaluate(
+          "el.querySelector('ol strong')?.textContent==='First' && el.querySelector('h2')?.textContent==='Title' && !el.querySelector('img,a') && el.textContent.includes('Diagram') && el.textContent.includes('Unsafe')",
+        ),
+        true,
+      );
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.space-paper ol')")),
+        'pasted list survived save',
+      );
+      assert.equal(
+        await page.evaluate(
+          "probeDoc.content.includes('**First**') && !probeDoc.content.includes('javascript:')",
+        ),
+        true,
+      );
+    });
+  },
+);
+test(
+  'table tools change rows and columns, undo, and exit to a paragraph',
+  writingOptions,
+  async () => {
+    await writingPage('| A | B |\n| --- | --- |\n| C | D |', async (page) => {
+      await page.evaluate("pick('td p',1);true");
+      const command = async (name: string) => {
+        await page.evaluate("tool('Table tools');true");
+        await until(
+          async () =>
+            Boolean(
+              await page.evaluate(
+                '!!document.querySelector(\'.space-format-menu [aria-label="' + name + '"]\')',
+              ),
+            ),
+          name,
+          30,
+        );
+        await page.evaluate('tool(' + JSON.stringify(name) + ');true');
+      };
+      await command('Insert column right');
+      assert.equal(await page.evaluate("el.querySelectorAll('th').length"), 3);
+      await command('Insert row below');
+      assert.equal(await page.evaluate("el.querySelectorAll('tr').length"), 3);
+      await command('Delete row');
+      assert.equal(await page.evaluate("el.querySelectorAll('tr').length"), 2);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate("el.querySelectorAll('tr').length"), 3);
+      await command('Exit table');
+      assert.equal(await page.evaluate("!!el.querySelector(':scope > p')"), true);
+    });
+  },
+);
+test(
+  'literal paste and link cancellation leave text and selection intact',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      await page.evaluate("pick('p',0,5);tool('Link');true");
+      await until(
+        async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-link-editor input')")),
+        'link editor',
+      );
+      await page.evaluate(
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true",
+      );
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(
+              "document.activeElement===el && getSelection().toString()==='Alpha'",
+            ),
+          ),
+        'selection restored',
+      );
+      await page.evaluate("paste('','**literal**');true");
+      assert.equal(await page.evaluate('el.textContent'), '**literal**');
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate('el.textContent'), 'Alpha');
+    });
+  },
+);
+test('table values survive column changes, undo and reopening', writingOptions, async () => {
+  await writingPage(
+    '| A | B | C |\n| --- | --- | --- |\n| x\\|y | [abc](https://example.org/) | |\n| back\\\\slash | | |',
+    async (page) => {
+      await page.evaluate("pick('td p',1);true");
+      await until(
+        async () => Boolean(await page.evaluate("!!el.querySelector('td.space-current-cell')")),
+        'active cell',
+      );
+      await page.evaluate("tool('Table tools');true");
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate('!!document.querySelector(\'[aria-label="Delete column"]\')'),
+          ),
+        'table menu',
+      );
+      await page.evaluate("tool('Delete column');true");
+      assert.equal(await page.evaluate("el.querySelectorAll('th').length"), 2);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate("el.querySelectorAll('th').length"), 3);
+      await page.evaluate(
+        "pick('td p',0);document.execCommand('insertText',false,'z');key('Enter',{metaKey:true});true",
+      );
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(
+              "!document.querySelector('.space-format-bar') && !!document.querySelector('.space-paper table')",
+            ),
+          ),
+        'saved table',
+      );
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.ProseMirror td')")),
+        'reopened',
+      );
+      assert.deepEqual(
+        await page.evaluate(
+          "Array.from(document.querySelectorAll('.ProseMirror td'),n=>n.textContent)",
+        ),
+        ['zx|y', 'abc', '', 'back\\slash', '', ''],
+      );
+      assert.equal(
+        await page.evaluate("document.querySelector('.ProseMirror td a')?.href"),
+        'https://example.org/',
+      );
+    },
+  );
+});
+test(
+  'heading Enter and list Enter continue writing and empty items exit',
+  writingOptions,
+  async () => {
+    await writingPage('## Heading\n\n1. First\n2. Last', async (page) => {
+      await page.evaluate("pick('h2',7);key('Enter',{keyCode:13});true");
+      assert.equal(await page.evaluate("el.querySelector('h2').nextElementSibling.tagName"), 'P');
+      await page.evaluate("pick('second',4);key('Enter',{keyCode:13});true");
+      assert.equal(await page.evaluate("el.querySelectorAll('li').length"), 3);
+      await page.evaluate("key('Enter',{keyCode:13});true");
+      assert.equal(await page.evaluate("el.querySelectorAll('li').length"), 2);
+      assert.equal(await page.evaluate("el.querySelector('ol').nextElementSibling.tagName"), 'P');
+    });
+  },
+);
+test(
+  'web paste keeps a simple table, nested lists and semantic styles in one undo step',
+  writingOptions,
+  async () => {
+    await writingPage('Start', async (page) => {
+      await page.evaluate(
+        `pick('p',5);paste('<p>Intro</p><ul><li>outer<ul><li><span style="font-weight:700;color:red">inner</span></li></ul></li></ul><table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>');true`,
+      );
+      assert.equal(await page.evaluate("el.querySelector('li li strong')?.textContent"), 'inner');
+      assert.equal(await page.evaluate("el.querySelectorAll('tr').length"), 2);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate('el.textContent'), 'Start');
+    });
+  },
+);
+test('pasting task items preserves checked state through save', writingOptions, async () => {
+  await writingPage('Start', async (page) => {
+    await page.evaluate(
+      `pick('p',5);paste('<p>Tasks</p><ul><li data-item-type="task" data-checked="true"><p>Done</p></li><li data-item-type="task" data-checked="false"><p>Next</p></li></ul>');true`,
+    );
+    await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+    await until(
+      async () => Boolean(await page.evaluate("!document.querySelector('.space-format-bar')")),
+      'saved tasks',
+    );
+    assert.equal(
+      await page.evaluate(
+        "probeDoc.content.includes('[x] Done') && probeDoc.content.includes('[ ] Next')",
+      ),
+      true,
+    );
+  });
+});
+test(
+  'list Backspace joins items without losing text, ordinary Tab stays available',
+  writingOptions,
+  async () => {
+    await writingPage('- first\n- second\n\nbody', async (page) => {
+      await page.evaluate("pick('second');key('Backspace',{keyCode:8});true");
+      assert.equal(await page.evaluate("el.querySelectorAll('li').length"), 1);
+      assert.equal(
+        await page.evaluate("el.querySelector('li .content-dom').textContent"),
+        'firstsecond',
+      );
+      assert.equal(await page.evaluate("pick(':scope > p',1);key('Tab',{keyCode:9})"), true);
+    });
+  },
+);
+test(
+  'editor shows every fitting tool and only overflows on narrow screens',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await page.evaluate("window.bar=document.querySelector('.space-format-bar');true");
+      await wait('bar.clientWidth>590');
+      assert.equal(
+        await page.evaluate('!!bar.querySelector(\'[aria-label="More tools"]\')'),
+        false,
+      );
+      assert.equal(await page.evaluate("!!bar.querySelector('[aria-label=Divider]')"), true);
+      await page.setViewport(360, 800);
+      await wait('!!bar.querySelector(\'[aria-label="More tools"]\')');
+      await page.evaluate("tool('More tools');true");
+      await wait("!!bar.querySelector('.space-format-menu [aria-label=Divider]')");
+      await page.setViewport(1440, 900);
+      await wait(
+        "!bar.querySelector('.space-format-menu') && !bar.querySelector('[aria-label=\"More tools\"]')",
+      );
+    });
+  },
+);
+test(
+  'autosave and status details keep toolbar, caret and scroll anchored',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      assert.equal(
+        await page.evaluate("!!document.querySelector('.space-save-trigger:enabled')"),
+        true,
+      );
+      await page.evaluate(
+        `window.hold=true;pick('p',1);window.geometry=()=>[document.querySelector('.space-format-bar').getBoundingClientRect().top,el.querySelector('p').getBoundingClientRect().top,document.querySelector('.space-paper-wrap').scrollTop];window.before=geometry();document.execCommand('insertText',false,'Z');true`,
+      );
+      await wait('!!window.release');
+      assert.equal(await page.evaluate('String(before)===String(geometry())'), true);
+      await page.evaluate("document.querySelector('.space-save-trigger').click();true");
+      await wait("!!document.querySelector('.space-draft-safety')");
+      assert.equal(
+        await page.evaluate('String(before)===String(geometry()) && document.activeElement===el'),
+        true,
+      );
+      await page.evaluate("key('Escape');window.hold=false;window.release();true");
+      await wait("!!document.querySelector('.space-mode-switch-knob.is-saved')");
+      assert.equal(
+        await page.evaluate(
+          "String(before)===String(geometry()) && !document.querySelector('.space-save-popover')",
+        ),
+        true,
+      );
+    });
+  },
+);
+test(
+  'failed autosave opens nonmodal options without moving the narrow editor',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      await page.setViewport(320, 740);
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await wait('!!document.querySelector(\'.space-format-bar [aria-label="More tools"]\')');
+      await page.evaluate(
+        `window.fail='INVALID_RESPONSE';pick('p',2);window.topY=el.getBoundingClientRect().top;document.execCommand('insertText',false,'Z');true`,
+      );
+      await wait("!!document.querySelector('.space-save-popover .space-draft-safety')");
+      assert.equal(
+        await page.evaluate(
+          `topY===el.getBoundingClientRect().top && document.activeElement===el && getSelection().anchorOffset===3`,
+        ),
+        true,
+      );
+      assert.equal(
+        await page.evaluate(
+          `(()=>{const p=document.querySelector('.space-save-popover'),r=p.getBoundingClientRect();return r.x>=0&&r.right<=innerWidth&&p.scrollWidth<=p.clientWidth&&p.contains(document.elementFromPoint(r.x+20,r.y+20))})()`,
+        ),
+        true,
+      );
+      await page.evaluate("key('Escape',{keyCode:27});true");
+      await wait("!document.querySelector('.space-save-popover')");
+      assert.equal(
+        await page.evaluate(
+          "!!document.querySelector('.space-mode-switch-knob.is-error') && document.activeElement===el",
+        ),
+        true,
+      );
+      await page.evaluate("document.querySelector('.space-save-trigger').click();true");
+      await wait("!!document.querySelector('.space-save-popover')");
+    });
+  },
+);
+test(
+  'link dialog gives IME and consumed keys priority over dismissal and Tab',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      await page.evaluate("pick('p',0,5);tool('Link');true");
+      await until(
+        async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-link-editor input')")),
+        'link input',
+      );
+      assert.equal(
+        await page.evaluate(`(()=>{
+ const form=document.querySelector('.space-link-editor form'),input=form.querySelector('input');
+ input.value='候选';
+ const last=form.querySelector('[type=submit]');last.focus();
+ return last.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',isComposing:true,cancelable:true,bubbles:true}))&&document.activeElement===last;
+ })()`),
+        true,
+      );
+      await page.evaluate(`window.input=document.querySelector('.space-link-editor input');input.focus();
+ for(const composing of [true,false]){
+ const e=new KeyboardEvent('keydown',{key:'Escape',isComposing:composing,cancelable:true,bubbles:true});
+ if(!composing)e.preventDefault();input.dispatchEvent(e);
+ }true`);
+      assert.equal(await page.evaluate("input.isConnected&&input.value==='候选'"), true);
+      await page.evaluate(
+        "input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true",
+      );
+      await until(
+        async () => Boolean(await page.evaluate('!input.isConnected&&document.activeElement===el')),
+        'normal Escape',
+      );
+    });
+  },
+);
+
+async function reopenWriting(page: BrowserPage) {
+  await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+  await until(
+    async () =>
+      Boolean(
+        await page.evaluate(
+          "!document.querySelector('.space-format-bar') && !!document.querySelector('.space-paper')",
+        ),
+      ),
+    'review',
+  );
+  await page.evaluate(
+    "window.reviewLinks=Array.from(document.querySelectorAll('.space-paper a'),a=>a.getAttribute('href'));document.querySelector('.space-mode-switch').click();true",
+  );
+  await until(
+    async () =>
+      Boolean(
+        await page.evaluate("!!document.querySelector('.space-format-bar [aria-label=Link]')"),
+      ),
+    'reopen',
+  );
+  await page.evaluate("window.el=document.querySelector('.ProseMirror');true");
+}
+test(
+  'portable links survive paste review and reopen while rejected links report text fallback',
+  writingOptions,
+  async () => {
+    const urls = [
+      'https://example.org/a',
+      '#part',
+      'guide.md',
+      '/docs/install',
+      '//example.org/doc',
+      'mailto:a@example.org',
+      'tel:123',
+    ];
+    await writingPage('Alpha', async (page) => {
+      const html =
+        '<p>' +
+        [...urls, 'javascript:alert(1)', 'data:text/html,1', 'vbscript:foo', 'java&#9;script:foo']
+          .map((url, i) => '<a href="' + url + '">item' + i + '</a>')
+          .join(' ') +
+        '</p>';
+      await page.evaluate("pick('p',5);paste(" + JSON.stringify(html) + ');true');
+      assert.deepEqual(
+        await page.evaluate("Array.from(el.querySelectorAll('a'),a=>a.getAttribute('href'))"),
+        urls,
+      );
+      assert.equal(
+        await page.evaluate(
+          "!!document.querySelector('.space-paste-notice')&&el.textContent.includes('item10')",
+        ),
+        true,
+      );
+      await reopenWriting(page);
+      assert.deepEqual(await page.evaluate('reviewLinks'), urls);
+      assert.deepEqual(
+        await page.evaluate("Array.from(el.querySelectorAll('a'),a=>a.getAttribute('href'))"),
+        urls,
+      );
+      await page.evaluate("pick('a',1);tool('Link');true");
+      await until(
+        async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-link-editor input')")),
+        'edit portable link',
+      );
+      await page.evaluate(
+        "const address=document.querySelector('.space-link-editor input');address.value='../relative.md';address.form.requestSubmit();true",
+      );
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate("el.querySelector('a')?.getAttribute('href')==='../relative.md'"),
+          ),
+        'relative address',
+      );
+      await reopenWriting(page);
+      assert.deepEqual(await page.evaluate('reviewLinks'), ['../relative.md', ...urls.slice(1)]);
+    });
+  },
+);
+test(
+  'Word list identities restarts and literal markers survive undo and reopening',
+  writingOptions,
+  async () => {
+    const word = (id: string, n: number, mark: string, label: string) =>
+      '<p style="mso-list:l' +
+      id[0] +
+      ' level' +
+      n +
+      ' lfo' +
+      id[1] +
+      '"><span style="mso-list:Ignore">' +
+      mark +
+      ' </span>' +
+      label +
+      '</p>';
+    const html =
+      word('01', 1, '1.', 'A') +
+      word('01', 2, '•', 'child') +
+      word('01', 1, '2.', 'B') +
+      word('12', 1, '1.', 'C') +
+      word('12', 1, '1.', 'D') +
+      word('12', 1, '5.', 'E') +
+      word('13', 1, '6.', 'F') +
+      word('13', 1, 'iv.', 'Roman') +
+      word('13', 1, 'a)', 'Letter');
+    await writingPage('Start', async (page) => {
+      await page.evaluate("pick('p',5);paste(" + JSON.stringify(html) + ');true');
+      const check = async () => {
+        assert.deepEqual(
+          await page.evaluate(
+            "Array.from(el.querySelectorAll(':scope > ol'),o=>[o.start,o.querySelectorAll(':scope > .milkdown-list-item-block').length])",
+          ),
+          [
+            [1, 2],
+            [1, 1],
+            [1, 1],
+            [5, 1],
+            [6, 1],
+          ],
+        );
+        assert.equal(
+          await page.evaluate(
+            "!!el.querySelector('ol ul')&&el.textContent.includes('iv. Roman')&&el.textContent.includes('a) Letter')",
+          ),
+          true,
+        );
+      };
+      await check();
+      assert.equal(await page.evaluate("!!document.querySelector('.space-paste-notice')"), true);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate('el.textContent'), 'Start');
+      await page.evaluate("tool('Redo');true");
+      await reopenWriting(page);
+      await check();
+    });
+  },
+);
+
+const dshLinks = `
+ import {documentIdFromDshResource,dshSpaceResourceFor} from './adapters/dsh/client/resource-reference.ts';
+ window.openedDocs=[];
+ Object.assign(adapter.navigation,{parseDocumentLink:documentIdFromDshResource,createDocumentLink:dshSpaceResourceFor,openDocument:id=>window.openedDocs.push(id)});
+`;
+const internalAddress = 'dsh-resource://space/doc-1';
+
+test(
+  'DSH resource survives actual editor clipboard HTML and routes only through the adapter',
+  writingOptions,
+  async () => {
+    await writingPage(
+      '[Original](' + internalAddress + ')\n\nNext',
+      async (page) => {
+        const clip = await page.evaluate(`(()=>{
+ pick('p a',0,8);
+ const data=new DataTransfer();
+ el.dispatchEvent(new ClipboardEvent('copy',{clipboardData:data,bubbles:true,cancelable:true}));
+ return data.getData('text/html');
+ })()`);
+        assert.match(String(clip), /href="dsh-resource:\/\/space\/doc-1"/);
+        await page.evaluate(
+          "pick(':scope > p:nth-of-type(2)',4);paste(" + JSON.stringify(clip) + ');true',
+        );
+        assert.deepEqual(
+          await page.evaluate("Array.from(el.querySelectorAll('a'),a=>a.getAttribute('href'))"),
+          [internalAddress, internalAddress],
+        );
+        await reopenWriting(page);
+        assert.deepEqual(await page.evaluate('reviewLinks'), [internalAddress, internalAddress]);
+        assert.equal(
+          await page.evaluate("probeDoc.content.split('dsh-resource://space/doc-1').length"),
+          3,
+        );
+        await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+        await until(
+          async () =>
+            Boolean(await page.evaluate("!!document.querySelector('.space-markdown-review a')")),
+          'review link ready',
+        );
+        assert.deepEqual(
+          await page.evaluate(
+            `(()=>{const a=document.querySelector('.space-markdown-review a');const allowed=a.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));return [allowed,a.target,openedDocs]})()`,
+          ),
+          [false, '', ['doc-1']],
+        );
+      },
+      dshLinks,
+    );
+  },
+);
+test(
+  'editing a DSH link label and changing its address preserve the resource across saves',
+  writingOptions,
+  async () => {
+    await writingPage(
+      '[Original](' + internalAddress + ') body',
+      async (page) => {
+        const wait = (expr: string) =>
+          until(async () => Boolean(await page.evaluate(expr)), expr, 40);
+        await page.evaluate("pick('p a',1);tool('Link');true");
+        await wait("!!document.querySelector('.space-link-editor input')");
+        await page.evaluate(
+          `window.applyLink=(name,href)=>{const [address,label]=document.querySelectorAll('.space-link-editor input');if(href)address.value=href;label.value=name;address.form.requestSubmit()};applyLink('Renamed');true`,
+        );
+        await wait("!document.querySelector('.space-link-editor')");
+        await reopenWriting(page);
+        assert.deepEqual(await page.evaluate("[reviewLinks,el.querySelector('a').textContent]"), [
+          [internalAddress],
+          'Renamed',
+        ]);
+        await page.evaluate("pick('a',1);tool('Link');true");
+        await wait("!!document.querySelector('.space-link-editor input')");
+        await page.evaluate("applyLink('Renamed','dsh-resource://space/doc%2F2');true");
+        await wait("!document.querySelector('.space-link-editor')");
+        await reopenWriting(page);
+        assert.deepEqual(
+          await page.evaluate(
+            "[reviewLinks,el.querySelector('a').textContent,el.querySelector('a').getAttribute('href')]",
+          ),
+          [['dsh-resource://space/doc%2F2'], 'Renamed', 'dsh-resource://space/doc%2F2'],
+        );
+      },
+      dshLinks,
+    );
+  },
+);
+test(
+  'unrecognized resource links stay inert and degrade explicitly on paste',
+  writingOptions,
+  async () => {
+    await writingPage('[Original](' + internalAddress + ')\n\nStart', async (page) => {
+      assert.equal(await page.evaluate("!!el.querySelector('a[href]')"), false);
+      await page.evaluate(
+        `pick(':scope > p:nth-of-type(2)',5);paste('<p><a href="dsh-resource://space/doc-1">Unknown</a></p>');true`,
+      );
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.space-paste-notice')")),
+        'unsupported reference explained',
+      );
+      assert.equal(
+        await page.evaluate("!el.querySelector('a[href]') && el.textContent.includes('Unknown')"),
+        true,
+      );
+      await reopenWriting(page);
+      assert.equal(
+        await page.evaluate(
+          "probeDoc.content.includes('[Original](dsh-resource://space/doc-1)')&&!document.querySelector('.ProseMirror a[href]')",
+        ),
+        true,
+      );
+    });
+  },
+);
+test(
+  'DSH link creation rejects foreign and dangerous URLs even with a host parser',
+  writingOptions,
+  async () => {
+    await writingPage(
+      'Alpha',
+      async (page) => {
+        await page.evaluate("pick('p',0,5);tool('Link');true");
+        await until(
+          async () =>
+            Boolean(await page.evaluate("!!document.querySelector('.space-link-editor input')")),
+          'link creation ready',
+        );
+        for (const href of [
+          'unknown://space/1',
+          'dsh-resource://other/doc-1',
+          'javascript://space/1',
+          'data://space/1',
+          'dsh-resource://space/',
+        ]) {
+          await page.evaluate(
+            "(()=>{const a=document.querySelector('.space-link-editor input');a.value=" +
+              JSON.stringify(href) +
+              ';a.form.requestSubmit()})();true',
+          );
+          assert.equal(
+            await page.evaluate(
+              "!!document.querySelector('.space-link-editor [role=alert]')&&!el.querySelector('a')",
+            ),
+            true,
+          );
+        }
+        await page.evaluate(
+          "(()=>{const a=document.querySelector('.space-link-editor input');a.value='dsh-resource://space/doc%2F2';a.form.requestSubmit()})();true",
+        );
+        await until(
+          async () => Boolean(await page.evaluate("!!el.querySelector('a[href]')")),
+          'created internal link',
+        );
+        assert.deepEqual(
+          await page.evaluate(
+            `(()=>{const a=el.querySelector('a');const allowed=a.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));return [allowed,a.target,openedDocs]})()`,
+          ),
+          [false, '', ['doc/2']],
+        );
+        await reopenWriting(page);
+        assert.deepEqual(await page.evaluate('reviewLinks'), ['dsh-resource://space/doc%2F2']);
+      },
+      dshLinks,
+    );
+  },
+);
