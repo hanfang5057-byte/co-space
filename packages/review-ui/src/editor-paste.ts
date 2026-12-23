@@ -1,10 +1,14 @@
-import { validHref } from './markdown-link.ts';
+import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
 export interface PasteNotice {
   links: boolean;
   lists: boolean;
   tables: boolean;
 }
-export function cleanPaste(html: string, notify: (notice: PasteNotice) => void) {
+export function cleanPaste(
+  html: string,
+  notify: (notice: PasteNotice) => void,
+  parseDocumentLink?: DocumentLinkParser,
+) {
   let links = false;
   const template = document.createElement('template');
   template.innerHTML = html;
@@ -15,7 +19,7 @@ export function cleanPaste(html: string, notify: (notice: PasteNotice) => void) 
     node.remove();
   for (const img of root.querySelectorAll('img')) img.replaceWith(img.alt);
   for (const a of root.querySelectorAll('a'))
-    if (!validHref(a.getAttribute('href') ?? '')) {
+    if (classifyLink(a.getAttribute('href') ?? '', parseDocumentLink).kind === 'blocked') {
       links = true;
       a.replaceWith(...a.childNodes);
     }

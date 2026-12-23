@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validHref } from '../packages/review-ui/src/markdown-link.ts';
+import { classifyLink } from '../packages/review-ui/src/markdown-link.ts';
 import { renderMarkdown } from '../packages/review-ui/src/markdown.ts';
 
 function withoutReviewAnnotations(html: string) {
@@ -581,7 +581,7 @@ test('link policy and review agree without a browser origin', () => {
     'mailto:a@example.org',
     'tel:123',
   ]) {
-    assert.equal(validHref(href), true);
+    assert.equal(classifyLink(href).kind, 'web');
     assert.ok(renderMarkdown('[label](' + href + ')').includes('href="' + href + '"'));
   }
   for (const href of [
@@ -595,11 +595,35 @@ test('link policy and review agree without a browser origin', () => {
     'file:///tmp/x',
     'custom:run',
   ])
-    assert.equal(validHref(href), false);
+    assert.equal(classifyLink(href).kind, 'blocked');
   const internal = 'test-resource://document/1';
   assert.ok(
     renderMarkdown('[label](' + internal + ')', [], (href) =>
       href === internal ? '1' : null,
     ).includes('href="' + internal + '"'),
   );
+});
+
+test('resource recognition cannot override unsafe schemes or claim ordinary web links', () => {
+  const permissive = () => 'document';
+  for (const href of [
+    'javascript://space/1',
+    'java\tscript://space/1',
+    'data://space/1',
+    'vbscript://space/1',
+    'file://space/1',
+    'blob://space/1',
+    'chrome-extension://space/1',
+    'custom:opaque',
+  ]) {
+    assert.equal(classifyLink(href, permissive).kind, 'blocked');
+  }
+  for (const href of ['guide.md', '/docs/a', '//example.org/doc', 'https://example.org/'])
+    assert.equal(classifyLink(href, permissive).kind, 'web');
+  assert.equal(classifyLink('custom://document/id').kind, 'blocked');
+  assert.deepEqual(classifyLink('custom://document/id', permissive), {
+    kind: 'document',
+    href: 'custom://document/id',
+    documentId: 'document',
+  });
 });

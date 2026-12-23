@@ -1,3 +1,4 @@
+import { classifyLink } from './markdown-link.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import { errorText, defaultT } from './locale.ts';
@@ -600,39 +601,31 @@ export function SpaceReviewSurface({
     const link =
       event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
     if (!link || !surface.current?.contains(link)) return;
-    const href = link.getAttribute('href')?.trim();
-    if (!href) return;
-    let destination;
-    try {
-      destination = new URL(href, window.location.href);
-    } catch {
-      event.preventDefault();
-      return;
-    }
-    const current = new URL(window.location.href);
-    if (
-      href.startsWith('#') &&
-      destination.origin === current.origin &&
-      destination.pathname === current.pathname &&
-      destination.search === current.search
-    )
-      return;
-    if (['http:', 'https:', 'mailto:', 'tel:'].includes(destination.protocol)) {
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      return;
-    }
-    const documentId = adapter?.navigation?.parseDocumentLink?.(href);
-    if (documentId) {
-      event.preventDefault();
-      void Promise.resolve(adapter?.navigation?.openDocument?.(documentId)).catch(
-        (error: unknown) => {
-          setMessage(errorText(error, t));
-        },
-      );
-      return;
+    const target = classifyLink(
+      link.getAttribute('href') ?? '',
+      adapter?.navigation?.parseDocumentLink,
+    );
+    if (target.kind === 'web') {
+      if (target.href.startsWith('#')) return;
+      // A relative address can be preserved in Markdown even when this
+      // page (for example an extension document) has no web origin.
+      try {
+        const url = new URL(target.href, link.baseURI);
+        if (['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol)) {
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          return;
+        }
+      } catch {
+        /* No usable navigation base. */
+      }
     }
     event.preventDefault();
+    if (target.kind === 'document' && event.type === 'click') {
+      void Promise.resolve(adapter?.navigation?.openDocument?.(target.documentId)).catch(
+        (error: unknown) => setMessage(errorText(error, t)),
+      );
+    }
   };
   const anchor = selection?.anchor;
   const fabBelow = (anchor?.top || 0) < 60;
@@ -668,6 +661,7 @@ export function SpaceReviewSurface({
         <div
           ref={surface}
           onClickCapture={handleMarkdownLinkClick}
+          onAuxClickCapture={handleMarkdownLinkClick}
           onPointerMove={editing ? undefined : trackHover}
           onPointerLeave={closeHover}
           className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/, '').trim() ? '' : ' is-empty'}`}
@@ -676,6 +670,7 @@ export function SpaceReviewSurface({
           {editing ? (
             <MarkdownEditor
               key={review.editorKey}
+              parseDocumentLink={adapter?.navigation?.parseDocumentLink}
               onInputPending={review.onInputPending}
               markdown={editInitialContent ?? doc.content}
               onToolbar={dockEditorToolbar ? setToolbar : undefined}

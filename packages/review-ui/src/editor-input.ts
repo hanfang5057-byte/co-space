@@ -1,3 +1,4 @@
+import type { DocumentLinkParser } from './markdown-link.ts';
 import { nodeViewCtx } from '@milkdown/core';
 import type { Ctx } from '@milkdown/kit/ctx';
 import type { Transaction } from '@milkdown/kit/prose/state';
@@ -55,6 +56,7 @@ export function editorInput(
   notifyPaste: (notice: PasteNotice) => void,
   onInput: (composing?: boolean) => void,
   openLink: (view: EditorView) => void,
+  parseDocumentLink?: DocumentLinkParser,
 ) {
   guardListRestore(ctx);
   return new Plugin({
@@ -178,7 +180,7 @@ export function editorInput(
         },
       },
       transformPastedHTML(html) {
-        return cleanPaste(html, notifyPaste);
+        return cleanPaste(html, notifyPaste, parseDocumentLink);
       },
     },
   });

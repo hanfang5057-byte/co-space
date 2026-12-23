@@ -1,3 +1,4 @@
+import type { DocumentLinkParser } from './markdown-link.ts';
 import { useLayoutEffect, useRef } from 'react';
 import type { Suggestion } from '@cospace/review-core';
 import { renderMarkdown } from './markdown.ts';
@@ -5,7 +6,7 @@ import { renderMarkdown } from './markdown.ts';
 interface MarkdownReviewProps {
   /** Markdown source displayed by the read-only review surface. */
   markdown: string;
-  parseDocumentLink?: (address: string) => string | null;
+  parseDocumentLink?: DocumentLinkParser;
   /** Suggestions to annotate without changing the accepted source. */
   suggestions: Suggestion[];
   /** Accessible name for the rendered document. */

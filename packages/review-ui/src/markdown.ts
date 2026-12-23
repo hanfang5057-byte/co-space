@@ -1,4 +1,4 @@
-import { validHref } from './markdown-link.ts';
+import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
 import MarkdownIt from 'markdown-it';
 import type { Env, MarkdownItOptions, Token } from 'markdown-it';
 import type {
@@ -20,7 +20,7 @@ export {
 } from './markdown-dom.ts';
 
 type MarkdownRenderEnv = Env & {
-  parseDocumentLink?: (address: string) => string | null;
+  parseDocumentLink?: DocumentLinkParser;
   suggestions?: MarkdownSuggestion[];
   sourceOffset?: number;
   projection?: ReviewProjection;
@@ -39,14 +39,7 @@ const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false });
 markdown.renderer.rules.link_open = (tokens, index, options, env: MarkdownRenderEnv = {}) => {
   const token = tokens[index]!;
   const href = String(token.attrGet('href') ?? '');
-  // Only the host adapter can recognize an internal document resource.
-  if (
-    !validHref(href) &&
-    (!/^[a-z][a-z0-9+.-]*:\/\//i.test(href) ||
-      /^(?:javascript|data|vbscript|file):/i.test(href) ||
-      !env.parseDocumentLink?.(href))
-  )
-    return '<a>';
+  if (classifyLink(href, env.parseDocumentLink).kind === 'blocked') return '<a>';
   return markdown.renderer.renderToken(tokens, index, options);
 };
 const deletedMarkdown = new MarkdownIt({ html: false, linkify: false, breaks: false });

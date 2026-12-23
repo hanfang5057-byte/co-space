@@ -2,7 +2,7 @@ import { useId, useRef, useState } from 'react';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { closeHistory } from '@milkdown/kit/prose/history';
 import { SpaceDialog } from './SpaceDialog.tsx';
-import { validHref } from './markdown-link.ts';
+import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
 export function linkTarget(view: EditorView) {
   const { doc, selection, schema } = view.state;
   const { $from, $to } = selection;
@@ -42,9 +42,11 @@ export function linkTarget(view: EditorView) {
 
 export function EditorLink({
   target,
+  parseDocumentLink,
   close,
   t,
 }: {
+  parseDocumentLink?: DocumentLinkParser;
   target: NonNullable<ReturnType<typeof linkTarget>>;
   close: () => void;
   t: (key: string) => string;
@@ -60,7 +62,7 @@ export function EditorLink({
       return;
     }
     const href = url.current!.value.trim();
-    if (!remove && !validHref(href)) {
+    if (!remove && classifyLink(href, parseDocumentLink).kind === 'blocked') {
       setError(true);
       url.current!.focus();
       return;

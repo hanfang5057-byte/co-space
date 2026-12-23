@@ -724,12 +724,18 @@ for (const mode of ['equivalent', 'input', 'composition']) {
   );
 }
 
-async function writingPage(source: string, run: (page: BrowserPage) => Promise<void>) {
+async function writingPage(
+  source: string,
+  run: (page: BrowserPage) => Promise<void>,
+  navigation = '',
+) {
   await withBrowserPage(
-    surfaceEntry('page').replace(
-      'window.probeDoc = documentState;',
-      'documentState.content=' + JSON.stringify(source) + ';window.probeDoc = documentState;',
-    ),
+    surfaceEntry('page')
+      .replace('const root = createRoot', navigation + ';const root = createRoot')
+      .replace(
+        'window.probeDoc = documentState;',
+        'documentState.content=' + JSON.stringify(source) + ';window.probeDoc = documentState;',
+      ),
     async (page) => {
       await page.setViewport(1440, 900);
       await until(
@@ -1293,5 +1299,172 @@ test(
       await reopenWriting(page);
       await check();
     });
+  },
+);
+
+const dshLinks = `
+ import {documentIdFromDshResource,dshSpaceResourceFor} from './adapters/dsh/client/resource-reference.ts';
+ window.openedDocs=[];
+ Object.assign(adapter.navigation,{parseDocumentLink:documentIdFromDshResource,createDocumentLink:dshSpaceResourceFor,openDocument:id=>window.openedDocs.push(id)});
+`;
+const internalAddress = 'dsh-resource://space/doc-1';
+
+test(
+  'DSH resource survives actual editor clipboard HTML and routes only through the adapter',
+  writingOptions,
+  async () => {
+    await writingPage(
+      '[Original](' + internalAddress + ')\n\nNext',
+      async (page) => {
+        const clip = await page.evaluate(`(()=>{
+ pick('p a',0,8);
+ const data=new DataTransfer();
+ el.dispatchEvent(new ClipboardEvent('copy',{clipboardData:data,bubbles:true,cancelable:true}));
+ return data.getData('text/html');
+ })()`);
+        assert.match(String(clip), /href="dsh-resource:\/\/space\/doc-1"/);
+        await page.evaluate(
+          "pick(':scope > p:nth-of-type(2)',4);paste(" + JSON.stringify(clip) + ');true',
+        );
+        assert.deepEqual(
+          await page.evaluate("Array.from(el.querySelectorAll('a'),a=>a.getAttribute('href'))"),
+          [internalAddress, internalAddress],
+        );
+        await reopenWriting(page);
+        assert.deepEqual(await page.evaluate('reviewLinks'), [internalAddress, internalAddress]);
+        assert.equal(
+          await page.evaluate("probeDoc.content.split('dsh-resource://space/doc-1').length"),
+          3,
+        );
+        await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+        await until(
+          async () =>
+            Boolean(await page.evaluate("!!document.querySelector('.space-markdown-review a')")),
+          'review link ready',
+        );
+        assert.deepEqual(
+          await page.evaluate(
+            `(()=>{const a=document.querySelector('.space-markdown-review a');const allowed=a.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));return [allowed,a.target,openedDocs]})()`,
+          ),
+          [false, '', ['doc-1']],
+        );
+      },
+      dshLinks,
+    );
+  },
+);
+test(
+  'editing a DSH link label and changing its address preserve the resource across saves',
+  writingOptions,
+  async () => {
+    await writingPage(
+      '[Original](' + internalAddress + ') body',
+      async (page) => {
+        const wait = (expr: string) =>
+          until(async () => Boolean(await page.evaluate(expr)), expr, 40);
+        await page.evaluate("pick('p a',1);tool('Link');true");
+        await wait("!!document.querySelector('.space-link-editor input')");
+        await page.evaluate(
+          `window.applyLink=(name,href)=>{const [address,label]=document.querySelectorAll('.space-link-editor input');if(href)address.value=href;label.value=name;address.form.requestSubmit()};applyLink('Renamed');true`,
+        );
+        await wait("!document.querySelector('.space-link-editor')");
+        await reopenWriting(page);
+        assert.deepEqual(await page.evaluate("[reviewLinks,el.querySelector('a').textContent]"), [
+          [internalAddress],
+          'Renamed',
+        ]);
+        await page.evaluate("pick('a',1);tool('Link');true");
+        await wait("!!document.querySelector('.space-link-editor input')");
+        await page.evaluate("applyLink('Renamed','dsh-resource://space/doc%2F2');true");
+        await wait("!document.querySelector('.space-link-editor')");
+        await reopenWriting(page);
+        assert.deepEqual(
+          await page.evaluate(
+            "[reviewLinks,el.querySelector('a').textContent,el.querySelector('a').getAttribute('href')]",
+          ),
+          [['dsh-resource://space/doc%2F2'], 'Renamed', 'dsh-resource://space/doc%2F2'],
+        );
+      },
+      dshLinks,
+    );
+  },
+);
+test(
+  'unrecognized resource links stay inert and degrade explicitly on paste',
+  writingOptions,
+  async () => {
+    await writingPage('[Original](' + internalAddress + ')\n\nStart', async (page) => {
+      assert.equal(await page.evaluate("!!el.querySelector('a[href]')"), false);
+      await page.evaluate(
+        `pick(':scope > p:nth-of-type(2)',5);paste('<p><a href="dsh-resource://space/doc-1">Unknown</a></p>');true`,
+      );
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.space-paste-notice')")),
+        'unsupported reference explained',
+      );
+      assert.equal(
+        await page.evaluate("!el.querySelector('a[href]') && el.textContent.includes('Unknown')"),
+        true,
+      );
+      await reopenWriting(page);
+      assert.equal(
+        await page.evaluate(
+          "probeDoc.content.includes('[Original](dsh-resource://space/doc-1)')&&!document.querySelector('.ProseMirror a[href]')",
+        ),
+        true,
+      );
+    });
+  },
+);
+test(
+  'DSH link creation rejects foreign and dangerous URLs even with a host parser',
+  writingOptions,
+  async () => {
+    await writingPage(
+      'Alpha',
+      async (page) => {
+        await page.evaluate("pick('p',0,5);tool('Link');true");
+        await until(
+          async () =>
+            Boolean(await page.evaluate("!!document.querySelector('.space-link-editor input')")),
+          'link creation ready',
+        );
+        for (const href of [
+          'unknown://space/1',
+          'dsh-resource://other/doc-1',
+          'javascript://space/1',
+          'data://space/1',
+          'dsh-resource://space/',
+        ]) {
+          await page.evaluate(
+            "(()=>{const a=document.querySelector('.space-link-editor input');a.value=" +
+              JSON.stringify(href) +
+              ';a.form.requestSubmit()})();true',
+          );
+          assert.equal(
+            await page.evaluate(
+              "!!document.querySelector('.space-link-editor [role=alert]')&&!el.querySelector('a')",
+            ),
+            true,
+          );
+        }
+        await page.evaluate(
+          "(()=>{const a=document.querySelector('.space-link-editor input');a.value='dsh-resource://space/doc%2F2';a.form.requestSubmit()})();true",
+        );
+        await until(
+          async () => Boolean(await page.evaluate("!!el.querySelector('a[href]')")),
+          'created internal link',
+        );
+        assert.deepEqual(
+          await page.evaluate(
+            `(()=>{const a=el.querySelector('a');const allowed=a.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));return [allowed,a.target,openedDocs]})()`,
+          ),
+          [false, '', ['doc/2']],
+        );
+        await reopenWriting(page);
+        assert.deepEqual(await page.evaluate('reviewLinks'), ['dsh-resource://space/doc%2F2']);
+      },
+      dshLinks,
+    );
   },
 );

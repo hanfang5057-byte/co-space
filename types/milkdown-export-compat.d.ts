@@ -42,6 +42,9 @@ declare module '@milkdown/core' {
   >;
 }
 declare module '@milkdown/kit/preset/commonmark' {
+  export const linkSchema: {
+    readonly key: SliceType<(ctx: Ctx) => import('@milkdown/kit/prose/model').MarkSpec, 'link'>;
+  };
   export const addBlockTypeCommand: { readonly key: unknown };
 }
 declare module '@milkdown/kit/preset/gfm' {

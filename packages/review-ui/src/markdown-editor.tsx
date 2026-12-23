@@ -1,3 +1,6 @@
+import { linkSchema } from '@milkdown/kit/preset/commonmark';
+import type { Ctx } from '@milkdown/kit/ctx';
+import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
 import type { PasteNotice } from './editor-paste.ts';
 import { EditorLink, linkTarget } from './editor-link.tsx';
 import { editorInput } from './editor-input.ts';
@@ -8,7 +11,7 @@ import { CrepeBuilder } from '@milkdown/crepe/builder';
 import { Plugin, Selection } from '@milkdown/kit/prose/state';
 import { editorViewCtx, parserCtx } from '@milkdown/core';
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
-import { DOMSerializer } from '@milkdown/kit/prose/model';
+import { DOMSerializer, type MarkSpec } from '@milkdown/kit/prose/model';
 import { $prose } from '@milkdown/utils';
 import { blockEdit } from '@milkdown/crepe/feature/block-edit';
 import { cursor } from '@milkdown/crepe/feature/cursor';
@@ -469,6 +472,7 @@ function preserveLineEndings(source: string, next: string, parse: (text: string)
 
 type ToolbarBinding = Omit<React.ComponentProps<typeof EditorToolbar>, 't'>;
 interface MarkdownEditorProps {
+  parseDocumentLink?: DocumentLinkParser;
   markdown: string;
   editorRef: React.MutableRefObject<{ getMarkdown(): string; focus?(): void } | null>;
   onChange(markdown: string): void;
@@ -482,6 +486,7 @@ interface MarkdownEditorProps {
   autoFocus?: boolean;
 }
 export function MarkdownEditor({
+  parseDocumentLink,
   markdown,
   editorRef,
   onChange,
@@ -494,6 +499,8 @@ export function MarkdownEditor({
   suggestions = [],
   autoFocus = false,
 }: MarkdownEditorProps) {
+  const parserRef = useRef(parseDocumentLink);
+  parserRef.current = parseDocumentLink;
   const [notice, setNotice] = useState<PasteNotice | null>(null);
   useEffect(() => {
     if (!notice) return;
@@ -528,6 +535,28 @@ export function MarkdownEditor({
       if (!rootRef.current) return;
       builder = new CrepeBuilder({ root: rootRef.current, defaultValue: initialMarkdown });
       builder.setReadonly(readOnly);
+      const parseResource = (href: string) => parserRef.current?.(href) ?? null;
+      // ProseMirror uses the schema serializer for both the editor DOM and
+      // clipboard HTML. Milkdown's default serializer blanks custom schemes.
+      builder.editor.config((ctx: Ctx) => {
+        ctx.update(
+          linkSchema.key,
+          (previous: (ctx: Ctx) => MarkSpec) =>
+            (context: Ctx): MarkSpec => {
+              const spec = previous(context);
+              return {
+                ...spec,
+                toDOM(mark, inline) {
+                  const target = classifyLink(String(mark.attrs.href ?? ''), parseResource);
+                  if (target.kind === 'blocked') return ['span', 0];
+                  if (target.kind === 'document')
+                    return ['a', { href: target.href, title: mark.attrs.title }, 0];
+                  return spec.toDOM!(mark, inline);
+                },
+              };
+            },
+        );
+      });
       if (readOnly)
         builder.editor.use(
           $prose((ctx) =>
@@ -571,6 +600,7 @@ export function MarkdownEditor({
               setNotice,
               changed,
               (v) => setTarget(linkTarget(v)),
+              parseResource,
             ),
           ),
         );
@@ -714,6 +744,7 @@ export function MarkdownEditor({
       {target && !readOnly && (
         <EditorLink
           target={target}
+          parseDocumentLink={parseDocumentLink}
           t={t}
           close={() => {
             setTarget(null);
