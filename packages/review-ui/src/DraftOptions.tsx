@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useLayoutEffect, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, X } from 'lucide-react';
 import type { Translator } from './locale.ts';
 
@@ -14,6 +14,16 @@ export function DraftOptions({
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const focused = useRef<HTMLElement | null>(null);
+  // React can remove the focused action before the effect closing the panel
+  // runs (e.g. retry -> saving or remote error -> comparison).
+  useLayoutEffect(() => {
+    const last = focused.current;
+    if (!last || (last.isConnected && !last.matches(':disabled'))) return;
+    focused.current = null;
+    if (document.activeElement === document.body || document.activeElement === last)
+      trigger.current?.focus({ preventScroll: true });
+  });
   const [visible, setOpen] = useState(false);
   useEffect(() => {
     setOpen(Boolean(notice));
@@ -66,7 +76,16 @@ export function DraftOptions({
         <ChevronDown size={15} aria-hidden />
       </button>
       {visible && (
-        <div id={id} ref={panel} className="space-save-popover" role="region" aria-label={label}>
+        <div
+          id={id}
+          ref={panel}
+          onFocusCapture={(event) => {
+            focused.current = event.target;
+          }}
+          className="space-save-popover"
+          role="region"
+          aria-label={label}
+        >
           <div className="space-save-heading">
             <strong>{label}</strong>
             <button
@@ -74,7 +93,8 @@ export function DraftOptions({
               aria-label={t('dialog.close')}
               onClick={() => {
                 setOpen(false);
-                trigger.current?.focus();
+                if (panel.current?.contains(document.activeElement))
+                  trigger.current?.focus({ preventScroll: true });
               }}
             >
               <X size={15} aria-hidden />

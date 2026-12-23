@@ -1,5 +1,11 @@
-import { validHref } from './editor-link.tsx';
-export function cleanPaste(html: string, onFlatten: () => void) {
+import { validHref } from './markdown-link.ts';
+export interface PasteNotice {
+  links: boolean;
+  lists: boolean;
+  tables: boolean;
+}
+export function cleanPaste(html: string, notify: (notice: PasteNotice) => void) {
+  let links = false;
   const template = document.createElement('template');
   template.innerHTML = html;
   const root = template.content;
@@ -9,8 +15,11 @@ export function cleanPaste(html: string, onFlatten: () => void) {
     node.remove();
   for (const img of root.querySelectorAll('img')) img.replaceWith(img.alt);
   for (const a of root.querySelectorAll('a'))
-    if (!validHref(a.getAttribute('href')?.trim() ?? '')) a.replaceWith(...a.childNodes);
-  wordLists(root);
+    if (!validHref(a.getAttribute('href') ?? '')) {
+      links = true;
+      a.replaceWith(...a.childNodes);
+    }
+  const lists = wordLists(root);
   for (const node of root.querySelectorAll<HTMLElement>('*')) {
     const { fontWeight, fontStyle, textDecorationLine, textAlign } = node.style;
     for (const name of node.getAttributeNames())
@@ -46,36 +55,59 @@ export function cleanPaste(html: string, onFlatten: () => void) {
     table.replaceWith(text);
     changed = true;
   }
-  if (changed) onFlatten();
+  if (changed || links || lists) notify({ links, lists, tables: changed });
   return template.innerHTML;
 }
 // Word encodes list depth and numbering as CSS on ordinary paragraphs.
 function wordLists(root: DocumentFragment) {
-  const stack: (HTMLUListElement | HTMLOListElement)[] = [];
-  let previous: Element | undefined;
+  interface Level {
+    list: HTMLOListElement | HTMLUListElement;
+    next: number | null;
+  }
+  const stack: Level[] = [];
+  let identity = '',
+    fallback = false;
   for (const p of root.querySelectorAll('p')) {
-    const match = /mso-list:\s*\w+\s+level(\d+)/i.exec(p.getAttribute('style') ?? '');
+    const match = /mso-list:\s*(l\d+)\s+level(\d+)\s+(lfo\d+)\b/i.exec(
+      p.getAttribute('style') ?? '',
+    );
     const marker = Array.from(p.querySelectorAll('span')).find((n) =>
       /mso-list:\s*ignore/i.test(n.getAttribute('style') ?? ''),
     );
-    if (!match || !marker) continue;
-    if (previous !== p.previousElementSibling) stack.length = 0;
-    const depth = Math.min(stack.length, Math.max(0, Number(match[1]) - 1));
-    const ordered = /^\s*(?:\d+|[a-z]+)[.)]/i.test(marker.textContent);
-    const tag = ordered ? 'ol' : 'ul';
-    stack.length = depth + 1;
-    if (stack[depth]?.localName !== tag) {
-      const list = document.createElement(tag);
-      const start = parseInt(marker.textContent, 10);
-      if (ordered && start > 1) list.setAttribute('start', String(start));
-      if (depth) stack[depth - 1]!.lastElementChild!.append(list);
-      else p.before(list);
-      stack[depth] = list;
+    if (!marker) continue;
+    const text = marker.textContent.trim();
+    const number = /^([1-9]\d{0,8})[.)]$/.exec(text);
+    const ordinal = number ? Number(number[1]) : null;
+    const source = match && match[1] + '-' + match[3];
+    if (identity !== source || stack[0]?.list !== p.previousElementSibling) stack.length = 0;
+    const depth = match ? Number(match[2]) - 1 : -1;
+    if (
+      !source ||
+      depth < 0 ||
+      depth > stack.length ||
+      (ordinal === null && !/^[\u2022\u25cf\u25cb\u25aa\u25e6\u2023*-]$/u.test(text))
+    ) {
+      // Keep unknown markers in their paragraph rather than guessing a sequence.
+      fallback = true;
+      stack.length = 0;
+      continue;
     }
+    identity = source;
+    stack.length = Math.min(stack.length, depth + 1);
+    let level = stack[depth];
+    if (!level || level.next !== ordinal) {
+      const list = document.createElement(ordinal === null ? 'ul' : 'ol');
+      if (ordinal !== null) list.setAttribute('start', String(ordinal));
+      if (depth) stack[depth - 1]!.list.lastElementChild!.append(list);
+      else p.before(list);
+      level = { list, next: ordinal };
+      stack[depth] = level;
+    }
+    if (ordinal !== null) level.next = ordinal + 1;
     marker.remove();
     const item = document.createElement('li');
-    stack[depth]!.append(item);
+    level.list.append(item);
     item.append(p);
-    previous = stack[0];
   }
+  return fallback;
 }

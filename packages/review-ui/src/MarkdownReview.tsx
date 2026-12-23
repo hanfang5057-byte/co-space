@@ -5,6 +5,7 @@ import { renderMarkdown } from './markdown.ts';
 interface MarkdownReviewProps {
   /** Markdown source displayed by the read-only review surface. */
   markdown: string;
+  parseDocumentLink?: (address: string) => string | null;
   /** Suggestions to annotate without changing the accepted source. */
   suggestions: Suggestion[];
   /** Accessible name for the rendered document. */
@@ -18,12 +19,13 @@ interface MarkdownReviewProps {
 /** Render the read-only review surface with Markdown-it and inline suggestions. */
 export function MarkdownReview({
   markdown,
+  parseDocumentLink,
   suggestions,
   label,
   onRendered,
   onReady,
 }: MarkdownReviewProps) {
-  const html = renderMarkdown(markdown, suggestions);
+  const html = renderMarkdown(markdown, suggestions, parseDocumentLink);
   const callbacksRef = useRef({ onRendered, onReady });
   callbacksRef.current = { onRendered, onReady };
 

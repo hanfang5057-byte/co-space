@@ -389,9 +389,11 @@
   "format.exit": "Exit table",
   "format.url": "Link address",
   "format.text": "Display text",
-  "format.invalid": "Enter a valid web address, email link, phone link or page anchor.",
+  "format.invalid": "Use a web, email or phone link, a relative path or a page anchor.",
   "format.remove": "Remove link",
   "format.apply": "Apply",
   "edit.saveDetails": "Draft and save options",
-  "edit.remoteNotice": "New version available"
+  "edit.remoteNotice": "New version available",
+  "format.linkFallback": "Unsupported links were pasted as text.",
+  "format.listFallback": "Unsupported list numbering was kept as text."
 }

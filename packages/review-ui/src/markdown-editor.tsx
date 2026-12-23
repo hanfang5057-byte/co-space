@@ -1,3 +1,4 @@
+import type { PasteNotice } from './editor-paste.ts';
 import { EditorLink, linkTarget } from './editor-link.tsx';
 import { editorInput } from './editor-input.ts';
 import { EditorToolbar } from './EditorToolbar.tsx';
@@ -493,12 +494,12 @@ export function MarkdownEditor({
   suggestions = [],
   autoFocus = false,
 }: MarkdownEditorProps) {
-  const [flattened, setFlattened] = useState(0);
+  const [notice, setNotice] = useState<PasteNotice | null>(null);
   useEffect(() => {
-    if (!flattened) return;
-    const timer = setTimeout(() => setFlattened(0), 5000);
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 5000);
     return () => clearTimeout(timer);
-  }, [flattened]);
+  }, [notice]);
   const [target, setTarget] = useState<ReturnType<typeof linkTarget>>(null);
   const [toolbar, setToolbar] = useState<ToolbarBinding | null>(null);
   const rootRef = useRef<EditorSurface | null>(null);
@@ -567,7 +568,7 @@ export function MarkdownEditor({
             editorInput(
               ctx,
               () => notify(),
-              () => setFlattened((n) => n + 1),
+              setNotice,
               changed,
               (v) => setTarget(linkTarget(v)),
             ),
@@ -720,10 +721,16 @@ export function MarkdownEditor({
           }}
         />
       )}
-      {flattened > 0 && (
+      {notice && (
         <div className="space-paste-notice" role="status">
-          {t('format.flattened')}{' '}
-          <button type="button" onClick={() => setFlattened(0)}>
+          {[
+            notice.tables && t('format.flattened'),
+            notice.links && t('format.linkFallback'),
+            notice.lists && t('format.listFallback'),
+          ]
+            .filter(Boolean)
+            .join(' ')}{' '}
+          <button type="button" onClick={() => setNotice(null)}>
             {t('dialog.close')}
           </button>
         </div>

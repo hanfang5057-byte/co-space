@@ -141,9 +141,9 @@ export function SpaceDocumentView({
   const retrySave = async () => {
     setRetrying(true);
     try {
-      await review.persistEdit({ showError: true });
+      await review.persistEdit({ showError: false });
     } catch {
-      // The save error dialog owns the failure text; the draft stays intact.
+      // Keep retries in the nonmodal panel. Navigation still requests the blocking dialog.
     } finally {
       setRetrying(false);
     }

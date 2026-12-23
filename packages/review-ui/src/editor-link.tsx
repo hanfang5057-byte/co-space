@@ -2,17 +2,7 @@ import { useId, useRef, useState } from 'react';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { closeHistory } from '@milkdown/kit/prose/history';
 import { SpaceDialog } from './SpaceDialog.tsx';
-
-export function validHref(value: string) {
-  if (!value) return false;
-  try {
-    const url = new URL(value, window.location.href);
-    return value.startsWith('#') || ['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol);
-  } catch {
-    return false;
-  }
-}
-
+import { validHref } from './markdown-link.ts';
 export function linkTarget(view: EditorView) {
   const { doc, selection, schema } = view.state;
   const { $from, $to } = selection;

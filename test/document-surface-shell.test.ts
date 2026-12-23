@@ -1116,3 +1116,176 @@ test(
     });
   },
 );
+test(
+  'link dialog gives IME and consumed keys priority over dismissal and Tab',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      await page.evaluate("pick('p',0,5);tool('Link');true");
+      await until(
+        async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-link-editor input')")),
+        'link input',
+      );
+      assert.equal(
+        await page.evaluate(`(()=>{
+ const form=document.querySelector('.space-link-editor form'),input=form.querySelector('input');
+ input.value='候选';
+ const last=form.querySelector('[type=submit]');last.focus();
+ return last.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',isComposing:true,cancelable:true,bubbles:true}))&&document.activeElement===last;
+ })()`),
+        true,
+      );
+      await page.evaluate(`window.input=document.querySelector('.space-link-editor input');input.focus();
+ for(const composing of [true,false]){
+ const e=new KeyboardEvent('keydown',{key:'Escape',isComposing:composing,cancelable:true,bubbles:true});
+ if(!composing)e.preventDefault();input.dispatchEvent(e);
+ }true`);
+      assert.equal(await page.evaluate("input.isConnected&&input.value==='候选'"), true);
+      await page.evaluate(
+        "input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true",
+      );
+      await until(
+        async () => Boolean(await page.evaluate('!input.isConnected&&document.activeElement===el')),
+        'normal Escape',
+      );
+    });
+  },
+);
+
+async function reopenWriting(page: BrowserPage) {
+  await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+  await until(
+    async () =>
+      Boolean(
+        await page.evaluate(
+          "!document.querySelector('.space-format-bar') && !!document.querySelector('.space-paper')",
+        ),
+      ),
+    'review',
+  );
+  await page.evaluate(
+    "window.reviewLinks=Array.from(document.querySelectorAll('.space-paper a'),a=>a.getAttribute('href'));document.querySelector('.space-mode-switch').click();true",
+  );
+  await until(
+    async () => Boolean(await page.evaluate("!!document.querySelector('.space-format-bar')")),
+    'reopen',
+  );
+  await page.evaluate("window.el=document.querySelector('.ProseMirror');true");
+}
+test(
+  'portable links survive paste review and reopen while rejected links report text fallback',
+  writingOptions,
+  async () => {
+    const urls = [
+      'https://example.org/a',
+      '#part',
+      'guide.md',
+      '/docs/install',
+      '//example.org/doc',
+      'mailto:a@example.org',
+      'tel:123',
+    ];
+    await writingPage('Alpha', async (page) => {
+      const html =
+        '<p>' +
+        [...urls, 'javascript:alert(1)', 'data:text/html,1', 'vbscript:foo', 'java&#9;script:foo']
+          .map((url, i) => '<a href="' + url + '">item' + i + '</a>')
+          .join(' ') +
+        '</p>';
+      await page.evaluate("pick('p',5);paste(" + JSON.stringify(html) + ');true');
+      assert.deepEqual(
+        await page.evaluate("Array.from(el.querySelectorAll('a'),a=>a.getAttribute('href'))"),
+        urls,
+      );
+      assert.equal(
+        await page.evaluate(
+          "!!document.querySelector('.space-paste-notice')&&el.textContent.includes('item10')",
+        ),
+        true,
+      );
+      await reopenWriting(page);
+      assert.deepEqual(await page.evaluate('reviewLinks'), urls);
+      assert.deepEqual(
+        await page.evaluate("Array.from(el.querySelectorAll('a'),a=>a.getAttribute('href'))"),
+        urls,
+      );
+      await page.evaluate("pick('a',1);tool('Link');true");
+      await until(
+        async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-link-editor input')")),
+        'edit portable link',
+      );
+      await page.evaluate(
+        "const address=document.querySelector('.space-link-editor input');address.value='../relative.md';address.form.requestSubmit();true",
+      );
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate("el.querySelector('a')?.getAttribute('href')==='../relative.md'"),
+          ),
+        'relative address',
+      );
+      await reopenWriting(page);
+      assert.deepEqual(await page.evaluate('reviewLinks'), ['../relative.md', ...urls.slice(1)]);
+    });
+  },
+);
+test(
+  'Word list identities restarts and literal markers survive undo and reopening',
+  writingOptions,
+  async () => {
+    const word = (id: string, n: number, mark: string, label: string) =>
+      '<p style="mso-list:l' +
+      id[0] +
+      ' level' +
+      n +
+      ' lfo' +
+      id[1] +
+      '"><span style="mso-list:Ignore">' +
+      mark +
+      ' </span>' +
+      label +
+      '</p>';
+    const html =
+      word('01', 1, '1.', 'A') +
+      word('01', 2, '•', 'child') +
+      word('01', 1, '2.', 'B') +
+      word('12', 1, '1.', 'C') +
+      word('12', 1, '1.', 'D') +
+      word('12', 1, '5.', 'E') +
+      word('13', 1, '6.', 'F') +
+      word('13', 1, 'iv.', 'Roman') +
+      word('13', 1, 'a)', 'Letter');
+    await writingPage('Start', async (page) => {
+      await page.evaluate("pick('p',5);paste(" + JSON.stringify(html) + ');true');
+      const check = async () => {
+        assert.deepEqual(
+          await page.evaluate(
+            "Array.from(el.querySelectorAll(':scope > ol'),o=>[o.start,o.querySelectorAll(':scope > .milkdown-list-item-block').length])",
+          ),
+          [
+            [1, 2],
+            [1, 1],
+            [1, 1],
+            [5, 1],
+            [6, 1],
+          ],
+        );
+        assert.equal(
+          await page.evaluate(
+            "!!el.querySelector('ol ul')&&el.textContent.includes('iv. Roman')&&el.textContent.includes('a) Letter')",
+          ),
+          true,
+        );
+      };
+      await check();
+      assert.equal(await page.evaluate("!!document.querySelector('.space-paste-notice')"), true);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate('el.textContent'), 'Start');
+      await page.evaluate("tool('Redo');true");
+      await reopenWriting(page);
+      await check();
+    });
+  },
+);

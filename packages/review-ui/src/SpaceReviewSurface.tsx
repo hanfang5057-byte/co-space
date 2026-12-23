@@ -688,6 +688,7 @@ export function SpaceReviewSurface({
           ) : (
             <MarkdownReview
               key="review"
+              parseDocumentLink={adapter?.navigation?.parseDocumentLink}
               markdown={doc.content}
               suggestions={suggestions}
               label={t('edit.contentLabel')}

@@ -1689,6 +1689,14 @@
     "name": "review_edit_remoteNotice",
     "placeholders": []
   },
+  "review.format.linkFallback": {
+    "name": "review_format_linkFallback",
+    "placeholders": []
+  },
+  "review.format.listFallback": {
+    "name": "review_format_listFallback",
+    "placeholders": []
+  },
   "extension.name": {
     "name": "extension_name",
     "placeholders": []

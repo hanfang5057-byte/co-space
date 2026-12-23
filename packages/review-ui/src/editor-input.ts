@@ -12,7 +12,7 @@ import {
   type NodeViewConstructor,
 } from '@milkdown/kit/prose/view';
 import { exitTable } from './editor-table.ts';
-import { cleanPaste } from './editor-paste.ts';
+import { cleanPaste, type PasteNotice } from './editor-paste.ts';
 import { Plugin } from '@milkdown/kit/prose/state';
 import { addRowAfter, goToNextCell, isInTable } from '@milkdown/kit/prose/tables';
 
@@ -52,7 +52,7 @@ function guardListRestore(ctx: Ctx) {
 export function editorInput(
   ctx: Ctx,
   onUpdate: () => void,
-  onFlatten: () => void,
+  notifyPaste: (notice: PasteNotice) => void,
   onInput: (composing?: boolean) => void,
   openLink: (view: EditorView) => void,
 ) {
@@ -76,11 +76,20 @@ export function editorInput(
         }
         return null;
       },
-      transformPasted(slice) {
-        // An open heading would merge into the preceding paragraph and lose its level.
-        return slice.openStart && slice.content.firstChild?.type.name === 'heading'
-          ? new Slice(slice.content, 0, slice.content.childCount === 1 ? 0 : slice.openEnd)
-          : slice;
+      transformPasted(slice, view) {
+        // Open block edges merge into the destination paragraph. Keep the
+        // heading level and first/last list items when pasting into body text.
+        const { content, openStart, openEnd } = slice;
+        const { nodes } = view.state.schema;
+        const { $from } = view.state.selection;
+        const body = $from.depth === 1 && $from.parent.type === nodes.paragraph;
+        const list = (type?: (typeof nodes)[string]) =>
+          body && (type === nodes.ordered_list || type === nodes.bullet_list);
+        const heading = content.firstChild?.type === nodes.heading;
+        const start = heading || list(content.firstChild?.type) ? 0 : openStart;
+        const end =
+          (heading && content.childCount === 1) || list(content.lastChild?.type) ? 0 : openEnd;
+        return start === openStart && end === openEnd ? slice : new Slice(content, start, end);
       },
       handleKeyDown(view, e) {
         if (
@@ -169,7 +178,7 @@ export function editorInput(
         },
       },
       transformPastedHTML(html) {
-        return cleanPaste(html, onFlatten);
+        return cleanPaste(html, notifyPaste);
       },
     },
   });

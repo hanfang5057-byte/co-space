@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { validHref } from '../packages/review-ui/src/markdown-link.ts';
 import { renderMarkdown } from '../packages/review-ui/src/markdown.ts';
 
 function withoutReviewAnnotations(html: string) {
@@ -555,5 +556,50 @@ test('multiple pending replacements preserve source mapping after projection shi
   assert.ok(
     samePointHtml.indexOf('data-suggestion-id="first"') <
       samePointHtml.indexOf('data-suggestion-id="second"'),
+  );
+});
+
+test('review does not activate unsupported link protocols', () => {
+  for (const href of [
+    'data:image/png;base64,AA',
+    'javascript:alert(1)',
+    'custom:run',
+    'vbscript:foo',
+  ])
+    assert.doesNotMatch(renderMarkdown('[label](' + href + ')'), /<a href=/);
+});
+
+test('link policy and review agree without a browser origin', () => {
+  for (const href of [
+    'https://example.org/a',
+    'http://example.org',
+    '#anchor',
+    'guide.md',
+    '../guide.md',
+    '/docs/install',
+    '//example.org/doc',
+    'mailto:a@example.org',
+    'tel:123',
+  ]) {
+    assert.equal(validHref(href), true);
+    assert.ok(renderMarkdown('[label](' + href + ')').includes('href="' + href + '"'));
+  }
+  for (const href of [
+    '',
+    'javascript:alert(1)',
+    'JaVaScRiPt:run',
+    'java\tscript:run',
+    'java script:run',
+    'data:text/html,1',
+    'vbscript:foo',
+    'file:///tmp/x',
+    'custom:run',
+  ])
+    assert.equal(validHref(href), false);
+  const internal = 'test-resource://document/1';
+  assert.ok(
+    renderMarkdown('[label](' + internal + ')', [], (href) =>
+      href === internal ? '1' : null,
+    ).includes('href="' + internal + '"'),
   );
 });

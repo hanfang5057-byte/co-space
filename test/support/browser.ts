@@ -52,6 +52,7 @@ export async function until<T>(
 }
 
 export interface BrowserPage {
+  pressEnter(): Promise<void>;
   setColorScheme(value: 'light' | 'dark'): Promise<void>;
   forceHover(selector: string, hover: boolean): Promise<void>;
   screenshot(width: number, height: number): Promise<Buffer>;
@@ -185,6 +186,16 @@ export async function withBrowserPage(
         );
       });
     await run({
+      async pressEnter() {
+        for (const type of ['keyDown', 'keyUp'])
+          await command('Input.dispatchKeyEvent', {
+            type,
+            text: type === 'keyDown' ? '\r' : '',
+            key: 'Enter',
+            code: 'Enter',
+            windowsVirtualKeyCode: 13,
+          });
+      },
       async setColorScheme(value) {
         await command('Emulation.setEmulatedMedia', {
           features: [{ name: 'prefers-color-scheme', value }],

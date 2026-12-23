@@ -1,3 +1,4 @@
+import { validHref } from './markdown-link.ts';
 import MarkdownIt from 'markdown-it';
 import type { Env, MarkdownItOptions, Token } from 'markdown-it';
 import type {
@@ -19,6 +20,7 @@ export {
 } from './markdown-dom.ts';
 
 type MarkdownRenderEnv = Env & {
+  parseDocumentLink?: (address: string) => string | null;
   suggestions?: MarkdownSuggestion[];
   sourceOffset?: number;
   projection?: ReviewProjection;
@@ -34,6 +36,19 @@ type ProjectionRenderEnv = MarkdownRenderEnv & {
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false });
 
+markdown.renderer.rules.link_open = (tokens, index, options, env: MarkdownRenderEnv = {}) => {
+  const token = tokens[index]!;
+  const href = String(token.attrGet('href') ?? '');
+  // Only the host adapter can recognize an internal document resource.
+  if (
+    !validHref(href) &&
+    (!/^[a-z][a-z0-9+.-]*:\/\//i.test(href) ||
+      /^(?:javascript|data|vbscript|file):/i.test(href) ||
+      !env.parseDocumentLink?.(href))
+  )
+    return '<a>';
+  return markdown.renderer.renderToken(tokens, index, options);
+};
 const deletedMarkdown = new MarkdownIt({ html: false, linkify: false, breaks: false });
 
 /** Preserve Milkdown's serialized line breaks without enabling arbitrary HTML. */
@@ -790,7 +805,11 @@ markdown.renderer.rules.table_close = (tokens, index) =>
  * @param {string} source - accepted Markdown source.
  * @returns {string} escaped HTML with `data-src-from` / `data-src-to` markers.
  */
-export function renderMarkdown(source: string, suggestions: MarkdownSuggestion[] = []): string {
+export function renderMarkdown(
+  source: string,
+  suggestions: MarkdownSuggestion[] = [],
+  parseDocumentLink?: MarkdownRenderEnv['parseDocumentLink'],
+): string {
   const active = suggestions.filter(
     (item) => item.status === 'pending' || item.status === 'conflicted',
   );
@@ -799,7 +818,10 @@ export function renderMarkdown(source: string, suggestions: MarkdownSuggestion[]
     joinEmptyOrderedListWithFollowingBlock(tokens);
     annotateTokens(tokens, source, markdown.utils.unescapeAll);
     placeUnmappedSuggestions(tokens, source, active);
-    return markdown.renderer.render(tokens, markdown.options, { suggestions: active });
+    return markdown.renderer.render(tokens, markdown.options, {
+      suggestions: active,
+      parseDocumentLink,
+    });
   }
   const projection = createReviewProjection(source, active);
   if (projection.edits.length !== active.length) {
@@ -807,13 +829,17 @@ export function renderMarkdown(source: string, suggestions: MarkdownSuggestion[]
     joinEmptyOrderedListWithFollowingBlock(tokens);
     annotateTokens(tokens, source, markdown.utils.unescapeAll);
     placeUnmappedSuggestions(tokens, source, active);
-    return markdown.renderer.render(tokens, markdown.options, { suggestions: active });
+    return markdown.renderer.render(tokens, markdown.options, {
+      suggestions: active,
+      parseDocumentLink,
+    });
   }
   const tokens = markdown.parse(projection.source, {});
   joinEmptyOrderedListWithFollowingBlock(tokens);
   annotateTokens(tokens, projection.source, markdown.utils.unescapeAll);
   placeProjectionFallbacks(tokens, projection);
   const env: ProjectionRenderEnv = {
+    parseDocumentLink,
     projection,
     deletedEdits: new Set<string>(),
     insertedEdits: new Set<string>(),

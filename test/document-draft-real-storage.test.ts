@@ -128,7 +128,10 @@ test(
         await window.__other.updateContent({docId: window.__docId, baseVersion: doc.version, content: 'remote body', operationId: 'other-window-edit'});
       })()`);
       await page.evaluate('window.__failRead = false');
-      await clickText(page, '.space-remote-change button', 'edit.retryLoad');
+      await page.evaluate(
+        `[...document.querySelectorAll('.space-remote-change button')].find(item=>item.textContent==='edit.retryLoad').focus();true`,
+      );
+      await page.pressEnter();
       await until(
         async () =>
           String(
@@ -137,6 +140,10 @@ test(
             ),
           ).includes('edit.remoteChanged'),
         'retrying the remote read did not recover the comparison state',
+      );
+      assert.equal(
+        await page.evaluate("document.activeElement.matches('.space-save-trigger')"),
+        true,
       );
       assert.equal(
         await page.evaluate('window.__review.editInitialContent'),
