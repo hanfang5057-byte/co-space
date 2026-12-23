@@ -738,7 +738,10 @@ async function writingPage(source: string, run: (page: BrowserPage) => Promise<v
       );
       await page.evaluate("document.querySelector('.space-mode-switch').click();true");
       await until(
-        async () => Boolean(await page.evaluate("!!document.querySelector('.space-format-bar')")),
+        async () =>
+          Boolean(
+            await page.evaluate("!!document.querySelector('.space-format-bar [aria-label=Link]')"),
+          ),
         'editor ready',
       );
       await page.evaluate(`
@@ -1168,7 +1171,10 @@ async function reopenWriting(page: BrowserPage) {
     "window.reviewLinks=Array.from(document.querySelectorAll('.space-paper a'),a=>a.getAttribute('href'));document.querySelector('.space-mode-switch').click();true",
   );
   await until(
-    async () => Boolean(await page.evaluate("!!document.querySelector('.space-format-bar')")),
+    async () =>
+      Boolean(
+        await page.evaluate("!!document.querySelector('.space-format-bar [aria-label=Link]')"),
+      ),
     'reopen',
   );
   await page.evaluate("window.el=document.querySelector('.ProseMirror');true");
