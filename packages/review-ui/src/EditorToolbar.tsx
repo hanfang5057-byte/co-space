@@ -24,7 +24,7 @@ import type { Command } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { Ctx } from '@milkdown/kit/ctx';
 import { commandsCtx } from '@milkdown/core';
-import { toggleLinkCommand } from '@milkdown/kit/component/link-tooltip';
+import { tableTools } from './editor-table.ts';
 import { createTable } from '@milkdown/kit/preset/gfm';
 import { addBlockTypeCommand } from '@milkdown/kit/preset/commonmark';
 
@@ -52,7 +52,7 @@ function blockLabel(view: EditorView, t: Translate) {
     : t('format.body');
 }
 
-function controls(view: EditorView, ctx: Ctx, t: Translate) {
+function controls(view: EditorView, ctx: Ctx, t: Translate, openLink: () => void) {
   const { state } = view;
   const {
     schema: { nodes, marks },
@@ -88,8 +88,12 @@ function controls(view: EditorView, ctx: Ctx, t: Translate) {
       return true;
     };
   const link: Command = (s, dispatch) => {
-    if (!s.selection.$from.parent.type.allowsMarkType(marks.link!)) return false;
-    if (dispatch) ctx.get(commandsCtx).call(toggleLinkCommand.key);
+    if (
+      !s.selection.$from.sameParent(s.selection.$to) ||
+      !s.selection.$from.parent.type.allowsMarkType(marks.link!)
+    )
+      return false;
+    if (dispatch) openLink();
     return true;
   };
   const task: Command = (s, dispatch) =>
@@ -140,34 +144,38 @@ export function EditorToolbar({
   view,
   ctx,
   t,
+  openLink,
   subscribe,
 }: {
   view: EditorView;
   ctx: Ctx;
   t: Translate;
+  openLink: () => void;
   subscribe: (fn: () => void) => () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const [menu, setMenu] = useState<'heading' | 'more' | null>(null);
+  const [menu, setMenu] = useState<'heading' | 'more' | 'table' | null>(null);
   const [width, setWidth] = useState(0);
   const [, refresh] = useState('');
-  const items = controls(view, ctx, t);
+  const items = controls(view, ctx, t, openLink);
+  const tools = tableTools(view.state, t);
   const levels = items.slice(-7);
   const count = Math.min(12, Math.max(2, Math.floor((width - 150) / 34)));
   const heading = blockLabel(view, t);
   useLayoutEffect(
     () =>
       subscribe(() => {
-        const current = controls(view, ctx, t);
+        const current = controls(view, ctx, t, openLink);
         refresh(
           JSON.stringify([
             blockLabel(view, t),
+            tableTools(view.state, t).map((i) => i.cmd(view.state)),
             current.map((item) => [item.cmd(view.state), 'pressed' in item && item.pressed]),
           ]),
         );
       }),
-    [subscribe, view, ctx, t],
+    [subscribe, view, ctx, t, openLink],
   );
   useLayoutEffect(() => {
     const bar = root.current!;
@@ -192,6 +200,18 @@ export function EditorToolbar({
   }, [menu]);
   function button(item: (typeof items)[number], full = false) {
     const { Icon, label, cmd } = item;
+    if (Icon === Table && tools.length)
+      return (
+        <button
+          key={label}
+          {...open('table')}
+          aria-label={t('format.tools')}
+          title={t('format.tools')}
+        >
+          <Table size={17} />
+          {full && t('format.tools')}
+        </button>
+      );
     return (
       <button
         key={label}
@@ -217,7 +237,7 @@ export function EditorToolbar({
       type: 'button' as const,
       'aria-expanded': menu === kind,
       onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
-        trigger.current = e.currentTarget;
+        if (menu !== 'more' || kind !== 'table') trigger.current = e.currentTarget;
         setMenu(menu === kind ? null : kind);
       },
     };
@@ -264,7 +284,9 @@ export function EditorToolbar({
       </button>
       {menu && (
         <div className="space-format-menu" data-menu={menu}>
-          {(menu === 'heading' ? levels : items.slice(count, -7)).map((i) => button(i, true))}
+          {(menu === 'table' ? tools : menu === 'heading' ? levels : items.slice(count, -7)).map(
+            (i) => button(i, true),
+          )}
         </div>
       )}
     </div>

@@ -37,9 +37,6 @@ declare module '@milkdown/core' {
     'commands'
   >;
 }
-declare module '@milkdown/kit/component/link-tooltip' {
-  export const toggleLinkCommand: { readonly key: unknown };
-}
 declare module '@milkdown/kit/preset/commonmark' {
   export const addBlockTypeCommand: { readonly key: unknown };
 }

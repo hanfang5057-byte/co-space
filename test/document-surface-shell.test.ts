@@ -710,3 +710,295 @@ for (const mode of ['equivalent', 'input', 'composition']) {
     },
   );
 }
+
+async function writingPage(source: string, run: (page: BrowserPage) => Promise<void>) {
+  await withBrowserPage(
+    surfaceEntry('page').replace(
+      'window.probeDoc = documentState;',
+      'documentState.content=' + JSON.stringify(source) + ';window.probeDoc = documentState;',
+    ),
+    async (page) => {
+      await page.setViewport(1440, 900);
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.space-mode-switch')")),
+        'document loaded',
+      );
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.space-format-bar')")),
+        'editor ready',
+      );
+      await page.evaluate(`
+ window.el=document.querySelector('.ProseMirror');
+ window.pick=(selector,start=0,end=start)=>{
+ el.focus();const target=selector==='second'?el.querySelectorAll('li p')[1]:el.querySelector(selector);const node=target.firstChild?.nodeType===3?target.firstChild:target;
+ getSelection().setBaseAndExtent(node,start,node,end); document.dispatchEvent(new Event('selectionchange'));
+ };
+ window.key=(key,options={})=>el.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...options}));
+ window.tool=name=>document.querySelector('.space-format-bar [aria-label="'+name+'"]')?.click();
+ window.paste=(html,text='')=>{const d=new DataTransfer();if(html)d.setData('text/html',html);if(text)d.setData('text/plain',text);el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))};
+ true`);
+      await run(page);
+      assert.equal(await page.evaluate('window.__errors.length'), 0);
+    },
+  );
+}
+const writingOptions = { skip: !chromeBinary, timeout: 30000 };
+test(
+  'writing keyboard indents lists, exits a code block and preserves literal code',
+  writingOptions,
+  async () => {
+    await writingPage('- Alpha\n- Beta\n\n```js\nfoo\n```', async (page) => {
+      await page.evaluate("pick('second',1);key('Tab');true");
+      assert.equal(await page.evaluate("!!el.querySelector('li li')"), true);
+      await page.evaluate("key('Tab',{shiftKey:true});true");
+      assert.equal(await page.evaluate("!!el.querySelector('li li')"), false);
+      await page.evaluate("pick('pre code',3);key('Tab');true");
+      assert.equal(await page.evaluate("el.querySelector('pre').textContent"), 'foo    ');
+      await page.evaluate("paste('<b>bold</b>','**bold**');true");
+      assert.equal(await page.evaluate("el.querySelector('pre').textContent"), 'foo    **bold**');
+      await page.evaluate("key('Enter',{ctrlKey:true});true");
+      assert.equal(
+        await page.evaluate("getSelection().anchorNode.parentElement.closest('pre')===null"),
+        true,
+      );
+    });
+  },
+);
+test(
+  'link shortcut validates URLs, edits the full link and restores editor focus',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha beta', async (page) => {
+      await page.evaluate("pick('p',0,5);key('k',{ctrlKey:true});true");
+      const wait = (expr: string) =>
+        until(async () => Boolean(await page.evaluate(expr)), expr, 30);
+      await wait("!!document.querySelector('.space-link-editor input')");
+      await page.evaluate(
+        `window.applyHref=value=>{const input=document.querySelector('.space-link-editor input');input.value=value;input.form.requestSubmit()};applyHref('javascript:alert(1)');true`,
+      );
+      await wait("!!document.querySelector('.space-link-editor [role=alert]')");
+      await page.evaluate("applyHref('https://example.org/a');true");
+      await wait("el.querySelector('a')?.textContent==='Alpha' && document.activeElement===el");
+      await page.evaluate("pick('a',2);tool('Link');true");
+      await wait(
+        "document.querySelector('.space-link-editor input')?.value==='https://example.org/a'",
+      );
+      await page.evaluate("applyHref('https://example.org/b');true");
+      await wait("el.querySelector('a')?.href==='https://example.org/b'");
+      await page.evaluate("pick('a',1);tool('Link');true");
+      await wait("!!document.querySelector('.space-link-editor button[data-remove]')");
+      await page.evaluate(
+        "document.querySelector('.space-link-editor button[data-remove]').click();true",
+      );
+      await wait("!el.querySelector('a') && el.textContent==='Alpha beta'");
+    });
+  },
+);
+test(
+  'Word and Docs paste preserves structure without remote media or unsafe links',
+  writingOptions,
+  async () => {
+    await writingPage('Start', async (page) => {
+      await page.evaluate(
+        `pick('p',5);paste('<b id="docs-internal-guid-x" style="font-weight:normal"><h2>Title</h2><p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">1. </span><strong>First</strong></p><p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">2. </span>Second</p><p><a href="javascript:alert(1)">Unsafe</a><img src="https://example.invalid/pixel" alt="Diagram"></p></b>');true`,
+      );
+      assert.equal(await page.evaluate("el.querySelectorAll('ol li').length"), 2);
+      assert.equal(
+        await page.evaluate(
+          "el.querySelector('ol strong')?.textContent==='First' && el.querySelector('h2')?.textContent==='Title' && !el.querySelector('img,a') && el.textContent.includes('Diagram') && el.textContent.includes('Unsafe')",
+        ),
+        true,
+      );
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.space-paper ol')")),
+        'pasted list survived save',
+      );
+      assert.equal(
+        await page.evaluate(
+          "probeDoc.content.includes('**First**') && !probeDoc.content.includes('javascript:')",
+        ),
+        true,
+      );
+    });
+  },
+);
+test(
+  'table tools change rows and columns, undo, and exit to a paragraph',
+  writingOptions,
+  async () => {
+    await writingPage('| A | B |\n| --- | --- |\n| C | D |', async (page) => {
+      await page.evaluate("pick('td p',1);true");
+      const command = async (name: string) => {
+        await page.evaluate("tool('Table tools');true");
+        await until(
+          async () =>
+            Boolean(
+              await page.evaluate(
+                '!!document.querySelector(\'.space-format-menu [aria-label="' + name + '"]\')',
+              ),
+            ),
+          name,
+          30,
+        );
+        await page.evaluate('tool(' + JSON.stringify(name) + ');true');
+      };
+      await command('Insert column right');
+      assert.equal(await page.evaluate("el.querySelectorAll('th').length"), 3);
+      await command('Insert row below');
+      assert.equal(await page.evaluate("el.querySelectorAll('tr').length"), 3);
+      await command('Delete row');
+      assert.equal(await page.evaluate("el.querySelectorAll('tr').length"), 2);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate("el.querySelectorAll('tr').length"), 3);
+      await command('Exit table');
+      assert.equal(await page.evaluate("!!el.querySelector(':scope > p')"), true);
+    });
+  },
+);
+test(
+  'literal paste and link cancellation leave text and selection intact',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      await page.evaluate("pick('p',0,5);tool('Link');true");
+      await until(
+        async () =>
+          Boolean(await page.evaluate("!!document.querySelector('.space-link-editor input')")),
+        'link editor',
+      );
+      await page.evaluate(
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true",
+      );
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(
+              "document.activeElement===el && getSelection().toString()==='Alpha'",
+            ),
+          ),
+        'selection restored',
+      );
+      await page.evaluate("paste('','**literal**');true");
+      assert.equal(await page.evaluate('el.textContent'), '**literal**');
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate('el.textContent'), 'Alpha');
+    });
+  },
+);
+test('table values survive column changes, undo and reopening', writingOptions, async () => {
+  await writingPage(
+    '| A | B | C |\n| --- | --- | --- |\n| x\\|y | [abc](https://example.org/) | |\n| back\\\\slash | | |',
+    async (page) => {
+      await page.evaluate("pick('td p',1);true");
+      await until(
+        async () => Boolean(await page.evaluate("!!el.querySelector('td.space-current-cell')")),
+        'active cell',
+      );
+      await page.evaluate("tool('Table tools');true");
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate('!!document.querySelector(\'[aria-label="Delete column"]\')'),
+          ),
+        'table menu',
+      );
+      await page.evaluate("tool('Delete column');true");
+      assert.equal(await page.evaluate("el.querySelectorAll('th').length"), 2);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate("el.querySelectorAll('th').length"), 3);
+      await page.evaluate(
+        "pick('td p',0);document.execCommand('insertText',false,'z');key('Enter',{metaKey:true});true",
+      );
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(
+              "!document.querySelector('.space-format-bar') && !!document.querySelector('.space-paper table')",
+            ),
+          ),
+        'saved table',
+      );
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.ProseMirror td')")),
+        'reopened',
+      );
+      assert.deepEqual(
+        await page.evaluate(
+          "Array.from(document.querySelectorAll('.ProseMirror td'),n=>n.textContent)",
+        ),
+        ['zx|y', 'abc', '', 'back\\slash', '', ''],
+      );
+      assert.equal(
+        await page.evaluate("document.querySelector('.ProseMirror td a')?.href"),
+        'https://example.org/',
+      );
+    },
+  );
+});
+test(
+  'heading Enter and list Enter continue writing and empty items exit',
+  writingOptions,
+  async () => {
+    await writingPage('## Heading\n\n1. First\n2. Last', async (page) => {
+      await page.evaluate("pick('h2',7);key('Enter',{keyCode:13});true");
+      assert.equal(await page.evaluate("el.querySelector('h2').nextElementSibling.tagName"), 'P');
+      await page.evaluate("pick('second',4);key('Enter',{keyCode:13});true");
+      assert.equal(await page.evaluate("el.querySelectorAll('li').length"), 3);
+      await page.evaluate("key('Enter',{keyCode:13});true");
+      assert.equal(await page.evaluate("el.querySelectorAll('li').length"), 2);
+      assert.equal(await page.evaluate("el.querySelector('ol').nextElementSibling.tagName"), 'P');
+    });
+  },
+);
+test(
+  'web paste keeps a simple table, nested lists and semantic styles in one undo step',
+  writingOptions,
+  async () => {
+    await writingPage('Start', async (page) => {
+      await page.evaluate(
+        `pick('p',5);paste('<p>Intro</p><ul><li>outer<ul><li><span style="font-weight:700;color:red">inner</span></li></ul></li></ul><table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>');true`,
+      );
+      assert.equal(await page.evaluate("el.querySelector('li li strong')?.textContent"), 'inner');
+      assert.equal(await page.evaluate("el.querySelectorAll('tr').length"), 2);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate('el.textContent'), 'Start');
+    });
+  },
+);
+test('pasting task items preserves checked state through save', writingOptions, async () => {
+  await writingPage('Start', async (page) => {
+    await page.evaluate(
+      `pick('p',5);paste('<p>Tasks</p><ul><li data-item-type="task" data-checked="true"><p>Done</p></li><li data-item-type="task" data-checked="false"><p>Next</p></li></ul>');true`,
+    );
+    await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+    await until(
+      async () => Boolean(await page.evaluate("!document.querySelector('.space-format-bar')")),
+      'saved tasks',
+    );
+    assert.equal(
+      await page.evaluate(
+        "probeDoc.content.includes('[x] Done') && probeDoc.content.includes('[ ] Next')",
+      ),
+      true,
+    );
+  });
+});
+test(
+  'list Backspace joins items without losing text, ordinary Tab stays available',
+  writingOptions,
+  async () => {
+    await writingPage('- first\n- second\n\nbody', async (page) => {
+      await page.evaluate("pick('second');key('Backspace',{keyCode:8});true");
+      assert.equal(await page.evaluate("el.querySelectorAll('li').length"), 1);
+      assert.equal(
+        await page.evaluate("el.querySelector('li .content-dom').textContent"),
+        'firstsecond',
+      );
+      assert.equal(await page.evaluate("pick(':scope > p',1);key('Tab',{keyCode:9})"), true);
+    });
+  },
+);

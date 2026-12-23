@@ -1,3 +1,4 @@
+import { EditorLink, linkTarget } from './editor-link.tsx';
 import { editorInput } from './editor-input.ts';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
@@ -10,7 +11,6 @@ import { DOMSerializer } from '@milkdown/kit/prose/model';
 import { $prose } from '@milkdown/utils';
 import { blockEdit } from '@milkdown/crepe/feature/block-edit';
 import { cursor } from '@milkdown/crepe/feature/cursor';
-import { linkTooltip } from '@milkdown/crepe/feature/link-tooltip';
 import { listItem } from '@milkdown/crepe/feature/list-item';
 import { placeholder } from '@milkdown/crepe/feature/placeholder';
 import { table } from '@milkdown/crepe/feature/table';
@@ -18,7 +18,6 @@ import '@milkdown/crepe/theme/common/prosemirror.css';
 import '@milkdown/crepe/theme/common/reset.css';
 import '@milkdown/crepe/theme/common/block-edit.css';
 import '@milkdown/crepe/theme/common/cursor.css';
-import '@milkdown/crepe/theme/common/link-tooltip.css';
 import '@milkdown/crepe/theme/common/list-item.css';
 import '@milkdown/crepe/theme/common/placeholder.css';
 import '@milkdown/crepe/theme/common/table.css';
@@ -495,6 +494,7 @@ export function MarkdownEditor({
   autoFocus = false,
 }: MarkdownEditorProps) {
   const [flattened, setFlattened] = useState(false);
+  const [target, setTarget] = useState<ReturnType<typeof linkTarget>>(null);
   const [toolbar, setToolbar] = useState<ToolbarBinding | null>(null);
   const rootRef = useRef<EditorSurface | null>(null);
   const configRef = useRef<{
@@ -536,7 +536,6 @@ export function MarkdownEditor({
       builder
         .addFeature(cursor)
         .addFeature(listItem)
-        .addFeature(linkTooltip)
         .addFeature(blockEdit)
         .addFeature(table)
         .addFeature(placeholder, {
@@ -564,6 +563,7 @@ export function MarkdownEditor({
               () => notify(),
               () => setFlattened(true),
               changed,
+              (v) => setTarget(linkTarget(v)),
             ),
           ),
         );
@@ -591,6 +591,7 @@ export function MarkdownEditor({
       const view = builder.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
       if (!readOnly)
         setToolbar({
+          openLink: () => setTarget(linkTarget(view)),
           view,
           ctx: builder.editor.ctx,
           subscribe(fn) {
@@ -703,6 +704,16 @@ export function MarkdownEditor({
         className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
         aria-label={t('edit.contentLabel')}
       />
+      {target && !readOnly && (
+        <EditorLink
+          target={target}
+          t={t}
+          close={() => {
+            setTarget(null);
+            if (!target.view.isDestroyed) target.view.focus();
+          }}
+        />
+      )}
       {flattened && (
         <div className="space-paste-notice" role="status">
           {t('format.flattened')}{' '}
