@@ -1,19 +1,62 @@
+import { nodeViewCtx } from '@milkdown/core';
+import type { Ctx } from '@milkdown/kit/ctx';
+import type { Transaction } from '@milkdown/kit/prose/state';
 import { sinkListItem } from '@milkdown/kit/prose/schema-list';
 import { Fragment, Slice } from '@milkdown/kit/prose/model';
 import { closeHistory } from '@milkdown/kit/prose/history';
 import { exitCode } from '@milkdown/kit/prose/commands';
-import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view';
+import {
+  Decoration,
+  DecorationSet,
+  type EditorView,
+  type NodeViewConstructor,
+} from '@milkdown/kit/prose/view';
 import { exitTable } from './editor-table.ts';
 import { cleanPaste } from './editor-paste.ts';
 import { Plugin } from '@milkdown/kit/prose/state';
 import { addRowAfter, goToNextCell, isInTable } from '@milkdown/kit/prose/tables';
 
+// Milkdown 7.23 list-item-block restores a captured selection on the next
+// animation frame. Keep one facade per editor so its per-view batching still
+// works. A later user selection or document edit takes priority over a restore.
+function guardListRestore(ctx: Ctx) {
+  type Entry = [string, NodeViewConstructor];
+  ctx.update(nodeViewCtx, (entries: Entry[]): Entry[] =>
+    entries.map(([name, create]) => {
+      if (name !== 'list_item') return [name, create];
+      let facade: EditorView | undefined;
+      let captured: WeakRef<EditorView['state']>;
+      return [
+        name,
+        (node, view, getPos, decorations, inner) => {
+          captured = new WeakRef(view.state);
+          facade ??= new Proxy(view, {
+            get(target, key) {
+              if (key === 'dispatch')
+                return (tr: Transaction) => {
+                  if (tr.selectionSet && !tr.docChanged && captured.deref() !== target.state)
+                    return;
+                  target.dispatch(tr);
+                };
+              const value = Reflect.get(target, key, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+          return create(node, facade, getPos, decorations, inner);
+        },
+      ];
+    }),
+  );
+}
+
 export function editorInput(
+  ctx: Ctx,
   onUpdate: () => void,
   onFlatten: () => void,
   onInput: (composing?: boolean) => void,
   openLink: (view: EditorView) => void,
 ) {
+  guardListRestore(ctx);
   return new Plugin({
     view: () => ({
       update(view, previous) {

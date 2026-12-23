@@ -749,11 +749,19 @@ test(
   writingOptions,
   async () => {
     await writingPage('- Alpha\n- Beta\n\n```js\nfoo\n```', async (page) => {
-      await page.evaluate("pick('second',1);key('Tab');true");
-      assert.equal(await page.evaluate("!!el.querySelector('li li')"), true);
-      await page.evaluate("key('Tab',{shiftKey:true});true");
-      assert.equal(await page.evaluate("!!el.querySelector('li li')"), false);
-      await page.evaluate("pick('pre code',3);key('Tab');true");
+      // Move before Crepe's newly mounted list items restore their old selection.
+      assert.equal(
+        await page.evaluate(`
+        pick('second',1);key('Tab');
+        const nested=!!el.querySelector('li li');
+        key('Tab',{shiftKey:true});
+        const lifted=!el.querySelector('li li');
+        pick('pre code',3);key('Tab');
+        new Promise(resolve=>requestAnimationFrame(()=>resolve(nested&&lifted)))
+      `),
+        true,
+      );
+      assert.equal(await page.evaluate('getSelection().anchorNode.parentElement.tagName'), 'CODE');
       assert.equal(await page.evaluate("el.querySelector('pre').textContent"), 'foo    ');
       await page.evaluate("paste('<b>bold</b>','**bold**');true");
       assert.equal(await page.evaluate("el.querySelector('pre').textContent"), 'foo    **bold**');

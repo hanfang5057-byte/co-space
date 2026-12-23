@@ -3,6 +3,10 @@ import type { EditorView, Plugin } from '@milkdown/prose';
 import type { Parser } from '@milkdown/transformer';
 
 declare module '@milkdown/core' {
+  export const nodeViewCtx: SliceType<
+    [string, import('@milkdown/kit/prose/view').NodeViewConstructor][],
+    'nodeView'
+  >;
   export const editorViewCtx: SliceType<EditorView, 'editorView'>;
   export const parserCtx: SliceType<Parser, 'parser'>;
 }

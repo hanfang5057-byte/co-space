@@ -558,8 +558,9 @@ export function MarkdownEditor({
       let notify = () => {};
       if (!readOnly)
         builder.editor.use(
-          $prose(() =>
+          $prose((ctx) =>
             editorInput(
+              ctx,
               () => notify(),
               () => setFlattened(true),
               changed,
