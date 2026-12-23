@@ -1103,7 +1103,7 @@ test(
         ),
         true,
       );
-      await page.evaluate("key('Escape');true");
+      await page.evaluate("key('Escape',{keyCode:27});true");
       await wait("!document.querySelector('.space-save-popover')");
       assert.equal(
         await page.evaluate(

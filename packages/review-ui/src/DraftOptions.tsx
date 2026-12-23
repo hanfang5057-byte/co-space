@@ -33,7 +33,9 @@ export function DraftOptions({
       if (
         e.key !== 'Escape' ||
         e.isComposing ||
-        e.defaultPrevented ||
+        // ProseMirror prevents native Escape even when no menu is open.
+        (e.defaultPrevented &&
+          !(e.target instanceof Element && e.target.closest('.ProseMirror'))) ||
         document.querySelector('.space-dialog-backdrop')
       )
         return;
