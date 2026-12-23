@@ -119,7 +119,7 @@ export interface DocumentSessionController {
   startEditing(): boolean;
   updateDraft(content: string): void;
   saveDraft(options?: { showError?: boolean }): Promise<boolean>;
-  switchToReview(): Promise<boolean>;
+  switchToReview(snapshot?: () => string | null): Promise<boolean>;
   discardEditDraftAndReload(): Promise<boolean>;
   discardEditDraft(): boolean;
   keepEditDraft(): void;
@@ -654,20 +654,28 @@ export function createDocumentSessionController(
     return promise;
   }
 
-  async function switchToReview(): Promise<boolean> {
+  async function switchToReview(snapshot?: () => string | null): Promise<boolean> {
     const owner = currentOwner();
     if (!owner) return false;
     let draftOwner: DraftOwner | null = null;
     if (state.draft.status === 'open') {
       draftOwner = { ...owner, draftId: state.draft.id };
-      let saved = false;
       try {
-        saved = await saveDraft({ showError: true });
+        // The editor may advance while an earlier revision is in flight.
+        // A null snapshot keeps an active IME composition in the editor.
+        while (true) {
+          const latest = snapshot?.();
+          if (latest === null) return false;
+          if (latest !== undefined) updateDraft(latest);
+          const saved = await saveDraft({ showError: true });
+          if (!saved || !ownsDraft(draftOwner)) return false;
+          const after = snapshot?.();
+          if (after === null) return false;
+          if (after === undefined || after === state.draft.content) break;
+        }
       } catch {
         return false;
       }
-      if (!saved) return false;
-      if (!ownsDraft(draftOwner)) return false;
     }
     if (!ownsSession(owner)) return false;
     clearAutosaveTimer();

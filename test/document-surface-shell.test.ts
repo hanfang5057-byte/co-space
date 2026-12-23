@@ -68,6 +68,7 @@ function surfaceEntry(surface: 'page' | 'sidebar'): string {
       comments: [],
       editable: true,
     };
+    window.probeDoc = documentState;
     const tree = {
       documents: [summary],
       nodes: [{
@@ -81,7 +82,8 @@ function surfaceEntry(surface: 'page' | 'sidebar'): string {
       if (method === 'getDocumentSummaries') return structuredClone([summary]);
       if (method === 'readDocument') return structuredClone(documentState);
       if (method === 'updateDocument')
-        return {...documentState, version: documentState.version + 1, content: args.content};
+        return structuredClone(Object.assign(documentState, {version: documentState.version + 1, content: args.content}));
+
       if (method === 'listSuggestions' || method === 'listComments') return [];
       if (method === 'getUser') return null;
       return {};
@@ -97,7 +99,7 @@ function surfaceEntry(surface: 'page' | 'sidebar'): string {
         subscribeDocumentId: () => () => {},
       },
     };
-    const t = (key) => key;
+    import {translate,en} from './packages/review-ui/src/locale.ts'; const t=(key,vars)=>translate(en,key,vars);
     const root = createRoot(document.getElementById('root'));
     ${
       surface === 'page'
@@ -237,7 +239,7 @@ for (const surface of ['page', 'sidebar'] as const) {
             async () =>
               Boolean(
                 await page.evaluate(
-                  `Boolean(document.querySelector('.space-editor-toolbar-host .milkdown-top-bar')) && Boolean(document.querySelector('.ProseMirror'))`,
+                  `Boolean(document.querySelector('.space-editor-toolbar-host .space-format-bar')) && Boolean(document.querySelector('.ProseMirror'))`,
                 ),
               ),
             'The editor toolbar did not render in edit mode',
@@ -253,8 +255,8 @@ for (const surface of ['page', 'sidebar'] as const) {
               await page.evaluate(`JSON.stringify((() => {
                 const wrap = document.querySelector('.space-paper-wrap');
                 const host = document.querySelector('.space-editor-toolbar-host');
-                const bar = document.querySelector('.milkdown-top-bar');
-                const headingButton = bar?.querySelector('.top-bar-heading-button');
+                const bar = document.querySelector('.space-format-bar');
+                const headingButton = bar?.querySelector('.space-format-heading');
                 if (!wrap || !host || !bar || !headingButton) return {ready: false};
                 const wrapRect = wrap.getBoundingClientRect();
                 const barRect = bar.getBoundingClientRect();
@@ -353,7 +355,7 @@ for (const surface of ['page', 'sidebar'] as const) {
             `Toolbar is clipped horizontally: ${JSON.stringify(toolbar)}`,
           );
           assert.equal(toolbar.barVisible, true, 'Toolbar is not hit-testable after scrolling');
-          assert.ok(toolbar.controls.length >= 10);
+          assert.ok(toolbar.controls.length >= (toolbar.bar.width >= 530 ? 10 : 4));
           const tail = toolbar.controls[toolbar.controls.length - 1]!;
           const rightmost = toolbar.controls.reduce((best, control) =>
             control.right > best.right ? control : best,
@@ -385,7 +387,7 @@ for (const surface of ['page', 'sidebar'] as const) {
             async () =>
               Boolean(
                 await page.evaluate(
-                  `Boolean([...document.querySelectorAll('.top-bar-heading-dropdown .top-bar-heading-option')].find((option) => option.textContent.trim() === 'Heading 2'))`,
+                  `Boolean([...document.querySelectorAll('.space-format-menu button')].find((option) => option.textContent.trim() === 'Heading 2'))`,
                 ),
               ),
             'A real pointer click did not open the heading menu',
@@ -393,7 +395,7 @@ for (const surface of ['page', 'sidebar'] as const) {
           const headingOption = JSON.parse(
             String(
               await page.evaluate(`JSON.stringify((() => {
-                const option = [...document.querySelectorAll('.top-bar-heading-dropdown .top-bar-heading-option')]
+                const option = [...document.querySelectorAll('.space-format-menu button')]
                   .find((item) => item.textContent.trim() === 'Heading 2');
                 const rect = option.getBoundingClientRect();
                 const point = document.elementFromPoint(
@@ -426,3 +428,138 @@ for (const surface of ['page', 'sidebar'] as const) {
     );
   }
 }
+
+test(
+  'immediate return to review preserves the final input without normalizing untouched documents',
+  { skip: !chromeBinary, timeout: 30000 },
+  async () => {
+    await withBrowserPage(surfaceEntry('page'), async (page) => {
+      const toggle = () =>
+        page.evaluate("document.querySelector('.space-mode-switch').click(); true");
+      for (const edit of [false, true]) {
+        await until(
+          async () =>
+            Boolean(
+              await page.evaluate(
+                "document.querySelectorAll('.space-paper p').length >= 80 && !document.querySelector('.ProseMirror')",
+              ),
+            ),
+          'review',
+        );
+        await toggle();
+        await until(
+          async () => Boolean(await page.evaluate("!!document.querySelector('.ProseMirror p')")),
+          'edit',
+        );
+        if (edit)
+          await page.evaluate(
+            `const p=document.querySelector('.ProseMirror p');p.closest('.ProseMirror').focus();getSelection().collapse(p.firstChild,0);document.execCommand('insertText',false,'中文');document.querySelector('.space-mode-switch').click();true`,
+          );
+        else await toggle();
+        await until(
+          async () =>
+            Boolean(
+              await page.evaluate(
+                "!document.querySelector('.ProseMirror') && document.querySelectorAll('.space-paper p').length >= 80",
+              ),
+            ),
+          'back',
+        );
+        assert.equal(await page.evaluate('window.probeDoc.version'), Number(edit));
+        if (edit)
+          assert.equal(
+            await page.evaluate(
+              "document.querySelector('.space-paper p').textContent.startsWith('中文')",
+            ),
+            true,
+          );
+      }
+    });
+  },
+);
+
+test(
+  'formatting keeps the selection, supports mixed ranges, history, paste and table insertion',
+  { skip: !chromeBinary, timeout: 30000 },
+  async () => {
+    await withBrowserPage(surfaceEntry('page'), async (page) => {
+      await page.setViewport(1440, 900);
+      await until(
+        async () =>
+          Boolean(await page.evaluate("document.querySelectorAll('.space-paper p').length >= 80")),
+        'review',
+      );
+      await page.evaluate(`document.querySelector('.space-mode-switch').click();true`);
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate("!!document.querySelector('.space-format-bar [aria-label=Bold]')"),
+          ),
+        'toolbar',
+      );
+      await page.evaluate(`
+ window.pick=(n)=>{
+ const el=document.querySelector('.ProseMirror p');
+ el.closest('.ProseMirror').focus();
+ const range=document.createRange();range.selectNodeContents(el);
+ if(n)range.setEnd(el.firstChild,n);
+ getSelection().removeAllRanges();getSelection().addRange(range)
+ };
+ window.runTool=label=>document.querySelector('.space-format-bar [aria-label="'+label+'"]').click();
+ pick(4);true`);
+      const wait = async (expression: string) =>
+        until(async () => Boolean(await page.evaluate(expression)), expression);
+      await wait("getSelection().toString()==='Para'");
+      await page.evaluate("runTool('Bold');true");
+      await wait("document.querySelector('.ProseMirror p strong')?.textContent==='Para'");
+      await page.evaluate(
+        `const head=document.querySelector('.ProseMirror h1');const para=document.querySelector('.ProseMirror p');getSelection().setBaseAndExtent(head.firstChild,0,para,1);true`,
+      );
+      await wait("document.querySelector('.space-format-heading').textContent==='Mixed'");
+      await page.evaluate('pick();true');
+      await wait(
+        "document.querySelector('[aria-label=Bold]').getAttribute('aria-pressed')==='mixed'",
+      );
+      await page.evaluate("runTool('Bold');true");
+      await wait(
+        "document.querySelector('[aria-label=Bold]').getAttribute('aria-pressed')==='true'",
+      );
+      await page.evaluate("runTool('Undo');true");
+      await wait(
+        "document.querySelector('[aria-label=Bold]').getAttribute('aria-pressed')==='mixed'",
+      );
+      await page.evaluate("runTool('Redo');true");
+      await wait(
+        "document.querySelector('[aria-label=Bold]').getAttribute('aria-pressed')==='true'",
+      );
+      await page.evaluate(
+        `const data=new DataTransfer();data.setData('text/html','<p><em>Example</em> <a href="https://example.org/">Link</a></p>');document.querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));true`,
+      );
+      await wait(
+        "document.querySelector('.ProseMirror em')?.textContent==='Example' && !!document.querySelector('.ProseMirror a')",
+      );
+      await page.evaluate("runTool('Task list');true");
+      await wait("!!document.querySelector('.ProseMirror li')");
+      await page.evaluate("runTool('Undo');true");
+      await wait("!document.querySelector('.ProseMirror li')");
+      await page.evaluate("runTool('Insert table');true");
+      await wait("document.querySelectorAll('.ProseMirror tr').length===3");
+      await page.evaluate(
+        `const last=document.querySelector('.ProseMirror tr:last-child td:last-child p');getSelection().collapse(last,0);true`,
+      );
+      await page.evaluate(
+        `document.querySelector('.ProseMirror').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',keyCode:9,bubbles:true,cancelable:true}));true`,
+      );
+      assert.equal(await page.evaluate("document.querySelectorAll('.ProseMirror tr').length"), 4);
+      await page.evaluate(
+        `const d=new DataTransfer();d.setData('text/html','<table><tr><td colspan="2">Merged</td></tr><tr><td>Left</td><td>Right</td></tr></table>');document.querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}));true`,
+      );
+      await wait("!!document.querySelector('.space-milkdown-root + [role=status]')");
+      assert.equal(
+        await page.evaluate("document.querySelector('.ProseMirror').textContent.includes('Right')"),
+        true,
+      );
+      assert.equal(await page.evaluate('JSON.stringify(window.__errors)'), '[]');
+    });
+  },
+);

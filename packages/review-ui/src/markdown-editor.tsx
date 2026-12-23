@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { editorInput } from './editor-input.ts';
+import { EditorToolbar } from './EditorToolbar.tsx';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
 import { CrepeBuilder } from '@milkdown/crepe/builder';
 import { Plugin, Selection } from '@milkdown/kit/prose/state';
@@ -12,7 +14,6 @@ import { linkTooltip } from '@milkdown/crepe/feature/link-tooltip';
 import { listItem } from '@milkdown/crepe/feature/list-item';
 import { placeholder } from '@milkdown/crepe/feature/placeholder';
 import { table } from '@milkdown/crepe/feature/table';
-import { topBar } from '@milkdown/crepe/feature/top-bar';
 import '@milkdown/crepe/theme/common/prosemirror.css';
 import '@milkdown/crepe/theme/common/reset.css';
 import '@milkdown/crepe/theme/common/block-edit.css';
@@ -20,7 +21,6 @@ import '@milkdown/crepe/theme/common/cursor.css';
 import '@milkdown/crepe/theme/common/link-tooltip.css';
 import '@milkdown/crepe/theme/common/list-item.css';
 import '@milkdown/crepe/theme/common/placeholder.css';
-import '@milkdown/crepe/theme/common/top-bar.css';
 import '@milkdown/crepe/theme/common/table.css';
 import '@milkdown/crepe/theme/classic.css';
 import { readSourceSpans, sourceRangeToDom } from './markdown-dom.ts';
@@ -447,13 +447,14 @@ function suggestionPlugin(
   });
 }
 
+type ToolbarBinding = Omit<React.ComponentProps<typeof EditorToolbar>, 't'>;
 interface MarkdownEditorProps {
   markdown: string;
   editorRef: React.MutableRefObject<{ getMarkdown(): string; focus?(): void } | null>;
   onChange(markdown: string): void;
   onDecorationsReady?(): void;
   onEditorReady?(): void;
-  toolbarHostRef?: React.RefObject<HTMLDivElement | null> | null;
+  onToolbar?: (toolbar: ToolbarBinding | null) => void;
   t(key: string, vars?: Record<string, string | number>): string;
   readOnly?: boolean;
   suggestions?: Suggestion[];
@@ -465,12 +466,14 @@ export function MarkdownEditor({
   onChange,
   onDecorationsReady,
   onEditorReady,
-  toolbarHostRef = null,
+  onToolbar,
   t,
   readOnly = false,
   suggestions = [],
   autoFocus = false,
 }: MarkdownEditorProps) {
+  const [flattened, setFlattened] = useState(false);
+  const [toolbar, setToolbar] = useState<ToolbarBinding | null>(null);
   const rootRef = useRef<EditorSurface | null>(null);
   const configRef = useRef<{
     markdown: string;
@@ -511,7 +514,6 @@ export function MarkdownEditor({
         .addFeature(listItem)
         .addFeature(linkTooltip)
         .addFeature(blockEdit)
-        .addFeature(topBar)
         .addFeature(table)
         .addFeature(placeholder, {
           text: callbacksRef.current.t('edit.placeholder'),
@@ -523,17 +525,21 @@ export function MarkdownEditor({
           const suppressed = suppressedMarkdownRef.current;
           suppressedMarkdownRef.current = null;
           if (suppressed !== null && next === suppressed) return;
-          callbacksRef.current.onChange(next);
+
+          callbacksRef.current.onChange(view.state.doc.eq(original) ? initialMarkdown : next);
         }),
       );
+      let notify = () => {};
+      if (!readOnly)
+        builder.editor.use(
+          $prose(() =>
+            editorInput(
+              () => notify(),
+              () => setFlattened(true),
+            ),
+          ),
+        );
       await builder.create();
-      const toolbarElement = rootRef.current?.querySelector('.milkdown-top-bar');
-      if (
-        toolbarElement &&
-        toolbarHostRef?.current &&
-        !toolbarHostRef.current.contains(toolbarElement)
-      )
-        toolbarHostRef.current.append(toolbarElement);
       created = true;
       if (cancelled) {
         await builder.destroy();
@@ -552,7 +558,29 @@ export function MarkdownEditor({
           }
         });
       ready = true;
-      editorRef.current = builder;
+      // The debounced Markdown listener can still be pending on exit.
+      // Preserve original bytes for untouched or fully undone documents.
+      const view = builder.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
+      if (!readOnly)
+        setToolbar({
+          view,
+          ctx: builder.editor.ctx,
+          subscribe(fn) {
+            notify = fn;
+            return () => {
+              notify = () => {};
+            };
+          },
+        });
+      const original = view.state.doc;
+      editorRef.current = Object.assign(builder, {
+        snapshot: () =>
+          cancelled || view.composing
+            ? null
+            : view.state.doc.eq(original)
+              ? initialMarkdown
+              : builder!.getMarkdown(),
+      });
       const syncDocument = (nextMarkdown: string) => {
         if (!created || cancelled) return;
         try {
@@ -613,11 +641,27 @@ export function MarkdownEditor({
     syncRef.current?.(markdown);
   }, [markdown, activeSuggestions]);
 
+  useLayoutEffect(() => {
+    if (!onToolbar || !toolbar || readOnly) return;
+    onToolbar(toolbar);
+    return () => onToolbar(null);
+  }, [toolbar, onToolbar, readOnly]);
   return (
-    <div
-      ref={rootRef}
-      className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
-      aria-label={t('edit.contentLabel')}
-    />
+    <>
+      {!onToolbar && toolbar && !readOnly && <EditorToolbar {...toolbar} t={t} />}
+      <div
+        ref={rootRef}
+        className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
+        aria-label={t('edit.contentLabel')}
+      />
+      {flattened && (
+        <div className="space-paste-notice" role="status">
+          {t('format.flattened')}{' '}
+          <button type="button" onClick={() => setFlattened(false)}>
+            {t('dialog.close')}
+          </button>
+        </div>
+      )}
+    </>
   );
 }

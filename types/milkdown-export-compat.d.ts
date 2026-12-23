@@ -27,3 +27,26 @@ declare module '@milkdown/crepe/builder' {
 }
 
 export {};
+
+declare module '@milkdown/kit/ctx' {
+  export type { Ctx } from '@milkdown/ctx';
+}
+declare module '@milkdown/core' {
+  export const commandsCtx: SliceType<
+    { call(key: unknown, payload?: unknown): boolean },
+    'commands'
+  >;
+}
+declare module '@milkdown/kit/component/link-tooltip' {
+  export const toggleLinkCommand: { readonly key: unknown };
+}
+declare module '@milkdown/kit/preset/commonmark' {
+  export const addBlockTypeCommand: { readonly key: unknown };
+}
+declare module '@milkdown/kit/preset/gfm' {
+  export function createTable(
+    ctx: Ctx,
+    rows: number,
+    columns: number,
+  ): import('@milkdown/kit/prose/model').Node;
+}

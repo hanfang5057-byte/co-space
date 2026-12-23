@@ -200,7 +200,11 @@ export function useSpaceReview(
     top: number;
     left: number;
   }> | null>(null);
-  const editorRef = useRef<{ getMarkdown(): string; focus?(): void } | null>(null);
+  const editorRef = useRef<{
+    getMarkdown(): string;
+    snapshot?(): string | null;
+    focus?(): void;
+  } | null>(null);
   const autoEditedRef = useRef(new Set<string>());
 
   useEffect(() => {
@@ -453,7 +457,9 @@ export function useSpaceReview(
         code: 'EDIT_REQUIRES_UNANNOTATED_DOCUMENT',
       });
     }
-    const value = editorRef.current?.getMarkdown?.();
+    const editor = editorRef.current;
+    const value = editor?.snapshot ? editor.snapshot() : editor?.getMarkdown();
+    if (value === null) return false;
     if (typeof value === 'string') controller.updateDraft(value);
     return controller.saveDraft(saveOptions);
   };
@@ -461,7 +467,7 @@ export function useSpaceReview(
   const switchToReview = () => {
     const controller = store.controller;
     if (!controller) return Promise.resolve(false);
-    return controller.switchToReview();
+    return controller.switchToReview(editorRef.current?.snapshot);
   };
 
   const discardEditDraftAndReload = () => {

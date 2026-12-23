@@ -1,0 +1,272 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import {
+  Undo2,
+  Redo2,
+  Bold,
+  Italic,
+  Strikethrough,
+  Code,
+  Link,
+  List,
+  ListOrdered,
+  ListChecks,
+  Table,
+  Quote,
+  SquareCode,
+  Minus,
+  Ellipsis,
+  ChevronDown,
+} from 'lucide-react';
+import { undo, redo } from '@milkdown/kit/prose/history';
+import { setBlockType, toggleMark, wrapIn } from '@milkdown/kit/prose/commands';
+import { wrapInList } from '@milkdown/kit/prose/schema-list';
+import type { Command } from '@milkdown/kit/prose/state';
+import type { EditorView } from '@milkdown/kit/prose/view';
+import type { Ctx } from '@milkdown/kit/ctx';
+import { commandsCtx } from '@milkdown/core';
+import { toggleLinkCommand } from '@milkdown/kit/component/link-tooltip';
+import { createTable } from '@milkdown/kit/preset/gfm';
+import { addBlockTypeCommand } from '@milkdown/kit/preset/commonmark';
+
+type Translate = (key: string, vars?: Record<string, number | string>) => string;
+function blockLabel(view: EditorView, t: Translate) {
+  const {
+    doc,
+    selection: { from, to, $from },
+  } = view.state;
+  const parent = $from.parent;
+  let mixed = false;
+  if (from !== to)
+    doc.nodesBetween(from, to, (node) => {
+      if (
+        node.isTextblock &&
+        (node.type !== parent.type || node.attrs.level !== parent.attrs.level)
+      )
+        mixed = true;
+      return !mixed && !node.isTextblock;
+    });
+  if (mixed) return t('format.mixed');
+  if (parent.type.name === 'code_block') return t('format.code');
+  return parent.attrs.level
+    ? t('format.heading', { level: Number(parent.attrs.level) })
+    : t('format.body');
+}
+
+function controls(view: EditorView, ctx: Ctx, t: Translate) {
+  const { state } = view;
+  const {
+    schema: { nodes, marks },
+    selection: { from, to, $from, empty },
+  } = state;
+  function mark(name: string) {
+    const type = marks[name]!;
+    let yes = false,
+      no = false;
+    if (empty) yes = !!type.isInSet(state.storedMarks ?? $from.marks());
+    else
+      state.doc.nodesBetween(from, to, (node) => {
+        if (node.isText) {
+          if (type.isInSet(node.marks)) yes = true;
+          else no = true;
+        }
+      });
+    return {
+      pressed: yes && no ? ('mixed' as const) : yes,
+      cmd: toggleMark(type, undefined, { removeWhenPresent: false }),
+    };
+  }
+  const block = (level: number) =>
+    setBlockType(level ? nodes.heading! : nodes.paragraph!, level ? { level } : undefined);
+  const insert =
+    (table: boolean): Command =>
+    (s, dispatch) => {
+      if (s.selection.$from.parent.type.spec.code) return false;
+      if (dispatch)
+        ctx
+          .get(commandsCtx)
+          .call(addBlockTypeCommand.key, { nodeType: table ? createTable(ctx, 3, 3) : nodes.hr! });
+      return true;
+    };
+  const link: Command = (s, dispatch) => {
+    if (!s.selection.$from.parent.type.allowsMarkType(marks.link!)) return false;
+    if (dispatch) ctx.get(commandsCtx).call(toggleLinkCommand.key);
+    return true;
+  };
+  const task: Command = (s, dispatch) =>
+    wrapInList(nodes.bullet_list!)(
+      s,
+      dispatch
+        ? (tr) => {
+            const pos = tr.selection.$from;
+            for (let i = pos.depth; i > 0; i--)
+              if (pos.node(i).type === nodes.list_item) {
+                const depth = i - 1;
+                pos.node(depth).forEach((item, offset) =>
+                  tr.setNodeMarkup(pos.start(depth) + offset, undefined, {
+                    ...item.attrs,
+                    checked: false,
+                  }),
+                );
+                break;
+              }
+            dispatch(tr);
+          }
+        : undefined,
+    );
+  return [
+    { Icon: Undo2, label: t('format.undo'), cmd: undo },
+    { Icon: Redo2, label: t('format.redo'), cmd: redo },
+    { Icon: Bold, label: t('format.bold'), ...mark('strong') },
+    { Icon: Italic, label: t('format.italic'), ...mark('emphasis') },
+    { Icon: Strikethrough, label: t('format.strike'), ...mark('strike_through') },
+    { Icon: Code, label: t('format.inline'), ...mark('inlineCode') },
+    { Icon: Link, label: t('format.link'), ...mark('link'), cmd: link },
+    { Icon: List, label: t('format.list'), cmd: wrapInList(nodes.bullet_list!) },
+    { Icon: ListOrdered, label: t('format.ordered'), cmd: wrapInList(nodes.ordered_list!) },
+    { Icon: ListChecks, label: t('format.task'), cmd: task },
+    { Icon: Table, label: t('format.table'), cmd: insert(true) },
+    { Icon: Quote, label: t('format.quote'), cmd: wrapIn(nodes.blockquote!) },
+    { Icon: SquareCode, label: t('format.code'), cmd: setBlockType(nodes.code_block!) },
+    { Icon: Minus, label: t('format.rule'), cmd: insert(false) },
+    ...Array.from({ length: 7 }, (_, level) => ({
+      Icon: null,
+      label: level ? t('format.heading', { level }) : t('format.body'),
+      cmd: block(level),
+    })),
+  ];
+}
+
+export function EditorToolbar({
+  view,
+  ctx,
+  t,
+  subscribe,
+}: {
+  view: EditorView;
+  ctx: Ctx;
+  t: Translate;
+  subscribe: (fn: () => void) => () => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const [menu, setMenu] = useState<'heading' | 'more' | null>(null);
+  const [width, setWidth] = useState(0);
+  const [, refresh] = useState('');
+  const items = controls(view, ctx, t);
+  const levels = items.slice(-7);
+  const count = Math.min(12, Math.max(2, Math.floor((width - 150) / 34)));
+  const heading = blockLabel(view, t);
+  useLayoutEffect(
+    () =>
+      subscribe(() => {
+        const current = controls(view, ctx, t);
+        refresh(
+          JSON.stringify([
+            blockLabel(view, t),
+            current.map((item) => [item.cmd(view.state), 'pressed' in item && item.pressed]),
+          ]),
+        );
+      }),
+    [subscribe, view, ctx, t],
+  );
+  useLayoutEffect(() => {
+    const bar = root.current!;
+    const observer = new ResizeObserver(() => setWidth(bar.clientWidth));
+    observer.observe(bar);
+    const close = (e: Event) => {
+      if (!bar.contains(e.target as Node)) setMenu(null);
+    };
+    document.addEventListener('pointerdown', close, true);
+    document.addEventListener('focusin', close, true);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('pointerdown', close, true);
+      document.removeEventListener('focusin', close, true);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (menu)
+      root.current
+        ?.querySelector<HTMLButtonElement>('.space-format-menu button:enabled')
+        ?.focus({ preventScroll: true });
+  }, [menu]);
+  function button(item: (typeof items)[number], full = false) {
+    const { Icon, label, cmd } = item;
+    return (
+      <button
+        key={label}
+        type="button"
+        title={label}
+        aria-label={label}
+        aria-pressed={'pressed' in item ? item.pressed : undefined}
+        disabled={!cmd(view.state)}
+        onClick={() => {
+          if (view.composing || view.isDestroyed) return;
+          setMenu(null);
+          view.focus();
+          cmd(view.state, view.dispatch, view);
+        }}
+      >
+        {Icon && <Icon size={17} aria-hidden />}
+        {full && label}
+      </button>
+    );
+  }
+  function open(kind: NonNullable<typeof menu>) {
+    return {
+      type: 'button' as const,
+      'aria-expanded': menu === kind,
+      onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+        trigger.current = e.currentTarget;
+        setMenu(menu === kind ? null : kind);
+      },
+    };
+  }
+  return (
+    <div
+      className="space-format-bar"
+      ref={root}
+      role="toolbar"
+      aria-label={t('format.bar')}
+      onMouseDown={(e) => e.preventDefault()}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (menu) {
+            setMenu(null);
+            trigger.current?.focus();
+          } else view.focus();
+          return;
+        }
+        if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+        e.preventDefault();
+        const buttons = Array.from(
+          root.current!.querySelectorAll<HTMLButtonElement>(
+            menu ? '.space-format-menu button:enabled' : ':scope > button:enabled',
+          ),
+        );
+        const step = ['ArrowRight', 'ArrowDown'].includes(e.key) ? 1 : -1;
+        buttons[
+          (buttons.indexOf(e.target as HTMLButtonElement) + step + buttons.length) % buttons.length
+        ]?.focus();
+      }}
+    >
+      {items.slice(0, 2).map((i) => button(i))}
+      <button className="space-format-heading" {...open('heading')}>
+        <span>{heading}</span>
+        <ChevronDown size={14} />
+      </button>
+      {items.slice(2, count).map((i) => button(i))}
+      <button {...open('more')} aria-label={t('toolbar.more')}>
+        <Ellipsis size={17} />
+      </button>
+      {menu && (
+        <div className="space-format-menu" data-menu={menu}>
+          {(menu === 'heading' ? levels : items.slice(count, -7)).map((i) => button(i, true))}
+        </div>
+      )}
+    </div>
+  );
+}
