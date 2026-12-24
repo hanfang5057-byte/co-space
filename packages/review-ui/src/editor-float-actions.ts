@@ -46,7 +46,8 @@ export function moveCell(
 }
 
 export function axisActions(view: EditorView, element: HTMLElement, axis: Axis, t: Translator) {
-  const dispatch = (tr: Transaction) => view.dispatch(closeHistory(tr).scrollIntoView());
+  const dispatch = (tr: Transaction) =>
+    view.dispatch(closeHistory(tr).setMeta('cospace-command', true).scrollIntoView());
   const row = axis === 'row';
   const directions =
     axis === 'column'

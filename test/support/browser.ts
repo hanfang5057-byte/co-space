@@ -53,6 +53,8 @@ export async function until<T>(
 
 export interface BrowserPage {
   pressEnter(): Promise<void>;
+  pressKey(key: string, code: string, keyCode: number, modifiers?: number): Promise<void>;
+  moveMouse(x: number, y: number): Promise<void>;
   setColorScheme(value: 'light' | 'dark'): Promise<void>;
   forceHover(selector: string, hover: boolean): Promise<void>;
   screenshot(width: number, height: number): Promise<Buffer>;
@@ -195,6 +197,25 @@ export async function withBrowserPage(
             code: 'Enter',
             windowsVirtualKeyCode: 13,
           });
+      },
+      async pressKey(key, code, keyCode, modifiers = 0) {
+        for (const type of ['rawKeyDown', 'keyUp'])
+          await command('Input.dispatchKeyEvent', {
+            type,
+            key,
+            code,
+            modifiers,
+            windowsVirtualKeyCode: keyCode,
+          });
+      },
+      async moveMouse(x, y) {
+        await command('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x,
+          y,
+          button: 'none',
+          buttons: 0,
+        });
       },
       async setColorScheme(value) {
         await command('Emulation.setEmulatedMedia', {

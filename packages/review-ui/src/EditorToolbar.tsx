@@ -18,6 +18,7 @@ import type { Command } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { Ctx } from '@milkdown/kit/ctx';
 import { tableTools } from './editor-table.ts';
+import type { EditorUpdate } from './editor-input.ts';
 
 type Translate = (key: string, vars?: Record<string, number | string>) => string;
 function blockLabel(view: EditorView, t: Translate) {
@@ -100,7 +101,7 @@ export function EditorToolbar({
   ctx: Ctx;
   t: Translate;
   openLink: () => void;
-  subscribe: (fn: () => void) => () => void;
+  subscribe: (fn: (update?: EditorUpdate) => void) => () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const beforeResize = useRef<HTMLButtonElement | null>(null);

@@ -1,7 +1,7 @@
 import type { DocumentLinkParser } from './markdown-link.ts';
 import { nodeViewCtx } from '@milkdown/core';
 import type { Ctx } from '@milkdown/kit/ctx';
-import type { Transaction } from '@milkdown/kit/prose/state';
+import type { EditorState, Transaction } from '@milkdown/kit/prose/state';
 import { sinkListItem } from '@milkdown/kit/prose/schema-list';
 import { Fragment, Slice } from '@milkdown/kit/prose/model';
 import { closeHistory } from '@milkdown/kit/prose/history';
@@ -50,20 +50,39 @@ function guardListRestore(ctx: Ctx) {
   );
 }
 
+export interface EditorUpdate {
+  transaction: Transaction | null;
+  previous: EditorState;
+}
+
 export function editorInput(
   ctx: Ctx,
-  onUpdate: () => void,
+  onUpdate: (update: EditorUpdate) => void,
   notifyPaste: (notice: PasteNotice) => void,
   onInput: (composing?: boolean) => void,
   openLink: (view: EditorView) => void,
   parseDocumentLink?: DocumentLinkParser,
 ) {
   guardListRestore(ctx);
+  let lastTransaction: Transaction | null = null;
+  let pastePending = false;
   return new Plugin({
+    state: {
+      init: () => null,
+      apply(transaction) {
+        lastTransaction = transaction;
+        return null;
+      },
+    },
     view: () => ({
       update(view, previous) {
+        const transaction = lastTransaction;
+        lastTransaction = null;
+        if (transaction?.docChanged && pastePending) {
+          transaction.setMeta('paste', true).setMeta('uiEvent', 'paste');
+        }
         if (view.state.doc !== previous.doc) onInput();
-        onUpdate();
+        onUpdate({ transaction, previous });
       },
     }),
     props: {
@@ -125,7 +144,12 @@ export function editorInput(
       handleDOMEvents: {
         paste(view, e) {
           const data = e.clipboardData;
-          if (!data || view.composing || data.getData('text/html')) return false;
+          if (!data || view.composing) return false;
+          pastePending = true;
+          queueMicrotask(() => {
+            pastePending = false;
+          });
+          if (data.getData('text/html')) return false;
           const text = data.getData('text/plain').replace(/\r\n?/g, '\n');
           if (!text) return false;
           const { schema, selection, tr } = view.state;

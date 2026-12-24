@@ -2174,3 +2174,256 @@ test(
     });
   },
 );
+
+test('pasted slash text stays literal through Enter and save', writingOptions, async () => {
+  await writingPage('Alpha', async (page) => {
+    const run = (s: string) => page.evaluate(s);
+    const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+    await run(`window.fly=()=>document.querySelector('.space-insert-menu');
+ pick('p',5);document.execCommand('insertParagraph');true`);
+    await wait(
+      "el.querySelectorAll(':scope>p').length===2 && el.lastElementChild.textContent===''",
+    );
+    await run("paste('', '/code');true");
+    await wait("el.lastElementChild.textContent==='/code'");
+    assert.equal(await run('!!fly()'), false);
+    await page.pressEnter();
+    await wait(
+      "!el.querySelector('pre') && el.querySelectorAll(':scope>p').length>=3 && el.textContent==='Alpha/code'",
+    );
+    await run("document.querySelector('.space-mode-switch').click();true");
+    await wait("!!document.querySelector('.space-markdown-review')");
+    assert.equal(
+      await run(
+        "probeDoc.content.split('\\n').includes('/code') && !probeDoc.content.includes('```')",
+      ),
+      true,
+    );
+    await run("document.querySelector('.space-mode-switch').click();true");
+    await wait("document.querySelector('.ProseMirror')?.textContent==='Alpha/code'");
+  });
+});
+
+test('pasted HTML slash heading stays literal through Enter', writingOptions, async () => {
+  await writingPage('Alpha', async (page) => {
+    const run = (s: string) => page.evaluate(s);
+    const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+    await run(`window.fly=()=>document.querySelector('.space-insert-menu');
+ pick('p',5);document.execCommand('insertParagraph');true`);
+    await wait(
+      "el.querySelectorAll(':scope>p').length===2 && el.lastElementChild.textContent===''",
+    );
+    await run("paste('<p>/head</p>','');true");
+    await wait("el.textContent==='Alpha/head'");
+    assert.equal(await run('!!fly()'), false);
+    await page.pressEnter();
+    await wait(
+      "!el.querySelector('h1,h2,h3,h4,h5,h6') && el.querySelectorAll(':scope>p').length>=3 && el.textContent==='Alpha/head'",
+    );
+    await run("document.querySelector('.space-mode-switch').click();true");
+    await wait("!!document.querySelector('.space-markdown-review')");
+    assert.equal(
+      await run(
+        "probeDoc.content.split('\\n').includes('/head') && !/^#{1,6} \\/head/m.test(probeDoc.content)",
+      ),
+      true,
+    );
+    await run("document.querySelector('.space-mode-switch').click();true");
+    await wait("document.querySelector('.ProseMirror')?.textContent==='Alpha/head'");
+  });
+});
+
+test(
+  'dismissing an unmatched slash query keeps the restored query literal',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await run(`window.fly=()=>document.querySelector('.space-insert-menu');
+ pick('p',5);document.execCommand('insertParagraph');document.execCommand('insertText',false,'/');true`);
+      await wait('!!fly()');
+      await run("document.execCommand('insertText',false,'headx');true");
+      await wait('!fly()');
+      await run("key('Escape');true");
+      await run("document.execCommand('delete');true");
+      await wait("el.textContent==='Alpha/head'");
+      assert.equal(await run('!!fly()'), false);
+      await page.pressEnter();
+      await wait(
+        "!el.querySelector('h1,h2,h3,h4,h5,h6') && el.querySelectorAll(':scope>p').length>=3 && el.textContent==='Alpha/head'",
+      );
+    });
+  },
+);
+
+test('slash command history undo redo keeps restored text literal', writingOptions, async () => {
+  await writingPage('Alpha', async (page) => {
+    const run = (s: string) => page.evaluate(s);
+    const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+    await run(`window.fly=()=>document.querySelector('.space-insert-menu');
+ pick('p',5);document.execCommand('insertParagraph');document.execCommand('insertText',false,'/quote');true`);
+    await wait("fly()?.querySelector('[aria-selected=true]')?.textContent==='Quote'");
+    await page.pressEnter();
+    await wait("!!el.querySelector('blockquote') && !fly() && el.textContent==='Alpha'");
+    await run("tool('Undo');true");
+    await wait("el.textContent==='Alpha/quote' && !el.querySelector('blockquote')");
+    assert.equal(await run('!!fly()'), false);
+    await run("tool('Redo');true");
+    await wait("!!el.querySelector('blockquote')");
+    assert.equal(await run('!!fly()'), false);
+    await run("tool('Undo');true");
+    await wait("el.textContent==='Alpha/quote' && !el.querySelector('blockquote')");
+    await page.pressEnter();
+    await wait(
+      "!el.querySelector('blockquote') && el.querySelectorAll(':scope>p').length>=3 && el.textContent==='Alpha/quote'",
+    );
+  });
+});
+
+test('rapid slash input updates the query before the candidate Enter', writingOptions, async () => {
+  await writingPage('Alpha', async (page) => {
+    const run = (s: string) => page.evaluate(s);
+    const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+    await run(`window.fly=()=>document.querySelector('.space-insert-menu');
+ pick('p',5);document.execCommand('insertParagraph');
+ document.execCommand('insertText',false,'/');
+ document.execCommand('insertText',false,'he');
+ document.execCommand('insertText',false,'ad');true`);
+    await wait("fly()?.querySelector('[aria-selected=true]')?.textContent==='Heading 1'");
+    await page.pressEnter();
+    await wait("!!el.querySelector('h1') && !fly() && el.textContent==='Alpha'");
+  });
+});
+
+test(
+  'remote markdown replaces a slash draft without opening the menu',
+  writingOptions,
+  async () => {
+    await withBrowserPage(
+      `
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {MarkdownEditor} from './packages/review-ui/src/markdown-editor.tsx';
+      import {translate,en} from './packages/review-ui/src/locale.ts';
+      const t=(key,vars)=>translate(en,key,vars);
+      function App(){
+        const ref=React.createRef();
+        const [markdown,setMarkdown]=React.useState('Alpha');
+        window.setRemote=setMarkdown;
+        window.localMarkdown=markdown;
+        return <MarkdownEditor markdown={markdown} editorRef={ref} onChange={setMarkdown} t={t} />;
+      }
+      createRoot(document.getElementById('root')).render(<App/>);
+    `,
+      async (page) => {
+        const run = (s: string) => page.evaluate(s);
+        const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+        await wait("!!document.querySelector('.ProseMirror')");
+        await run(`window.el=document.querySelector('.ProseMirror');
+ window.fly=()=>document.querySelector('.space-insert-menu');
+ el.focus();getSelection().collapse(el.querySelector('p').firstChild,5);
+ document.dispatchEvent(new Event('selectionchange'));
+ document.execCommand('insertParagraph');document.execCommand('insertText',false,'/');true`);
+        await wait('!!fly()');
+        await wait("window.localMarkdown.includes('/')");
+        await run("window.setRemote('/code');true");
+        await wait("el.textContent==='/code'");
+        await wait('!fly()');
+        await run(`el.focus();getSelection().collapse(el.querySelector('p').firstChild,5);
+ document.dispatchEvent(new Event('selectionchange'));true`);
+        await page.pressEnter();
+        await wait(
+          "!el.querySelector('pre') && el.querySelectorAll(':scope>p').length>=2 && el.textContent==='/code'",
+        );
+      },
+    );
+  },
+);
+
+test(
+  'keyboard users reach block move actions and return focus after cancel',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha\n\nBeta', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await run("pick('p',0);true");
+      await wait("!!document.querySelector('.space-block-tools [data-axis=block]')");
+      await run(
+        "window.blocks=()=>[...el.querySelectorAll(':scope>p')].map(n=>n.textContent);true",
+      );
+      await page.pressKey('Tab', 'Tab', 9);
+      assert.equal(
+        await run("document.activeElement?.getAttribute('aria-label')"),
+        'Insert block below',
+      );
+      await page.pressKey('Tab', 'Tab', 9);
+      assert.equal(await run("document.activeElement?.getAttribute('aria-label')"), 'Move block');
+      await page.pressEnter();
+      await wait('!!document.querySelector(\'.space-insert-menu [aria-label="Move down"]\')');
+      assert.equal(
+        await run(
+          'document.querySelector(\'.space-insert-menu [aria-label="Move up"]\').disabled===true && document.querySelector(\'.space-insert-menu [aria-label="Move down"]\').disabled===false',
+        ),
+        true,
+      );
+      await page.pressKey('Escape', 'Escape', 27);
+      await wait("!document.querySelector('.space-insert-menu')");
+      assert.equal(await run("document.activeElement?.getAttribute('aria-label')"), 'Move block');
+      assert.deepEqual(await run('blocks()'), ['Alpha', 'Beta']);
+      assert.equal(await run('writes.length'), 0);
+      await page.pressEnter();
+      await wait('!!document.querySelector(\'.space-insert-menu [aria-label="Move down"]\')');
+      await page.pressEnter();
+      await wait("el.textContent==='BetaAlpha'");
+      assert.equal(await run('document.activeElement===el'), true);
+      assert.equal(
+        await run("el.querySelector('p:last-child').contains(getSelection().anchorNode)"),
+        true,
+      );
+      await run("tool('Undo');true");
+      await wait("el.textContent==='AlphaBeta'");
+      await run("tool('Redo');true");
+      await wait("el.textContent==='BetaAlpha'");
+      await run("document.querySelector('.space-mode-switch').click();true");
+      await wait("!!document.querySelector('.space-markdown-review')");
+      assert.equal(
+        await run(
+          "probeDoc.content.indexOf('Beta')>=0 && probeDoc.content.indexOf('Beta')<probeDoc.content.indexOf('Alpha')",
+        ),
+        true,
+      );
+      await run("document.querySelector('.space-mode-switch').click();true");
+      await wait("document.querySelector('.ProseMirror')?.textContent==='BetaAlpha'");
+    });
+  },
+);
+
+test(
+  'real pointer movement reaches the block handle and moves the block',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha\n\nBeta', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      const rect = async (selector: string) =>
+        JSON.parse(
+          String(
+            await run(
+              `JSON.stringify((()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})())`,
+            ),
+          ),
+        ) as { x: number; y: number };
+      const block = await rect('.ProseMirror > p:nth-of-type(2)');
+      await page.moveMouse(block.x - 40, block.y);
+      await wait("!!document.querySelector('.space-block-tools [data-axis=block]')");
+      const handle = await rect('.space-block-tools [data-axis=block]');
+      await page.click(handle);
+      await wait('!!document.querySelector(\'.space-insert-menu [aria-label="Move up"]\')');
+      const option = await rect('.space-insert-menu [aria-label="Move up"]');
+      await page.click(option);
+      await wait("el.textContent==='BetaAlpha'");
+    });
+  },
+);

@@ -644,7 +644,6 @@ export function SpaceReviewSurface({
       aria-label={t('paper.aria')}
       ref={scrollRef}
     >
-      {editing && dockEditorToolbar && toolbar && <EditorFloats {...toolbar} t={t} />}
       {editing && dockEditorToolbar && (
         <div className="space-editor-toolbar-host">
           {toolbar && <EditorToolbar {...toolbar} t={t} />}
@@ -839,6 +838,7 @@ export function SpaceReviewSurface({
           </svg>
         )}
       </div>
+      {editing && dockEditorToolbar && toolbar && <EditorFloats {...toolbar} t={t} />}
       <div className="space-comment-layer">
         {!readOnly && selection && !composerOpen && !busy && (
           <button

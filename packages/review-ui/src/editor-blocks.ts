@@ -97,7 +97,10 @@ export function insertChoices(view: EditorView, ctx: Ctx, t: Translator, from: n
     run: () => {
       const direct = item.create;
       const node = direct ? direct() : state.schema.nodes.paragraph!.create();
-      const tr = closeHistory(state.tr.replaceWith(from, to, node));
+      const tr = closeHistory(state.tr.replaceWith(from, to, node)).setMeta(
+        'cospace-command',
+        true,
+      );
       tr.setSelection(TextSelection.near(tr.doc.resolve(from + 1)));
       if (!direct) {
         item.cmd(EditorState.create({ doc: tr.doc, selection: tr.selection }), (change) => {

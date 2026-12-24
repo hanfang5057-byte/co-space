@@ -5,7 +5,7 @@ import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
 import type { PasteNotice } from './editor-paste.ts';
 import { EditorLink, linkTarget } from './editor-link.tsx';
 import { tableView } from './editor-table.ts';
-import { editorInput } from './editor-input.ts';
+import { editorInput, type EditorUpdate } from './editor-input.ts';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
@@ -588,13 +588,13 @@ export function MarkdownEditor({
           if (content !== null) callbacksRef.current.onChange(content);
         }, 200);
       };
-      const observers = new Set<() => void>();
+      const observers = new Set<(update?: EditorUpdate) => void>();
       if (!readOnly)
         builder.editor.use(
           $prose((ctx) =>
             editorInput(
               ctx,
-              () => observers.forEach((fn) => fn()),
+              (update) => observers.forEach((fn) => fn(update)),
               setNotice,
               changed,
               (v) => setTarget(linkTarget(v)),
@@ -743,13 +743,13 @@ export function MarkdownEditor({
   }, [toolbar, onToolbar, readOnly]);
   return (
     <>
-      {!onToolbar && toolbar && !readOnly && !target && <EditorFloats {...toolbar} t={t} />}
       {!onToolbar && toolbar && !readOnly && <EditorToolbar {...toolbar} t={t} />}
       <div
         ref={rootRef}
         className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
         aria-label={t('edit.contentLabel')}
       />
+      {!onToolbar && toolbar && !readOnly && !target && <EditorFloats {...toolbar} t={t} />}
       {target && !readOnly && (
         <EditorLink
           target={target}
