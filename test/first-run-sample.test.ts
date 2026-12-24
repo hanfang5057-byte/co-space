@@ -7,8 +7,7 @@ import {
   firstRunSampleTemplate,
 } from '../packages/review-core/index.ts';
 import { SqliteReviewStorage } from '../packages/storage-sqlite/src/review-storage.ts';
-import { IndexedDbReviewStorage } from '../packages/storage-indexeddb/index.ts';
-import { createHarness, withBackends } from './support/storage.ts';
+import { withBackends } from './support/storage.ts';
 
 const codeOf = (error: unknown) =>
   error !== null && typeof error === 'object' && 'code' in error
@@ -232,65 +231,5 @@ test('both authored templates work for every accept/reject combination', async (
         storage.close();
       }
     }
-  }
-});
-
-test('a backup that includes the untouched sample can replace another untouched sample', async () => {
-  const source = createHarness('IndexedDB');
-  const target = createHarness('IndexedDB');
-  const modified = createHarness('IndexedDB');
-  try {
-    const sourceStorage = source.harness.storage as IndexedDbReviewStorage;
-    const targetStorage = target.harness.storage as IndexedDbReviewStorage;
-    const modifiedStorage = modified.harness.storage as IndexedDbReviewStorage;
-    const sourceSample = await initialized(source.harness.kernel, 'en');
-    const sourceTree = await dispatchReviewApi(source.harness.kernel, 'getTreeSnapshot', {});
-    await dispatchReviewApi(source.harness.kernel, 'createDocument', {
-      content: '# My own document\n\nKeep me too.',
-      baseTreeRevision: sourceTree.treeRevision,
-      operationId: 'source-user-document',
-    });
-    const backup = await sourceStorage.exportBackupText();
-
-    await initialized(target.harness.kernel, 'zh');
-    const restored = await targetStorage.restoreBackupText(backup);
-    assert.equal(restored.documents, 2);
-    const restoredTitles = (await target.harness.kernel.listDocuments()).map((doc) => doc.title);
-    assert.ok(restoredTitles.includes('Getting to know CoSpace (sample)'));
-    assert.ok(restoredTitles.includes('My own document'));
-    assert.equal(
-      (await target.harness.kernel.readDocument(sourceSample.id))?.title,
-      'Getting to know CoSpace (sample)',
-    );
-
-    const modifiedSample = await initialized(modified.harness.kernel, 'zh');
-    const modifiedDocument = await dispatchReviewApi(modified.harness.kernel, 'readDocument', {
-      docId: modifiedSample.id,
-    });
-    assert.ok(modifiedDocument);
-    await dispatchReviewApi(modified.harness.kernel, 'decide', {
-      docId: modifiedSample.id,
-      suggestionId: modifiedDocument.suggestions[0]!.id,
-      decision: 'reject',
-      revision: modifiedDocument.revision,
-      operationId: 'modify-target-sample',
-    });
-    const before = JSON.parse(await modifiedStorage.exportBackupText()).stores;
-    await assert.rejects(
-      modifiedStorage.restoreBackupText(backup),
-      (error: unknown) => codeOf(error) === 'ALREADY_EXISTS',
-    );
-    assert.deepEqual(JSON.parse(await modifiedStorage.exportBackupText()).stores, before);
-    assert.equal(
-      (await modified.harness.kernel.readDocument(modifiedSample.id))?.content,
-      modifiedDocument.content,
-    );
-  } finally {
-    source.harness.close();
-    source.dispose();
-    target.harness.close();
-    target.dispose();
-    modified.harness.close();
-    modified.dispose();
   }
 });

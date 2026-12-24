@@ -1,5 +1,3 @@
-import type { ReviewDocument } from './model.ts';
-
 export const FIRST_RUN_SAMPLE_LANGUAGES = ['zh', 'en'] as const;
 export const FIRST_RUN_SAMPLE_OPERATION_ID = 'cospace:first-run-sample:v1';
 
@@ -146,28 +144,4 @@ CoSpace works with DSH. In DSH, documents and review history are stored in a loc
 
 export function firstRunSampleTemplate(language: FirstRunSampleLanguage): FirstRunSampleTemplate {
   return language === 'en' ? en : zh;
-}
-
-/** Whether a stored document is still the untouched document created at first run. */
-export function isUntouchedFirstRunSampleDocument(document: ReviewDocument): boolean {
-  return FIRST_RUN_SAMPLE_LANGUAGES.some((language) => {
-    const template = firstRunSampleTemplate(language);
-    return (
-      document.content === template.content &&
-      document.version === 0 &&
-      (document.revision ?? 0) === 0 &&
-      document.comments.length === 0 &&
-      document.suggestions.length === template.suggestions.length &&
-      document.suggestions.every((suggestion, index) => {
-        const seed = template.suggestions[index]!;
-        return (
-          suggestion.status === 'pending' &&
-          suggestion.expected === seed.quote &&
-          suggestion.replacement === seed.replacement &&
-          suggestion.explanation === seed.explanation &&
-          suggestion.author === 'sample'
-        );
-      })
-    );
-  });
 }

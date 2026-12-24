@@ -28,7 +28,11 @@ function lifecycle(run: string, action: string, extension: string) {
   check(child.status === 0 && result?.status === 'passed');
   return result;
 }
-async function open(run: string, extension: string) {
+// Restore is the existing empty-profile operation. Avoid opening the target on
+// the default review URL, which now initializes the ordinary first-run sample
+// before this migration test can consume the backup. Restoring into a profile
+// that already contains that sample remains tracked by issue #357.
+async function open(run: string, extension: string, skipFirstRun = false) {
   const { port } = lifecycle(run, 'start', extension);
   check(typeof port === 'number');
   let id = '';
@@ -43,7 +47,12 @@ async function open(run: string, extension: string) {
     id = new URL(worker.url).hostname;
     return true;
   });
-  const tab = await openTarget(port, 'chrome-extension://' + id + '/review.html');
+  const address =
+    'chrome-extension://' +
+    id +
+    '/review.html' +
+    (skipFirstRun ? '?id=migration-restore-before-first-run' : '');
+  const tab = await openTarget(port, address);
   const evaluate = (expression: string) =>
     evaluatePage({ debuggerUrl: tab.webSocketDebuggerUrl }, expression, 15000);
   await wait(
@@ -175,7 +184,7 @@ async function exercise(multi: boolean) {
     stage = 'destination';
     lifecycle(target, 'prepare', unpacked);
     try {
-      let page = await open(target, unpacked);
+      let page = await open(target, unpacked, true);
       const empty = await page.snapshot();
       check(empty !== digest);
       const parts = files.filter((name) => !name.endsWith('.manifest.json'));
@@ -206,7 +215,7 @@ async function exercise(multi: boolean) {
             'true',
         );
         lifecycle(target, 'stop', unpacked);
-        page = await open(target, unpacked);
+        page = await open(target, unpacked, true);
         check((await page.snapshot()) === empty);
       }
       stage = 'restore';

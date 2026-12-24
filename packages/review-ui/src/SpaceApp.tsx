@@ -174,6 +174,7 @@ function SpaceAppContent({
     [sidebarOpen, setSidebarOpen] = useState(() => !docId);
   const docIdRef = useRef(docId);
   docIdRef.current = docId;
+  const openedWithDocumentLinkRef = useRef(Boolean(docId));
   const navigationEpochRef = useRef(0);
   const firstRunAttemptedRef = useRef(false);
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null),
@@ -280,6 +281,7 @@ function SpaceAppContent({
     if (!initialTreeLoaded || firstRunAttemptedRef.current || !firstRunSampleLanguage) return;
     firstRunAttemptedRef.current = true;
     if (
+      openedWithDocumentLinkRef.current ||
       docIdRef.current ||
       documents.length > 0 ||
       tree.nodes.length > 0 ||
@@ -359,12 +361,27 @@ function SpaceAppContent({
     setBusy(true);
     setError('');
     try {
-      const created = await call('createDocument', {
-        title: t('document.untitled'),
-        parentId,
-        baseTreeRevision: tree.treeRevision,
-        operationId: requestId(),
-      });
+      let created;
+      try {
+        created = await call('createDocument', {
+          title: t('document.untitled'),
+          parentId,
+          baseTreeRevision: tree.treeRevision,
+          operationId: requestId(),
+        });
+      } catch (conflict) {
+        if (!errorHasCode(conflict, 'TREE_CONFLICT')) throw conflict;
+        // The first-run sample (or another window) can advance the real tree
+        // between a click and its write. Re-read before applying the user's
+        // already-requested new document once.
+        const latest = await call('getTreeSnapshot', {});
+        created = await call('createDocument', {
+          title: t('document.untitled'),
+          parentId,
+          baseTreeRevision: latest.treeRevision,
+          operationId: requestId(),
+        });
+      }
       if (parentId) setExpanded((current) => ({ ...current, [parentId]: true }));
       await reloadDocs();
       setAutoEditDocId(created.id);

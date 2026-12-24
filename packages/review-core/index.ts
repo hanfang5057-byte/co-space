@@ -42,7 +42,6 @@ export {
   FIRST_RUN_SAMPLE_LANGUAGES,
   FIRST_RUN_SAMPLE_OPERATION_ID,
   firstRunSampleTemplate,
-  isUntouchedFirstRunSampleDocument,
 } from './src/first-run-sample.ts';
 export type {
   FirstRunSampleLanguage,

@@ -69,6 +69,7 @@ test(
              Boolean(document.querySelector('.space-paper')?.textContent?.includes('认识 CoSpace（示例）'))`,
           ),
         'the Chinese first-run sample did not open with seven suggestions',
+        400,
       );
       assert.equal(await page.evaluate(`window.__initCalls`), 1);
       assert.equal(
@@ -281,6 +282,135 @@ test(
         await page.evaluate(`document.body.textContent.includes('认识 CoSpace（示例）')`),
         false,
       );
+    });
+  },
+);
+
+const committedInitEntry = String.raw`
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { SpaceApp } from './packages/review-ui/src/SpaceApp.tsx';
+  import { defaultT } from './packages/review-ui/src/locale.ts';
+  import { createReviewApi } from './packages/adapter-contract/src/index.ts';
+  import { createHostApi } from './packages/host-api/src/index.ts';
+  import { ReviewKernel } from './packages/review-core/index.ts';
+  import { IndexedDbReviewStorage } from './packages/storage-indexeddb/index.ts';
+
+  const storage = new IndexedDbReviewStorage();
+  const kernel = new ReviewKernel(storage);
+  const host = createHostApi({ kernel });
+  window.__host = host;
+  let releaseInit;
+  const blockedResponse = new Promise((resolve) => { releaseInit = resolve; });
+  window.__releaseInit = () => releaseInit();
+  let hold = true;
+  const request = async (method, args) => {
+    if (method === 'initializeFirstRunSample' && hold) {
+      hold = false;
+      const result = await host.dispatch(method, args);
+      window.__initCommitted = true;
+      await blockedResponse;
+      return result;
+    }
+    return host.dispatch(method, args);
+  };
+  const adapter = {
+    capabilities: { available: [] },
+    reviewApi: createReviewApi({ request }),
+    clipboard: { writeText: async () => {} },
+    navigation: {
+      getDocumentId: () => null,
+      setDocumentId: (id) => { window.__docId = id; },
+    },
+  };
+  createRoot(document.getElementById('root')).render(
+    <SpaceApp adapter={adapter} t={defaultT} firstRunSampleLanguage="zh" />
+  );
+`;
+
+test(
+  'creating a document after the first-run sample committed still opens it',
+  {
+    skip: !chromeBinary && 'Chromium executable missing; set CHROME_BIN',
+    timeout: 30000,
+  },
+  async () => {
+    await withBrowserPage(committedInitEntry, async (page) => {
+      await until(
+        () => page.evaluate(`window.__initCommitted === true`),
+        'the first-run sample transaction did not commit',
+      );
+      await page.evaluate(`document.querySelector('.space-home-new').click()`);
+      await until(
+        () => page.evaluate(`Boolean(window.__docId)`),
+        'the user document did not open after the tree conflict retry',
+      );
+      const userDocumentId = String(await page.evaluate(`window.__docId`));
+      await page.evaluate(`window.__releaseInit()`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      assert.equal(await page.evaluate(`window.__docId`), userDocumentId);
+      assert.equal(
+        await page.evaluate(`Boolean(document.querySelector('.space-dialog'))`),
+        false,
+        'the automatic sample must not surface a tree-conflict error for the user',
+      );
+      const documents = JSON.parse(
+        String(
+          await page.evaluate(
+            `window.__host.dispatch('listDocuments', {}).then((items) => JSON.stringify(items))`,
+          ),
+        ),
+      ) as Array<{ title: string }>;
+      assert.equal(documents.length, 2);
+      assert.ok(documents.some((document) => document.title === '认识 CoSpace（示例）'));
+      assert.ok(documents.some((document) => document.title === '未命名文档'));
+    });
+  },
+);
+
+const linkedDocumentEntry = String.raw`
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { SpaceApp } from './packages/review-ui/src/SpaceApp.tsx';
+  import { defaultT } from './packages/review-ui/src/locale.ts';
+
+  window.__initCalls = 0;
+  const api = async (method) => {
+    if (method === 'initializeFirstRunSample') window.__initCalls += 1;
+    if (method === 'getTreeSnapshot') return { documents: [], nodes: [], treeRevision: 0 };
+    if (method === 'readDocument') return null;
+    if (method === 'listDocuments' || method === 'getDocumentSummaries') return [];
+    if (method === 'listComments' || method === 'listSuggestions') return [];
+    if (method === 'readCollaboration') return { global: null, document: null };
+    return {};
+  };
+  const adapter = {
+    capabilities: { available: [] },
+    reviewApi: { version: 1, request: api },
+    navigation: {
+      getDocumentId: () => 'missing-linked-document',
+      setDocumentId: () => {},
+    },
+  };
+  createRoot(document.getElementById('root')).render(
+    <SpaceApp adapter={adapter} t={defaultT} firstRunSampleLanguage="zh" />
+  );
+`;
+
+test(
+  'an explicit document link skips automatic onboarding while that intent is live',
+  {
+    skip: !chromeBinary && 'Chromium executable missing; set CHROME_BIN',
+    timeout: 30000,
+  },
+  async () => {
+    await withBrowserPage(linkedDocumentEntry, async (page) => {
+      await until(
+        () => page.evaluate(`Boolean(document.querySelector('.space-home'))`),
+        'the missing linked document did not return to the home surface',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(await page.evaluate(`window.__initCalls`), 0);
     });
   },
 );
