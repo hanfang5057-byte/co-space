@@ -528,6 +528,7 @@ export function MarkdownEditor({
     let composing = false;
     let delivery: ReturnType<typeof setTimeout> | undefined;
     let created = false;
+    let releaseSelectionGuard: (() => void) | undefined;
     let builder: CrepeBuilder | null = null;
 
     const initialize = async () => {
@@ -626,6 +627,15 @@ export function MarkdownEditor({
       // The debounced Markdown listener can still be pending on exit.
       // Preserve original bytes for untouched or fully undone documents.
       const view = builder.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
+      // ProseMirror installs this one-shot document listener for invisible
+      // selections (e.g. table cells). Destroy can precede the next selection
+      // change, leaving the detached view retained. Only release our own guard.
+      releaseSelectionGuard = () => {
+        const input = (view as unknown as { input?: { hideSelectionGuard?: EventListener } }).input;
+        const guard = input?.hideSelectionGuard;
+        if (typeof guard === 'function')
+          view.dom.ownerDocument.removeEventListener('selectionchange', guard);
+      };
       if (!readOnly)
         setToolbar({
           openLink: () => setTarget(linkTarget(view)),
@@ -720,6 +730,7 @@ export function MarkdownEditor({
       ready = false;
       syncRef.current = null;
       if (editorRef.current === builder) editorRef.current = null;
+      releaseSelectionGuard?.();
       if (builder && created) void builder.destroy();
     };
   }, [readOnly, autoFocus]);

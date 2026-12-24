@@ -154,7 +154,7 @@ export function EditorToolbar({
   subscribe: (fn: () => void) => () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement | null>(null);
+  const beforeResize = useRef<HTMLButtonElement | null>(null);
   const [menu, setMenu] = useState<'heading' | 'more' | 'table' | null>(null);
   const [width, setWidth] = useState(0);
   const [, refresh] = useState('');
@@ -165,13 +165,49 @@ export function EditorToolbar({
   const actions = items.slice(0, -levels.length);
   const slots = Math.floor((width - 110) / 34);
   const overflow = slots < actions.length;
-  const count = overflow ? Math.max(2, slots - 1) : actions.length;
+  // A collapsed heading and More need 78px including padding and gap.
+  const historySlots = Math.min(2, Math.floor((width - 78) / 34));
+  const count = overflow ? Math.max(0, historySlots, slots - 1) : actions.length;
+  function launcher(kind: typeof menu) {
+    const bar = root.current!;
+    return (
+      bar.querySelector<HTMLButtonElement>(`:scope > [data-popup="${kind}"]`) ??
+      bar.querySelector<HTMLButtonElement>(':scope > [data-popup="more"]')
+    );
+  }
   useLayoutEffect(() => {
-    if (!overflow && menu === 'more') {
-      setMenu(null);
-      if (!view.isDestroyed) view.focus();
+    const previous = beforeResize.current;
+    beforeResize.current = null;
+    if (!overflow && menu === 'more') setMenu(null);
+    // Inserting earlier commands or wrapping their labels can push a
+    // retained menu item out of view. Scroll only the menu, never the paper.
+    if (previous && previous === document.activeElement && previous.closest('.space-format-menu')) {
+      const list = previous.parentElement!;
+      const top = previous.offsetTop;
+      const bottom = top + previous.offsetHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + list.clientHeight)
+        list.scrollTop = bottom - list.clientHeight;
     }
-  }, [overflow, menu, view]);
+    // Only repair focus lost by removing a toolbar button. A user may have
+    // already returned to the editor while React scheduled the resize.
+    if (
+      !previous ||
+      previous.isConnected ||
+      document.activeElement !== document.body ||
+      view.isDestroyed ||
+      view.composing
+    )
+      return;
+    const command = previous.dataset.command;
+    const target = command
+      ? root.current!.querySelector<HTMLButtonElement>(`[data-command="${command}"]:enabled`)
+      : null;
+    if (menu === 'more' && target?.parentElement === root.current) setMenu(null);
+    const next = target ?? launcher('more');
+    if (next) next.focus({ preventScroll: true });
+    else view.focus();
+  }, [width, overflow, menu, view]);
   const heading = blockLabel(view, t);
   useLayoutEffect(
     () =>
@@ -189,7 +225,15 @@ export function EditorToolbar({
   );
   useLayoutEffect(() => {
     const bar = root.current!;
-    const observer = new ResizeObserver(() => setWidth(bar.clientWidth));
+    let lastWidth = 0;
+    const observer = new ResizeObserver(() => {
+      if (bar.clientWidth === lastWidth) return;
+      lastWidth = bar.clientWidth;
+      const active = document.activeElement;
+      beforeResize.current =
+        active instanceof HTMLButtonElement && bar.contains(active) ? active : null;
+      setWidth(lastWidth);
+    });
     observer.observe(bar);
     const close = (e: Event) => {
       if (!bar.contains(e.target as Node)) setMenu(null);
@@ -210,10 +254,12 @@ export function EditorToolbar({
   }, [menu]);
   function button(item: (typeof items)[number], full = false) {
     const { Icon, label, cmd } = item;
+    const command = items.indexOf(item);
     if (Icon === Table && tools.length)
       return (
         <button
           key={label}
+          data-command={command >= 0 ? command : undefined}
           {...open('table')}
           aria-label={t('format.tools')}
           title={t('format.tools')}
@@ -225,6 +271,7 @@ export function EditorToolbar({
     return (
       <button
         key={label}
+        data-command={command >= 0 ? command : undefined}
         type="button"
         title={label}
         aria-label={label}
@@ -246,8 +293,8 @@ export function EditorToolbar({
     return {
       type: 'button' as const,
       'aria-expanded': menu === kind,
-      onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
-        if (menu !== 'more' || kind !== 'table') trigger.current = e.currentTarget;
+      'data-popup': kind,
+      onClick: () => {
         setMenu(menu === kind ? null : kind);
       },
     };
@@ -266,7 +313,9 @@ export function EditorToolbar({
           e.stopPropagation();
           if (menu) {
             setMenu(null);
-            trigger.current?.focus();
+            const button = launcher(menu);
+            if (button) button.focus({ preventScroll: true });
+            else view.focus();
           } else view.focus();
           return;
         }
@@ -283,19 +332,19 @@ export function EditorToolbar({
         ]?.focus();
       }}
     >
-      {items.slice(0, 2).map((i) => button(i))}
+      {actions.slice(0, Math.min(2, count)).map((i) => button(i))}
       <button className="space-format-heading" {...open('heading')}>
         <span>{heading}</span>
         <ChevronDown size={14} />
       </button>
-      {items.slice(2, count).map((i) => button(i))}
+      {actions.slice(2, count).map((i) => button(i))}
       {overflow && (
         <button {...open('more')} aria-label={t('toolbar.more')}>
           <Ellipsis size={17} />
         </button>
       )}
       {menu && (
-        <div className="space-format-menu" data-menu={menu}>
+        <div key={menu} className="space-format-menu" data-menu={menu}>
           {(menu === 'table' ? tools : menu === 'heading' ? levels : actions.slice(count)).map(
             (i) => button(i, true),
           )}
