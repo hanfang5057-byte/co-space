@@ -65,6 +65,7 @@ const allowed: Record<string, string[]> = {
   diagnostics: ['id'],
   'agent-contract': [],
   'review-core': ['agents', 'document-title', 'id'],
+  'sample-workspace': ['adapter-contract', 'host-api', 'id', 'review-core'],
   'storage-sqlite': ['diagnostics', 'id', 'review-core'],
   'storage-indexeddb': ['review-core'],
   profile: [],
@@ -79,6 +80,7 @@ const allowed: Record<string, string[]> = {
     'document-title',
     'id',
     'locales',
+    'sample-workspace',
   ],
   'transport-http': ['adapter-contract', 'diagnostics', 'id'],
   'transport-mcp': [

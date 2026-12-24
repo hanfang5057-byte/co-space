@@ -48,6 +48,13 @@ import { SpaceAgentPromptDialog, copyTextWithFallback } from './DocumentActions.
 import { IconButton } from './ReviewControls.tsx';
 import { SpaceDocumentView } from './SpaceDocumentView.tsx';
 import { SpaceProfileBackupDialog } from './SpaceProfileBackupDialog.tsx';
+import {
+  createSampleWorkspace,
+  sampleDocumentTemplate,
+  type SampleLanguage,
+  type SampleWorkspace,
+} from '@cospace/sample-workspace';
+import { SampleExperienceContext } from './sample-experience-context.ts';
 import './space.css';
 
 export {
@@ -129,10 +136,12 @@ function SpaceAppContent({
   adapter,
   t = defaultT,
   theme,
+  language = 'zh',
 }: {
   adapter: SpaceAdapter;
   t?: Translator;
   theme?: { tokens?: Record<string, string> };
+  language?: SampleLanguage;
 }) {
   const sessionId = adapter.conversation?.current?.id || null;
   const api: SpaceApi = adapter.reviewApi.request;
@@ -166,11 +175,16 @@ function SpaceAppContent({
   const [diagnosticSummary, setDiagnosticSummary] = useState<DiagnosticSummary | null>(null),
     [diagnosticCopyState, setDiagnosticCopyState] = useState('');
   const [profileBackupOpen, setProfileBackupOpen] = useState(false);
+  const [documentsLoaded, setDocumentsLoaded] = useState(false);
+  const [sampleOpen, setSampleOpen] = useState(false);
+  const sampleOfferChecked = useRef(false);
   const diagnosticTitleId = useId();
   const [narrowWorkbench, setNarrowWorkbench] = useState(false),
     [sidebarOpen, setSidebarOpen] = useState(() => !docId);
   const docIdRef = useRef(docId);
   docIdRef.current = docId;
+  const sampleEligibleRef = useRef(false);
+  sampleEligibleRef.current = !docId && !busy && documents.length === 0 && tree.nodes.length === 0;
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null),
     [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const workbenchShellRef = useRef<HTMLDivElement | null>(null);
@@ -258,13 +272,33 @@ function SpaceAppContent({
   });
   useEffect(() => {
     let cancelled = false;
-    reloadDocs().catch((e) => {
-      if (!cancelled) setError(errorText(e, translateNow.current));
-    });
+    reloadDocs()
+      .then(() => {
+        if (!cancelled) setDocumentsLoaded(true);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(errorText(e, translateNow.current));
+      });
     return () => {
       cancelled = true;
     };
   }, [reloadDocs]);
+  useEffect(() => {
+    const onboarding = adapter.sampleOnboarding;
+    if (!onboarding || sampleOfferChecked.current || !documentsLoaded) return;
+    sampleOfferChecked.current = true;
+    void (async () => {
+      try {
+        if (await onboarding.sampleOffered()) return;
+        // A slow host preference read must not cover a document created while it
+        // was pending, so consult the current workspace state after the await.
+        if (sampleEligibleRef.current) setSampleOpen(true);
+        await onboarding.markSampleOffered();
+      } catch {
+        // First-run help is optional; a blocked preference must not block the workbench.
+      }
+    })();
+  }, [adapter.sampleOnboarding, documentsLoaded]);
   useEffect(() => {
     if (!docId) return;
     const node = tree.nodes.find(
@@ -499,6 +533,17 @@ function SpaceAppContent({
   }, [documents, tree, folderId, filter, sort]);
   const home = !docId;
   const [workbenchSection, setWorkbenchSection] = useState('home');
+  if (sampleOpen) {
+    return (
+      <SampleExperience
+        adapter={adapter}
+        t={t}
+        theme={theme}
+        language={language}
+        onExit={() => setSampleOpen(false)}
+      />
+    );
+  }
   const docById = new Map(documents.map((item) => [item.id, item]));
   const childrenOf = (parentId: string | null) =>
     tree.nodes.filter((node) => (node.parentId || null) === parentId);
@@ -924,6 +969,7 @@ function SpaceAppContent({
               onSortChange={setSort}
               onNewDocument={newDocument}
               onCreateFolder={createFolder}
+              {...(adapter.sampleOnboarding ? { onSampleOpen: () => setSampleOpen(true) } : {})}
               {...(adapter.prompts
                 ? { onAgentCreate: () => setPromptTask({ kind: 'create' }) }
                 : {})}
@@ -1216,18 +1262,130 @@ function SpaceAppContent({
   );
 }
 
+function sampleAdapterFor(base: SpaceAdapter, workspace: SampleWorkspace): SpaceAdapter {
+  let documentId: string | null = workspace.docId;
+  const interactiveCapabilities = new Set<string>([
+    'files.export.save',
+    'clipboard.write',
+    'identity.current.read',
+  ]);
+  return {
+    capabilities: {
+      ...base.capabilities,
+      declared: base.capabilities.declared.filter((item) => interactiveCapabilities.has(item)),
+      available: base.capabilities.available.filter((item) => interactiveCapabilities.has(item)),
+    },
+    reviewApi: { version: 1, request: workspace.request },
+    diagnostics: base.diagnostics,
+    identity: base.identity,
+    files: base.files,
+    clipboard: base.clipboard,
+    navigation: {
+      getDocumentId: () => documentId,
+      setDocumentId: (next) => {
+        documentId = next;
+      },
+    },
+  };
+}
+
+function SampleExperience({
+  adapter,
+  t,
+  theme,
+  language,
+  onExit,
+}: {
+  adapter: SpaceAdapter;
+  t: Translator;
+  theme?: { tokens?: Record<string, string> };
+  language: SampleLanguage;
+  onExit: () => void;
+}) {
+  const [generation, setGeneration] = useState(0);
+  const [workspace, setWorkspace] = useState<SampleWorkspace | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setWorkspace(null);
+    setFailed(false);
+    void createSampleWorkspace(sampleDocumentTemplate(language))
+      .then((next) => {
+        if (!cancelled) setWorkspace(next);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [generation, language]);
+
+  const nestedAdapter = useMemo(
+    () => (workspace ? sampleAdapterFor(adapter, workspace) : null),
+    [adapter, workspace],
+  );
+  const restart = () => setGeneration((value) => value + 1);
+
+  return (
+    <div className="space-app space-sample-experience">
+      <div className="space-sample-banner" role="region" aria-label={t('sample.bannerLabel')}>
+        <div className="space-sample-banner-copy">
+          <strong>{t('sample.bannerLabel')}</strong>
+          <span>{t('sample.bannerDescription')}</span>
+        </div>
+        <div className="space-sample-actions">
+          <button type="button" onClick={restart}>
+            {t('sample.restart')}
+          </button>
+          <button type="button" className="is-primary" data-sample-exit onClick={onExit}>
+            {t('sample.exit')}
+          </button>
+        </div>
+      </div>
+      <div className="space-sample-workspace">
+        {nestedAdapter && workspace ? (
+          <SampleExperienceContext.Provider value>
+            <SpaceApp
+              key={workspace.docId}
+              adapter={nestedAdapter}
+              t={t}
+              theme={theme}
+              language={language}
+            />
+          </SampleExperienceContext.Provider>
+        ) : failed ? (
+          <div className="space-sample-status" role="alert">
+            <p>{t('sample.failed')}</p>
+            <button type="button" onClick={restart}>
+              {t('sample.retry')}
+            </button>
+          </div>
+        ) : (
+          <div className="space-sample-status" role="status">
+            {t('sample.loading')}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function SpaceApp({
   adapter,
   t = defaultT,
   theme,
+  language = 'zh',
 }: {
   adapter: SpaceAdapter;
   t?: Translator;
   theme?: { tokens?: Record<string, string> };
+  language?: SampleLanguage;
 }) {
   return (
     <ServiceGate adapter={adapter} t={t} theme={theme}>
-      {(guarded) => <SpaceAppContent adapter={guarded} t={t} theme={theme} />}
+      {(guarded) => <SpaceAppContent adapter={guarded} t={t} theme={theme} language={language} />}
     </ServiceGate>
   );
 }

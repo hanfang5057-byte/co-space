@@ -26,6 +26,10 @@ import '../../packages/review-ui/src/space.css';
 import './popup-tokens.css';
 import { translateExtension, translateReview } from './i18n.ts';
 import { subscribeExtensionChanges } from './change-channel.ts';
+import {
+  createBrowserSampleOfferStore,
+  sampleLanguageFromLocale,
+} from '../../packages/sample-workspace/src/index.ts';
 import './ui.css';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -174,6 +178,7 @@ const navigation = {
 export const browserExtensionNavigation = navigation;
 const adapter = {
   receiveChangesWhileHidden: true,
+  sampleOnboarding: createBrowserSampleOfferStore(),
   reviewApi: createReviewApi({
     request,
     // The worker broadcasts one way, so the channel confirms itself with one
@@ -314,6 +319,7 @@ const root = document.getElementById('root');
 if (!root) throw new Error('Missing review root element');
 document.documentElement.lang = translateExtension('htmlLang');
 document.title = translateExtension('name');
+const reviewLanguage = sampleLanguageFromLocale(document.documentElement.lang);
 function ReviewPage() {
   const [inUse, setInUse] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -354,7 +360,7 @@ function ReviewPage() {
       {translateExtension('popup.bridge.checking')}
     </main>
   ) : (
-    <SpaceApp adapter={adapter} t={translateReview} />
+    <SpaceApp adapter={adapter} t={translateReview} language={reviewLanguage} />
   );
 }
 createRoot(root).render(<ReviewPage />);

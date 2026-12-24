@@ -38,6 +38,10 @@ import {
 import { createDocumentPicker } from './picker-store.ts';
 import { createDocumentInserter } from './insert-documents.ts';
 import { SpaceDocumentPicker } from './document-picker.tsx';
+import {
+  createBrowserSampleOfferStore,
+  sampleLanguageFromLocale,
+} from '../../../packages/sample-workspace/src/index.ts';
 import { SpaceIcon } from './brand-icon.tsx';
 import { createMainDocumentStore } from './main-document.ts';
 import { registerSpaceTabMenu } from './tab-actions.tsx';
@@ -120,6 +124,7 @@ interface DshContext {
   locale: {
     bind(namespace: string): (key: string, vars?: Record<string, string | number>) => string;
     getSnapshot(): { active?: string };
+    subscribe?(listener: () => void): () => void;
     register(namespace: string, dictionaries: unknown): () => void;
   };
   slots: {
@@ -295,6 +300,9 @@ function openSpaceDocument(ctx: DshContext, docId: string): boolean {
 
 export function apply(ctx: DshContext): void {
   const t = ctx.locale.bind(NS);
+  const subscribeLocale = (listener: () => void) =>
+    typeof ctx.locale.subscribe === 'function' ? ctx.locale.subscribe(listener) : () => {};
+  const readLocale = () => ctx.locale.getSnapshot().active;
   // The bundle's stylesheet belongs to the plugin scope, so a reload removes it.
   ctx.effect(() => {
     if (typeof document === 'undefined') return () => {};
@@ -316,6 +324,7 @@ export function apply(ctx: DshContext): void {
   const mainDocument = createMainDocumentStore();
   const adapter: SpaceAdapter = {
     diagnostics: { host: 'dsh', version: adapterDeclaration.version },
+    sampleOnboarding: createBrowserSampleOfferStore(),
     reviewApi: createReviewApi({ request: api, subscribeChanges: subscribeDocumentChanges }),
     capabilities,
     conversation: sendBridge,
@@ -370,6 +379,7 @@ export function apply(ctx: DshContext): void {
       }: {
         t: (key: string, vars?: Record<string, unknown>) => string;
       }) {
+        const activeLocale = useSyncExternalStore(subscribeLocale, readLocale, readLocale);
         const current = ctx.uiSession?.adapter?.current;
         const state = useSyncExternalStore(
           current?.subscribe || (() => () => {}),
@@ -379,6 +389,7 @@ export function apply(ctx: DshContext): void {
         return (
           <SpaceApp
             t={translate}
+            language={sampleLanguageFromLocale(activeLocale)}
             adapter={{
               ...adapter,
               conversation: {

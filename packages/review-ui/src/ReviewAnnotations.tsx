@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Trash2, Check, X } from 'lucide-react';
 import type { ReviewComment } from '@cospace/adapter-contract';
 import type { Suggestion } from '@cospace/review-core';
@@ -6,6 +6,7 @@ import userDefaultAvatar from './assets/avatars/user-default.png';
 import { agentAvatars } from './agents.generated.ts';
 import type { Translator } from './locale.ts';
 import type { ReviewUIComment } from './review-comments.ts';
+import { SampleExperienceContext } from './sample-experience-context.ts';
 
 const suggestionStatusKeys = {
   pending: 'suggestion.pendingStatus',
@@ -255,6 +256,7 @@ export function SuggestionBalloon({
   useEffect(() => {
     setConfirmDiscard(false);
   }, [item.id, item.status]);
+  const sampleSuggestion = useContext(SampleExperienceContext);
   const agent =
     item.author && ['workbuddy', 'claude', 'codex', 'deepseek', 'glm'].includes(item.author)
       ? item.author
@@ -271,8 +273,8 @@ export function SuggestionBalloon({
     >
       <div className="space-suggestion-head">
         <AnnotationIdentity
-          name={agentDisplayName(agent, t)}
-          avatarVariant={agent}
+          name={sampleSuggestion ? t('sample.suggestionAuthor') : agentDisplayName(agent, t)}
+          avatarVariant={sampleSuggestion ? 'agent' : agent}
           createdAt={item.createdAt}
           fallback={t('agent.agent')}
           fallbackTime={t('suggestion.unknownTime')}

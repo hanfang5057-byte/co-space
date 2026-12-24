@@ -1,0 +1,14 @@
+{
+  "name": "@cospace/sample-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "description": "Disposable in-browser review workspace for the first-run CoSpace sample",
+  "dependencies": {
+    "@cospace/adapter-contract": "0.0.0",
+    "@cospace/host-api": "0.0.0",
+    "@cospace/id": "0.0.0",
+    "@cospace/review-core": "0.0.0"
+  }
+}

@@ -10,6 +10,7 @@
     "packages/agent-contract",
     "packages/host-api",
     "packages/review-ui",
+    "packages/sample-workspace",
     "packages/adapter-contract",
     "packages/transport-mcp",
     "packages/transport-http",

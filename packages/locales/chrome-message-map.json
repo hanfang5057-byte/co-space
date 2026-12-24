@@ -201,6 +201,50 @@
     "name": "review_home_emptyDescription",
     "placeholders": []
   },
+  "review.home.sampleTitle": {
+    "name": "review_home_sampleTitle",
+    "placeholders": []
+  },
+  "review.home.sampleDescription": {
+    "name": "review_home_sampleDescription",
+    "placeholders": []
+  },
+  "review.home.sampleAction": {
+    "name": "review_home_sampleAction",
+    "placeholders": []
+  },
+  "review.sample.bannerLabel": {
+    "name": "review_sample_bannerLabel",
+    "placeholders": []
+  },
+  "review.sample.bannerDescription": {
+    "name": "review_sample_bannerDescription",
+    "placeholders": []
+  },
+  "review.sample.restart": {
+    "name": "review_sample_restart",
+    "placeholders": []
+  },
+  "review.sample.exit": {
+    "name": "review_sample_exit",
+    "placeholders": []
+  },
+  "review.sample.loading": {
+    "name": "review_sample_loading",
+    "placeholders": []
+  },
+  "review.sample.failed": {
+    "name": "review_sample_failed",
+    "placeholders": []
+  },
+  "review.sample.retry": {
+    "name": "review_sample_retry",
+    "placeholders": []
+  },
+  "review.sample.suggestionAuthor": {
+    "name": "review_sample_suggestionAuthor",
+    "placeholders": []
+  },
   "review.home.back": {
     "name": "review_home_back",
     "placeholders": []
