@@ -1053,6 +1053,7 @@ test(
       await page.evaluate("tool('More tools');true");
       await wait("!!bar.querySelector('.space-format-menu [aria-label=Undo]')");
       await page.evaluate("tool('More tools');bar.style.inlineSize='';true");
+      await wait("!!bar.querySelector(':scope > [aria-label=Divider]')");
       await page.setViewport(360, 800);
       await wait('!!bar.querySelector(\'[aria-label="More tools"]\')');
       await page.evaluate("tool('More tools');true");
@@ -1702,3 +1703,137 @@ test(
     });
   },
 );
+
+for (const surface of ['page', 'sidebar'] as const)
+  for (const locale of ['en', 'zh']) {
+    test(
+      `responsive toolbar preserves keyboard commands on ${surface} in ${locale}`,
+      writingOptions,
+      async () => {
+        const entry = surfaceEntry(surface)
+          .replace('translate,en', 'translate,' + locale)
+          .replace('translate(en', 'translate(' + locale)
+          .replace(
+            'window.probeDoc = documentState;',
+            `documentState.content='Alpha';window.probeDoc=documentState;`,
+          )
+          .replace('const root = createRoot', 'window.label=t;const root = createRoot');
+        await withBrowserPage(entry, async (page) => {
+          const run = (code: string) => page.evaluate(code);
+          const wait = (expr: string) => until(async () => Boolean(await run(expr)), expr);
+          const resize = async (w: number) => {
+            await run(
+              `bar.style.inlineSize='${w}px';new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))`,
+            );
+          };
+          await page.setViewport(1400, 850);
+          await wait("!!document.querySelector('.space-mode-switch')");
+          await run(
+            `window.q=s=>document.querySelector(s);window.flip=()=>q('.space-mode-switch').click();true`,
+          );
+
+          await run('flip();true');
+          await wait("!!q('.space-format-bar')");
+          await run(`
+ window.bar=q('.space-format-bar');window.editor=q('.ProseMirror');
+ window.btn=k=>[...bar.querySelectorAll('button')].find(b=>b.ariaLabel===label(k));
+ window.more=()=>btn('toolbar.more');
+ window.active=()=>document.activeElement;
+ window.esc=()=>active().dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+ window.inside=()=>{const m=q('.space-format-menu'),b=bar.getBoundingClientRect(),r=m.getBoundingClientRect(),f=active().getBoundingClientRect();
+ const names=[...bar.querySelectorAll('button[aria-label]')].map(x=>x.ariaLabel);
+ return r.left>=b.left&&r.right<=b.right&&r.bottom<=innerHeight&&m.scrollWidth<=m.clientWidth+1&&f.top>=r.top&&f.bottom<=r.bottom&&new Set(names).size===names.length};
+ editor.focus();getSelection().collapse(editor.querySelector('p').firstChild,5);document.execCommand('insertText',false,'X');true`);
+          await resize(960);
+          await wait("!!btn('format.undo')&&!btn('format.undo').disabled");
+          for (const name of ['undo', 'redo']) {
+            await run(`btn('format.${name}').focus();true`);
+            await resize(104);
+            assert.equal(await run('active()===more()'), true, 'history command moved into More');
+            await page.pressEnter();
+            await wait(`active()===btn('format.${name}')`);
+            assert.equal(await run('inside()'), true, 'More fits');
+            await resize(320);
+            assert.equal(
+              await run(`active()===btn('format.${name}')&&!q('.space-format-menu')`),
+              true,
+            );
+            await resize(104);
+            await page.pressEnter();
+            await wait(`active()===btn('format.${name}')`);
+            await page.pressEnter();
+            await wait(
+              `editor.textContent==='${name === 'undo' ? 'Alpha' : 'AlphaX'}'&&active()===editor`,
+            );
+            await run(
+              "editor.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));true",
+            );
+            await resize(600);
+            assert.equal(await run('active()===editor'), true);
+            await run(
+              "editor.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));true",
+            );
+          }
+          await resize(320);
+          await run('more().focus();true');
+          await page.pressEnter();
+          await wait("!!btn('format.rule')");
+          await run("btn('format.rule').focus();true");
+          await resize(104);
+          assert.equal(
+            await run("inside()&&active()===btn('format.rule')"),
+            true,
+            'last action stays visible',
+          );
+          await run('esc();true');
+          await wait('active()===more()');
+          await resize(320);
+          await run("q('.space-format-heading').focus();true");
+          await page.pressEnter();
+          await resize(104);
+          assert.equal(await run('inside()'), true, 'heading fits');
+          await run('esc();true');
+          await wait("active()===q('.space-format-heading')");
+          await run('esc();true');
+          await wait('active()===editor');
+          await run("document.execCommand('insertText',false,'Y');flip();true");
+          await wait("!!q('.space-markdown-review')&&probeDoc.content.includes('AlphaXY')");
+          await run('flip();true');
+          await wait("q('.ProseMirror')?.textContent==='AlphaXY'");
+          await run("window.bar=q('.space-format-bar');true");
+          await resize(960);
+          await run("btn('format.table').click();true");
+          await wait("!!q('.ProseMirror td p')");
+          await run(
+            "q('.ProseMirror').focus();getSelection().collapse(q('.ProseMirror td p'),0);document.dispatchEvent(new Event('selectionchange'));true",
+          );
+          await wait("!!btn('format.tools')");
+          await run("btn('format.tools').focus();true");
+          await page.pressEnter();
+          await resize(104);
+          assert.equal(await run('inside()'), true, 'table fits');
+          await page.setViewport(160, 450);
+          await run("window.wrap=bar.closest('.space-paper-wrap');wrap.scrollLeft=48;true");
+          await resize(104);
+          assert.equal(
+            await run(
+              'Math.abs(bar.getBoundingClientRect().left-wrap.getBoundingClientRect().left)<=1 && inside()',
+            ),
+            true,
+            'horizontal scrolling keeps menu visible',
+          );
+          await page.setViewport(1400, 850);
+          await run('esc();true');
+          await wait('active()===more()');
+          await page.pressEnter();
+          await wait("!!btn('format.tools')");
+          await run("btn('format.tools').focus();true");
+          await page.pressEnter();
+          await resize(600);
+          assert.equal(await run('inside()'), true);
+          await run('esc();true');
+          await wait("active()===btn('format.tools')");
+        });
+      },
+    );
+  }
