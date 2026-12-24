@@ -120,10 +120,13 @@ export interface DocumentSessionController {
   reload(docId?: string): Promise<ReviewDocument | null>;
   startEditing(): boolean;
   inputPending(): void;
-  flushEditor(snapshot: () => string | null, options?: { showError?: boolean }): Promise<boolean>;
+  flushEditor(
+    snapshot: () => string | null | Promise<string | null>,
+    options?: { showError?: boolean },
+  ): Promise<boolean>;
   updateDraft(content: string): void;
   saveDraft(options?: { showError?: boolean }): Promise<boolean>;
-  switchToReview(snapshot?: () => string | null): Promise<boolean>;
+  switchToReview(snapshot?: () => string | null | Promise<string | null>): Promise<boolean>;
   discardEditDraftAndReload(): Promise<boolean>;
   discardEditDraft(): boolean;
   keepEditDraft(): void;
@@ -659,7 +662,7 @@ export function createDocumentSessionController(
   }
 
   async function flushEditor(
-    snapshot: () => string | null,
+    snapshot: () => string | null | Promise<string | null>,
     options: { showError?: boolean } = {},
   ): Promise<boolean> {
     const owner = currentOwner();
@@ -670,7 +673,7 @@ export function createDocumentSessionController(
       // Let ProseMirror consume DOM mutations queued by this input event.
       await Promise.resolve();
       if (!ownsDraft(draftOwner)) return false;
-      const latest = snapshot();
+      const latest = await snapshot();
       if (latest === null) return false;
       updateDraft(latest);
       // Cancelling composition or undoing to the base needs no remote write.

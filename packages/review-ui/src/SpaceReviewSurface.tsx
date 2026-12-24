@@ -9,7 +9,7 @@ import { MarkdownEditor } from './markdown-editor.tsx';
 import { MarkdownReview } from './MarkdownReview.tsx';
 import { DocumentOutline } from './DocumentOutline.tsx';
 import { DocumentWordCount } from './DocumentWordCount.tsx';
-import { extractDocumentOutline } from './document-outline.ts';
+import { extractDocumentOutline, extractRenderedDocumentOutline } from './document-outline.ts';
 import type { DocumentOutlineHeading } from './document-outline.ts';
 import { countDocumentWords } from './document-stats.ts';
 import { ImageAssetClient, prefetchImageAssets } from './image-assets.ts';
@@ -70,6 +70,7 @@ export function SpaceReviewSurface({
   const [discardError, setDiscardError] = useState('');
   const [draftCopyState, setDraftCopyState] = useState<'copied' | 'failed' | ''>('');
   const [resizeTick, setResizeTick] = useState(0);
+  const [renderedOutline, setRenderedOutline] = useState<DocumentOutlineHeading[]>([]);
   const [hoverPreview, setHoverPreview] = useState<{
     key: string;
     left: number;
@@ -142,7 +143,11 @@ export function SpaceReviewSurface({
     ? (editInitialContent ?? doc?.content ?? '')
     : (doc?.content ?? '');
   const wordCount = useMemo(() => countDocumentWords(visibleMarkdown), [visibleMarkdown]);
-  const outlineHeadings = useMemo(() => extractDocumentOutline(visibleMarkdown), [visibleMarkdown]);
+  const draftOutlineHeadings = useMemo(
+    () => (editing ? extractDocumentOutline(visibleMarkdown) : []),
+    [editing, visibleMarkdown],
+  );
+  const outlineHeadings = editing ? draftOutlineHeadings : renderedOutline;
   const imageAssets = useMemo(
     () =>
       adapter?.reviewApi ? new ImageAssetClient(adapter.reviewApi.request, doc?.id ?? null) : null,
@@ -190,6 +195,18 @@ export function SpaceReviewSurface({
     scroller.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? 'auto' : 'smooth' });
     setActiveHeadingIndex(heading.index);
   };
+  const reviewRendered = () => {
+    setResizeTick((tick) => tick + 1);
+  };
+  useLayoutEffect(() => {
+    if (editing) return;
+    const next = extractRenderedDocumentOutline(
+      surface.current?.querySelector('.space-markdown-review-content') ?? null,
+    );
+    setRenderedOutline((previous) =>
+      JSON.stringify(previous) === JSON.stringify(next) ? previous : next,
+    );
+  }, [editing, resizeTick, suggestions, doc?.content, assetVersion, surface]);
   useEffect(() => {
     if (!outlineOpen) return;
     const scroller = scrollRef.current;
@@ -786,7 +803,7 @@ export function SpaceReviewSurface({
                 suggestions={suggestions}
                 assetUrls={assetUrls}
                 label={t('edit.contentLabel')}
-                onRendered={() => setResizeTick((tick) => tick + 1)}
+                onRendered={reviewRendered}
                 onReady={restoreModeScroll}
               />
             )}

@@ -2,6 +2,7 @@ import {
   decodeAssetBase64,
   encodeAssetBase64,
   parseImageAssetReference,
+  sniffImageMime,
   type ReviewImageAsset,
 } from '@cospace/adapter-contract';
 import type { SpaceAdapter } from './space-adapter.ts';
@@ -63,22 +64,29 @@ export class ImageAssetClient {
   }
 
   async saveBytes(bytes: Uint8Array, name?: string): Promise<ReviewImageAsset> {
+    if (!this.docId)
+      throw Object.assign(new Error('An image requires an active document'), {
+        code: 'IMAGE_STORAGE_UNAVAILABLE',
+      });
+    const mimeType = sniffImageMime(bytes);
+    if (!mimeType)
+      throw Object.assign(new Error('The image data is invalid'), { code: 'IMAGE_INVALID' });
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(
+          new Blob([new Uint8Array(bytes)], { type: mimeType }),
+        );
+        bitmap.close();
+      } catch {
+        throw Object.assign(new Error('The image data is invalid'), { code: 'IMAGE_INVALID' });
+      }
+    }
     const info = await this.request('saveImageAsset', {
-      ...(this.docId ? { docId: this.docId } : {}),
+      docId: this.docId,
       ...(name ? { name } : {}),
       dataBase64: encodeAssetBase64(bytes),
     });
     this.remember(info.ref, bytes, info.mimeType);
-    return info;
-  }
-
-  async importRemote(url: string, name?: string): Promise<ReviewImageAsset> {
-    const info = await this.request('importImageAsset', {
-      ...(this.docId ? { docId: this.docId } : {}),
-      ...(name ? { name } : {}),
-      url,
-    });
-    await this.ensure(info.ref);
     return info;
   }
 

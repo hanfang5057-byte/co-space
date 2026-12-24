@@ -474,7 +474,11 @@ type ToolbarBinding = Omit<React.ComponentProps<typeof EditorToolbar>, 't'>;
 interface MarkdownEditorProps {
   parseDocumentLink?: DocumentLinkParser;
   markdown: string;
-  editorRef: React.MutableRefObject<{ getMarkdown(): string; focus?(): void } | null>;
+  editorRef: React.MutableRefObject<{
+    getMarkdown(): string;
+    waitForPending?(): Promise<void>;
+    focus?(): void;
+  } | null>;
   onChange(markdown: string): void;
   onInputPending?(): void;
   onDecorationsReady?(): void;
@@ -507,6 +511,8 @@ export function MarkdownEditor({
   assetImagesRef.current = assetImages;
   const viewRef = useRef<EditorView | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imagePickerTargetRef = useRef<{ from: number; to: number } | null>(null);
+  const trackPendingRef = useRef<((task: Promise<void>) => void) | null>(null);
   const [imageError, setImageError] = useState('');
   const [notice, setNotice] = useState<PasteNotice | null>(null);
   useEffect(() => {
@@ -597,6 +603,25 @@ export function MarkdownEditor({
           if (content !== null) callbacksRef.current.onChange(content);
         }, 200);
       };
+      const pendingImports = new Set<Promise<void>>();
+      const waitForPending = async () => {
+        while (pendingImports.size > 0) await Promise.allSettled([...pendingImports]);
+      };
+      const trackPending = (task: Promise<void>) => {
+        if (cancelled) return;
+        callbacksRef.current.onInputPending?.();
+        const tracked = task
+          .catch(() => {})
+          .finally(() => {
+            pendingImports.delete(tracked);
+            if (!cancelled) {
+              callbacksRef.current.onInputPending?.();
+              changed();
+            }
+          });
+        pendingImports.add(tracked);
+      };
+      trackPendingRef.current = trackPending;
       const observers = new Set<(update?: EditorUpdate) => void>();
       if (!readOnly)
         builder.editor.use(
@@ -613,8 +638,11 @@ export function MarkdownEditor({
         );
       builder.editor.use(
         $prose(() =>
-          imageAssetsPlugin(assetImagesRef.current ?? null, callbacksRef.current.t, (message) =>
-            setImageError(message),
+          imageAssetsPlugin(
+            assetImagesRef.current ?? null,
+            callbacksRef.current.t,
+            (message) => setImageError(message),
+            trackPending,
           ),
         ),
       );
@@ -653,7 +681,13 @@ export function MarkdownEditor({
       if (!readOnly)
         setToolbar({
           openLink: () => setTarget(linkTarget(view)),
-          onInsertImage: () => fileInputRef.current?.click(),
+          onInsertImage: () => {
+            imagePickerTargetRef.current = {
+              from: view.state.selection.from,
+              to: view.state.selection.to,
+            };
+            fileInputRef.current?.click();
+          },
           view,
           ctx: builder.editor.ctx,
           subscribe(fn) {
@@ -679,7 +713,7 @@ export function MarkdownEditor({
         clearTimeout(delivery);
         return published;
       };
-      editorRef.current = Object.assign(builder, { snapshot });
+      editorRef.current = Object.assign(builder, { snapshot, waitForPending });
       // Editable drafts are keyed by session and clean rebase. Their own
       // delayed Markdown echo must never be parsed back into the live view.
       const syncDocument = (nextMarkdown: string) => {
@@ -745,6 +779,7 @@ export function MarkdownEditor({
       ready = false;
       syncRef.current = null;
       if (editorRef.current === builder) editorRef.current = null;
+      trackPendingRef.current = null;
       viewRef.current = null;
       releaseSelectionGuard?.();
       if (builder && created) void builder.destroy();
@@ -815,13 +850,18 @@ export function MarkdownEditor({
             );
             event.currentTarget.value = '';
             if (!files.length || !viewRef.current || !assetImagesRef.current) return;
-            void importImageFiles(
+            const target = imagePickerTargetRef.current ?? undefined;
+            imagePickerTargetRef.current = null;
+            const task = importImageFiles(
               viewRef.current,
               files,
               assetImagesRef.current,
               callbacksRef.current.t,
               (message) => setImageError(message),
+              target,
             );
+            if (trackPendingRef.current) trackPendingRef.current(task);
+            else void task;
           }}
         />
       )}

@@ -246,7 +246,7 @@ const createDocumentRequest = z.union([
 const reviewApiContract = {
   saveImageAsset: {
     request: z.strictObject({
-      docId: nullableText.optional(),
+      docId: text,
       name: z.string().max(240).optional(),
       dataBase64: z.string().min(1).max(MAX_IMAGE_BASE64_CHARACTERS),
     }),
@@ -255,14 +255,6 @@ const reviewApiContract = {
   readImageAsset: {
     request: z.strictObject({ id: text }),
     response: imageAssetInfoSchema.extend({ base64: z.string() }).nullable(),
-  },
-  importImageAsset: {
-    request: z.strictObject({
-      docId: nullableText.optional(),
-      name: z.string().max(240).optional(),
-      url: z.string().url().max(2048),
-    }),
-    response: imageAssetInfoSchema,
   },
   listSpaces: {
     request: emptyRequest,

@@ -1811,6 +1811,18 @@
     "name": "review_image_unavailable",
     "placeholders": []
   },
+  "review.image.cannotInsertHere": {
+    "name": "review_image_cannotInsertHere",
+    "placeholders": []
+  },
+  "review.image.importCanceled": {
+    "name": "review_image_importCanceled",
+    "placeholders": []
+  },
+  "review.image.networkNotImported": {
+    "name": "review_image_networkNotImported",
+    "placeholders": []
+  },
   "review.image.errorUnsupported": {
     "name": "review_image_errorUnsupported",
     "placeholders": []
@@ -1821,14 +1833,6 @@
   },
   "review.image.errorInvalid": {
     "name": "review_image_errorInvalid",
-    "placeholders": []
-  },
-  "review.image.errorFetchFailed": {
-    "name": "review_image_errorFetchFailed",
-    "placeholders": []
-  },
-  "review.image.errorFetchUnavailable": {
-    "name": "review_image_errorFetchUnavailable",
     "placeholders": []
   },
   "review.image.errorStorageUnavailable": {

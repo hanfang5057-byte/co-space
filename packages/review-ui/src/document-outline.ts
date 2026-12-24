@@ -14,6 +14,19 @@ export interface DocumentOutlineHeading {
   from: number;
 }
 
+/** Read headings from the exact review projection that is currently rendered. */
+export function extractRenderedDocumentOutline(root: ParentNode | null): DocumentOutlineHeading[] {
+  if (!root) return [];
+  return Array.from(root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')).map(
+    (element, index) => ({
+      index,
+      level: Number(element.tagName.slice(1)) as HeadingLevel,
+      text: (element.textContent ?? '').replace(/\s+/g, ' ').trim(),
+      from: 0,
+    }),
+  );
+}
+
 function plainHeadingText(tokens: Token[] | null): string {
   let text = '';
   for (const token of tokens ?? []) {

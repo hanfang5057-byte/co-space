@@ -1,12 +1,22 @@
-import { documentSummary, encodeAssetBase64 } from '@cospace/review-core';
+import { documentSummary } from '@cospace/review-core';
+import { createId } from '@cospace/id';
 import {
+  createStoredImageAsset,
+  decodeStoredImageAsset,
+  imageAssetInfo,
   validateReviewApiArgs,
   validateReviewApiResult,
+  type ImageAssetStorage,
   type ReviewApiMethod,
   type ReviewApiRequestMap,
   type ReviewApiResultMap,
 } from '@cospace/adapter-contract';
 import type { ReviewKernel } from '@cospace/review-core';
+
+export interface ReviewApiContext {
+  /** Host storage port for immutable local document image bytes. */
+  assets?: ImageAssetStorage;
+}
 
 /** One complete, contextually typed handler for an authoritative Review API method. */
 export type ReviewApiHandler<K extends ReviewApiMethod> = (
@@ -14,16 +24,6 @@ export type ReviewApiHandler<K extends ReviewApiMethod> = (
   args: ReviewApiRequestMap[K],
   context?: ReviewApiContext,
 ) => ReviewApiResultMap[K] | Promise<ReviewApiResultMap[K]>;
-
-export interface RemoteImageAsset {
-  bytes: Uint8Array;
-  name?: string;
-}
-export type FetchImageAsset = (url: string) => Promise<RemoteImageAsset>;
-export interface ReviewApiContext {
-  /** Host-approved network read used only by an explicit image paste/import. */
-  fetchImageAsset?: FetchImageAsset;
-}
 
 /**
  * A missing or incompatible handler is a compile error. Handlers receive input
@@ -33,34 +33,49 @@ export interface ReviewApiContext {
 export type ReviewApiHandlers = { [K in ReviewApiMethod]: ReviewApiHandler<K> };
 
 const reviewApiHandlers: ReviewApiHandlers = {
-  saveImageAsset: async (kernel, input) =>
-    kernel.saveImageAsset({
-      ...(input.docId === undefined ? {} : { docId: input.docId }),
+  saveImageAsset: async (kernel, input, context) => {
+    if (!context?.assets)
+      throw Object.assign(new Error('Image storage is unavailable'), {
+        code: 'UNSUPPORTED_SCHEMA',
+        faultDomain: 'storage',
+      });
+    // The document must exist before an immutable asset is attached to it.
+    if (!(await kernel.readReviewDocument(input.docId)))
+      throw Object.assign(new Error('Document not found'), {
+        code: 'DOCUMENT_NOT_FOUND',
+        faultDomain: 'core',
+      });
+    const stored = createStoredImageAsset({
+      id: createId(),
+      docId: input.docId,
       ...(input.name === undefined ? {} : { name: input.name }),
       dataBase64: input.dataBase64,
-    }),
-  readImageAsset: async (kernel, input) => kernel.readImageAsset(input.id),
-  importImageAsset: async (kernel, input, context) => {
-    if (!context?.fetchImageAsset)
-      throw Object.assign(new Error('Network image import is unavailable'), {
-        code: 'IMAGE_FETCH_UNAVAILABLE',
-        faultDomain: 'edge',
+      createdAt: new Date().toISOString(),
+    });
+    if (!stored.ok)
+      throw Object.assign(new Error('Image content is invalid'), {
+        code: stored.code,
+        faultDomain: 'user',
       });
-    let fetched: Awaited<ReturnType<FetchImageAsset>>;
-    try {
-      fetched = await context.fetchImageAsset(input.url);
-    } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error) throw error;
-      throw Object.assign(new Error('Network image could not be read'), {
-        code: 'IMAGE_FETCH_FAILED',
-        faultDomain: 'external',
+    await context.assets.putAsset(stored.asset);
+    return imageAssetInfo(stored.asset);
+  },
+  readImageAsset: async (_kernel, input, context) => {
+    if (!context?.assets)
+      throw Object.assign(new Error('Image storage is unavailable'), {
+        code: 'UNSUPPORTED_SCHEMA',
+        faultDomain: 'storage',
+      });
+    const raw = await context.assets.getAsset(input.id);
+    if (raw === null) return null;
+    const stored = decodeStoredImageAsset(raw);
+    if (!stored) {
+      throw Object.assign(new Error('Stored image asset is invalid'), {
+        code: 'UNSUPPORTED_SCHEMA',
+        faultDomain: 'storage',
       });
     }
-    return kernel.saveImageAsset({
-      ...(input.docId === undefined ? {} : { docId: input.docId }),
-      name: input.name ?? fetched.name ?? 'network-image',
-      dataBase64: encodeAssetBase64(fetched.bytes),
-    });
+    return { ...imageAssetInfo(stored), base64: stored.base64 };
   },
   listSpaces: async () => [{ id: 'personal', name: 'Space' }],
   listDocuments: async (kernel) => (await kernel.listDocuments()).map(documentSummary),
@@ -129,16 +144,10 @@ const reviewApiHandlers: ReviewApiHandlers = {
   saveInstructions: async (kernel, input) => kernel.saveInstructions(input),
   deleteDocument: async (kernel, input) => {
     const baseTreeRevision = input.baseTreeRevision ?? (await kernel.readTree()).treeRevision;
-    const result = validateReviewApiResult(
+    return validateReviewApiResult(
       'deleteDocument',
       await kernel.deleteDocument({ ...input, baseTreeRevision }),
     );
-    // The delete is already durable. Asset cleanup is best-effort and must not
-    // report the document deletion as failed when only orphan collection fails.
-    try {
-      await kernel.pruneDocumentImageAssets(input.docId);
-    } catch {}
-    return result;
   },
   decide: async (kernel, input) => {
     const result = await kernel.decide(input);

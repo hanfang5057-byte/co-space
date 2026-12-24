@@ -7,7 +7,6 @@ import type {
 } from '@cospace/review-core';
 import {
   IMAGE_ASSET_META_PREFIX,
-  decodeStoredImageAsset,
   imageAssetMetaKey,
   assertTreeRevision,
   assertWritableReviewDocument,
@@ -264,13 +263,12 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         db.transaction('meta').objectStore('meta').get(imageAssetMetaKey(id)),
       );
       if (row === undefined) return null;
-      const asset = decodeStoredImageAsset(row?.value);
-      if (!asset)
+      if (row.value === null || typeof row.value !== 'object' || Array.isArray(row.value))
         throw Object.assign(new Error('Stored image asset is invalid'), {
           code: 'UNSUPPORTED_SCHEMA',
           faultDomain: 'core',
         });
-      return asset;
+      return row.value as StoredImageAsset;
     } finally {
       db.close();
     }
@@ -285,13 +283,12 @@ export class IndexedDbReviewStorage implements ReviewStorage {
       return rows
         .filter((row) => typeof row.key === 'string' && row.key.startsWith(IMAGE_ASSET_META_PREFIX))
         .map((row) => {
-          const asset = decodeStoredImageAsset(row.value);
-          if (!asset)
+          if (row.value === null || typeof row.value !== 'object' || Array.isArray(row.value))
             throw Object.assign(new Error('Stored image asset is invalid'), {
               code: 'UNSUPPORTED_SCHEMA',
               faultDomain: 'core',
             });
-          return asset;
+          return row.value as StoredImageAsset;
         });
     } finally {
       db.close();
@@ -299,17 +296,11 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   }
 
   async #writeAsset(asset: StoredImageAsset): Promise<void> {
-    const checked = decodeStoredImageAsset(asset);
-    if (!checked)
-      throw Object.assign(new Error('Image asset data is invalid'), {
-        code: 'INVALID_INPUT',
-        faultDomain: 'core',
-      });
     const db = await this.#open();
     try {
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction('meta', 'readwrite');
-        tx.objectStore('meta').put({ key: imageAssetMetaKey(checked.id), value: checked });
+        tx.objectStore('meta').put({ key: imageAssetMetaKey(asset.id), value: asset });
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
         tx.onabort = () => reject(tx.error);

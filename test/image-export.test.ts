@@ -3,18 +3,10 @@ import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
 import { buildDocumentExport } from '../packages/review-ui/src/document-export.ts';
 import { docxParts } from '../packages/review-ui/src/export.ts';
-
-function png(width = 1200, height = 600) {
-  const bytes = new Uint8Array(32);
-  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
-  const view = new DataView(bytes.buffer);
-  view.setUint32(16, width, false);
-  view.setUint32(20, height, false);
-  return bytes;
-}
+import { imageFixtures } from './support/image-fixtures.ts';
 
 const ref = 'assets/AbCdEf0123456789.png';
-const image = png();
+const image = imageFixtures['image/png'].bytes;
 
 test('Markdown export keeps a plain file without images and bundles assets when present', async () => {
   const plain = await buildDocumentExport({
@@ -52,6 +44,32 @@ test('DOCX embeds local images with a page-fit drawing and media relationship', 
   assert.match(parts['word/_rels/document.xml.rels'], /Target="media\/image1.png"/);
   assert.equal(parts['word/media/image1.png']!.length, image.length);
   assert.match(parts['[Content_Types].xml'], /Extension="png" ContentType="image\/png"/);
+});
+
+test('every supported image format survives Markdown ZIP and DOCX media bytes intact', async () => {
+  const formats = [
+    ['image/png', 'png'],
+    ['image/jpeg', 'jpg'],
+    ['image/gif', 'gif'],
+    ['image/webp', 'webp'],
+  ] as const;
+  for (const [mimeType, extension] of formats) {
+    const fixture = imageFixtures[mimeType];
+    const reference = `assets/AbCdEf0123456789.${extension}`;
+    const bundled = await buildDocumentExport({
+      title: 'demo',
+      content: `![图](${reference})`,
+      format: 'md',
+      readImage: async () => ({ bytes: fixture.bytes, mimeType }),
+    });
+    const zipFiles = unzipSync(bundled.bytes);
+    assert.deepEqual(zipFiles[reference], fixture.bytes);
+    const docx = docxParts(
+      `![图](${reference})\n`,
+      new Map([[reference, { bytes: fixture.bytes, mimeType }]]),
+    );
+    assert.deepEqual(docx[`word/media/image1.${extension}`], fixture.bytes);
+  }
 });
 
 test('export fails instead of silently dropping a missing local image', async () => {

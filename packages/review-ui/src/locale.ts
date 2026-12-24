@@ -29,8 +29,6 @@ const ERROR_KEYS = {
   IMAGE_UNSUPPORTED: 'image.errorUnsupported',
   IMAGE_TOO_LARGE: 'image.errorTooLarge',
   IMAGE_INVALID: 'image.errorInvalid',
-  IMAGE_FETCH_FAILED: 'image.errorFetchFailed',
-  IMAGE_FETCH_UNAVAILABLE: 'image.errorFetchUnavailable',
   IMAGE_STORAGE_UNAVAILABLE: 'image.errorStorageUnavailable',
 };
 

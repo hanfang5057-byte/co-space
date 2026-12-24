@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
-  decodeStoredImageAsset,
   assertReviewStorage,
   assertWritableReviewDocument,
   assertWritableReviewTree,
@@ -266,9 +265,9 @@ export class SqliteReviewStorage implements ReviewStorage {
     } catch {
       parsed = null;
     }
-    const asset = decodeStoredImageAsset(parsed);
-    if (!asset) fail('UNSUPPORTED_SCHEMA', 'Stored image asset is invalid');
-    return asset;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+      fail('UNSUPPORTED_SCHEMA', 'Stored image asset is invalid');
+    return parsed as StoredImageAsset;
   }
 
   #listAssets(): StoredImageAsset[] {
@@ -282,17 +281,16 @@ export class SqliteReviewStorage implements ReviewStorage {
       } catch {
         parsed = null;
       }
-      const asset = decodeStoredImageAsset(parsed);
-      return asset ?? fail('UNSUPPORTED_SCHEMA', 'Stored image asset is invalid');
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+        fail('UNSUPPORTED_SCHEMA', 'Stored image asset is invalid');
+      return parsed as StoredImageAsset;
     });
   }
 
   #writeAsset(asset: StoredImageAsset): void {
-    const checked = decodeStoredImageAsset(asset);
-    if (!checked) return fail('INVALID_INPUT', 'Image asset data is invalid');
     this.db
       .prepare('INSERT OR REPLACE INTO review_kernel_assets(id,payload) VALUES(?,?)')
-      .run(checked.id, JSON.stringify(checked));
+      .run(asset.id, JSON.stringify(asset));
   }
 
   #deleteAssets(ids: string[]): void {

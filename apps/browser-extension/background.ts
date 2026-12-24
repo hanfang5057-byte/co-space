@@ -19,10 +19,7 @@ import {
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
 import { agentLabelPattern } from '../../packages/agents/label.generated.ts';
 import { ReviewKernel } from '../../packages/review-core/index.ts';
-import {
-  dispatchReviewApi,
-  fetchRemoteImageAssetForHost,
-} from '../../packages/host-api/src/index.ts';
+import { dispatchReviewApi } from '../../packages/host-api/src/index.ts';
 import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.ts';
 import {
   assertReviewApiMethod,
@@ -62,9 +59,7 @@ const reviewApi = createReviewApi({
     method: K,
     args: ReviewApiRequestMap[K],
   ): Promise<ReviewApiResultMap[K]> =>
-    dispatchReviewApi(reviewKernel, method, args, {
-      fetchImageAsset: fetchRemoteImageAssetForHost,
-    }),
+    dispatchReviewApi(reviewKernel, method, args, { assets: reviewStorage.assets }),
 });
 // Only the browser's disconnect callback can establish a registration failure.
 // Never relay raw lastError text or trust a code supplied by the native process.

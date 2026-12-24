@@ -1,5 +1,5 @@
 /** Export one CoSpace document through the host's file sink. */
-import { decodeAssetBase64 } from '../../../packages/review-core/index.ts';
+import { decodeAssetBase64 } from '../../../packages/adapter-contract/src/index.ts';
 import { buildDocumentExport } from '../../../packages/review-ui/src/document-export.ts';
 import type { SpaceExportFile } from '../../../packages/review-ui/src/export.ts';
 interface ExportAdapter {

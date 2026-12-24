@@ -424,10 +424,11 @@
   "image.insert": "Insert image",
   "image.delete": "Delete",
   "image.unavailable": "Image unavailable",
+  "image.cannotInsertHere": "An image cannot be inserted here.",
+  "image.importCanceled": "The image was not inserted because the document changed while it was being imported. Paste it again.",
+  "image.networkNotImported": "Web images are not downloaded automatically. Their alt text was kept; copy the image itself and paste it again.",
   "image.errorUnsupported": "This image format is not supported.",
   "image.errorTooLarge": "This image file is too large.",
   "image.errorInvalid": "The image data is invalid.",
-  "image.errorFetchFailed": "The network image could not be imported. The document was not changed; copy the image itself and try again.",
-  "image.errorFetchUnavailable": "Network image import is unavailable in this environment.",
   "image.errorStorageUnavailable": "Image storage is unavailable."
 }
