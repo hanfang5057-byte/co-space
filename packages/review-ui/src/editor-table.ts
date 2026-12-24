@@ -11,6 +11,15 @@ import {
 import { TextSelection, type Command, type EditorState } from '@milkdown/kit/prose/state';
 import { closeHistory } from '@milkdown/kit/prose/history';
 
+// GFM still owns parsing and editing. Keep the scroll container, with all
+// interactive controls outside the contenteditable tree.
+export function tableView() {
+  const dom = document.createElement('div');
+  dom.className = 'milkdown-table-block';
+  const contentDOM = dom.appendChild(document.createElement('table')).createTBody();
+  return { dom, contentDOM };
+}
+
 export const exitTable: Command = (state, dispatch) => {
   if (!isInTable(state)) return false;
   if (dispatch) {
@@ -25,18 +34,23 @@ export const exitTable: Command = (state, dispatch) => {
 export function tableTools(state: EditorState, t: (key: string) => string) {
   if (!isInTable(state)) return [];
   const { top, bottom, left, right, map } = selectedRect(state);
-  function action(label: string, command: Command, enabled = true) {
+  function action(
+    axis: 'row' | 'column' | 'exit',
+    label: string,
+    command: Command,
+    enabled = true,
+  ) {
     const cmd: Command = (s, dispatch) =>
       enabled && command(s, dispatch ? (tr) => dispatch(closeHistory(tr)) : undefined);
-    return { label, cmd, Icon: null };
+    return { axis, label, cmd, Icon: null };
   }
   return [
-    action(t('format.above'), addRowBefore, top > 0),
-    action(t('format.below'), addRowAfter),
-    action(t('format.left'), addColumnBefore),
-    action(t('format.right'), addColumnAfter),
-    action(t('format.deleteRow'), deleteRow, top > 0 && bottom - top < map.height - 1),
-    action(t('format.deleteColumn'), deleteColumn, right - left < map.width),
-    action(t('format.exit'), exitTable),
+    action('row', t('format.above'), addRowBefore, top > 0),
+    action('row', t('format.below'), addRowAfter),
+    action('column', t('format.left'), addColumnBefore),
+    action('column', t('format.right'), addColumnAfter),
+    action('row', t('format.deleteRow'), deleteRow, top > 0 && bottom - top < map.height - 1),
+    action('column', t('format.deleteColumn'), deleteColumn, right - left < map.width),
+    action('exit', t('format.exit'), exitTable),
   ];
 }

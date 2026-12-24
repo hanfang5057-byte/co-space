@@ -1629,6 +1629,54 @@
     "name": "review_format_body",
     "placeholders": []
   },
+  "review.format.insertBlock": {
+    "name": "review_format_insertBlock",
+    "placeholders": []
+  },
+  "review.format.moveBlock": {
+    "name": "review_format_moveBlock",
+    "placeholders": []
+  },
+  "review.format.rowMenu": {
+    "name": "review_format_rowMenu",
+    "placeholders": []
+  },
+  "review.format.columnMenu": {
+    "name": "review_format_columnMenu",
+    "placeholders": []
+  },
+  "review.format.up": {
+    "name": "review_format_up",
+    "placeholders": []
+  },
+  "review.format.down": {
+    "name": "review_format_down",
+    "placeholders": []
+  },
+  "review.format.moveLeft": {
+    "name": "review_format_moveLeft",
+    "placeholders": []
+  },
+  "review.format.moveRight": {
+    "name": "review_format_moveRight",
+    "placeholders": []
+  },
+  "review.format.alignLeft": {
+    "name": "review_format_alignLeft",
+    "placeholders": []
+  },
+  "review.format.alignCenter": {
+    "name": "review_format_alignCenter",
+    "placeholders": []
+  },
+  "review.format.alignRight": {
+    "name": "review_format_alignRight",
+    "placeholders": []
+  },
+  "review.format.insert": {
+    "name": "review_format_insert",
+    "placeholders": []
+  },
   "review.format.tools": {
     "name": "review_format_tools",
     "placeholders": []

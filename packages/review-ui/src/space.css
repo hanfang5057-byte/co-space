@@ -742,9 +742,6 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
   line-height:1.7;
   box-shadow:0 1px 2px color-mix(in srgb, var(--cospace-shadow) 4%, transparent),0 20px 48px color-mix(in srgb, var(--cospace-shadow) 6%, transparent);
 }
-/* Crepe hides the native top bar with an inline display:none in read-only
-   mode. Keep its responsive row in flow but invisible, so toggling modes does
-   not move the first line of the document. */
 .space-app .space-milkdown-root .milkdown .ProseMirror {
   box-sizing:border-box;
   min-block-size:1121px;
@@ -881,15 +878,6 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-markdown-review-content tr.space-suggestion-insert-row { color: var(--cospace-success); background: color-mix(in srgb, var(--cospace-success) 8%, transparent); }
 .space-app .space-markdown-review-content :focus-visible { outline: 2px solid color-mix(in srgb, var(--cospace-accent) 40%, transparent); outline-offset: 2px; }
 
-.space-app .space-milkdown-root.is-readonly .milkdown-block-handle,
-.space-app .space-milkdown-root.is-readonly .milkdown-slash-menu,
-.space-app .space-milkdown-root.is-readonly .milkdown-link-edit,
-.space-app .space-milkdown-root.is-readonly .milkdown-link-preview,
-.space-app .space-milkdown-root.is-readonly .milkdown-table-block > .handle,
-.space-app .space-milkdown-root.is-readonly .milkdown-table-block > .line-handle,
-.space-app .space-milkdown-root.is-readonly .milkdown-table-block > .cell-handle,
-.space-app .space-milkdown-root.is-readonly .milkdown-table-block > .add-button,
-.space-app .space-milkdown-root.is-readonly .milkdown-table-block > .button-group { display:none !important; }
 .space-app .space-milkdown-root.is-readonly .milkdown-list-item-block .label-wrapper { pointer-events:none; }
 
 /* Persistent knowledge workspace modeled on familiar notebook navigation. */
@@ -1077,3 +1065,18 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-save-popover .space-remote-change > div { flex-wrap:wrap; }
 .space-save-popover p { padding-inline:16px; color:var(--cospace-danger); }
 .space-copy-toast,.space-paste-notice { position:fixed; inset-block-end:16px; inset-inline:0; margin-inline:auto; inline-size:fit-content; max-inline-size:calc(100% - 32px); box-sizing:border-box; z-index:14; padding:10px 14px; border:1px solid var(--cospace-border); border-radius:8px; background:var(--cospace-surface-raised); color:var(--cospace-text-primary); box-shadow:0 4px 12px color-mix(in srgb,var(--cospace-shadow) 14%,transparent); }
+
+/* Editor affordances live outside the editable tree and never affect layout. */
+.space-block-tools,.space-insert-menu,.space-drop-marker { position:fixed; z-index:30; }
+.space-block-tools { display:flex; color:var(--cospace-text-secondary); }
+.space-editor-floats button { display:flex; align-items:center; justify-content:center; gap:10px; padding:0; width:26px; height:26px; border:0; border-radius:6px; background:var(--cospace-surface-paper); color:inherit; font:inherit; cursor:pointer; }
+.space-block-tools button:not([data-axis=insert]) { cursor:grab; touch-action:none; }
+.space-block-tools [data-axis=column] { position:fixed; left:var(--column-x); top:var(--column-y); }
+.space-insert-menu { visibility:hidden; box-sizing:border-box; width:212px; overflow:auto; overscroll-behavior:contain; border:1px solid var(--cospace-border); border-radius:12px; padding:5px; background:var(--cospace-surface-raised); box-shadow:0 6px 20px color-mix(in srgb,var(--cospace-shadow) 16%,transparent); color:var(--cospace-text-primary); font-size:13px; }
+.space-insert-menu button { background:transparent; width:100%; min-height:32px; height:auto; padding:6px 10px; justify-content:flex-start; text-align:start; overflow-wrap:anywhere; }
+.space-editor-floats button:enabled:hover,.space-insert-menu [aria-selected=true] { background:color-mix(in srgb,var(--cospace-accent) 11%,var(--cospace-surface-raised)); color:var(--cospace-accent); }
+.space-editor-floats button:disabled { opacity:.45; cursor:default; }
+.space-editor-floats button:focus-visible { outline:2px solid var(--cospace-accent); outline-offset:-2px; }
+.space-drop-marker { background:var(--cospace-accent); pointer-events:none; }
+.space-milkdown-root .ProseMirror .selectedCell { position:relative; }
+.space-milkdown-root .ProseMirror .selectedCell::after { content:""; position:absolute; inset:0; pointer-events:none; background:color-mix(in srgb,var(--cospace-accent) 14%,transparent); }

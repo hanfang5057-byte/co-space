@@ -251,3 +251,14 @@ for (const [label, css, symbol] of unreviewedMilkdownCases) {
     );
   });
 }
+
+test('ProseMirror table selections are external only in the editor selection rules', () => {
+  const branch = '.space-milkdown-root .ProseMirror .selectedCell';
+  const classify = (css: string, path = 'packages/review-ui/src/space.css') =>
+    scanUsage(new Map([[path, css]])).find((item) => item.symbol === 'selectedCell')?.kind;
+  const rules = branch + ' {} ' + branch + '::after {}';
+  assert.equal(classify(rules), 'external');
+  assert.equal(classify(rules + ' .selectedCell {}'), 'unused');
+  assert.equal(classify(branch + ' button {}'), 'unused');
+  assert.equal(classify(rules, 'packages/review-ui/src/other.css'), 'unused');
+});

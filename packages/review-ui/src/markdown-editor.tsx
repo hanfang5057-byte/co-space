@@ -1,9 +1,11 @@
+import { EditorFloats } from './EditorFloats.tsx';
 import { linkSchema } from '@milkdown/kit/preset/commonmark';
 import type { Ctx } from '@milkdown/kit/ctx';
 import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
 import type { PasteNotice } from './editor-paste.ts';
 import { EditorLink, linkTarget } from './editor-link.tsx';
-import { editorInput } from './editor-input.ts';
+import { tableView } from './editor-table.ts';
+import { editorInput, type EditorUpdate } from './editor-input.ts';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
@@ -13,18 +15,14 @@ import { editorViewCtx, parserCtx } from '@milkdown/core';
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
 import { DOMSerializer, type MarkSpec } from '@milkdown/kit/prose/model';
 import { $prose } from '@milkdown/utils';
-import { blockEdit } from '@milkdown/crepe/feature/block-edit';
 import { cursor } from '@milkdown/crepe/feature/cursor';
 import { listItem } from '@milkdown/crepe/feature/list-item';
 import { placeholder } from '@milkdown/crepe/feature/placeholder';
-import { table } from '@milkdown/crepe/feature/table';
 import '@milkdown/crepe/theme/common/prosemirror.css';
 import '@milkdown/crepe/theme/common/reset.css';
-import '@milkdown/crepe/theme/common/block-edit.css';
 import '@milkdown/crepe/theme/common/cursor.css';
 import '@milkdown/crepe/theme/common/list-item.css';
 import '@milkdown/crepe/theme/common/placeholder.css';
-import '@milkdown/crepe/theme/common/table.css';
 import '@milkdown/crepe/theme/classic.css';
 import { readSourceSpans, sourceRangeToDom } from './markdown-dom.ts';
 import type { SourceSpan } from './markdown-dom.ts';
@@ -569,11 +567,10 @@ export function MarkdownEditor({
             ),
           ),
         );
+      builder.editor.use($prose(() => new Plugin({ props: { nodeViews: { table: tableView } } })));
       builder
         .addFeature(cursor)
         .addFeature(listItem)
-        .addFeature(blockEdit)
-        .addFeature(table)
         .addFeature(placeholder, {
           text: callbacksRef.current.t('edit.placeholder'),
           mode: 'block',
@@ -591,13 +588,13 @@ export function MarkdownEditor({
           if (content !== null) callbacksRef.current.onChange(content);
         }, 200);
       };
-      let notify = () => {};
+      const observers = new Set<(update?: EditorUpdate) => void>();
       if (!readOnly)
         builder.editor.use(
           $prose((ctx) =>
             editorInput(
               ctx,
-              () => notify(),
+              (update) => observers.forEach((fn) => fn(update)),
               setNotice,
               changed,
               (v) => setTarget(linkTarget(v)),
@@ -642,9 +639,9 @@ export function MarkdownEditor({
           view,
           ctx: builder.editor.ctx,
           subscribe(fn) {
-            notify = fn;
+            observers.add(fn);
             return () => {
-              notify = () => {};
+              observers.delete(fn);
             };
           },
         });
@@ -752,6 +749,7 @@ export function MarkdownEditor({
         className={`space-milkdown-root${readOnly ? ' is-readonly' : ''}`}
         aria-label={t('edit.contentLabel')}
       />
+      {!onToolbar && toolbar && !readOnly && !target && <EditorFloats {...toolbar} t={t} />}
       {target && !readOnly && (
         <EditorLink
           target={target}

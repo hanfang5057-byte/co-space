@@ -1,3 +1,4 @@
+import { blockControls } from './editor-blocks.ts';
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   Undo2,
@@ -7,26 +8,17 @@ import {
   Strikethrough,
   Code,
   Link,
-  List,
-  ListOrdered,
-  ListChecks,
   Table,
-  Quote,
-  SquareCode,
-  Minus,
   Ellipsis,
   ChevronDown,
 } from 'lucide-react';
 import { undo, redo } from '@milkdown/kit/prose/history';
-import { setBlockType, toggleMark, wrapIn } from '@milkdown/kit/prose/commands';
-import { wrapInList } from '@milkdown/kit/prose/schema-list';
+import { toggleMark } from '@milkdown/kit/prose/commands';
 import type { Command } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { Ctx } from '@milkdown/kit/ctx';
-import { commandsCtx } from '@milkdown/core';
 import { tableTools } from './editor-table.ts';
-import { createTable } from '@milkdown/kit/preset/gfm';
-import { addBlockTypeCommand } from '@milkdown/kit/preset/commonmark';
+import type { EditorUpdate } from './editor-input.ts';
 
 type Translate = (key: string, vars?: Record<string, number | string>) => string;
 function blockLabel(view: EditorView, t: Translate) {
@@ -55,7 +47,7 @@ function blockLabel(view: EditorView, t: Translate) {
 function controls(view: EditorView, ctx: Ctx, t: Translate, openLink: () => void) {
   const { state } = view;
   const {
-    schema: { nodes, marks },
+    schema: { marks },
     selection: { from, to, $from, empty },
   } = state;
   function mark(name: string) {
@@ -75,18 +67,7 @@ function controls(view: EditorView, ctx: Ctx, t: Translate, openLink: () => void
       cmd: toggleMark(type, undefined, { removeWhenPresent: false }),
     };
   }
-  const block = (level: number) =>
-    setBlockType(level ? nodes.heading! : nodes.paragraph!, level ? { level } : undefined);
-  const insert =
-    (table: boolean): Command =>
-    (s, dispatch) => {
-      if (s.selection.$from.parent.type.spec.code) return false;
-      if (dispatch)
-        ctx
-          .get(commandsCtx)
-          .call(addBlockTypeCommand.key, { nodeType: table ? createTable(ctx, 3, 3) : nodes.hr! });
-      return true;
-    };
+  const { actions, levels } = blockControls(view, ctx, t);
   const link: Command = (s, dispatch) => {
     if (
       !s.selection.$from.sameParent(s.selection.$to) ||
@@ -96,27 +77,6 @@ function controls(view: EditorView, ctx: Ctx, t: Translate, openLink: () => void
     if (dispatch) openLink();
     return true;
   };
-  const task: Command = (s, dispatch) =>
-    wrapInList(nodes.bullet_list!)(
-      s,
-      dispatch
-        ? (tr) => {
-            const pos = tr.selection.$from;
-            for (let i = pos.depth; i > 0; i--)
-              if (pos.node(i).type === nodes.list_item) {
-                const depth = i - 1;
-                pos.node(depth).forEach((item, offset) =>
-                  tr.setNodeMarkup(pos.start(depth) + offset, undefined, {
-                    ...item.attrs,
-                    checked: false,
-                  }),
-                );
-                break;
-              }
-            dispatch(tr);
-          }
-        : undefined,
-    );
   return [
     { Icon: Undo2, label: t('format.undo'), cmd: undo },
     { Icon: Redo2, label: t('format.redo'), cmd: redo },
@@ -125,18 +85,8 @@ function controls(view: EditorView, ctx: Ctx, t: Translate, openLink: () => void
     { Icon: Strikethrough, label: t('format.strike'), ...mark('strike_through') },
     { Icon: Code, label: t('format.inline'), ...mark('inlineCode') },
     { Icon: Link, label: t('format.link'), ...mark('link'), cmd: link },
-    { Icon: List, label: t('format.list'), cmd: wrapInList(nodes.bullet_list!) },
-    { Icon: ListOrdered, label: t('format.ordered'), cmd: wrapInList(nodes.ordered_list!) },
-    { Icon: ListChecks, label: t('format.task'), cmd: task },
-    { Icon: Table, label: t('format.table'), cmd: insert(true) },
-    { Icon: Quote, label: t('format.quote'), cmd: wrapIn(nodes.blockquote!) },
-    { Icon: SquareCode, label: t('format.code'), cmd: setBlockType(nodes.code_block!) },
-    { Icon: Minus, label: t('format.rule'), cmd: insert(false) },
-    ...Array.from({ length: 7 }, (_, level) => ({
-      Icon: null,
-      label: level ? t('format.heading', { level }) : t('format.body'),
-      cmd: block(level),
-    })),
+    ...actions,
+    ...levels,
   ];
 }
 
@@ -151,7 +101,7 @@ export function EditorToolbar({
   ctx: Ctx;
   t: Translate;
   openLink: () => void;
-  subscribe: (fn: () => void) => () => void;
+  subscribe: (fn: (update?: EditorUpdate) => void) => () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const beforeResize = useRef<HTMLButtonElement | null>(null);
@@ -252,7 +202,7 @@ export function EditorToolbar({
         ?.querySelector<HTMLButtonElement>('.space-format-menu button:enabled')
         ?.focus({ preventScroll: true });
   }, [menu]);
-  function button(item: (typeof items)[number], full = false) {
+  function button(item: (typeof items)[number] & { pressed?: boolean | 'mixed' }, full = false) {
     const { Icon, label, cmd } = item;
     const command = items.indexOf(item);
     if (Icon === Table && tools.length)
