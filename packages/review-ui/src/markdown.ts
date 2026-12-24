@@ -871,6 +871,23 @@ export function renderMarkdown(
   return markdown.renderer.render(tokens, markdown.options, env);
 }
 
+/**
+ * Return the Markdown source that the review renderer actually uses for
+ * pending suggestions. Pending image suggestions must be resolved through the
+ * same asset contract as accepted-body images.
+ */
+export function previewMarkdownSource(
+  source: string,
+  suggestions: MarkdownSuggestion[] = [],
+): string {
+  const active = suggestions.filter(
+    (item) => item.status === 'pending' || item.status === 'conflicted',
+  );
+  if (active.some((item) => item.status === 'conflicted')) return source;
+  const projection = createReviewProjection(source, active);
+  return projection.edits.length === active.length ? projection.source : source;
+}
+
 const suggestionId = (item: MarkdownSuggestion) => escapeHtml(item.id);
 
 function renderListItems(

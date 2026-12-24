@@ -21,7 +21,12 @@ import {
   inspectTreeStores,
   MAX_BACKUP_BYTES,
 } from './backup.ts';
-import type { BackupEstimate, BackupManifest } from './backup.ts';
+import type {
+  AssetBackupValidator,
+  AssetBackupVerifier,
+  BackupEstimate,
+  BackupManifest,
+} from './backup.ts';
 import { fail } from './errors.ts';
 import { requestValue } from './idb.ts';
 import { expireOperations } from './operations.ts';
@@ -214,17 +219,23 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   backupByteLimit: number;
   /** How long an upgrade may wait for another connection before failing. */
   openTimeoutMs: number;
+  validateAsset?: AssetBackupValidator;
+  verifyAsset?: AssetBackupVerifier;
   assets: ImageAssetStorage;
   constructor({
     indexedDB = globalThis.indexedDB,
     onCommit = () => {},
     backupByteLimit = MAX_BACKUP_BYTES,
     openTimeoutMs = 2000,
+    validateAsset,
+    verifyAsset,
   }: {
     indexedDB?: IDBFactory;
     onCommit?: (change: ChangeSet) => void;
     backupByteLimit?: number;
     openTimeoutMs?: number;
+    validateAsset?: AssetBackupValidator;
+    verifyAsset?: AssetBackupVerifier;
   } = {}) {
     if (!indexedDB) throw new TypeError('IndexedDB is unavailable');
     if (!Number.isSafeInteger(openTimeoutMs) || openTimeoutMs < 0)
@@ -232,6 +243,8 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     this.indexedDB = indexedDB;
     this.backupByteLimit = backupByteLimit;
     this.openTimeoutMs = openTimeoutMs;
+    this.validateAsset = validateAsset;
+    this.verifyAsset = verifyAsset;
     this.onCommit = (change) => {
       try {
         onCommit(change);
@@ -415,7 +428,13 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   ): Promise<{ documents: number; folders: number; preserved: number }> {
     const db = await this.#open();
     try {
-      return await restoreBackupText(db, text, this.backupByteLimit);
+      return await restoreBackupText(
+        db,
+        text,
+        this.backupByteLimit,
+        this.validateAsset,
+        this.verifyAsset,
+      );
     } finally {
       db.close();
     }
@@ -426,7 +445,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   ): Promise<{ documents: number; folders: number; preserved: number }> {
     const db = await this.#open();
     try {
-      return await restoreBackupParts(db, parts, manifest);
+      return await restoreBackupParts(db, parts, manifest, this.validateAsset, this.verifyAsset);
     } finally {
       db.close();
     }

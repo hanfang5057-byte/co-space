@@ -425,7 +425,7 @@
   "image.delete": "Delete",
   "image.unavailable": "Image unavailable",
   "image.cannotInsertHere": "An image cannot be inserted here.",
-  "image.importCanceled": "The image was not inserted because the document changed while it was being imported. Paste it again.",
+  "image.importCanceled": "The image was not inserted because the document changed before it could be placed. Try again.",
   "image.networkNotImported": "Web images are not downloaded automatically. Their alt text was kept; copy the image itself and paste it again.",
   "image.errorUnsupported": "This image format is not supported.",
   "image.errorTooLarge": "This image file is too large.",

@@ -425,7 +425,7 @@
   "image.delete": "删除",
   "image.unavailable": "图片不可用",
   "image.cannotInsertHere": "此处不能插入图片。",
-  "image.importCanceled": "图片导入期间文档已发生变化，未插入图片。请重新粘贴。",
+  "image.importCanceled": "文档已发生变化，图片未能插入。请重试。",
   "image.networkNotImported": "网页图片不会自动下载，已保留它的替代文字；可以复制图片本身后再粘贴。",
   "image.errorUnsupported": "不支持这种图片格式。",
   "image.errorTooLarge": "图片文件过大。",

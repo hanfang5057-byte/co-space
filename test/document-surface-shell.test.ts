@@ -96,6 +96,7 @@ function surfaceEntry(surface: 'page' | 'sidebar'): string {
         if(window.holdImage) await new Promise(resolve=>{
           (window.pendingImageSaves??=[]).push(resolve);
           window.releaseImage ??= ()=>{window.holdImage=false;(window.pendingImageSaves??[]).splice(0).forEach(unblock=>unblock());};
+          window.releaseImageAt ??= (index)=>{const unblock=(window.pendingImageSaves??[]).splice(index,1)[0];if(!window.pendingImageSaves.length)window.holdImage=false;unblock?.();};
         });
         const id=('Asset'+String(++window.imageSeq).padStart(11,'0')).slice(0,16);
         const base64=args.dataBase64;
@@ -1450,7 +1451,7 @@ test(
   },
 );
 test(
-  'two concurrent image pastes at the same caret keep their arrival order',
+  'two concurrent image pastes keep submission order when the later request finishes first',
   writingOptions,
   async () => {
     await writingPage('# 文档\n\n正文', async (page) => {
@@ -1468,15 +1469,149 @@ test(
         })();true`,
       );
       await wait('window.pendingImageSaves?.length===2 && !!window.releaseImage');
+      // Resolve second.png first to exercise out-of-order upload completion.
+      await page.evaluate('window.releaseImageAt(1);true');
+      await wait("document.querySelectorAll('.space-asset-image').length===1");
       await page.evaluate('window.releaseImage();true');
       await wait("document.querySelectorAll('.space-asset-image').length===2");
-      await wait(
-        "window.probeDoc.content.includes('Asset00000000001.png') && window.probeDoc.content.includes('Asset00000000002.png')",
+      const orderExpression = `(() => {
+        const ref=(name)=>{for(const asset of window.imageAssets.values())if(asset.name===name)return asset.ref;return null;};
+        const first=ref('first.png'),second=ref('second.png'),content=window.probeDoc.content;
+        return JSON.stringify({first,second,firstAt:first?content.indexOf(first):-1,secondAt:second?content.indexOf(second):-1});
+      })()`;
+      await until(async () => {
+        const order = JSON.parse(String(await page.evaluate(orderExpression))) as {
+          firstAt: number;
+          secondAt: number;
+        };
+        return order.firstAt >= 0 && order.secondAt >= 0;
+      }, 'both concurrent images were saved');
+      const order = JSON.parse(String(await page.evaluate(orderExpression))) as {
+        first: string;
+        second: string;
+        firstAt: number;
+        secondAt: number;
+      };
+      assert.ok(order.firstAt < order.secondAt, `${order.first} should precede ${order.second}`);
+    });
+  },
+);
+test(
+  'a pending image keeps dirty protection after typing is undone before a remote revision',
+  writingOptions,
+  async () => {
+    await writingPage('# 文档\n\n正文', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await page.evaluate(
+        `(() => {
+          pick('p',2);
+          window.holdImage=true;
+          const bytes=Uint8Array.from(atob(window.pngBase64),char=>char.charCodeAt(0));
+          const file=new File([bytes],'shot.png',{type:'image/png'});
+          const data=new DataTransfer();data.items.add(file);
+          el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+        })();true`,
       );
-      const saved = String(await page.evaluate('window.probeDoc.content'));
-      assert.ok(
-        saved.indexOf('Asset00000000001.png') < saved.indexOf('Asset00000000002.png'),
-        saved,
+      await wait('window.imageCalls.length===1 && !!window.releaseImage');
+      await page.evaluate("document.execCommand('insertText',false,'X');true");
+      await wait("el.querySelector('p')?.textContent==='正文X'");
+      await page.evaluate("document.execCommand('undo');true");
+      await wait("el.querySelector('p')?.textContent==='正文'");
+      // The debounced serializer must not clear inputPending while the image
+      // task is still in flight, even though the document is back at baseline.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await page.evaluate(
+        "window.bump();window.pauseRemote=true;window.feed({type:'changed',documentId:'doc-1',revision:2,kinds:['content']});true",
+      );
+      await wait('!!window.deliver');
+      await page.evaluate(
+        "Object.assign(window.probeDoc,{content:'# 远端\\n\\n远端正文',revision:2,version:1});window.deliver();true",
+      );
+      await wait("!!document.querySelector('.space-remote-change')");
+      assert.equal(
+        await page.evaluate("document.querySelector('.space-asset-image')===null"),
+        true,
+      );
+      await page.evaluate('window.releaseImage();true');
+      await wait("document.querySelectorAll('.space-asset-image').length===1");
+    });
+  },
+);
+test(
+  'file selection cancels when the open picker view document changes locally',
+  writingOptions,
+  async () => {
+    await writingPage('# 文档\n\n正文', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await page.evaluate(
+        "(() => { const input=document.querySelector('input[type=file]'); window.__pickerInput=input; window.__pickerOpened=false; input.click=()=>{window.__pickerOpened=true;}; tool('Insert image'); })();true",
+      );
+      await wait('window.__pickerOpened===true');
+      await page.evaluate("pick('p',2); document.execCommand('insertText',false,'本地'); true");
+      await wait(
+        "window.probeDoc.content.includes('正文本地') && el.querySelector('p')?.textContent==='正文本地'",
+      );
+      await page.evaluate(
+        `(() => {
+          const bytes=Uint8Array.from(atob(window.pngBase64),char=>char.charCodeAt(0));
+          const data=new DataTransfer();data.items.add(new File([bytes],'stale.png',{type:'image/png'}));
+          window.__pickerInput.files=data.files;
+          window.__pickerInput.dispatchEvent(new Event('change',{bubbles:true}));
+        })();true`,
+      );
+      await wait("!!document.querySelector('.space-paste-notice.is-error')");
+      assert.match(
+        String(
+          await page.evaluate("document.querySelector('.space-paste-notice.is-error').textContent"),
+        ),
+        /not inserted because the document changed/i,
+      );
+      assert.equal(
+        await page.evaluate(
+          "document.querySelectorAll('.space-asset-image').length===0 && window.imageCalls.length===0 && el.querySelector('p')?.textContent==='正文本地'",
+        ),
+        true,
+      );
+    });
+  },
+);
+test(
+  'a remote revision replaces an open picker view so late file events cannot import',
+  writingOptions,
+  async () => {
+    await writingPage('# 文档\n\n正文', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await page.evaluate(
+        "(() => { const input=document.querySelector('input[type=file]'); window.__pickerInput=input; window.__pickerOpened=false; input.click=()=>{window.__pickerOpened=true;}; tool('Insert image'); })();true",
+      );
+      await wait('window.__pickerOpened===true');
+      await page.evaluate(
+        "window.bump();window.pauseRemote=true;window.feed({type:'changed',documentId:'doc-1',revision:2,kinds:['content']});true",
+      );
+      await wait('!!window.deliver');
+      await page.evaluate(
+        "Object.assign(window.probeDoc,{content:'# 远端\\n\\n远端正文',revision:2,version:1});window.deliver();true",
+      );
+      await wait("document.querySelector('.ProseMirror p')?.textContent==='远端正文'");
+      assert.equal(
+        await page.evaluate('window.__pickerInput.isConnected===false'),
+        true,
+        'a remote rebase must replace the old picker view',
+      );
+      await page.evaluate(
+        `(() => {
+          const bytes=Uint8Array.from(atob(window.pngBase64),char=>char.charCodeAt(0));
+          const data=new DataTransfer();data.items.add(new File([bytes],'late.png',{type:'image/png'}));
+          window.__pickerInput.files=data.files;
+          window.__pickerInput.dispatchEvent(new Event('change',{bubbles:true}));
+        })();true`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(
+        await page.evaluate(
+          "document.querySelectorAll('.space-asset-image').length===0 && window.imageCalls.length===0 && document.querySelector('.ProseMirror').textContent.includes('远端正文')",
+        ),
+        true,
       );
     });
   },

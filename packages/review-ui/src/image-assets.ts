@@ -2,10 +2,10 @@ import {
   decodeAssetBase64,
   encodeAssetBase64,
   parseImageAssetReference,
-  sniffImageMime,
   type ReviewImageAsset,
 } from '@cospace/adapter-contract';
 import type { SpaceAdapter } from './space-adapter.ts';
+import { validateImageBytes } from './image-validation.ts';
 
 /**
  * Browser-side resolver for locally stored document images.
@@ -68,19 +68,7 @@ export class ImageAssetClient {
       throw Object.assign(new Error('An image requires an active document'), {
         code: 'IMAGE_STORAGE_UNAVAILABLE',
       });
-    const mimeType = sniffImageMime(bytes);
-    if (!mimeType)
-      throw Object.assign(new Error('The image data is invalid'), { code: 'IMAGE_INVALID' });
-    if (typeof createImageBitmap === 'function') {
-      try {
-        const bitmap = await createImageBitmap(
-          new Blob([new Uint8Array(bytes)], { type: mimeType }),
-        );
-        bitmap.close();
-      } catch {
-        throw Object.assign(new Error('The image data is invalid'), { code: 'IMAGE_INVALID' });
-      }
-    }
+    await validateImageBytes(bytes);
     const info = await this.request('saveImageAsset', {
       docId: this.docId,
       ...(name ? { name } : {}),

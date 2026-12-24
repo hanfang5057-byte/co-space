@@ -26,6 +26,33 @@ export const BACKUP_ENVELOPE_OVERHEAD = 160;
 
 export type BackedUpStore = (typeof BACKUP_STORES)[number];
 export type BackupStores = Record<BackedUpStore, unknown[]>;
+export type AssetBackupValidator = (key: string, value: unknown) => boolean;
+export type AssetBackupVerifier = (key: string, value: unknown) => boolean | Promise<boolean>;
+
+const ASSET_KEY_PREFIX = 'asset:';
+const ASSET_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+/** Structural fallback; hosts that can decode assets inject the full contract validator. */
+function defaultAssetValidator(key: string, value: unknown): boolean {
+  const id = key.slice(ASSET_KEY_PREFIX.length);
+  if (!/^[0-9A-Za-z]{16}$/.test(id) || !isRecord(value)) return false;
+  return (
+    value.id === id &&
+    (value.docId === null || (typeof value.docId === 'string' && value.docId.length > 0)) &&
+    typeof value.name === 'string' &&
+    value.name.length > 0 &&
+    value.name.length <= 240 &&
+    typeof value.mimeType === 'string' &&
+    ASSET_MIME_TYPES.has(value.mimeType) &&
+    isNonNegativeInteger(value.size) &&
+    value.size > 0 &&
+    value.size <= 10 * 1024 * 1024 &&
+    typeof value.createdAt === 'string' &&
+    Number.isFinite(Date.parse(value.createdAt)) &&
+    typeof value.base64 === 'string' &&
+    value.base64.length > 0
+  );
+}
 
 /** What one pass over the stored tree found, without keeping row contents. */
 export interface TreeSnapshot {
@@ -226,6 +253,7 @@ export function assertTreeIntegrity(snapshot: TreeSnapshot): void {
 export function validateBackup(
   value: unknown,
   databaseVersion: number,
+  validateAsset: AssetBackupValidator = defaultAssetValidator,
 ): { stores: BackupStores; preserved: number } {
   if (
     !isRecord(value) ||
@@ -256,6 +284,13 @@ export function validateBackup(
       if (typeof key !== 'string' || !key || keys.has(key))
         fail('INVALID_INPUT', `The ${name} data contains an invalid or duplicate record.`);
       keys.add(key as string);
+      if (
+        name === 'meta' &&
+        typeof key === 'string' &&
+        key.startsWith(ASSET_KEY_PREFIX) &&
+        !validateAsset(key, recordValue.value)
+      )
+        fail('INVALID_INPUT', 'The backup contains an invalid image asset record.');
     }
   }
 

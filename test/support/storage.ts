@@ -85,7 +85,11 @@ function snapshotSqlite(databasePath: string): string {
 
 export function createHarness(
   name: BackendName,
-  options: { backupByteLimit?: number } = {},
+  options: {
+    backupByteLimit?: number;
+    validateAsset?: (key: string, value: unknown) => boolean;
+    verifyAsset?: (key: string, value: unknown) => boolean | Promise<boolean>;
+  } = {},
 ): {
   harness: StorageHarness;
   dispose(): void;
@@ -116,6 +120,8 @@ export function createHarness(
     indexedDB: factory,
     onCommit: (change) => changes.push(change as StorageChange),
     ...(options.backupByteLimit === undefined ? {} : { backupByteLimit: options.backupByteLimit }),
+    ...(options.validateAsset === undefined ? {} : { validateAsset: options.validateAsset }),
+    ...(options.verifyAsset === undefined ? {} : { verifyAsset: options.verifyAsset }),
   });
   return {
     harness: {

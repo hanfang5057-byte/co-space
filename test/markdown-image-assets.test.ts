@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderMarkdown } from '../packages/review-ui/src/markdown.ts';
+import { previewMarkdownSource, renderMarkdown } from '../packages/review-ui/src/markdown.ts';
 import { collectImageAssetReferences } from '../packages/review-ui/src/markdown-images.ts';
 
 const one = 'assets/AbCdEf0123456789.png';
@@ -28,4 +28,24 @@ test('review rendering swaps managed images to object URLs and never leaks raw a
   assert.match(missing, /class="space-image-placeholder"/);
   assert.doesNotMatch(missing, /src="assets\//);
   assert.match(missing, /流程/);
+});
+
+test('pending image suggestions use the same managed-asset resolution as accepted images', () => {
+  const accepted = '# 文档\n\n正文';
+  const pending = [
+    {
+      id: 'pending-image',
+      status: 'pending' as const,
+      from: accepted.length,
+      to: accepted.length,
+      expected: '',
+      replacement: `\n\n![新增](${one})`,
+      order: 1,
+    },
+  ];
+  assert.deepEqual(collectImageAssetReferences(accepted), []);
+  assert.deepEqual(collectImageAssetReferences(previewMarkdownSource(accepted, pending)), [one]);
+  const html = renderMarkdown(accepted, pending, undefined, { [one]: 'blob:pending-image' });
+  assert.match(html, /<img src="blob:pending-image" alt="新增">/);
+  assert.doesNotMatch(html, /src="assets\//);
 });

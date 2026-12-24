@@ -22,6 +22,8 @@ interface PendingAction {
   id?: number;
 }
 const pendingImagesKey = new PluginKey<PendingInsertion[]>('spacePendingImageInsertions');
+/** Identifies the pending entry whose synchronous rich-HTML paste is dispatching. */
+let insertingOrderId: number | null = null;
 
 function clipboardImageFiles(data: DataTransfer): File[] {
   const files: File[] = [];
@@ -87,9 +89,18 @@ async function importFiles(
   client: ImageAssetClient | null,
   t: Translator,
   report: ReportError,
-  target?: { from: number; to: number },
+  target?: {
+    from: number;
+    to: number;
+    doc?: EditorState['doc'];
+    view?: EditorView;
+  },
 ): Promise<void> {
   if (!client || view.isDestroyed) return;
+  if ((target?.view && target.view !== view) || (target?.doc && target.doc !== view.state.doc)) {
+    report(t('image.importCanceled'));
+    return;
+  }
   const from = target?.from ?? view.state.selection.from;
   const to = target?.to ?? view.state.selection.to;
   if (!canInsertImagesAt(view.state, from, to)) {
@@ -227,7 +238,14 @@ async function importRichHtmlWithFiles(
     view.dispatch(
       view.state.tr.setSelection(TextSelection.create(view.state.doc, pending.from, pending.to)),
     );
-    if (!view.pasteHTML(template.innerHTML, event)) throw new Error('Paste was rejected');
+    let pasted = false;
+    insertingOrderId = id;
+    try {
+      pasted = view.pasteHTML(template.innerHTML, event);
+    } finally {
+      insertingOrderId = null;
+    }
+    if (!pasted) throw new Error('Paste was rejected');
     const after = view.state;
     if (localSelectionUnchanged || !(previousSelection instanceof TextSelection)) return;
     const delta = after.doc.content.size - previousDocSize;
@@ -388,12 +406,14 @@ export function imageAssetsPlugin(
             // Editing the document while a non-empty selection is pending makes
             // the original replacement ambiguous, so cancel rather than guess.
             if (!entry.collapsed) return [];
-            // Another image insertion is ordered after the earlier one; ordinary
-            // typing at the anchor keeps the pending image before the new text.
-            const mapped = transaction.mapping.mapResult(
-              entry.from,
-              action?.type === 'remove' ? 1 : -1,
-            );
+            // Preserve submission order regardless of which upload finishes
+            // first: earlier pending images stay before this insertion, later
+            // ones move after it. Ordinary typing keeps the image before text.
+            const insertionId =
+              action?.type === 'remove' ? action.id : (insertingOrderId ?? undefined);
+            const association =
+              typeof insertionId === 'number' ? (entry.id < insertionId ? -1 : 1) : -1;
+            const mapped = transaction.mapping.mapResult(entry.from, association);
             return mapped.deleted
               ? []
               : [{ ...entry, from: mapped.pos, to: mapped.pos } satisfies PendingInsertion];

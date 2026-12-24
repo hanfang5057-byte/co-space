@@ -7,6 +7,7 @@ import { EditorFloats } from './EditorFloats.tsx';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { MarkdownEditor } from './markdown-editor.tsx';
 import { MarkdownReview } from './MarkdownReview.tsx';
+import { previewMarkdownSource } from './markdown.ts';
 import { DocumentOutline } from './DocumentOutline.tsx';
 import { DocumentWordCount } from './DocumentWordCount.tsx';
 import { extractDocumentOutline, extractRenderedDocumentOutline } from './document-outline.ts';
@@ -154,8 +155,11 @@ export function SpaceReviewSurface({
     [adapter?.reviewApi, doc?.id],
   );
   const assetReferences = useMemo(
-    () => collectImageAssetReferences(visibleMarkdown),
-    [visibleMarkdown],
+    () =>
+      collectImageAssetReferences(
+        editing ? visibleMarkdown : previewMarkdownSource(visibleMarkdown, suggestions),
+      ),
+    [editing, visibleMarkdown, suggestions],
   );
   useEffect(() => () => imageAssets?.dispose(), [imageAssets]);
   useEffect(() => {

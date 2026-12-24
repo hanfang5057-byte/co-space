@@ -84,6 +84,10 @@ function controls(
     if (dispatch) openLink();
     return true;
   };
+  const insertImage: Command = (_s, dispatch) => {
+    if (dispatch) onInsertImage?.();
+    return true;
+  };
   return [
     { Icon: Undo2, label: t('format.undo'), cmd: undo },
     { Icon: Redo2, label: t('format.redo'), cmd: redo },
@@ -95,10 +99,7 @@ function controls(
     {
       Icon: ImageIcon,
       label: t('image.insert'),
-      cmd: () => {
-        onInsertImage?.();
-        return true;
-      },
+      cmd: insertImage,
     },
     ...actions,
     ...levels,

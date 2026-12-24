@@ -93,3 +93,47 @@ test('export fails instead of silently dropping a missing local image', async ()
     (error: unknown) => (error as { code?: string }).code === 'IMAGE_MISSING',
   );
 });
+
+test('export rejects truncated or MIME-mismatched image bytes before packaging', async () => {
+  const png = imageFixtures['image/png'];
+  const content = `![]( ${ref} )`.replaceAll(' ', '');
+  await assert.rejects(
+    () =>
+      buildDocumentExport({
+        title: 'demo',
+        content,
+        format: 'md',
+        readImage: async () => ({
+          bytes: png.bytes.subarray(0, 24),
+          mimeType: 'image/png',
+        }),
+      }),
+    (error: unknown) => (error as { code?: string }).code === 'IMAGE_INVALID',
+  );
+  await assert.rejects(
+    () =>
+      buildDocumentExport({
+        title: 'demo',
+        content,
+        format: 'docx',
+        readImage: async () => ({
+          bytes: png.bytes,
+          mimeType: 'image/jpeg',
+        }),
+      }),
+    (error: unknown) => (error as { code?: string }).code === 'IMAGE_INVALID',
+  );
+  await assert.rejects(
+    () =>
+      buildDocumentExport({
+        title: 'demo',
+        content,
+        format: 'md',
+        readImage: async () => ({
+          bytes: png.bytes,
+          mimeType: 'text/plain',
+        }),
+      }),
+    (error: unknown) => (error as { code?: string }).code === 'IMAGE_INVALID',
+  );
+});

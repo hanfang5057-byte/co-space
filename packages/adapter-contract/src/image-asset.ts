@@ -434,7 +434,7 @@ export function decodeStoredImageAsset(
   if (
     typeof id !== 'string' ||
     !ASSET_ID_PATTERN.test(id) ||
-    !(docId === null || typeof docId === 'string') ||
+    !(docId === null || (typeof docId === 'string' && docId.length > 0)) ||
     typeof name !== 'string' ||
     name.length === 0 ||
     name.length > 240 ||

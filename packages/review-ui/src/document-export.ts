@@ -3,6 +3,7 @@ import { parseImageAssetReference } from '@cospace/adapter-contract';
 import { createDocx, exportFileName, zipStore } from './export.ts';
 import type { ExportImage, SpaceExportFile } from './export.ts';
 import { collectImageAssetReferences } from './markdown-images.ts';
+import { validateImageBytes } from './image-validation.ts';
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -34,6 +35,13 @@ export async function buildDocumentExport({
         code: 'IMAGE_MISSING',
         faultDomain: 'core',
       });
+    if (asset.mimeType !== parsed.mimeType) {
+      throw Object.assign(new Error('The referenced image has an unexpected media type'), {
+        code: 'IMAGE_INVALID',
+        faultDomain: 'core',
+      });
+    }
+    await validateImageBytes(asset.bytes, parsed.mimeType);
     images.set(reference, asset);
   }
   if (format === 'docx') {

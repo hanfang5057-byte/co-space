@@ -511,7 +511,12 @@ export function MarkdownEditor({
   assetImagesRef.current = assetImages;
   const viewRef = useRef<EditorView | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const imagePickerTargetRef = useRef<{ from: number; to: number } | null>(null);
+  const imagePickerTargetRef = useRef<{
+    from: number;
+    to: number;
+    doc: EditorView['state']['doc'];
+    view: EditorView;
+  } | null>(null);
   const trackPendingRef = useRef<((task: Promise<void>) => void) | null>(null);
   const [imageError, setImageError] = useState('');
   const [notice, setNotice] = useState<PasteNotice | null>(null);
@@ -590,26 +595,29 @@ export function MarkdownEditor({
           text: callbacksRef.current.t('edit.placeholder'),
           mode: 'block',
         });
+      const pendingImports = new Set<Promise<void>>();
       // Protect the draft synchronously. Only serialization is debounced.
       const changed = (composition?: boolean) => {
         if (cancelled || !ready) return;
         if (composition !== undefined) composing = composition;
         clearTimeout(delivery);
         callbacksRef.current.onInputPending?.();
-        if (composing) return;
+        // Pending image bytes are an unfinished input intent too. Do not let a
+        // debounced serialization clear the session's inputPending state until
+        // every import has either been inserted or explicitly canceled.
+        if (composing || pendingImports.size > 0) return;
         delivery = setTimeout(() => {
-          if (cancelled || composing || view.composing) return;
+          if (cancelled || composing || view.composing || pendingImports.size > 0) return;
           const content = snapshot();
           if (content !== null) callbacksRef.current.onChange(content);
         }, 200);
       };
-      const pendingImports = new Set<Promise<void>>();
       const waitForPending = async () => {
         while (pendingImports.size > 0) await Promise.allSettled([...pendingImports]);
       };
       const trackPending = (task: Promise<void>) => {
         if (cancelled) return;
-        callbacksRef.current.onInputPending?.();
+        clearTimeout(delivery);
         const tracked = task
           .catch(() => {})
           .finally(() => {
@@ -620,6 +628,7 @@ export function MarkdownEditor({
             }
           });
         pendingImports.add(tracked);
+        callbacksRef.current.onInputPending?.();
       };
       trackPendingRef.current = trackPending;
       const observers = new Set<(update?: EditorUpdate) => void>();
@@ -685,6 +694,8 @@ export function MarkdownEditor({
             imagePickerTargetRef.current = {
               from: view.state.selection.from,
               to: view.state.selection.to,
+              doc: view.state.doc,
+              view,
             };
             fileInputRef.current?.click();
           },

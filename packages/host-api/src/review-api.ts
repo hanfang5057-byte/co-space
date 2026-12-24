@@ -69,7 +69,7 @@ const reviewApiHandlers: ReviewApiHandlers = {
     const raw = await context.assets.getAsset(input.id);
     if (raw === null) return null;
     const stored = decodeStoredImageAsset(raw);
-    if (!stored) {
+    if (!stored || stored.id !== input.id) {
       throw Object.assign(new Error('Stored image asset is invalid'), {
         code: 'UNSUPPORTED_SCHEMA',
         faultDomain: 'storage',

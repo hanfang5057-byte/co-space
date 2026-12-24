@@ -674,6 +674,7 @@ export function createDocumentSessionController(
       await Promise.resolve();
       if (!ownsDraft(draftOwner)) return false;
       const latest = await snapshot();
+      if (!ownsDraft(draftOwner)) return false;
       if (latest === null) return false;
       updateDraft(latest);
       // Cancelling composition or undoing to the base needs no remote write.
