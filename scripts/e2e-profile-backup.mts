@@ -46,12 +46,21 @@ async function open(run: string, extension: string) {
   const tab = await openTarget(port, 'chrome-extension://' + id + '/review.html');
   const evaluate = (expression: string) =>
     evaluatePage({ debuggerUrl: tab.webSocketDebuggerUrl }, expression, 15000);
-  await wait(
-    async () =>
-      (await evaluate(
-        'String(!!document.querySelector(\'button[title="Profile backup"],button[title="数据备份"]\'))',
-      ).catch(() => '')) === 'true',
-  );
+  await wait(async () => {
+    const backup = 'button[title="Profile backup"],button[title="数据备份"]';
+    if (
+      (await evaluate(`String(!!document.querySelector('${backup}'))`).catch(() => '')) === 'true'
+    )
+      return true;
+    if (
+      (await evaluate(`String(!!document.querySelector('[data-sample-exit]'))`).catch(() => '')) ===
+      'true'
+    )
+      await evaluate(`String(document.querySelector('[data-sample-exit]').click())`).catch(
+        () => '',
+      );
+    return false;
+  });
   await evaluate(
     'String(document.querySelector(\'button[title="Profile backup"],button[title="数据备份"]\').click())',
   );

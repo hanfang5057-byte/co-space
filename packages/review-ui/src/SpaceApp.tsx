@@ -1329,7 +1329,12 @@ function SampleExperience({
   const restart = () => setGeneration((value) => value + 1);
 
   return (
-    <div className="space-app space-sample-experience">
+    <div
+      {...themeRootProps('page', {
+        className: 'space-app space-sample-experience',
+        tokens: (theme ?? adapter.theme)?.tokens,
+      })}
+    >
       <div className="space-sample-banner" role="region" aria-label={t('sample.bannerLabel')}>
         <div className="space-sample-banner-copy">
           <strong>{t('sample.bannerLabel')}</strong>
