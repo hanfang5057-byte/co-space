@@ -69,18 +69,12 @@ export interface ImageAssetStorage {
 export function sniffImageMime(bytes: Uint8Array): ImageAssetMimeType | null {
   const starts = (...signature: number[]) =>
     signature.every((value, index) => bytes[index] === value);
+  const ascii = (offset: number, text: string) =>
+    [...text].every((character, index) => bytes[offset + index] === character.charCodeAt(0));
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
   if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
-  if (bytes.length >= 6 && new TextDecoder('ascii').decode(bytes.subarray(0, 6)) === 'GIF89a')
-    return 'image/gif';
-  if (bytes.length >= 6 && new TextDecoder('ascii').decode(bytes.subarray(0, 6)) === 'GIF87a')
-    return 'image/gif';
-  if (
-    bytes.length >= 12 &&
-    new TextDecoder('ascii').decode(bytes.subarray(0, 4)) === 'RIFF' &&
-    new TextDecoder('ascii').decode(bytes.subarray(8, 12)) === 'WEBP'
-  )
-    return 'image/webp';
+  if (bytes.length >= 6 && (ascii(0, 'GIF89a') || ascii(0, 'GIF87a'))) return 'image/gif';
+  if (bytes.length >= 12 && ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'image/webp';
   return null;
 }
 
@@ -113,41 +107,73 @@ export function imageAssetInfo(asset: StoredImageAsset): ImageAssetInfo {
   };
 }
 
-/** Encode bytes as base64 in bounded chunks so large images do not overflow the stack. */
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_LOOKUP = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let index = 0; index < BASE64_ALPHABET.length; index += 1)
+    table[BASE64_ALPHABET.charCodeAt(index)] = index;
+  return table;
+})();
+
+/** Encode bytes as base64 without relying on a DOM or Node runtime. */
 export function encodeAssetBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunk = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk));
+  const parts: string[] = [];
+  let chunk = '';
+  for (let offset = 0; offset < bytes.length; offset += 3) {
+    const first = bytes[offset] ?? 0;
+    const second = bytes[offset + 1] ?? 0;
+    const third = bytes[offset + 2] ?? 0;
+    const block = (first << 16) | (second << 8) | third;
+    chunk +=
+      BASE64_ALPHABET[(block >>> 18) & 63]! +
+      BASE64_ALPHABET[(block >>> 12) & 63]! +
+      (offset + 1 < bytes.length ? BASE64_ALPHABET[(block >>> 6) & 63]! : '=') +
+      (offset + 2 < bytes.length ? BASE64_ALPHABET[block & 63]! : '=');
+    if (chunk.length >= 65_536) {
+      parts.push(chunk);
+      chunk = '';
+    }
   }
-  return btoa(binary);
+  parts.push(chunk);
+  return parts.join('');
 }
 
 /** Decode strict base64; malformed input returns null instead of silent garbage. */
 export function decodeAssetBase64(base64: string): Uint8Array | null {
   if (typeof base64 !== 'string' || base64.length % 4 !== 0) return null;
+  if (base64.length === 0) return new Uint8Array();
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
-  const bodyLength = base64.length - padding;
-  for (let index = 0; index < bodyLength; index += 1) {
-    const code = base64.charCodeAt(index);
-    const valid =
-      (code >= 48 && code <= 57) ||
-      (code >= 65 && code <= 90) ||
-      (code >= 97 && code <= 122) ||
-      code === 43 ||
-      code === 47;
-    if (!valid) return null;
+  const bytes = new Uint8Array((base64.length / 4) * 3 - padding);
+  let output = 0;
+  for (let index = 0; index < base64.length; index += 4) {
+    const last = index + 4 === base64.length;
+    const firstCode = base64.charCodeAt(index);
+    const secondCode = base64.charCodeAt(index + 1);
+    const thirdCode = base64.charCodeAt(index + 2);
+    const fourthCode = base64.charCodeAt(index + 3);
+    const first = firstCode < 128 ? (BASE64_LOOKUP[firstCode] ?? -1) : -1;
+    const second = secondCode < 128 ? (BASE64_LOOKUP[secondCode] ?? -1) : -1;
+    if (first < 0 || second < 0) return null;
+    if (thirdCode === 61) {
+      if (!last || fourthCode !== 61) return null;
+      bytes[output++] = (first << 2) | (second >> 4);
+      break;
+    }
+    const third = thirdCode < 128 ? (BASE64_LOOKUP[thirdCode] ?? -1) : -1;
+    if (third < 0) return null;
+    if (fourthCode === 61) {
+      if (!last) return null;
+      bytes[output++] = (first << 2) | (second >> 4);
+      bytes[output++] = (second << 4) | (third >> 2);
+      break;
+    }
+    const fourth = fourthCode < 128 ? (BASE64_LOOKUP[fourthCode] ?? -1) : -1;
+    if (fourth < 0) return null;
+    bytes[output++] = (first << 2) | (second >> 4);
+    bytes[output++] = (second << 4) | (third >> 2);
+    bytes[output++] = (third << 6) | fourth;
   }
-  if (padding > 0 && bodyLength < 2) return null;
-  let binary: string;
-  try {
-    binary = atob(base64);
-  } catch {
-    return null;
-  }
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
+  return bytes.slice(0, output);
 }
 
 /** Normalize a source filename into a bounded display/export name. */
