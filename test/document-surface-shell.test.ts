@@ -1666,6 +1666,19 @@ test(
       `
  import React from 'react';
  import {EditorView} from '@milkdown/kit/prose/view';
+ import {NodeSelection} from '@milkdown/kit/prose/state';
+ const listeners=new Set();
+ const add=document.addEventListener.bind(document),remove=document.removeEventListener.bind(document);
+ document.addEventListener=(type,fn,...args)=>{if(type==='selectionchange')listeners.add(fn);add(type,fn,...args)};
+ document.removeEventListener=(type,fn,...args)=>{if(type==='selectionchange')listeners.delete(fn);remove(type,fn,...args)};
+ const focus=EditorView.prototype.focus;
+ EditorView.prototype.focus=function(){window.currentView=this;focus.call(this)};
+ window.selectBlock=()=>{
+   const view=window.currentView;
+   view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc,0)));
+   return listeners.has(view.input.hideSelectionGuard);
+ };
+ window.hasGuard=()=>listeners.has(window.currentView.input.hideSelectionGuard);
  const destroy=EditorView.prototype.destroy;
  window.disposed=0;
  EditorView.prototype.destroy=function(){destroy.call(this);if(this.isDestroyed)window.disposed++};
@@ -1685,10 +1698,16 @@ test(
  for(let i=0;i<100&&!document.querySelector(selector);i++)await frame();
  if(!document.querySelector(selector))throw Error('mode unavailable');
  }
+ let leaked=0;
  for(let i=0;i<30;i++){
  await change('.space-format-bar [aria-label=Bold]');
  if(document.querySelectorAll('.space-format-bar').length!==1||document.querySelectorAll('.ProseMirror').length!==1)throw Error('duplicate editing surface');
+ document.querySelector('.ProseMirror').focus();
+ document.querySelector('.space-format-heading').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ if(!window.selectBlock())throw Error('missing selection guard');
  await change('.space-markdown-review');
+ await frame();
+ if(window.hasGuard())leaked++;
  if(document.querySelector('.space-format-bar,.ProseMirror'))throw Error('stale editing surface');
  }
  await change('.space-format-bar [aria-label=Bold]');
@@ -1697,9 +1716,9 @@ test(
  getSelection().setBaseAndExtent(text,0,text,5);document.dispatchEvent(new Event('selectionchange'));
  document.querySelector('.space-format-bar [aria-label=Bold]').click();
  await frame();
- return [window.disposed,el.querySelectorAll('strong').length,window.__errors.length];
+ return [window.disposed,el.querySelectorAll('strong').length,window.__errors.length,leaked];
  })()`);
-      assert.deepEqual(result, [30, 1, 0]);
+      assert.deepEqual(result, [30, 1, 0, 0]);
     });
   },
 );
