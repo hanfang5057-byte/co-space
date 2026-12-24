@@ -10,6 +10,12 @@ import type { BackupManifest } from './backup.ts';
 import { fail } from './errors.ts';
 import { digestText } from './fingerprint.ts';
 import { placementOfRow } from './placements.ts';
+import {
+  FIRST_RUN_SAMPLE_OPERATION_ID,
+  isUntouchedFirstRunSampleDocument,
+} from '@cospace/review-core';
+import { canonical } from './records.ts';
+import { isRecord } from './records.ts';
 
 /**
  * Compare the parts and their joined archive with the exported manifest.
@@ -110,7 +116,7 @@ function restoreWithin(
   const { stores, preserved } = validateBackup(backup, BACKUP_DATABASE_VERSION);
   return new Promise((resolve, reject) => {
     const tx = db.transaction([...BACKUP_STORES, 'placements'], 'readwrite');
-    const counts: number[] = [];
+    const counts: Record<string, number> = {};
     let remaining = BACKUP_STORES.length;
     let failure: unknown = null;
     const abort = (error: unknown) => {
@@ -119,36 +125,86 @@ function restoreWithin(
         tx.abort();
       } catch {}
     };
+    const writeBackup = (replace: boolean) => {
+      try {
+        if (replace) for (const storeName of BACKUP_STORES) tx.objectStore(storeName).clear();
+        for (const storeName of BACKUP_STORES) {
+          const store = tx.objectStore(storeName);
+          for (const record of stores[storeName]) store.add(record);
+        }
+        // Placements are derived state; keep them in step with the imported
+        // documents, including rows the current rules preserve unread.
+        const placements = tx.objectStore('placements');
+        placements.clear();
+        for (const record of stores.documents) {
+          const placement = placementOfRow(record);
+          if (placement) placements.put(placement);
+        }
+      } catch (error) {
+        abort(error);
+      }
+    };
+    const rejectExisting = () =>
+      abort(
+        Object.assign(new Error('Restore requires an empty CoSpace browser profile.'), {
+          code: 'ALREADY_EXISTS',
+          faultDomain: 'core',
+        }),
+      );
+    const replayableSample = (
+      documents: unknown[],
+      meta: unknown[],
+      operations: unknown[],
+    ): boolean => {
+      if (documents.length !== 1 || meta.length !== 1 || operations.length !== 1) return false;
+      const document = canonical(documents[0]);
+      if (!document || !isUntouchedFirstRunSampleDocument(document)) return false;
+      const tree = meta[0];
+      if (!isRecord(tree) || tree.key !== 'treeRevision' || tree.value !== 1) return false;
+      const operation = operations[0];
+      return (
+        isRecord(operation) &&
+        operation.id === FIRST_RUN_SAMPLE_OPERATION_ID &&
+        operation.documentId === document.id &&
+        operation.expired !== true
+      );
+    };
     for (const name of BACKUP_STORES) {
       const request = tx.objectStore(name).count();
       request.onsuccess = () => {
-        counts.push(request.result);
+        counts[name] = request.result;
         if (--remaining !== 0) return;
-        if (counts.some((count) => count !== 0)) {
-          abort(
-            Object.assign(new Error('Restore requires an empty CoSpace browser profile.'), {
-              code: 'ALREADY_EXISTS',
-              faultDomain: 'core',
-            }),
-          );
+        if (BACKUP_STORES.every((storeName) => counts[storeName] === 0)) {
+          writeBackup(false);
           return;
         }
-        try {
-          for (const storeName of BACKUP_STORES) {
-            const store = tx.objectStore(storeName);
-            for (const record of stores[storeName]) store.add(record);
-          }
-          // Placements are derived state; keep them in step with the imported
-          // documents, including rows the current rules preserve unread.
-          const placements = tx.objectStore('placements');
-          placements.clear();
-          for (const record of stores.documents) {
-            const placement = placementOfRow(record);
-            if (placement) placements.put(placement);
-          }
-        } catch (error) {
-          abort(error);
+        if (
+          counts.documents !== 1 ||
+          counts.folders !== 0 ||
+          counts.meta !== 1 ||
+          counts.operations !== 1
+        ) {
+          rejectExisting();
+          return;
         }
+        const documents = tx.objectStore('documents').getAll() as IDBRequest<unknown[]>;
+        const meta = tx.objectStore('meta').getAll() as IDBRequest<unknown[]>;
+        const operations = tx.objectStore('operations').getAll() as IDBRequest<unknown[]>;
+        let reads = 3;
+        const verify = () => {
+          if (--reads !== 0) return;
+          if (!replayableSample(documents.result, meta.result, operations.result)) {
+            rejectExisting();
+            return;
+          }
+          writeBackup(true);
+        };
+        documents.onsuccess = verify;
+        meta.onsuccess = verify;
+        operations.onsuccess = verify;
+        documents.onerror = () => abort(documents.error);
+        meta.onerror = () => abort(meta.error);
+        operations.onerror = () => abort(operations.error);
       };
       request.onerror = () => abort(request.error);
     }

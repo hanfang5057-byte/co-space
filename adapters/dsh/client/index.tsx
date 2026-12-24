@@ -38,10 +38,6 @@ import {
 import { createDocumentPicker } from './picker-store.ts';
 import { createDocumentInserter } from './insert-documents.ts';
 import { SpaceDocumentPicker } from './document-picker.tsx';
-import {
-  createBrowserSampleOfferStore,
-  sampleLanguageFromLocale,
-} from '../../../packages/sample-workspace/src/index.ts';
 import { SpaceIcon } from './brand-icon.tsx';
 import { createMainDocumentStore } from './main-document.ts';
 import { registerSpaceTabMenu } from './tab-actions.tsx';
@@ -324,7 +320,6 @@ export function apply(ctx: DshContext): void {
   const mainDocument = createMainDocumentStore();
   const adapter: SpaceAdapter = {
     diagnostics: { host: 'dsh', version: adapterDeclaration.version },
-    sampleOnboarding: createBrowserSampleOfferStore(),
     reviewApi: createReviewApi({ request: api, subscribeChanges: subscribeDocumentChanges }),
     capabilities,
     conversation: sendBridge,
@@ -389,7 +384,7 @@ export function apply(ctx: DshContext): void {
         return (
           <SpaceApp
             t={translate}
-            language={sampleLanguageFromLocale(activeLocale)}
+            firstRunSampleLanguage={activeLocale?.toLowerCase().startsWith('zh') ? 'zh' : 'en'}
             adapter={{
               ...adapter,
               conversation: {

@@ -10,7 +10,6 @@
     "@cospace/adapter-contract": "0.0.0",
     "@cospace/id": "0.0.0",
     "@cospace/review-core": "0.0.0",
-    "@cospace/sample-workspace": "0.0.0",
     "@floating-ui/dom": "^1.8.0",
     "@milkdown/core": "7.23.0",
     "@milkdown/crepe": "^7.23.0",

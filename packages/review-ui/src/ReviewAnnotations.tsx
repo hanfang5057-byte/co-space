@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Trash2, Check, X } from 'lucide-react';
 import type { ReviewComment } from '@cospace/adapter-contract';
 import type { Suggestion } from '@cospace/review-core';
@@ -6,7 +6,6 @@ import userDefaultAvatar from './assets/avatars/user-default.png';
 import { agentAvatars } from './agents.generated.ts';
 import type { Translator } from './locale.ts';
 import type { ReviewUIComment } from './review-comments.ts';
-import { SampleExperienceContext } from './sample-experience-context.ts';
 
 const suggestionStatusKeys = {
   pending: 'suggestion.pendingStatus',
@@ -256,7 +255,7 @@ export function SuggestionBalloon({
   useEffect(() => {
     setConfirmDiscard(false);
   }, [item.id, item.status]);
-  const sampleSuggestion = useContext(SampleExperienceContext);
+  const sampleSuggestion = item.author === 'sample';
   const agent =
     item.author && ['workbuddy', 'claude', 'codex', 'deepseek', 'glm'].includes(item.author)
       ? item.author

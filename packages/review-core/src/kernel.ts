@@ -29,6 +29,11 @@ import { updateCollaborationInstructions } from './collaboration.ts';
 import { assertReviewStorage } from './storage-contract.ts';
 import { requiredAt } from './required-at.ts';
 import { createReviewId } from './id.ts';
+import {
+  FIRST_RUN_SAMPLE_OPERATION_ID,
+  firstRunSampleTemplate,
+  type FirstRunSampleLanguage,
+} from './first-run-sample.ts';
 import type {
   CommentInput,
   CreateDocumentInput,
@@ -422,35 +427,96 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
       treePayload('createDocument', { ...input, content }),
       (tree) => {
         const parentId = validateTreeParent(tree.nodes, input.parentId);
-        const id = this.createId();
-        const createdAt = this.now();
-        const document = {
-          id,
-          title: documentTitle(content),
-          content,
-          version: 0,
-          comments: [],
-          suggestions: [],
-          parentId,
-          sortOrder: nextTreeOrder(tree.nodes, parentId),
-          createdAt,
-          updatedAt: createdAt,
-        };
-        tree.documents.push(document);
-        tree.nodes.push({
-          id: `document:${id}`,
-          kind: 'document',
-          documentId: id,
-          parentId,
-          sortOrder: document.sortOrder,
-          createdAt: document.createdAt,
-          updatedAt: document.updatedAt,
-        });
-        return { id, title: documentTitle(content), version: 0, content };
+        return this.appendDocument(tree, content, parentId).result;
       },
       // The new document is appended by the mutator; existing bodies are not read.
       {},
     );
+  }
+
+  /**
+   * Create the first-use sample and its pending proposals in one tree commit.
+   *
+   * The operation identity is stable for a profile, so retries and concurrent
+   * windows replay the same result. The tree revision precondition and the
+   * empty-tree guard keep it from touching a workspace that has already been
+   * used, even after its contents were deleted.
+   */
+  initializeFirstRunSample(input: { baseTreeRevision?: number; language: FirstRunSampleLanguage }) {
+    const template = firstRunSampleTemplate(input.language);
+    return this.transactTree(
+      input.baseTreeRevision,
+      FIRST_RUN_SAMPLE_OPERATION_ID,
+      treePayload('initializeFirstRunSample', { language: input.language }),
+      (tree) => {
+        if (tree.treeRevision !== 0 || tree.documents.length > 0 || tree.nodes.length > 0)
+          throw Object.assign(
+            new Error('First-run sample is only available for a fresh workspace'),
+            {
+              code: 'FIRST_RUN_SAMPLE_UNAVAILABLE',
+              faultDomain: 'core',
+            },
+          );
+        const appended = this.appendDocument(tree, template.content, null);
+        const suggestions = template.suggestions.map((suggestion) => {
+          const from = template.content.indexOf(suggestion.quote);
+          if (from < 0 || template.content.indexOf(suggestion.quote, from + 1) >= 0)
+            throw Object.assign(new Error('First-run sample text anchors are not unique'), {
+              code: 'INTERNAL_ERROR',
+              faultDomain: 'core',
+            });
+          return {
+            from,
+            to: from + suggestion.quote.length,
+            expected: suggestion.quote,
+            replacement: suggestion.replacement,
+            explanation: suggestion.explanation,
+            author: 'sample',
+            operationId: this.createId(),
+          };
+        });
+        proposeSuggestions(
+          appended.document,
+          { baseVersion: appended.document.version, suggestions },
+          { createId: this.createId, createdAt: this.now },
+        );
+        appended.document.revision = 0;
+        return appended.result;
+      },
+      {},
+    );
+  }
+
+  private appendDocument(tree: ReviewTree, content: string, parentId: string | null) {
+    const id = this.createId();
+    const createdAt = this.now();
+    const sortOrder = nextTreeOrder(tree.nodes, parentId);
+    const document: ReviewDocument = {
+      id,
+      title: documentTitle(content),
+      content,
+      version: 0,
+      comments: [],
+      suggestions: [],
+      parentId,
+      sortOrder,
+      createdAt,
+      updatedAt: createdAt,
+    };
+    tree.documents.push(document);
+    tree.nodes.push({
+      id: `document:${id}`,
+      kind: 'document',
+      documentId: id,
+      parentId,
+      sortOrder,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    return {
+      document,
+      result: { id, title: documentTitle(content), version: 0, content },
+    };
   }
 
   createFolder(input: CreateFolderInput) {

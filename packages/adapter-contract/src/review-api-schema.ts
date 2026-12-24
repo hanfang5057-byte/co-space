@@ -314,6 +314,19 @@ const reviewApiContract = {
       treeRevision: optionalNonNegativeInteger,
     }),
   },
+  initializeFirstRunSample: {
+    request: z.strictObject({
+      baseTreeRevision: nonNegativeInteger,
+      language: z.enum(['zh', 'en']),
+    }),
+    response: z.object({
+      id: text,
+      title: text,
+      content: z.string(),
+      version: nonNegativeInteger,
+      treeRevision: nonNegativeInteger,
+    }),
+  },
   readDocument: {
     request: z.strictObject({ docId: text }),
     response: reviewDocumentSchema.nullable(),

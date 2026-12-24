@@ -85,6 +85,7 @@ const operations = new Set([
   'renameFolder',
   'getDocumentSummaries',
   'createDocument',
+  'initializeFirstRunSample',
   'readDocument',
   'readCollaboration',
   'readInstructions',

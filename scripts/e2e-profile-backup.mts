@@ -46,21 +46,12 @@ async function open(run: string, extension: string) {
   const tab = await openTarget(port, 'chrome-extension://' + id + '/review.html');
   const evaluate = (expression: string) =>
     evaluatePage({ debuggerUrl: tab.webSocketDebuggerUrl }, expression, 15000);
-  await wait(async () => {
-    const backup = 'button[title="Profile backup"],button[title="数据备份"]';
-    if (
-      (await evaluate(`String(!!document.querySelector('${backup}'))`).catch(() => '')) === 'true'
-    )
-      return true;
-    if (
-      (await evaluate(`String(!!document.querySelector('[data-sample-exit]'))`).catch(() => '')) ===
-      'true'
-    )
-      await evaluate(`String(document.querySelector('[data-sample-exit]').click())`).catch(
-        () => '',
-      );
-    return false;
-  });
+  await wait(
+    async () =>
+      (await evaluate(
+        'String(!!document.querySelector(\'button[title="Profile backup"],button[title="数据备份"]\'))',
+      ).catch(() => '')) === 'true',
+  );
   await evaluate(
     'String(document.querySelector(\'button[title="Profile backup"],button[title="数据备份"]\').click())',
   );
@@ -101,7 +92,9 @@ async function download(page: Page, dir: string, multi: boolean) {
       const names = readdirSync(dir);
       const manifest = names.find((name) => name.endsWith('.manifest.json'));
       if (!manifest) return false;
-      const count = record(JSON.parse(readFileSync(path.join(dir, manifest), 'utf8')))?.parts;
+      const parsed = record(JSON.parse(readFileSync(path.join(dir, manifest), 'utf8')));
+      const count = parsed?.parts;
+      check(parsed?.documents === 2);
       return (
         typeof count === 'number' &&
         names.filter((name) => name.endsWith('.json')).length === count + 1
@@ -221,7 +214,7 @@ async function exercise(multi: boolean) {
       await restore(
         page,
         selection,
-        /Restored 1 documents and 1 folders|已恢复 1 份文档和 1 个文件夹/,
+        /Restored 2 documents and 1 folders|已恢复 2 份文档和 1 个文件夹/,
       );
       check((await page.snapshot()) === digest);
       stage = 'restart';

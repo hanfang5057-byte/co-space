@@ -136,7 +136,6 @@ export function SpaceHome({
   onNewDocument,
   onCreateFolder,
   onAgentCreate,
-  onSampleOpen,
   onSelectDocument,
   onDeleteDocument,
 }: {
@@ -154,7 +153,6 @@ export function SpaceHome({
   onNewDocument: () => void;
   onCreateFolder: () => void;
   onAgentCreate?: () => void;
-  onSampleOpen?: () => void;
   onSelectDocument: (id: string) => void;
   onDeleteDocument: (document: HomeDocument) => void;
 }) {
@@ -304,23 +302,6 @@ export function SpaceHome({
                 <Plus size={16} aria-hidden="true" />
                 {t('nav.newDocument')}
               </button>
-              {onSampleOpen && (
-                <div className="space-home-sample">
-                  <div>
-                    <strong>{t('home.sampleTitle')}</strong>
-                    <p>{t('home.sampleDescription')}</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="space-home-sample-action"
-                    data-sample-open
-                    disabled={busy}
-                    onClick={onSampleOpen}
-                  >
-                    {t('home.sampleAction')}
-                  </button>
-                </div>
-              )}
             </div>
           )}
         </section>

@@ -1,304 +1,296 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromeBinary, until, withBrowserPage } from './support/browser.ts';
+import { dispatchReviewApi } from '../packages/host-api/src/index.ts';
+import {
+  FIRST_RUN_SAMPLE_LANGUAGES,
+  ReviewKernel,
+  firstRunSampleTemplate,
+} from '../packages/review-core/index.ts';
+import { SqliteReviewStorage } from '../packages/storage-sqlite/src/review-storage.ts';
+import { IndexedDbReviewStorage } from '../packages/storage-indexeddb/index.ts';
+import { createHarness, withBackends } from './support/storage.ts';
 
-const firstRunEntry = String.raw`
-  import React, { useState } from 'react';
-  import { createRoot } from 'react-dom/client';
-  import { SpaceApp } from './packages/review-ui/src/SpaceApp.tsx';
+const codeOf = (error: unknown) =>
+  error !== null && typeof error === 'object' && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined;
 
-  window.__sampleState = { offered: false, marks: 0, methods: [] };
-  const emptyTree = { documents: [], nodes: [], treeRevision: 0 };
-  const api = async (method) => {
-    window.__sampleState.methods.push(method);
-    if (method === 'getTreeSnapshot') return structuredClone(emptyTree);
-    if (method === 'listDocuments' || method === 'getDocumentSummaries') return [];
-    throw new Error('unexpected real workspace call: ' + method);
-  };
-  const adapter = {
-    capabilities: { available: [], declared: [], id: 'test', version: '1', contractVersion: 2 },
-    reviewApi: { version: 1, request: api },
-    sampleOnboarding: {
-      sampleOffered: () => window.__sampleState.offered,
-      markSampleOffered: () => {
-        window.__sampleState.offered = true;
-        window.__sampleState.marks += 1;
-      },
-    },
-    navigation: { getDocumentId: () => null, setDocumentId: () => {} },
-  };
-  let setLanguage = () => {};
-  function App() {
-    const [language, updateLanguage] = useState('zh');
-    setLanguage = updateLanguage;
-    return <SpaceApp adapter={adapter} language={language} t={(key) => key} />;
-  }
-  let root = createRoot(document.getElementById('root'));
-  root.render(<App />);
-  window.__setLanguage = (language) => setLanguage(language);
-  window.__remount = () => {
-    root.unmount();
-    root = createRoot(document.getElementById('root'));
-    root.render(<App />);
-  };
-`;
+const initialized = async (
+  kernel: Parameters<typeof dispatchReviewApi>[0],
+  language: 'zh' | 'en',
+  baseTreeRevision = 0,
+) =>
+  dispatchReviewApi(kernel, 'initializeFirstRunSample', {
+    baseTreeRevision,
+    language,
+  });
 
-test(
-  'a new profile gets a disposable bilingual sample with many real decisions',
-  {
-    skip: !chromeBinary && 'Chromium executable missing; set CHROME_BIN',
-    timeout: 60000,
-  },
-  async () => {
-    await withBrowserPage(firstRunEntry, async (page) => {
-      await until(
-        () =>
-          page.evaluate(
-            `document.querySelectorAll('[data-suggestion-card]').length === 7 &&
-             Boolean(document.body.textContent?.includes('认识 CoSpace'))`,
-          ),
-        'the Chinese sample document did not open with seven suggestions',
-      );
-      assert.equal(
-        await page.evaluate(
-          `Boolean(document.body.textContent?.includes('sample.suggestionAuthor'))`,
-        ),
-        true,
-        'sample suggestions must be attributed to the sample, not to a live assistant',
-      );
+withBackends(
+  'first-run initialization creates one ordinary document with seven pending suggestions',
+  async ({ kernel }) => {
+    const created = await initialized(kernel, 'zh');
+    assert.equal(created.treeRevision, 1);
 
-      await page.evaluate(
-        `document.querySelector('[data-suggestion-card] button[aria-label="action.accept"]').click()`,
-      );
-      await until(
-        () =>
-          page.evaluate(
-            `document.querySelectorAll('[data-suggestion-card]').length === 6 &&
-             Boolean(document.querySelector('.space-paper')?.textContent?.includes('每条建议都会标明要替换的原文和拟改后的内容。'))`,
-          ),
-        'accepting the first sample suggestion did not update only the sample text',
-      );
+    const tree = await dispatchReviewApi(kernel, 'getTreeSnapshot', {});
+    assert.equal(tree.documents.length, 1);
+    assert.equal(tree.documents[0]!.id, created.id);
+    assert.equal(tree.documents[0]!.pending, 7);
+    assert.equal(tree.nodes.length, 1);
+    assert.equal(tree.nodes[0]!.kind, 'document');
 
-      await page.evaluate(
-        `document.querySelector('[data-suggestion-card] button[aria-label="action.reject"]').click()`,
-      );
-      await until(
-        () => page.evaluate(`document.querySelectorAll('[data-suggestion-card]').length === 5`),
-        'rejecting a sample suggestion did not settle it',
-      );
-
-      assert.deepEqual(
-        await page.evaluate(`window.__sampleState.methods`),
-        ['getTreeSnapshot', 'getTreeSnapshot'],
-        'the real workspace must not receive sample decisions or edits',
-      );
-
-      await page.evaluate(`window.__setLanguage('en')`);
-      await until(
-        () =>
-          page.evaluate(
-            `document.querySelectorAll('[data-suggestion-card]').length === 7 &&
-             Boolean(document.body.textContent?.includes('Getting to know CoSpace')) &&
-             !Boolean(document.body.textContent?.includes('认识 CoSpace'))`,
-          ),
-        'changing the selected language did not rebuild the whole sample in English',
-      );
-
-      await page.evaluate(`document.querySelector('[data-sample-exit]').click()`);
-      await until(
-        () =>
-          page.evaluate(
-            `Boolean(document.querySelector('[data-sample-open]')) &&
-             !Boolean(document.querySelector('.space-sample-banner'))`,
-          ),
-        'leaving the sample did not return to the empty workspace with a manual entry',
-      );
-      assert.equal(await page.evaluate(`window.__sampleState.offered`), true);
-
-      await page.evaluate(`window.__remount()`);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      assert.equal(
-        await page.evaluate(`Boolean(document.querySelector('.space-sample-banner'))`),
-        false,
-        'the sample must not reopen automatically for the same profile',
-      );
-      assert.equal(
-        await page.evaluate(`Boolean(document.querySelector('[data-sample-open]'))`),
-        true,
-        'the sample must remain available from the empty workspace',
-      );
-
-      await page.evaluate(`document.querySelector('[data-sample-open]').click()`);
-      await until(
-        () =>
-          page.evaluate(
-            `document.querySelectorAll('[data-suggestion-card]').length === 7 &&
-             Boolean(document.body.textContent?.includes('认识 CoSpace'))`,
-          ),
-        'choosing the sample again did not start a fresh experience',
-      );
-      assert.equal(await page.evaluate(`window.__sampleState.marks`), 1);
-    });
+    const document = await dispatchReviewApi(kernel, 'readDocument', { docId: created.id });
+    assert.ok(document);
+    assert.equal(document.title, '认识 CoSpace（示例）');
+    assert.match(document.content, /这是一份用于体验的示例文档/);
+    assert.match(document.content, /不是 AI 助手实时生成的/);
+    assert.equal(document.suggestions.length, 7);
+    assert.ok(document.suggestions.every((item) => item.status === 'pending'));
+    assert.ok(document.suggestions.every((item) => item.author === 'sample'));
+    assert.ok(document.suggestions.every((item) => item.explanation?.startsWith('预设示例：')));
   },
 );
 
-const existingProfileEntry = String.raw`
-  import React from 'react';
-  import { createRoot } from 'react-dom/client';
-  import { SpaceApp } from './packages/review-ui/src/SpaceApp.tsx';
+withBackends('duplicate first-run calls share one committed result', async ({ kernel }) => {
+  const [first, second] = await Promise.all([initialized(kernel, 'zh'), initialized(kernel, 'zh')]);
+  assert.equal(first.id, second.id);
+  assert.equal((await kernel.listDocuments()).length, 1);
+  assert.equal((await dispatchReviewApi(kernel, 'getTreeSnapshot', {})).documents[0]!.pending, 7);
+});
 
-  window.__marks = 0;
-  const documents = [{ id: 'existing', title: 'My notes', revision: 1 }];
-  const tree = {
-    documents,
-    nodes: [{
-      id: 'document:existing', kind: 'document', documentId: 'existing',
-      parentId: null, sortOrder: 0,
-      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-    }],
-    treeRevision: 1,
-  };
-  const adapter = {
-    capabilities: { available: [] },
-    reviewApi: {
-      version: 1,
-      request: async (method) => {
-        if (method === 'getTreeSnapshot') return structuredClone(tree);
-        if (method === 'listDocuments' || method === 'getDocumentSummaries') return structuredClone(documents);
-        if (method === 'readDocument') return {
-          id: 'existing', title: 'My notes', content: '# My notes', version: 0,
-          revision: 1, suggestions: [], comments: [],
-        };
-        if (method === 'listSuggestions' || method === 'listComments') return [];
-        return {};
-      },
-    },
-    sampleOnboarding: {
-      sampleOffered: () => false,
-      markSampleOffered: () => { window.__marks += 1; },
-    },
-    navigation: { getDocumentId: () => null, setDocumentId: () => {} },
-  };
-  createRoot(document.getElementById('root')).render(
-    <SpaceApp adapter={adapter} language="zh" t={(key) => key} />
+withBackends(
+  'a retry with another language cannot replace the first sample',
+  async ({ kernel }) => {
+    const first = await initialized(kernel, 'zh');
+    const before = await dispatchReviewApi(kernel, 'readDocument', { docId: first.id });
+    await assert.rejects(
+      initialized(kernel, 'en'),
+      (error: unknown) => codeOf(error) === 'OPERATION_ID_CONFLICT',
+    );
+    const after = await dispatchReviewApi(kernel, 'readDocument', { docId: first.id });
+    assert.equal(after?.content, before?.content);
+    assert.equal(after?.title, before?.title);
+    assert.equal((await kernel.listDocuments()).length, 1);
+  },
+);
+
+withBackends(
+  'existing documents, folders and a cleared workspace are never seeded',
+  async ({ kernel }) => {
+    const mine = await dispatchReviewApi(kernel, 'createDocument', {
+      content: '# My notes\n\nKeep this.',
+      baseTreeRevision: 0,
+      operationId: 'user-document',
+    });
+    const before = await dispatchReviewApi(kernel, 'readDocument', { docId: mine.id });
+    const tree = await dispatchReviewApi(kernel, 'getTreeSnapshot', {});
+    await assert.rejects(
+      initialized(kernel, 'zh', tree.treeRevision),
+      (error: unknown) => codeOf(error) === 'FIRST_RUN_SAMPLE_UNAVAILABLE',
+    );
+    assert.deepEqual(await dispatchReviewApi(kernel, 'readDocument', { docId: mine.id }), before);
+    assert.equal((await kernel.listDocuments()).length, 1);
+  },
+);
+
+withBackends('a used workspace that is empty again is not eligible', async ({ kernel }) => {
+  const folder = await dispatchReviewApi(kernel, 'createFolder', {
+    name: 'Temporary',
+    baseTreeRevision: 0,
+    operationId: 'user-folder',
+  });
+  await dispatchReviewApi(kernel, 'deleteFolder', {
+    nodeId: folder.id,
+    baseTreeRevision: 1,
+    operationId: 'drop-folder',
+  });
+  const tree = await dispatchReviewApi(kernel, 'getTreeSnapshot', {});
+  assert.equal(tree.documents.length, 0);
+  assert.equal(tree.nodes.length, 0);
+  assert.ok(tree.treeRevision > 0);
+  await assert.rejects(
+    initialized(kernel, 'zh', tree.treeRevision),
+    (error: unknown) => codeOf(error) === 'FIRST_RUN_SAMPLE_UNAVAILABLE',
   );
-`;
+  assert.equal((await kernel.listDocuments()).length, 0);
+});
 
-test(
-  'an existing workspace is never replaced by the sample',
-  {
-    skip: !chromeBinary && 'Chromium executable missing; set CHROME_BIN',
-    timeout: 30000,
-  },
-  async () => {
-    await withBrowserPage(existingProfileEntry, async (page) => {
-      await until(
-        () =>
-          page.evaluate(
-            `Boolean(document.body.textContent?.includes('My notes')) &&
-             Boolean(document.querySelector('.space-tree-label'))`,
-          ),
-        'the existing workspace did not render',
-      );
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      assert.equal(
-        await page.evaluate(`Boolean(document.querySelector('.space-sample-banner'))`),
-        false,
-      );
-      assert.equal(
-        await page.evaluate(`Boolean(document.querySelector('[data-sample-open]'))`),
-        false,
-      );
-      assert.equal(
-        await page.evaluate(`window.__marks`),
-        1,
-        'seeing existing documents must consume the one-time offer',
-      );
+withBackends(
+  'deleting the sample does not make the workspace eligible again',
+  async ({ kernel }) => {
+    const sample = await initialized(kernel, 'zh');
+    const tree = await dispatchReviewApi(kernel, 'getTreeSnapshot', {});
+    await dispatchReviewApi(kernel, 'deleteDocument', {
+      docId: sample.id,
+      baseTreeRevision: tree.treeRevision,
+      operationId: 'delete-sample',
     });
+    const empty = await dispatchReviewApi(kernel, 'getTreeSnapshot', {});
+    assert.equal(empty.documents.length, 0);
+    assert.equal(empty.nodes.length, 0);
+    await assert.rejects(
+      dispatchReviewApi(kernel, 'initializeFirstRunSample', {
+        baseTreeRevision: empty.treeRevision,
+        language: 'zh',
+      }),
+      (error: unknown) => codeOf(error) === 'OPERATION_EXPIRED',
+    );
+    assert.equal((await kernel.listDocuments()).length, 0);
   },
 );
 
-const slowPreferenceEntry = String.raw`
-  import React from 'react';
-  import { createRoot } from 'react-dom/client';
-  import { SpaceApp } from './packages/review-ui/src/SpaceApp.tsx';
+withBackends(
+  'a concurrent user document and first-run sample cannot both commit',
+  async ({ kernel }) => {
+    const [sample, user] = await Promise.allSettled([
+      initialized(kernel, 'zh'),
+      dispatchReviewApi(kernel, 'createDocument', {
+        content: '# My notes\n\nKeep this.',
+        baseTreeRevision: 0,
+        operationId: 'user-document-racing-first-run',
+      }),
+    ]);
+    assert.equal([sample, user].filter((item) => item.status === 'fulfilled').length, 1);
+    const rejected = [sample, user].find((item) => item.status === 'rejected');
+    assert.ok(rejected && rejected.status === 'rejected');
+    assert.equal(codeOf(rejected.reason), 'TREE_CONFLICT');
+    assert.equal((await kernel.listDocuments()).length, 1);
+  },
+);
 
-  window.__sampleMarks = 0;
-  const documents = [];
-  const nodes = [];
-  let treeRevision = 0;
-  const api = async (method, args) => {
-    if (method === 'getTreeSnapshot') {
-      return {
-        documents: documents.map((item) => ({ id: item.id, title: item.title, revision: item.revision })),
-        nodes: structuredClone(nodes),
-        treeRevision,
-      };
-    }
-    if (method === 'listDocuments' || method === 'getDocumentSummaries')
-      return documents.map((item) => ({ id: item.id, title: item.title, revision: item.revision }));
-    if (method === 'createDocument') {
-      const document = {
-        id: 'created-while-pending', title: 'My first document',
-        content: '# My first document\n\nDraft', version: 0, revision: 1,
-        suggestions: [], comments: [],
-      };
-      documents.push(document);
-      nodes.push({
-        id: 'document:' + document.id, kind: 'document', documentId: document.id,
-        parentId: null, sortOrder: 0,
-        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+withBackends(
+  'a sample remains an ordinary document for update and deletion',
+  async ({ kernel }) => {
+    const sample = await initialized(kernel, 'zh');
+    let document = await dispatchReviewApi(kernel, 'readDocument', { docId: sample.id });
+    assert.ok(document);
+    for (const [index, item] of document.suggestions.entries()) {
+      const result: { status: string } = await dispatchReviewApi(kernel, 'decide', {
+        docId: sample.id,
+        suggestionId: item.id,
+        decision: 'reject',
+        revision: document.revision,
+        operationId: `reject-${index}`,
       });
-      treeRevision += 1;
-      return { id: document.id, title: document.title, version: 0, content: document.content };
+      assert.equal(result.status, 'rejected');
+      document = (await dispatchReviewApi(kernel, 'readDocument', { docId: sample.id }))!;
     }
-    if (method === 'readDocument') return structuredClone(documents[0] ?? null);
-    if (method === 'listSuggestions' || method === 'listComments') return [];
-    if (method === 'readCollaboration') return { global: null, document: null };
-    return {};
-  };
-  const adapter = {
-    capabilities: { available: [] },
-    reviewApi: { version: 1, request: api },
-    sampleOnboarding: {
-      sampleOffered: () => new Promise((resolve) => setTimeout(() => resolve(false), 250)),
-      markSampleOffered: () => { window.__sampleMarks += 1; },
-    },
-    navigation: { getDocumentId: () => null, setDocumentId: () => {} },
-  };
-  createRoot(document.getElementById('root')).render(
-    <SpaceApp adapter={adapter} language="zh" t={(key) => key} />
-  );
-`;
-
-test(
-  'a slow first-run preference read cannot cover a document created meanwhile',
-  {
-    skip: !chromeBinary && 'Chromium executable missing; set CHROME_BIN',
-    timeout: 30000,
-  },
-  async () => {
-    await withBrowserPage(slowPreferenceEntry, async (page) => {
-      await until(
-        () => page.evaluate(`Boolean(document.querySelector('.space-home-new'))`),
-        'the empty workspace did not render',
-      );
-      await page.evaluate(`document.querySelector('.space-home-new').click()`);
-      await until(
-        () =>
-          page.evaluate(
-            `!Boolean(document.querySelector('.space-home-empty')) &&
-             Boolean(document.querySelector('.space-sample-banner')) === false`,
-          ),
-        'the new document did not open',
-      );
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      assert.equal(
-        await page.evaluate(`Boolean(document.querySelector('.space-sample-banner'))`),
-        false,
-        'the sample must not replace a document that appeared while preferences loaded',
-      );
-      assert.equal(await page.evaluate(`window.__sampleMarks`), 1);
+    const saved = await dispatchReviewApi(kernel, 'updateDocument', {
+      docId: sample.id,
+      baseVersion: document.version,
+      content: document.content + '\n\nMy own words.',
+      operationId: 'edit-sample',
     });
+    assert.ok(saved.version > document.version);
+    assert.match((await kernel.readReviewDocument(sample.id))?.content ?? '', /My own words/);
   },
 );
+
+test('both authored templates work for every accept/reject combination', async () => {
+  for (const language of FIRST_RUN_SAMPLE_LANGUAGES) {
+    const template = firstRunSampleTemplate(language);
+    assert.equal(template.suggestions.length, 7);
+    for (let decisionMask = 0; decisionMask < 1 << 7; decisionMask += 1) {
+      const storage = new SqliteReviewStorage(':memory:');
+      try {
+        const kernel = new ReviewKernel(storage);
+        const sample = await initialized(kernel, language);
+        let document = await dispatchReviewApi(kernel, 'readDocument', {
+          docId: sample.id,
+        });
+        assert.ok(document);
+        for (const [index, suggestion] of document.suggestions.entries()) {
+          const result: { status: string } = await dispatchReviewApi(kernel, 'decide', {
+            docId: sample.id,
+            suggestionId: suggestion.id,
+            decision: decisionMask & (1 << index) ? 'accept' : 'reject',
+            revision: document.revision,
+            operationId: `sample-${language}-${decisionMask}-${index}`,
+          });
+          assert.equal(result.status, decisionMask & (1 << index) ? 'accepted' : 'rejected');
+          document = (await dispatchReviewApi(kernel, 'readDocument', {
+            docId: sample.id,
+          }))!;
+        }
+        assert.equal(document.suggestions.length, 0);
+        let expected = template.content;
+        const acceptedRanges = template.suggestions
+          .map((item) => {
+            const from = template.content.indexOf(item.quote);
+            return { from, to: from + item.quote.length, replacement: item.replacement };
+          })
+          .sort((left, right) => right.from - left.from);
+        acceptedRanges.forEach((range) => {
+          const originalIndex = template.suggestions.findIndex(
+            (item) => item.quote === template.content.slice(range.from, range.to),
+          );
+          if (decisionMask & (1 << originalIndex)) {
+            expected = expected.slice(0, range.from) + range.replacement + expected.slice(range.to);
+          }
+        });
+        assert.equal(document.content, expected);
+      } finally {
+        storage.close();
+      }
+    }
+  }
+});
+
+test('a backup that includes the untouched sample can replace another untouched sample', async () => {
+  const source = createHarness('IndexedDB');
+  const target = createHarness('IndexedDB');
+  const modified = createHarness('IndexedDB');
+  try {
+    const sourceStorage = source.harness.storage as IndexedDbReviewStorage;
+    const targetStorage = target.harness.storage as IndexedDbReviewStorage;
+    const modifiedStorage = modified.harness.storage as IndexedDbReviewStorage;
+    const sourceSample = await initialized(source.harness.kernel, 'en');
+    const sourceTree = await dispatchReviewApi(source.harness.kernel, 'getTreeSnapshot', {});
+    await dispatchReviewApi(source.harness.kernel, 'createDocument', {
+      content: '# My own document\n\nKeep me too.',
+      baseTreeRevision: sourceTree.treeRevision,
+      operationId: 'source-user-document',
+    });
+    const backup = await sourceStorage.exportBackupText();
+
+    await initialized(target.harness.kernel, 'zh');
+    const restored = await targetStorage.restoreBackupText(backup);
+    assert.equal(restored.documents, 2);
+    const restoredTitles = (await target.harness.kernel.listDocuments()).map((doc) => doc.title);
+    assert.ok(restoredTitles.includes('Getting to know CoSpace (sample)'));
+    assert.ok(restoredTitles.includes('My own document'));
+    assert.equal(
+      (await target.harness.kernel.readDocument(sourceSample.id))?.title,
+      'Getting to know CoSpace (sample)',
+    );
+
+    const modifiedSample = await initialized(modified.harness.kernel, 'zh');
+    const modifiedDocument = await dispatchReviewApi(modified.harness.kernel, 'readDocument', {
+      docId: modifiedSample.id,
+    });
+    assert.ok(modifiedDocument);
+    await dispatchReviewApi(modified.harness.kernel, 'decide', {
+      docId: modifiedSample.id,
+      suggestionId: modifiedDocument.suggestions[0]!.id,
+      decision: 'reject',
+      revision: modifiedDocument.revision,
+      operationId: 'modify-target-sample',
+    });
+    const before = JSON.parse(await modifiedStorage.exportBackupText()).stores;
+    await assert.rejects(
+      modifiedStorage.restoreBackupText(backup),
+      (error: unknown) => codeOf(error) === 'ALREADY_EXISTS',
+    );
+    assert.deepEqual(JSON.parse(await modifiedStorage.exportBackupText()).stores, before);
+    assert.equal(
+      (await modified.harness.kernel.readDocument(modifiedSample.id))?.content,
+      modifiedDocument.content,
+    );
+  } finally {
+    source.harness.close();
+    source.dispose();
+    target.harness.close();
+    target.dispose();
+    modified.harness.close();
+    modified.dispose();
+  }
+});
