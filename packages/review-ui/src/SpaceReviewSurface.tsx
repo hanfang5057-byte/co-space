@@ -3,6 +3,7 @@ import { classifyLink } from './markdown-link.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import { errorText, defaultT } from './locale.ts';
+import { EditorFloats } from './EditorFloats.tsx';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { MarkdownEditor } from './markdown-editor.tsx';
 import { MarkdownReview } from './MarkdownReview.tsx';
@@ -643,6 +644,7 @@ export function SpaceReviewSurface({
       aria-label={t('paper.aria')}
       ref={scrollRef}
     >
+      {editing && dockEditorToolbar && toolbar && <EditorFloats {...toolbar} t={t} />}
       {editing && dockEditorToolbar && (
         <div className="space-editor-toolbar-host">
           {toolbar && <EditorToolbar {...toolbar} t={t} />}

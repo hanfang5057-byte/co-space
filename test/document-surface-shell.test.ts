@@ -1856,3 +1856,321 @@ for (const surface of ['page', 'sidebar'] as const)
       },
     );
   }
+
+test(
+  'custom slash picker filters, cancels, respects composition and inserts in one undo step',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await run(`window.fly=()=>document.querySelector('.space-insert-menu');
+ pick('p',5);document.execCommand('insertParagraph');document.execCommand('insertText',false,'/');true`);
+      await wait('!!fly()');
+      assert.equal(
+        await run("!document.querySelector('.milkdown-slash-menu,.milkdown-block-handle')"),
+        true,
+      );
+      await run("key('Escape');true");
+      await wait('!fly()');
+      assert.equal(await run('el.textContent'), 'Alpha/');
+      await run("document.execCommand('insertText',false,'path');true");
+      assert.equal(await run('!!fly()'), false);
+      await run(
+        "document.execCommand('insertParagraph');document.execCommand('insertText',false,'/head');true",
+      );
+      await wait('!!fly()');
+      await run("key('Enter',{isComposing:true});true");
+      assert.equal(await run('!!fly()&&!el.querySelector("h2")'), true);
+      await run("key('ArrowDown');true");
+      await wait("fly().querySelector('[aria-selected=true]').textContent==='Heading 2'");
+      await page.pressEnter();
+      await wait("!!el.querySelector('h2')&&!fly()");
+      assert.equal(await run("document.activeElement===el&&el.textContent==='Alpha/path'"), true);
+      await run("tool('Undo');true");
+      await wait("el.textContent==='Alpha/path/head'");
+    });
+  },
+);
+test(
+  'custom block handles cancel cleanly, insert below and reorder without losing content',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha\n\nBeta', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await run(`window.hover=e=>e.dispatchEvent(new PointerEvent('pointermove',{bubbles:true}));
+ window.action=name=>document.querySelector('.space-editor-floats [aria-label="'+name+'"]');
+ hover(el.querySelector('p'));true`);
+      await wait("!!action('Insert block below')");
+      await run("action('Insert block below').click();true");
+      await wait("!!action('Heading 2')");
+      await run(
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true",
+      );
+      await wait("!action('Heading 2')");
+      assert.equal(
+        await run("el.querySelectorAll(':scope > p').length===2&&writes.length===0"),
+        true,
+      );
+      await run("hover(el.querySelector('p'));true");
+      await wait("!!action('Insert block below')");
+      await run("action('Insert block below').click();true");
+      await wait("!!action('Heading 2')");
+      await run("action('Heading 2').click();true");
+      await wait("!!el.querySelector('p+h2+p')");
+      await run("tool('Undo');true");
+      await wait("el.querySelectorAll(':scope > p').length===2");
+      await run("hover(el.querySelector('p'));true");
+      await wait("!!action('Move block')");
+      await run("action('Move block').click();true");
+      await wait("!!action('Move down')");
+      await run("action('Move down').click();true");
+      await wait("el.textContent==='BetaAlpha'");
+      await run("tool('Undo');true");
+      await wait("el.textContent==='AlphaBeta'");
+    });
+  },
+);
+test(
+  'custom table controls preserve header, alignment, history and persisted cell order',
+  writingOptions,
+  async () => {
+    await writingPage('| A | B |\n| --- | --- |\n| x | y |\n| u | v |', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await run(`window.action=name=>document.querySelector('.space-editor-floats [aria-label="'+name+'"]');
+ pick('td p');true`);
+      await wait("!!action('Row options')");
+      assert.equal(
+        await run(
+          "!el.querySelector('.milkdown-table-block .handle,.milkdown-table-block .cell-handle,.milkdown-table-block .add-button')",
+        ),
+        true,
+      );
+      for (const [menu, item, check] of [
+        ['Row options', 'Move down', "el.querySelector('td').textContent==='u'"],
+        ['Column options', 'Align center', "el.querySelector('th').style.textAlign==='center'"],
+        ['Column options', 'Move right', "el.querySelector('th').textContent==='B'"],
+      ]) {
+        await run("pick('td p');true");
+        await wait("!!action('" + menu + "')");
+        await run("action('" + menu + "').click();true");
+        await wait("!!action('" + item + "')");
+        await run("action('" + item + "').click();true");
+        await wait(check!);
+      }
+      await run("document.querySelector('.space-mode-switch').click();true");
+      await wait("!!document.querySelector('.space-markdown-review table')");
+      await run("document.querySelector('.space-mode-switch').click();true");
+      await wait("!!document.querySelector('.ProseMirror table')");
+      assert.deepEqual(
+        await run(
+          "[...document.querySelectorAll('.ProseMirror td,.ProseMirror th')].map(n=>n.textContent)",
+        ),
+        ['B', 'A', 'v', 'u', 'y', 'x'],
+      );
+      assert.equal(
+        await run("document.querySelectorAll('.ProseMirror th')[1].style.textAlign"),
+        'center',
+      );
+    });
+  },
+);
+
+test(
+  'sidebar block tools stay reachable after horizontal scrolling and ignore cancelled drops',
+  writingOptions,
+  async () => {
+    await withBrowserPage(
+      surfaceEntry('sidebar').replace(
+        'window.probeDoc = documentState;',
+        "documentState.content='Alpha\\n\\nBeta';window.probeDoc=documentState;",
+      ),
+      async (page) => {
+        const run = (s: string) => page.evaluate(s);
+        const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+        await page.setViewport(320, 540);
+        await wait("!!document.querySelector('.space-mode-switch')");
+        await run("document.querySelector('.space-mode-switch').click();true");
+        await wait("!!document.querySelector('.space-format-bar')");
+        await run(`window.wrap=document.querySelector('.space-paper-wrap');window.el=document.querySelector('.ProseMirror');window.paras=()=>el.querySelectorAll(':scope>p');window.h=k=>document.querySelector('.space-block-tools [data-axis='+k+']');
+ window.pointer=(el,type,x=0,y=0)=>el.dispatchEvent(new PointerEvent('pointer'+type,{clientX:x,clientY:y,bubbles:true}));
+ wrap.scrollLeft=120;pointer(paras()[0],'move');true`);
+        await wait("!!h('block')");
+        assert.equal(
+          await run(
+            `['insert','block'].every(k=>{const b=h(k),r=b.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&b.contains(document.elementFromPoint(r.x+10,r.y+10))})`,
+          ),
+          true,
+        );
+        await run(
+          `window.dragBlock=cancel=>{const r=paras()[1].getBoundingClientRect();pointer(h('block'),'down',8,8);pointer(window,'move',110,r.y+10);if(cancel)pointer(window,'cancel');pointer(window,'up',110,r.y+10)};dragBlock(true);true`,
+        );
+        assert.equal(await run('el.textContent'), 'AlphaBeta');
+        await run('dragBlock(false);true');
+        await wait("el.textContent==='BetaAlpha'");
+        await run("pointer(paras()[0],'move');true");
+        await wait("!!h('insert')");
+        await run("h('insert').click();true");
+        await wait("!!document.querySelector('.space-insert-menu:focus-within')");
+        assert.equal(
+          await run(
+            `(()=>{const r=document.querySelector('.space-insert-menu').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=document.querySelector('.space-format-bar').getBoundingClientRect().bottom&&r.bottom<=innerHeight})()`,
+          ),
+          true,
+        );
+        await run("document.querySelector('.space-mode-switch').click();true");
+        await wait("!!document.querySelector('.space-markdown-review')");
+        assert.equal(
+          await run(
+            "!document.querySelector('.space-editor-floats')&&probeDoc.content.indexOf('Beta')<probeDoc.content.indexOf('Alpha')",
+          ),
+          true,
+        );
+      },
+    );
+  },
+);
+
+test(
+  'slash dismissal keeps a literal path literal and protects code and table cells',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha\n\n| A | B |\n| --- | --- |\n| x | y |', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await run(`window.fly=()=>document.querySelector('.space-insert-menu');
+ pick('p',0,5);document.execCommand('insertText',false,'/');true`);
+      await wait('!!fly()');
+      await run("key('Escape');true");
+      await wait('!fly()');
+      await run("document.execCommand('insertText',false,'code');true");
+      assert.equal(await run('!!fly()'), false);
+      await run("pick('td p',0,1);document.execCommand('insertText',false,'/');true");
+      assert.equal(await run('!!fly()'), false);
+      await run("pick('p',0,5);true");
+      await wait('!document.querySelector(\'[aria-label="Code block"]\').disabled');
+      await run("tool('Code block');true");
+      await wait("!!el.querySelector('pre')");
+      await run("pick('pre code',0,5);document.execCommand('insertText',false,'/');true");
+      assert.equal(await run('!!fly()'), false);
+    });
+  },
+);
+test(
+  'table drag keeps headers fixed, moves rows and columns, and supports undo',
+  writingOptions,
+  async () => {
+    await writingPage('| A | B |\n| --- | --- |\n| x | y |\n| u | v |', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await run(`window.toolFor=k=>document.querySelector('.space-block-tools [data-axis='+k+']');
+ window.hoverCell=()=>el.querySelector('td').dispatchEvent(new PointerEvent('pointermove',{bubbles:true}));
+ window.dragTo=(k,n)=>{
+ const r=el.querySelectorAll('th,td')[n].getBoundingClientRect();
+ const send=(target,type)=>target.dispatchEvent(new PointerEvent('pointer'+type,{clientX:type==='down'?0:r.x+14,clientY:type==='down'?0:r.y+12,bubbles:true}));
+ send(toolFor(k),'down');send(window,'move');send(window,'up');
+ };hoverCell();true`);
+      await wait("!!toolFor('row')");
+      await run("dragTo('row',0);true");
+      assert.equal(await run('el.textContent'), 'ABxyuv');
+      for (const [k, n, text] of [
+        ['row', 4, 'ABuvxy'],
+        ['column', 3, 'BAyxvu'],
+      ]) {
+        await run('hoverCell();true');
+        await wait("!!toolFor('row')");
+        await run(`dragTo('${k}',${n});true`);
+        await wait(`el.textContent==='${text}'`);
+        assert.equal(
+          await run(`(() => {
+          const selected=el.querySelector('.selectedCell');
+          if(!selected)return false;
+          const highlight=getComputedStyle(selected,'::after');
+          return highlight.position==='absolute'&&getComputedStyle(selected).position==='relative'&&highlight.backgroundColor!=='rgba(0, 0, 0, 0)';
+        })()`),
+          true,
+          'the moved axis has a visible selection',
+        );
+        await run("tool('Undo');true");
+        await wait("el.textContent==='ABxyuv'");
+      }
+    });
+  },
+);
+
+test(
+  'the slash menu and toolbar share block types without extra save or undo steps',
+  writingOptions,
+  async () => {
+    await writingPage('Alpha', async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await run(`window.choose=label=>document.querySelector('.space-insert-menu [aria-label="'+label+'"]');
+ pick('p',5);document.execCommand('insertParagraph');true`);
+      for (const [name, selector] of [
+        ['Task list', 'ul li'],
+        ['Numbered list', 'ol li'],
+        ['Quote', 'blockquote p'],
+        ['Code block', 'pre'],
+        ['Divider', 'hr'],
+        ['Insert table', 'table th'],
+      ]) {
+        await run(
+          "el.focus();getSelection().collapse(el.lastElementChild,0);document.execCommand('insertText',false,'/');true",
+        );
+        await wait(`!!choose('${name}')`);
+        await run(`choose('${name}').click();true`);
+        await wait(`!!el.querySelector('${selector}')`);
+        assert.equal(
+          await run(
+            "el.querySelector('p').textContent==='Alpha'&&!el.querySelector(':scope > p+p')&&document.activeElement===el",
+          ),
+          true,
+          name,
+        );
+        await run("tool('Undo');true");
+        await wait("el.textContent==='Alpha/'");
+        await run("el.focus();document.execCommand('delete');true");
+        await wait("el.textContent==='Alpha'");
+      }
+    });
+  },
+);
+
+test(
+  'slash filtering resumes after composition without running the candidate Enter',
+  writingOptions,
+  async () => {
+    const entry = surfaceEntry('page')
+      .replace('translate,en', 'translate,zh')
+      .replace('translate(en', 'translate(zh')
+      .replace(
+        'window.probeDoc = documentState;',
+        "documentState.content='Alpha';window.probeDoc=documentState;",
+      );
+    await withBrowserPage(entry, async (page) => {
+      const run = (s: string) => page.evaluate(s);
+      const wait = (s: string) => until(async () => Boolean(await run(s)), s);
+      await wait("!!document.querySelector('.space-mode-switch')");
+      await run("document.querySelector('.space-mode-switch').click();true");
+      await wait("!!document.querySelector('.space-format-bar')");
+      await run(`window.el=document.querySelector('.ProseMirror');window.fly=()=>document.querySelector('.space-insert-menu');
+ el.focus();getSelection().collapse(el.querySelector('p').firstChild,5);document.execCommand('insertParagraph');document.execCommand('insertText',false,'/');true`);
+      await wait('!!fly()');
+      await run("el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));true");
+      await wait('!fly()');
+      await run(
+        "document.execCommand('insertText',false,'表格');el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));true",
+      );
+      assert.equal(await run("!fly()&&!el.querySelector('table')"), true);
+      await run(
+        "el.dispatchEvent(new CompositionEvent('compositionend',{data:'表格',bubbles:true}));true",
+      );
+      await wait("fly()?.querySelector('[aria-selected=true]')?.textContent==='插入表格'");
+      await page.pressEnter();
+      await wait("!!el.querySelector('table')&&!fly()");
+    });
+  },
+);

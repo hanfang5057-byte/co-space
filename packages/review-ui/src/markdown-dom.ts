@@ -88,7 +88,7 @@ export function readSourceSpans(surface: EditorSurface, markdownSource = ''): So
     walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         return node.parentElement?.closest(
-          '.space-suggestion-insert,.label-wrapper,.milkdown-toolbar,.milkdown-block-handle,.milkdown-slash-menu,.milkdown-table-block .handle,.milkdown-table-block .line-handle,.milkdown-table-block .cell-handle,.milkdown-table-block .add-button,.milkdown-table-block .button-group,.milkdown-code-block .language-picker,.milkdown-code-block .tools',
+          '.space-suggestion-insert,.label-wrapper,.milkdown-code-block .language-picker,.milkdown-code-block .tools',
         )
           ? 2
           : 1;
