@@ -27,6 +27,13 @@ const REVIEWED_MILKDOWN_SELECTORS = new Set([
   '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ul',
   '.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ol',
 ]);
+// prosemirror-tables emits selectedCell via Decoration.node during row/column
+// selection. Recheck these exact branches on dependency or node-view changes
+// against locale-ui-usage and the document-surface-shell table drag test.
+const TABLE_SELECTION_SELECTORS = new Set([
+  '.space-milkdown-root .ProseMirror .selectedCell',
+  '.space-milkdown-root .ProseMirror .selectedCell::after',
+]);
 const production = (path: string) =>
   roots.some((root) => path.startsWith(root + '/')) &&
   !/(^|\/)(tests?|fixtures|dist|node_modules|scripts|_locales)\/|\.(test|spec|generated)\./.test(
@@ -262,8 +269,13 @@ export function scanUsage(files: Map<string, string>) {
               selectorClasses.add(c.value);
             });
             for (const value of selectorClasses) {
-              if (!MILKDOWN_COMPATIBILITY_CLASSES.has(value)) continue;
-              if (reviewed) externalClasses.add(value);
+              const selection = value === 'selectedCell';
+              if (!selection && !MILKDOWN_COMPATIBILITY_CLASSES.has(value)) continue;
+              const external = selection
+                ? path === 'packages/review-ui/src/space.css' &&
+                  TABLE_SELECTION_SELECTORS.has(normalized)
+                : reviewed;
+              if (external) externalClasses.add(value);
               else unscopedClasses.add(value);
             }
           }
