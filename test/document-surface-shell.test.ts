@@ -70,6 +70,8 @@ function surfaceEntry(surface: 'page' | 'sidebar'): string {
     };
     window.originalBody=content;window.probeDoc = documentState;window.bump=()=>{summary.revision=2};
     window.writes=[];
+    window.pngBase64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl3sAAAAASUVORK5CYII=';
+    window.imageAssets=new Map();window.imageCalls=[];window.imageSeq=0;
     let current='doc-1';
     const tree = {
       documents: [summary],
@@ -89,6 +91,16 @@ function surfaceEntry(surface: 'page' | 'sidebar'): string {
         if(window.hold)await new Promise(resolve=>window.release=resolve);
         if(window.fail)throw Object.assign(new Error(),{code:window.fail});
         return structuredClone(Object.assign(documentState, {version: documentState.version + 1, content: args.content}));}
+      if (method === 'saveImageAsset' || method === 'importImageAsset') {
+        window.imageCalls.push({method,args});
+        const id=('Asset'+String(++window.imageSeq).padStart(11,'0')).slice(0,16);
+        const base64=method==='saveImageAsset'?args.dataBase64:window.pngBase64;
+        const asset={id,ref:'assets/'+id+'.png',docId:args.docId??null,name:args.name??'image.png',mimeType:'image/png',size:Math.floor(base64.length*3/4),createdAt:'2026-01-01T00:00:00.000Z',base64};
+        window.imageAssets.set(id,asset);
+        const {base64:_data,...info}=asset;
+        return info;
+      }
+      if (method === 'readImageAsset') return window.imageAssets.get(args.id)??null;
 
       if (method === 'listSuggestions' || method === 'listComments') return [];
       if (method === 'getUser') return null;
@@ -826,17 +838,26 @@ test(
   },
 );
 test(
-  'Word and Docs paste preserves structure without remote media or unsafe links',
+  'Word and Docs paste preserves structure, localizes images, and drops unsafe links',
   writingOptions,
   async () => {
     await writingPage('Start', async (page) => {
       await page.evaluate(
         `pick('p',5);paste('<b id="docs-internal-guid-x" style="font-weight:normal"><h2>Title</h2><p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">1. </span><strong>First</strong></p><p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">2. </span>Second</p><p><a href="javascript:alert(1)">Unsafe</a><img src="https://example.invalid/pixel" alt="Diagram"></p></b>');true`,
       );
+      await until(
+        async () =>
+          Boolean(
+            await page.evaluate(
+              "el.querySelectorAll('ol li').length===2 && !!el.querySelector('.space-asset-image')",
+            ),
+          ),
+        'pasted list and imported image',
+      );
       assert.equal(await page.evaluate("el.querySelectorAll('ol li').length"), 2);
       assert.equal(
         await page.evaluate(
-          "el.querySelector('ol strong')?.textContent==='First' && el.querySelector('h2')?.textContent==='Title' && !el.querySelector('img,a') && el.textContent.includes('Diagram') && el.textContent.includes('Unsafe')",
+          "el.querySelector('ol strong')?.textContent==='First' && el.querySelector('h2')?.textContent==='Title' && !el.querySelector('a') && !!el.querySelector('.space-asset-image img') && el.textContent.includes('Unsafe')",
         ),
         true,
       );
@@ -848,6 +869,12 @@ test(
       assert.equal(
         await page.evaluate(
           "probeDoc.content.includes('**First**') && !probeDoc.content.includes('javascript:')",
+        ),
+        true,
+      );
+      assert.equal(
+        await page.evaluate(
+          "probeDoc.content.includes('](assets/') && !probeDoc.content.includes('example.invalid')",
         ),
         true,
       );
@@ -1039,7 +1066,7 @@ test(
     await writingPage('Alpha', async (page) => {
       const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
       await page.evaluate("window.bar=document.querySelector('.space-format-bar');true");
-      await wait('bar.clientWidth>590');
+      await wait('bar.clientWidth>620');
       assert.equal(
         await page.evaluate('!!bar.querySelector(\'[aria-label="More tools"]\')'),
         false,
@@ -1048,7 +1075,7 @@ test(
       for (const width of [320, 600, 960, 104]) {
         await page.evaluate(`bar.style.inlineSize='${width}px';true`);
         await wait(`bar.clientWidth===${width} && bar.scrollWidth<=bar.clientWidth &&
-          !!bar.querySelector('[aria-label="More tools"]')===${width < 586}`);
+          !!bar.querySelector('[aria-label="More tools"]')===${width < 620}`);
       }
       await page.evaluate("tool('More tools');true");
       await wait("!!bar.querySelector('.space-format-menu [aria-label=Undo]')");
@@ -1062,6 +1089,155 @@ test(
       await wait(
         "!bar.querySelector('.space-format-menu') && !bar.querySelector('[aria-label=\"More tools\"]')",
       );
+    });
+  },
+);
+test(
+  'the document footer counts words and the outline jumps between headings',
+  writingOptions,
+  async () => {
+    await writingPage('# 总览\n\n第一段\n\n## 第一节\n\n内容 English words', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await wait("document.querySelector('.space-wordcount-trigger')?.textContent==='Words12'");
+      await page.evaluate("document.querySelector('.space-wordcount-trigger').click();true");
+      await wait("!!document.querySelector('.space-wordcount-pop')");
+      const breakdown = await page.evaluate(
+        "document.querySelector('.space-wordcount-pop')?.textContent",
+      );
+      assert.match(String(breakdown), /Chinese characters10/);
+      assert.match(String(breakdown), /English \/ numeric words2/);
+      await page.evaluate(
+        "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true",
+      );
+      await wait("!document.querySelector('.space-wordcount-pop')");
+      await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
+      await wait("document.querySelectorAll('.space-outline-item').length===2");
+      assert.deepEqual(
+        await page.evaluate(
+          "JSON.stringify(Array.from(document.querySelectorAll('.space-outline-item'), item => item.textContent))",
+        ),
+        JSON.stringify(['总览', '第一节']),
+      );
+      assert.equal(
+        await page.evaluate("document.querySelector('.space-outline-item.is-active')?.textContent"),
+        '总览',
+      );
+      await page.evaluate("document.querySelectorAll('.space-outline-item')[1].click();true");
+      await wait("document.querySelector('.space-outline-item.is-active')?.textContent==='第一节'");
+      await wait("document.querySelector('.space-paper-wrap').scrollTop>0");
+      assert.equal(
+        await page.evaluate("document.querySelector('.space-paper-wrap').scrollTop>0"),
+        true,
+      );
+      await page.evaluate("document.querySelector('.space-outline-close').click();true");
+      await wait("!document.querySelector('.space-outline-rail')");
+    });
+  },
+);
+test(
+  'a pasted clipboard image is saved locally, inserted once, and deleted from its only action',
+  writingOptions,
+  async () => {
+    await writingPage('# 文档\n\n正文', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await page.evaluate(
+        `(() => {
+          el.focus();
+          const bytes=Uint8Array.from(atob(window.pngBase64),char=>char.charCodeAt(0));
+          const file=new File([bytes],'shot.png',{type:'image/png'});
+          const data=new DataTransfer();
+          data.items.add(file);
+          el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+        })();true`,
+      );
+      await wait("document.querySelectorAll('.space-asset-image').length===1");
+      assert.equal(
+        await page.evaluate("window.imageCalls.map(call=>call.method).join(',')"),
+        'saveImageAsset',
+      );
+      assert.equal(
+        await page.evaluate(
+          "document.querySelector('.space-asset-image img').getAttribute('src').startsWith('blob:')",
+        ),
+        true,
+      );
+      await wait("window.writes.length>0 && window.probeDoc.content.includes('](assets/')");
+      assert.equal(
+        await page.evaluate(
+          "document.querySelectorAll('.space-asset-image button').length===1 && document.querySelector('.space-asset-image button').textContent==='Delete'",
+        ),
+        true,
+      );
+      const rect = JSON.parse(
+        String(
+          await page.evaluate(
+            "JSON.stringify(document.querySelector('.space-asset-image img').getBoundingClientRect())",
+          ),
+        ),
+      ) as { left: number; top: number; width: number; height: number };
+      await page.click({
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+      });
+      await wait("!!document.querySelector('.space-asset-image.is-selected')");
+      await page.evaluate("document.querySelector('.space-asset-image-delete').click();true");
+      await wait("document.querySelectorAll('.space-asset-image').length===0");
+      await wait("window.writes.length>1 && !window.probeDoc.content.includes('](assets/')");
+    });
+  },
+);
+test(
+  'image-only HTML from the clipboard is imported directly as a local asset',
+  writingOptions,
+  async () => {
+    await writingPage('# 文档\n\n正文', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await page.evaluate(
+        `(() => {
+          el.focus();
+          const data=new DataTransfer();
+          data.setData('text/html','<img src="https://images.example.test/flow.png" alt="流程">');
+          el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+        })();true`,
+      );
+      await wait("document.querySelectorAll('.space-asset-image').length===1");
+      assert.equal(
+        await page.evaluate(
+          "window.imageCalls.length===1 && window.imageCalls[0].method==='importImageAsset' && window.imageCalls[0].args.url==='https://images.example.test/flow.png'",
+        ),
+        true,
+      );
+      await wait("window.probeDoc.content.includes('](assets/')");
+      assert.equal(
+        await page.evaluate("window.probeDoc.content.includes('images.example.test')"),
+        false,
+      );
+    });
+  },
+);
+test(
+  'rich HTML keeps surrounding text while localizing inline images in place',
+  writingOptions,
+  async () => {
+    await writingPage('# 文档\n\n正文', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      await page.evaluate(
+        `(() => {
+          el.focus();
+          const data=new DataTransfer();
+          data.setData('text/html','<p>前文 <img src="https://images.example.test/inline.png" alt="内嵌"> 后文</p>');
+          data.setData('text/plain','前文  后文');
+          el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+        })();true`,
+      );
+      await wait("document.querySelectorAll('.space-asset-image').length===1");
+      await wait(
+        "window.writes.length>0 && window.probeDoc.content.includes('前文') && window.probeDoc.content.includes('后文')",
+      );
+      const saved = String(await page.evaluate('window.probeDoc.content'));
+      assert.ok(saved.indexOf('前文') < saved.indexOf('](assets/'));
+      assert.ok(saved.indexOf('](assets/') < saved.indexOf('后文'));
+      assert.equal(saved.includes('images.example.test'), false);
     });
   },
 );

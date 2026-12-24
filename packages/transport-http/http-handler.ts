@@ -124,7 +124,9 @@ export function createHttpHandler(
       const chunks = [];
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > 1024 * 1024)
+        // Image paste/import carries base64 payloads through the same reviewed
+        // contract. Ten MiB of bytes fits comfortably inside this envelope.
+        if (size > 16 * 1024 * 1024)
           throw Object.assign(new Error('请求过大'), { code: 'LIMIT_EXCEEDED' });
         chunks.push(chunk);
       }

@@ -91,7 +91,10 @@ export function assertReviewApiArchitecture(
 
   const hostIndex = sourceOf(HOST_INDEX);
   assert.match(hostIndex, /validateReviewApiArgs\s*\(/u);
-  assert.match(hostIndex, /dispatchReviewApi\(review,\s*hostMethod,\s*input\)/u);
+  assert.match(
+    hostIndex,
+    /dispatchReviewApi\(review,\s*hostMethod,\s*input(?:,\s*\{[\s\S]*?\})?\)/u,
+  );
   assert.match(hostIndex, /dispatchRaw/u);
   for (const { file, source } of files) {
     if (!file.startsWith('packages/host-api/src/')) continue;
@@ -107,7 +110,10 @@ export function assertReviewApiArchitecture(
   assert.doesNotMatch(dshEntry, /runtime\.dispatch\s+as\s+unknown\s+as/u);
 
   const extensionBackground = sourceOf('apps/browser-extension/background.ts');
-  assert.match(extensionBackground, /dispatchReviewApi\(reviewKernel,\s*method,\s*args\)/u);
+  assert.match(
+    extensionBackground,
+    /dispatchReviewApi\(reviewKernel,\s*method,\s*args(?:,\s*\{[\s\S]*?\})?\)/u,
+  );
 
   const httpClient = sourceOf('packages/transport-http/client.ts');
   assert.match(httpClient, /validateReviewApiArgs\s*\(/u);

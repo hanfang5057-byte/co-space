@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it';
+import { parseImageAssetReference } from '@cospace/adapter-contract';
 type Token = ReturnType<InstanceType<typeof MarkdownIt>['parse']>[number];
 
 interface Run {
@@ -7,6 +8,7 @@ interface Run {
   close?: boolean;
   code?: boolean;
   href?: string | null;
+  image?: { src: string; alt: string };
 }
 interface InlineBlock {
   type: 'heading' | 'paragraph';
@@ -39,6 +41,31 @@ interface Relationship {
   id: string;
   target: string;
 }
+export interface ExportImage {
+  bytes: Uint8Array;
+  mimeType: string;
+}
+interface DocxMedia {
+  fileName: string;
+  relationshipId: string;
+  bytes: Uint8Array;
+  mimeType: string;
+  width: number;
+  height: number;
+}
+interface DocxContext {
+  relationships: Relationship[];
+  images: ReadonlyMap<string, ExportImage>;
+  media: Map<string, DocxMedia>;
+  nextDocPrId: number;
+}
+type DocxParts = {
+  '[Content_Types].xml': string;
+  '_rels/.rels': string;
+  'word/_rels/document.xml.rels': string;
+  'word/styles.xml': string;
+  'word/document.xml': string;
+} & Record<string, string | Uint8Array>;
 export interface SpaceExportFile {
   name: string;
   type: string;
@@ -91,7 +118,10 @@ function inlineRuns(tokens: Token[] | null = []): Run[] {
     } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
       runs.push({ text: '\n' });
     } else if (token.type === 'image') {
-      runs.push({ text: String(token.content || token.attrGet('alt') || '') });
+      const src = String(token.attrGet('src') ?? '');
+      const alt = String(token.content || token.attrGet('alt') || '');
+      if (parseImageAssetReference(src)) runs.push({ image: { src, alt } });
+      else runs.push({ text: alt });
     } else if (token.type === 'link_open') {
       const href = token.attrGet('href');
       runs.push({ marker: 'link', href: href == null ? null : String(href) });
@@ -209,7 +239,102 @@ export function markdownBlocks(source: string): Block[] {
   return blocks;
 }
 
-function runXml(runs: Run[] = [], relationships: Relationship[] = []) {
+function imageSize(bytes: Uint8Array, mimeType: string): { width: number; height: number } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  try {
+    if (mimeType === 'image/png' && bytes.length >= 24)
+      return { width: view.getUint32(16, false), height: view.getUint32(20, false) };
+    if (mimeType === 'image/gif' && bytes.length >= 10)
+      return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+    if (mimeType === 'image/jpeg') {
+      let offset = 2;
+      while (offset + 8 < bytes.length) {
+        if (bytes[offset] !== 0xff) {
+          offset += 1;
+          continue;
+        }
+        while (bytes[offset] === 0xff) offset += 1;
+        const marker = bytes[offset++] ?? 0;
+        if (marker === 0xd8 || marker === 0xd9) continue;
+        const length = view.getUint16(offset, false);
+        if (
+          [0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(
+            marker,
+          ) &&
+          length >= 7
+        )
+          return {
+            width: view.getUint16(offset + 5, false),
+            height: view.getUint16(offset + 3, false),
+          };
+        if (length < 2) break;
+        offset += length;
+      }
+    }
+    if (mimeType === 'image/webp' && bytes.length >= 30) {
+      const chunk = String.fromCharCode(...bytes.subarray(12, 16));
+      const u24 = (offset: number) =>
+        (bytes[offset] ?? 0) | ((bytes[offset + 1] ?? 0) << 8) | ((bytes[offset + 2] ?? 0) << 16);
+      if (chunk === 'VP8X') return { width: 1 + u24(24), height: 1 + u24(27) };
+      if (chunk === 'VP8L' && bytes[20] === 0x2f) {
+        const bits = view.getUint32(21, true);
+        return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >>> 14) & 0x3fff) };
+      }
+      if (chunk === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a)
+        return {
+          width: view.getUint16(26, true) & 0x3fff,
+          height: view.getUint16(28, true) & 0x3fff,
+        };
+    }
+  } catch {
+    /* fall through to a usable default */
+  }
+  return { width: 640, height: 360 };
+}
+
+const docxImageFormats: Record<string, { extension: string; contentType: string }> = {
+  'image/png': { extension: 'png', contentType: 'image/png' },
+  'image/jpeg': { extension: 'jpg', contentType: 'image/jpeg' },
+  'image/gif': { extension: 'gif', contentType: 'image/gif' },
+  'image/webp': { extension: 'webp', contentType: 'image/webp' },
+};
+
+function imageDrawingXml(
+  context: DocxContext,
+  source: string,
+  alt: string,
+  bytes: Uint8Array,
+  mimeType: string,
+): string {
+  const format = docxImageFormats[mimeType];
+  if (!format)
+    throw Object.assign(new Error('Unsupported export image format'), {
+      code: 'IMAGE_UNSUPPORTED',
+      faultDomain: 'core',
+    });
+  let media = context.media.get(source);
+  if (!media) {
+    const number = context.media.size + 1;
+    media = {
+      fileName: `image${number}.${format.extension}`,
+      relationshipId: `rIdImage${number}`,
+      bytes,
+      mimeType,
+      ...imageSize(bytes, mimeType),
+    };
+    context.media.set(source, media);
+  }
+  const docPrId = context.nextDocPrId++;
+  const maxWidth = PAGE_WIDTH * 635;
+  const naturalWidth = Math.max(1, media.width) * 9525;
+  const naturalHeight = Math.max(1, media.height) * 9525;
+  const ratio = Math.min(1, maxWidth / naturalWidth);
+  const width = Math.max(1, Math.round(naturalWidth * ratio));
+  const height = Math.max(1, Math.round(naturalHeight * ratio));
+  return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="${width}" cy="${height}"/><wp:docPr id="${docPrId}" name="Picture ${docPrId}" descr="${xml(alt)}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="image${docPrId}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${media.relationshipId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+}
+
+function runXml(runs: Run[] = [], context: DocxContext) {
   const stack: NonNullable<Run['marker']>[] = [];
   let link: string | null | undefined = null;
   return runs
@@ -224,6 +349,15 @@ function runXml(runs: Run[] = [], relationships: Relationship[] = []) {
           if (index >= 0) stack.splice(index, 1);
         } else stack.push(run.marker);
         return '';
+      }
+      if (run.image) {
+        const image = context.images.get(run.image.src);
+        if (!image)
+          throw Object.assign(new Error('A referenced image is unavailable'), {
+            code: 'IMAGE_MISSING',
+            faultDomain: 'core',
+          });
+        return imageDrawingXml(context, run.image.src, run.image.alt, image.bytes, image.mimeType);
       }
       const properties = [
         stack.includes('strong') ? '<w:b/>' : '',
@@ -242,10 +376,10 @@ function runXml(runs: Run[] = [], relationships: Relationship[] = []) {
         )
         .join('');
       if (link && /^(https?:|mailto:)/i.test(link)) {
-        let id = relationships.find((item) => item.target === link)?.id;
+        let id = context.relationships.find((item) => item.target === link)?.id;
         if (!id) {
-          id = `rId${relationships.length + 1}`;
-          relationships.push({ id, target: link });
+          id = `rId${context.relationships.length + 1}`;
+          context.relationships.push({ id, target: link });
         }
         return `<w:hyperlink r:id="${id}">${content}</w:hyperlink>`;
       }
@@ -257,7 +391,12 @@ function runXml(runs: Run[] = [], relationships: Relationship[] = []) {
 function paragraphXml(
   runs: Run[],
   style = 'Normal',
-  relationships: Relationship[] = [],
+  context: DocxContext = {
+    relationships: [],
+    images: new Map(),
+    media: new Map(),
+    nextDocPrId: 1,
+  },
   options: {
     left?: number;
     hanging?: number;
@@ -280,7 +419,7 @@ function paragraphXml(
   ]
     .filter(Boolean)
     .join('');
-  return `<w:p><w:pPr>${pProperties}</w:pPr>${runXml(runs, relationships)}</w:p>`;
+  return `<w:p><w:pPr>${pProperties}</w:pPr>${runXml(runs, context)}</w:p>`;
 }
 
 function weightedColumnWidths(rows: TableCell[][], columnCount: number) {
@@ -305,7 +444,7 @@ function weightedColumnWidths(rows: TableCell[][], columnCount: number) {
   return widths;
 }
 
-function tableXml(block: Extract<Block, { type: 'table' }>, relationships: Relationship[]) {
+function tableXml(block: Extract<Block, { type: 'table' }>, context: DocxContext) {
   const columnCount = Math.max(1, ...block.rows.map((row) => row.length));
   const widths = weightedColumnWidths(block.rows, columnCount);
   const grid = widths.map((width) => `<w:gridCol w:w="${width}"/>`).join('');
@@ -323,7 +462,7 @@ function tableXml(block: Extract<Block, { type: 'table' }>, relationships: Relat
         const cellParagraph = paragraphXml(
           runs,
           cell.header ? 'TableHeader' : 'TableCell',
-          relationships,
+          context,
           { align: cell.align },
         );
         return `<w:tc><w:tcPr>${properties}</w:tcPr>${cellParagraph}</w:tc>`;
@@ -344,44 +483,60 @@ function stylesXml() {
   return `<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" w:eastAsia="Microsoft YaHei"/><w:sz w:val="22"/><w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="140" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${headings}<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="360"/><w:spacing w:before="80" w:after="160"/></w:pPr><w:rPr><w:color w:val="5B6470"/><w:i/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="180" w:right="180"/><w:spacing w:before="60" w:after="60"/><w:shd w:val="clear" w:color="auto" w:fill="F1F3F5"/></w:pPr><w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:eastAsia="Microsoft YaHei"/><w:sz w:val="19"/><w:color w:val="24292F"/></w:rPr></w:style><w:style w:type="character" w:styleId="InlineCode"><w:name w:val="Inline Code"/><w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo"/><w:shd w:val="clear" w:color="auto" w:fill="F1F3F5"/><w:color w:val="24292F"/><w:sz w:val="19"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="60"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="TableHeader"><w:name w:val="Table Header"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0" w:line="260" w:lineRule="auto"/></w:pPr><w:rPr><w:b/><w:color w:val="243447"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="TableCell"><w:name w:val="Table Cell"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0" w:line="260" w:lineRule="auto"/></w:pPr></w:style></w:styles>`;
 }
 
-export function docxParts(source: string) {
-  const relationships: Relationship[] = [];
+export function docxParts(
+  source: string,
+  images: ReadonlyMap<string, ExportImage> = new Map(),
+): DocxParts {
+  const context: DocxContext = {
+    relationships: [],
+    images,
+    media: new Map(),
+    nextDocPrId: 1,
+  };
   const body = markdownBlocks(source)
     .map((block) => {
       if (block.type === 'heading')
-        return paragraphXml(block.runs, `Heading${block.level}`, relationships);
+        return paragraphXml(block.runs, `Heading${block.level}`, context);
       if (block.type === 'code')
         return block.text
           .replace(/\n$/, '')
           .split('\n')
-          .map((line) => paragraphXml([{ text: line }], 'Code', relationships))
+          .map((line) => paragraphXml([{ text: line }], 'Code', context))
           .join('');
       if (block.type === 'quote')
         return block.paragraphs
-          .map((runs) => paragraphXml(runs, 'Quote', relationships, { borderLeft: 'C8D2DC' }))
+          .map((runs) => paragraphXml(runs, 'Quote', context, { borderLeft: 'C8D2DC' }))
           .join('');
       if (block.type === 'list')
         return block.items
           .map((item) => {
             const indent = 720 * (item.depth + 1);
             const marker = item.ordered ? `${item.number}. ` : '• ';
-            return paragraphXml([{ text: marker }, ...item.runs], 'ListParagraph', relationships, {
+            return paragraphXml([{ text: marker }, ...item.runs], 'ListParagraph', context, {
               left: indent,
             });
           })
           .join('');
-      if (block.type === 'table') return tableXml(block, relationships);
-      return paragraphXml(block.runs, 'Normal', relationships);
+      if (block.type === 'table') return tableXml(block, context);
+      return paragraphXml(block.runs, 'Normal', context);
     })
     .join('');
+  const usedImages = [...context.media.values()];
+  const imageDefaults = new Map<string, string>();
+  const mediaFiles: Record<string, Uint8Array> = {};
+  for (const media of usedImages) {
+    const format = docxImageFormats[media.mimeType]!;
+    imageDefaults.set(format.extension, format.contentType);
+    mediaFiles[`word/media/${media.fileName}`] = media.bytes;
+  }
   return {
-    '[Content_Types].xml':
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
+    '[Content_Types].xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${[...imageDefaults].map(([extension, contentType]) => `<Default Extension="${extension}" ContentType="${contentType}"/>`).join('')}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`,
     '_rels/.rels':
       '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
-    'word/_rels/document.xml.rels': `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${relationships.map((relationship) => `<Relationship Id="${relationship.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xml(relationship.target)}" TargetMode="External"/>`).join('')}</Relationships>`,
+    'word/_rels/document.xml.rels': `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${context.relationships.map((relationship) => `<Relationship Id="${relationship.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xml(relationship.target)}" TargetMode="External"/>`).join('')}${usedImages.map((media) => `<Relationship Id="${media.relationshipId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${xml(media.fileName)}"/>`).join('')}</Relationships>`,
     'word/styles.xml': stylesXml(),
     'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
+    ...mediaFiles,
   };
 }
 
@@ -401,7 +556,10 @@ function crc32(bytes: Uint8Array) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-export function zipStore(files: Record<string, string | Uint8Array>) {
+export function zipStore(
+  files: Record<string, string | Uint8Array>,
+  type = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+) {
   const encoder = new TextEncoder(),
     locals = [],
     centrals = [];
@@ -445,11 +603,9 @@ export function zipStore(files: Record<string, string | Uint8Array>) {
   endView.setUint32(12, centralLength, true);
   endView.setUint32(16, offset, true);
   const parts = [...locals, ...centrals, end].map((bytes) => bytes.slice().buffer as ArrayBuffer);
-  return new Blob(parts, {
-    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  });
+  return new Blob(parts, { type });
 }
 
-export function createDocx(source: string) {
-  return zipStore(docxParts(source));
+export function createDocx(source: string, images?: ReadonlyMap<string, ExportImage>) {
+  return zipStore(docxParts(source, images));
 }

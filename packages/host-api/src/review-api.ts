@@ -1,4 +1,4 @@
-import { documentSummary } from '@cospace/review-core';
+import { documentSummary, encodeAssetBase64 } from '@cospace/review-core';
 import {
   validateReviewApiArgs,
   validateReviewApiResult,
@@ -12,7 +12,18 @@ import type { ReviewKernel } from '@cospace/review-core';
 export type ReviewApiHandler<K extends ReviewApiMethod> = (
   kernel: ReviewKernel,
   args: ReviewApiRequestMap[K],
+  context?: ReviewApiContext,
 ) => ReviewApiResultMap[K] | Promise<ReviewApiResultMap[K]>;
+
+export interface RemoteImageAsset {
+  bytes: Uint8Array;
+  name?: string;
+}
+export type FetchImageAsset = (url: string) => Promise<RemoteImageAsset>;
+export interface ReviewApiContext {
+  /** Host-approved network read used only by an explicit image paste/import. */
+  fetchImageAsset?: FetchImageAsset;
+}
 
 /**
  * A missing or incompatible handler is a compile error. Handlers receive input
@@ -22,6 +33,35 @@ export type ReviewApiHandler<K extends ReviewApiMethod> = (
 export type ReviewApiHandlers = { [K in ReviewApiMethod]: ReviewApiHandler<K> };
 
 const reviewApiHandlers: ReviewApiHandlers = {
+  saveImageAsset: async (kernel, input) =>
+    kernel.saveImageAsset({
+      ...(input.docId === undefined ? {} : { docId: input.docId }),
+      ...(input.name === undefined ? {} : { name: input.name }),
+      dataBase64: input.dataBase64,
+    }),
+  readImageAsset: async (kernel, input) => kernel.readImageAsset(input.id),
+  importImageAsset: async (kernel, input, context) => {
+    if (!context?.fetchImageAsset)
+      throw Object.assign(new Error('Network image import is unavailable'), {
+        code: 'IMAGE_FETCH_UNAVAILABLE',
+        faultDomain: 'edge',
+      });
+    let fetched: Awaited<ReturnType<FetchImageAsset>>;
+    try {
+      fetched = await context.fetchImageAsset(input.url);
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error) throw error;
+      throw Object.assign(new Error('Network image could not be read'), {
+        code: 'IMAGE_FETCH_FAILED',
+        faultDomain: 'external',
+      });
+    }
+    return kernel.saveImageAsset({
+      ...(input.docId === undefined ? {} : { docId: input.docId }),
+      name: input.name ?? fetched.name ?? 'network-image',
+      dataBase64: encodeAssetBase64(fetched.bytes),
+    });
+  },
   listSpaces: async () => [{ id: 'personal', name: 'Space' }],
   listDocuments: async (kernel) => (await kernel.listDocuments()).map(documentSummary),
   getDocumentSummaries: async (kernel) => (await kernel.listDocuments()).map(documentSummary),
@@ -89,10 +129,16 @@ const reviewApiHandlers: ReviewApiHandlers = {
   saveInstructions: async (kernel, input) => kernel.saveInstructions(input),
   deleteDocument: async (kernel, input) => {
     const baseTreeRevision = input.baseTreeRevision ?? (await kernel.readTree()).treeRevision;
-    return validateReviewApiResult(
+    const result = validateReviewApiResult(
       'deleteDocument',
       await kernel.deleteDocument({ ...input, baseTreeRevision }),
     );
+    // The delete is already durable. Asset cleanup is best-effort and must not
+    // report the document deletion as failed when only orphan collection fails.
+    try {
+      await kernel.pruneDocumentImageAssets(input.docId);
+    } catch {}
+    return result;
   },
   decide: async (kernel, input) => {
     const result = await kernel.decide(input);
@@ -165,8 +211,9 @@ export async function dispatchReviewApi<K extends ReviewApiMethod>(
   kernel: ReviewKernel,
   method: K,
   args: ReviewApiRequestMap[K],
+  context?: ReviewApiContext,
 ): Promise<ReviewApiResultMap[K]> {
   const input = validateReviewApiArgs(method, args);
-  const result = await handlerFor(method)(kernel, input);
+  const result = await handlerFor(method)(kernel, input, context);
   return validateReviewApiResult(method, result);
 }

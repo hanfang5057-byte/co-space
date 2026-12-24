@@ -6,10 +6,14 @@ import type {
   TreeTransactionScope,
 } from '@cospace/review-core';
 import {
+  IMAGE_ASSET_META_PREFIX,
+  decodeStoredImageAsset,
+  imageAssetMetaKey,
   assertTreeRevision,
   assertWritableReviewDocument,
   assertWritableReviewTree,
 } from '@cospace/review-core';
+import type { ImageAssetStorage, StoredImageAsset } from '@cospace/review-core';
 import { estimateBackup, exportBackupChunks, exportBackupText } from './backup-export.ts';
 import { restoreBackupParts, restoreBackupText } from './backup-restore.ts';
 import {
@@ -211,6 +215,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   backupByteLimit: number;
   /** How long an upgrade may wait for another connection before failing. */
   openTimeoutMs: number;
+  assets: ImageAssetStorage;
   constructor({
     indexedDB = globalThis.indexedDB,
     onCommit = () => {},
@@ -233,6 +238,12 @@ export class IndexedDbReviewStorage implements ReviewStorage {
         onCommit(change);
       } catch {}
     };
+    this.assets = {
+      putAsset: (asset) => this.#writeAsset(asset),
+      getAsset: (id) => this.#readAsset(id),
+      listAssets: () => this.#listAssets(),
+      deleteAssets: (ids) => this.#deleteAssets(ids),
+    };
   }
   async #open(): Promise<IDBDatabase> {
     let state = pendingOpens.get(this.indexedDB);
@@ -243,6 +254,86 @@ export class IndexedDbReviewStorage implements ReviewStorage {
       pending.waiters.add(waiter);
       armOpenWaiter(pending, waiter);
     });
+  }
+
+  async #readAsset(id: string): Promise<StoredImageAsset | null> {
+    if (!/^[0-9A-Za-z]{16}$/.test(id)) return null;
+    const db = await this.#open();
+    try {
+      const row = await requestValue<{ value?: unknown } | undefined>(
+        db.transaction('meta').objectStore('meta').get(imageAssetMetaKey(id)),
+      );
+      if (row === undefined) return null;
+      const asset = decodeStoredImageAsset(row?.value);
+      if (!asset)
+        throw Object.assign(new Error('Stored image asset is invalid'), {
+          code: 'UNSUPPORTED_SCHEMA',
+          faultDomain: 'core',
+        });
+      return asset;
+    } finally {
+      db.close();
+    }
+  }
+
+  async #listAssets(): Promise<StoredImageAsset[]> {
+    const db = await this.#open();
+    try {
+      const rows = await requestValue<Array<{ key?: unknown; value?: unknown }>>(
+        db.transaction('meta').objectStore('meta').getAll(),
+      );
+      return rows
+        .filter((row) => typeof row.key === 'string' && row.key.startsWith(IMAGE_ASSET_META_PREFIX))
+        .map((row) => {
+          const asset = decodeStoredImageAsset(row.value);
+          if (!asset)
+            throw Object.assign(new Error('Stored image asset is invalid'), {
+              code: 'UNSUPPORTED_SCHEMA',
+              faultDomain: 'core',
+            });
+          return asset;
+        });
+    } finally {
+      db.close();
+    }
+  }
+
+  async #writeAsset(asset: StoredImageAsset): Promise<void> {
+    const checked = decodeStoredImageAsset(asset);
+    if (!checked)
+      throw Object.assign(new Error('Image asset data is invalid'), {
+        code: 'INVALID_INPUT',
+        faultDomain: 'core',
+      });
+    const db = await this.#open();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('meta', 'readwrite');
+        tx.objectStore('meta').put({ key: imageAssetMetaKey(checked.id), value: checked });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async #deleteAssets(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await this.#open();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('meta', 'readwrite');
+        const store = tx.objectStore('meta');
+        for (const id of ids) if (/^[0-9A-Za-z]{16}$/.test(id)) store.delete(imageAssetMetaKey(id));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
   }
   async readDocument(id: string) {
     const db = await this.#open();

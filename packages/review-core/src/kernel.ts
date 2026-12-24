@@ -29,6 +29,15 @@ import { updateCollaborationInstructions } from './collaboration.ts';
 import { assertReviewStorage } from './storage-contract.ts';
 import { requiredAt } from './required-at.ts';
 import { createReviewId } from './id.ts';
+import {
+  MAX_IMAGE_ASSET_BYTES,
+  decodeAssetBase64,
+  encodeAssetBase64,
+  imageAssetInfo,
+  imageAssetName,
+  imageAssetReference,
+  sniffImageMime,
+} from './assets.ts';
 import type {
   CommentInput,
   CreateDocumentInput,
@@ -44,6 +53,12 @@ import type {
   TreeTransactionScope,
   TreeMutationInput,
 } from './model.ts';
+import type {
+  ImageAssetData,
+  ImageAssetInfo,
+  ImageAssetStorage,
+  StoredImageAsset,
+} from './assets.ts';
 
 type StorageResult<Method, Result> = Method extends (...args: never[]) => infer Output
   ? [Extract<Output, Promise<unknown>>] extends [never]
@@ -82,6 +97,81 @@ export class ReviewKernel<TStorage extends ReviewStorage = ReviewStorage> {
     this.storage = assertReviewStorage(storage);
     this.createId = createId;
     this.now = now;
+  }
+
+  private imageAssetStorage(): ImageAssetStorage {
+    const assets = this.storage.assets;
+    if (!assets)
+      throw Object.assign(new Error('Image storage is unavailable'), {
+        code: 'IMAGE_STORAGE_UNAVAILABLE',
+        faultDomain: 'core',
+      });
+    return assets;
+  }
+
+  /** Persist one immutable local image after validating its actual bytes. */
+  async saveImageAsset(input: {
+    docId?: string | null;
+    name?: unknown;
+    dataBase64: string;
+  }): Promise<ImageAssetInfo> {
+    const bytes = decodeAssetBase64(input.dataBase64);
+    if (!bytes || bytes.length === 0)
+      throw Object.assign(new Error('Image bytes are invalid'), {
+        code: 'IMAGE_INVALID',
+        faultDomain: 'core',
+      });
+    if (bytes.length > MAX_IMAGE_ASSET_BYTES)
+      throw Object.assign(new Error('Image is too large'), {
+        code: 'IMAGE_TOO_LARGE',
+        faultDomain: 'core',
+      });
+    const mimeType = sniffImageMime(bytes);
+    if (!mimeType)
+      throw Object.assign(new Error('Unsupported image format'), {
+        code: 'IMAGE_UNSUPPORTED',
+        faultDomain: 'core',
+      });
+    const asset: StoredImageAsset = {
+      id: this.createId(),
+      docId: input.docId ?? null,
+      name: imageAssetName(input.name, mimeType),
+      mimeType,
+      size: bytes.length,
+      createdAt: this.now(),
+      base64: encodeAssetBase64(bytes),
+    };
+    await this.imageAssetStorage().putAsset(asset);
+    return imageAssetInfo(asset);
+  }
+
+  async readImageAsset(id: string): Promise<ImageAssetData | null> {
+    const asset = await this.imageAssetStorage().getAsset(id);
+    return asset ? { ...imageAssetInfo(asset), base64: asset.base64 } : null;
+  }
+
+  async listImageAssets(): Promise<StoredImageAsset[]> {
+    return this.imageAssetStorage().listAssets();
+  }
+
+  async deleteImageAssets(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this.imageAssetStorage().deleteAssets(ids);
+  }
+
+  /** Best-effort cleanup after a document leaves the tree. */
+  async pruneDocumentImageAssets(docId: string): Promise<number> {
+    const owned = (await this.listImageAssets()).filter((asset) => asset.docId === docId);
+    if (owned.length === 0) return 0;
+    const remaining = await this.listDocuments();
+    const unused = owned
+      .filter((asset) => {
+        const reference = imageAssetReference(asset.id, asset.mimeType);
+        return !remaining.some((document) => document.content.includes(reference));
+      })
+      .map((asset) => asset.id);
+    await this.deleteImageAssets(unused);
+    return unused.length;
   }
 
   readDocument(

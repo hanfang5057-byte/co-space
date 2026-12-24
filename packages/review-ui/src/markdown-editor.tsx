@@ -6,6 +6,8 @@ import type { PasteNotice } from './editor-paste.ts';
 import { EditorLink, linkTarget } from './editor-link.tsx';
 import { tableView } from './editor-table.ts';
 import { editorInput, type EditorUpdate } from './editor-input.ts';
+import { imageAssetsPlugin, importImageFiles } from './editor-images.ts';
+import type { ImageAssetClient } from './image-assets.ts';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
@@ -480,6 +482,7 @@ interface MarkdownEditorProps {
   onToolbar?: (toolbar: ToolbarBinding | null) => void;
   t(key: string, vars?: Record<string, string | number>): string;
   readOnly?: boolean;
+  assetImages?: ImageAssetClient | null;
   suggestions?: Suggestion[];
   autoFocus?: boolean;
 }
@@ -494,11 +497,17 @@ export function MarkdownEditor({
   onToolbar,
   t,
   readOnly = false,
+  assetImages = null,
   suggestions = [],
   autoFocus = false,
 }: MarkdownEditorProps) {
   const parserRef = useRef(parseDocumentLink);
   parserRef.current = parseDocumentLink;
+  const assetImagesRef = useRef(assetImages);
+  assetImagesRef.current = assetImages;
+  const viewRef = useRef<EditorView | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [imageError, setImageError] = useState('');
   const [notice, setNotice] = useState<PasteNotice | null>(null);
   useEffect(() => {
     if (!notice) return;
@@ -602,6 +611,13 @@ export function MarkdownEditor({
             ),
           ),
         );
+      builder.editor.use(
+        $prose(() =>
+          imageAssetsPlugin(assetImagesRef.current ?? null, callbacksRef.current.t, (message) =>
+            setImageError(message),
+          ),
+        ),
+      );
       await builder.create();
       created = true;
       if (cancelled) {
@@ -624,6 +640,7 @@ export function MarkdownEditor({
       // The debounced Markdown listener can still be pending on exit.
       // Preserve original bytes for untouched or fully undone documents.
       const view = builder.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
+      viewRef.current = view;
       // ProseMirror installs this one-shot document listener for invisible
       // selections (e.g. table cells). Destroy can precede the next selection
       // change, leaving the detached view retained. Only release our own guard.
@@ -636,6 +653,7 @@ export function MarkdownEditor({
       if (!readOnly)
         setToolbar({
           openLink: () => setTarget(linkTarget(view)),
+          onInsertImage: () => fileInputRef.current?.click(),
           view,
           ctx: builder.editor.ctx,
           subscribe(fn) {
@@ -727,6 +745,7 @@ export function MarkdownEditor({
       ready = false;
       syncRef.current = null;
       if (editorRef.current === builder) editorRef.current = null;
+      viewRef.current = null;
       releaseSelectionGuard?.();
       if (builder && created) void builder.destroy();
     };
@@ -774,6 +793,37 @@ export function MarkdownEditor({
             {t('dialog.close')}
           </button>
         </div>
+      )}
+      {imageError && (
+        <div className="space-paste-notice is-error" role="alert">
+          {imageError}{' '}
+          <button type="button" onClick={() => setImageError('')}>
+            {t('dialog.close')}
+          </button>
+        </div>
+      )}
+      {!readOnly && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []).filter((file) =>
+              file.type.startsWith('image/'),
+            );
+            event.currentTarget.value = '';
+            if (!files.length || !viewRef.current || !assetImagesRef.current) return;
+            void importImageFiles(
+              viewRef.current,
+              files,
+              assetImagesRef.current,
+              callbacksRef.current.t,
+              (message) => setImageError(message),
+            );
+          }}
+        />
       )}
     </>
   );

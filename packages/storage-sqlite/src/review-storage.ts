@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
+  decodeStoredImageAsset,
   assertReviewStorage,
   assertWritableReviewDocument,
   assertWritableReviewTree,
@@ -16,6 +17,7 @@ import type {
   SaveInstructionsInput,
   TreeTransactionScope,
 } from '@cospace/review-core';
+import type { ImageAssetStorage, StoredImageAsset } from '@cospace/review-core';
 import {
   hasKernelRows,
   installKernelRows,
@@ -147,6 +149,7 @@ export class SqliteReviewStorage implements ReviewStorage {
   db: DatabaseSync;
   diagnostics: Diagnostic;
   onCommit: (change: ChangeSet) => void;
+  assets!: ImageAssetStorage;
   constructor(
     databasePath: string,
     {
@@ -221,6 +224,15 @@ export class SqliteReviewStorage implements ReviewStorage {
         });
       }
       readKernelTreeRevision(this.db);
+      this.db.exec(
+        'CREATE TABLE IF NOT EXISTS review_kernel_assets (id TEXT PRIMARY KEY, payload TEXT NOT NULL)',
+      );
+      this.assets = {
+        putAsset: (asset) => this.#writeAsset(asset),
+        getAsset: (id) => this.#readAsset(id),
+        listAssets: () => this.#listAssets(),
+        deleteAssets: (ids) => this.#deleteAssets(ids),
+      };
     } catch (error) {
       this.db.close();
       throw error;
@@ -241,6 +253,60 @@ export class SqliteReviewStorage implements ReviewStorage {
           return fail('UNSUPPORTED_SCHEMA', 'Stored review record is invalid');
         return { id, position, payload };
       });
+  }
+
+  #readAsset(id: string): StoredImageAsset | null {
+    if (!/^[0-9A-Za-z]{16}$/.test(id)) return null;
+    const row = this.db.prepare('SELECT payload FROM review_kernel_assets WHERE id=?').get(id) as
+      { payload?: unknown } | undefined;
+    if (!row) return null;
+    let parsed: unknown;
+    try {
+      parsed = typeof row.payload === 'string' ? JSON.parse(row.payload) : null;
+    } catch {
+      parsed = null;
+    }
+    const asset = decodeStoredImageAsset(parsed);
+    if (!asset) fail('UNSUPPORTED_SCHEMA', 'Stored image asset is invalid');
+    return asset;
+  }
+
+  #listAssets(): StoredImageAsset[] {
+    const rows = this.db
+      .prepare('SELECT payload FROM review_kernel_assets ORDER BY id')
+      .all() as Array<{ payload?: unknown }>;
+    return rows.map((row) => {
+      let parsed: unknown;
+      try {
+        parsed = typeof row.payload === 'string' ? JSON.parse(row.payload) : null;
+      } catch {
+        parsed = null;
+      }
+      const asset = decodeStoredImageAsset(parsed);
+      return asset ?? fail('UNSUPPORTED_SCHEMA', 'Stored image asset is invalid');
+    });
+  }
+
+  #writeAsset(asset: StoredImageAsset): void {
+    const checked = decodeStoredImageAsset(asset);
+    if (!checked) return fail('INVALID_INPUT', 'Image asset data is invalid');
+    this.db
+      .prepare('INSERT OR REPLACE INTO review_kernel_assets(id,payload) VALUES(?,?)')
+      .run(checked.id, JSON.stringify(checked));
+  }
+
+  #deleteAssets(ids: string[]): void {
+    const statement = this.db.prepare('DELETE FROM review_kernel_assets WHERE id=?');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const id of ids) if (/^[0-9A-Za-z]{16}$/.test(id)) statement.run(id);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {}
+      throw error;
+    }
   }
 
   #document(row: { id: string; payload: unknown }): ReviewDocument {

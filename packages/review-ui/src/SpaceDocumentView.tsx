@@ -1,5 +1,6 @@
 import { DraftOptions } from './DraftOptions.tsx';
 import { useContext, useEffect, useRef, useState } from 'react';
+import { ListTree } from 'lucide-react';
 import { DraftGuardContext } from './service-context.ts';
 import { useCurrentUser } from './current-user.ts';
 import { supportsCapability } from '../../adapter-contract/src/index.ts';
@@ -116,6 +117,8 @@ export function SpaceDocumentView({
     return () => clearTimeout(timer);
   }, [draftCopyState]);
   const [retrying, setRetrying] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const outlineButtonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     setCompareOpen(false);
     setConfirmLoadOpen(false);
@@ -124,6 +127,7 @@ export function SpaceDocumentView({
     setLoadLatestError('');
     setDraftCopyState('');
     setRetrying(false);
+    setOutlineOpen(false);
   }, [docId]);
   const draftText = () =>
     review.editorRef.current?.getMarkdown?.() ??
@@ -296,6 +300,18 @@ export function SpaceDocumentView({
           review.doc ? (
             <>
               {' '}
+              <button
+                ref={outlineButtonRef}
+                type="button"
+                className={`space-outline-toggle${outlineOpen ? ' is-active' : ''}`}
+                aria-label={t('outline.toggle')}
+                aria-expanded={outlineOpen}
+                title={t('outline.title')}
+                onClick={() => setOutlineOpen((open) => !open)}
+              >
+                <ListTree size={15} aria-hidden="true" />
+                <span>{t('outline.title')}</span>
+              </button>
               <ModeSwitch
                 review={review}
                 busy={busy}
@@ -333,6 +349,11 @@ export function SpaceDocumentView({
             adapter={adapter}
             t={t}
             dockEditorToolbar
+            outlineOpen={outlineOpen}
+            onOutlineClose={() => {
+              setOutlineOpen(false);
+              outlineButtonRef.current?.focus();
+            }}
           />
         </main>
       )}

@@ -1745,6 +1745,96 @@
     "name": "review_format_listFallback",
     "placeholders": []
   },
+  "review.stats.title": {
+    "name": "review_stats_title",
+    "placeholders": []
+  },
+  "review.stats.toggle": {
+    "name": "review_stats_toggle",
+    "placeholders": [
+      "count"
+    ]
+  },
+  "review.stats.draft": {
+    "name": "review_stats_draft",
+    "placeholders": []
+  },
+  "review.stats.live": {
+    "name": "review_stats_live",
+    "placeholders": []
+  },
+  "review.stats.chinese": {
+    "name": "review_stats_chinese",
+    "placeholders": []
+  },
+  "review.stats.latin": {
+    "name": "review_stats_latin",
+    "placeholders": []
+  },
+  "review.stats.unit": {
+    "name": "review_stats_unit",
+    "placeholders": []
+  },
+  "review.stats.note": {
+    "name": "review_stats_note",
+    "placeholders": []
+  },
+  "review.outline.title": {
+    "name": "review_outline_title",
+    "placeholders": []
+  },
+  "review.outline.toggle": {
+    "name": "review_outline_toggle",
+    "placeholders": []
+  },
+  "review.outline.close": {
+    "name": "review_outline_close",
+    "placeholders": []
+  },
+  "review.outline.empty": {
+    "name": "review_outline_empty",
+    "placeholders": []
+  },
+  "review.outline.hint": {
+    "name": "review_outline_hint",
+    "placeholders": []
+  },
+  "review.image.insert": {
+    "name": "review_image_insert",
+    "placeholders": []
+  },
+  "review.image.delete": {
+    "name": "review_image_delete",
+    "placeholders": []
+  },
+  "review.image.unavailable": {
+    "name": "review_image_unavailable",
+    "placeholders": []
+  },
+  "review.image.errorUnsupported": {
+    "name": "review_image_errorUnsupported",
+    "placeholders": []
+  },
+  "review.image.errorTooLarge": {
+    "name": "review_image_errorTooLarge",
+    "placeholders": []
+  },
+  "review.image.errorInvalid": {
+    "name": "review_image_errorInvalid",
+    "placeholders": []
+  },
+  "review.image.errorFetchFailed": {
+    "name": "review_image_errorFetchFailed",
+    "placeholders": []
+  },
+  "review.image.errorFetchUnavailable": {
+    "name": "review_image_errorFetchUnavailable",
+    "placeholders": []
+  },
+  "review.image.errorStorageUnavailable": {
+    "name": "review_image_errorStorageUnavailable",
+    "placeholders": []
+  },
   "extension.name": {
     "name": "extension_name",
     "placeholders": []

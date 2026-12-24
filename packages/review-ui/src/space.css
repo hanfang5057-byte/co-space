@@ -1057,6 +1057,223 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-link-editor form { gap:16px; }
 .space-link-editor input { min-width:0; padding:8px; border-radius:6px; border:1px solid var(--cospace-border); color:inherit; background:var(--cospace-surface-raised); }
 .space-preview-top,.space-sidebar-toolbar { position:relative; }
+
+/* Document reading aids: an on-demand outline in the margin and a persistent
+   count footer. Both derive from the visible Markdown and never rewrite it. */
+.space-app .space-outline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  block-size: 32px;
+  min-block-size: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--cospace-border);
+  border-radius: 999px;
+  background: var(--cospace-surface-raised);
+  color: var(--cospace-text-primary);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.space-app .space-outline-toggle:hover { border-color: var(--cospace-border-strong); }
+.space-app .space-outline-toggle.is-active {
+  border-color: color-mix(in srgb, var(--cospace-accent) 38%, var(--cospace-border));
+  background: color-mix(in srgb, var(--cospace-accent) 9%, var(--cospace-surface-raised));
+  color: var(--cospace-accent);
+}
+.space-outline-rail {
+  position: sticky;
+  inset-block-start: 18px;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  inline-size: 280px;
+  max-block-size: min(720px, calc(100dvh - 176px));
+  overflow: hidden;
+  border: 1px solid var(--cospace-border);
+  border-radius: var(--cospace-radius-card);
+  background: var(--cospace-surface-raised);
+  box-shadow: 0 16px 38px -30px color-mix(in srgb, var(--cospace-shadow) 55%, transparent);
+}
+.space-outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 10px 8px 14px;
+  border-block-end: 1px solid var(--cospace-border);
+}
+.space-outline-head h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--cospace-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.space-app .space-outline-close {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  min-block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--cospace-text-secondary);
+}
+.space-app .space-outline-close:hover { background: var(--cospace-surface-rail); }
+.space-outline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-block-size: 0;
+  padding: 8px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.space-app .space-outline-item {
+  position: relative;
+  display: block;
+  flex: none;
+  inline-size: 100%;
+  min-block-size: 28px;
+  padding: 5px 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--cospace-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.space-app .space-outline-item:hover { background: var(--cospace-surface-rail); color: var(--cospace-text-primary); }
+.space-app .space-outline-item.is-level-1 { color: var(--cospace-text-primary); font-size: 12.5px; font-weight: 600; }
+.space-app .space-outline-item.is-level-2 { padding-inline-start: 22px; font-weight: 500; }
+.space-app .space-outline-item.is-level-3 { padding-inline-start: 36px; }
+.space-app .space-outline-item.is-level-4,
+.space-app .space-outline-item.is-level-5,
+.space-app .space-outline-item.is-level-6 { padding-inline-start: 50px; font-size: 11px; }
+.space-app .space-outline-item.is-level-5 { padding-inline-start: 60px; }
+.space-app .space-outline-item.is-level-6 { padding-inline-start: 70px; }
+.space-app .space-outline-item.is-active {
+  background: color-mix(in srgb, var(--cospace-accent) 10%, transparent);
+  color: var(--cospace-accent);
+  font-weight: 600;
+}
+.space-app .space-outline-item.is-active::before {
+  position: absolute;
+  inset-block: 7px;
+  inset-inline-start: 0;
+  inline-size: 2px;
+  border-radius: 2px;
+  background: var(--cospace-accent);
+  content: "";
+}
+.space-outline-empty { margin: 0; padding: 16px 14px; color: var(--cospace-text-secondary); font-size: 12px; line-height: 1.65; }
+.space-outline-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: auto 0 0;
+  padding: 10px 14px 12px;
+  border-block-start: 1px solid var(--cospace-border);
+  color: var(--cospace-text-secondary);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.space-doc-status {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-block-size: 36px;
+  padding: 4px 18px;
+  border-block-start: 1px solid var(--cospace-border);
+  background: var(--cospace-surface-rail);
+  color: var(--cospace-text-secondary);
+  font-size: 10.5px;
+}
+.space-doc-status-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.space-doc-wordcount { position: relative; flex: none; }
+.space-app .space-wordcount-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  block-size: 26px;
+  min-block-size: 26px;
+  margin: 0;
+  padding: 0 9px;
+  border: 1px solid var(--cospace-border-strong);
+  border-radius: 7px;
+  background: var(--cospace-surface-raised);
+  color: var(--cospace-text-primary);
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.space-app .space-wordcount-trigger strong { font-variant-numeric: tabular-nums; font-weight: 600; }
+.space-app .space-wordcount-trigger.is-active {
+  border-color: color-mix(in srgb, var(--cospace-accent) 42%, var(--cospace-border));
+  background: color-mix(in srgb, var(--cospace-accent) 9%, var(--cospace-surface-raised));
+  color: var(--cospace-accent);
+}
+.space-wordcount-pop {
+  position: absolute;
+  inset-block-end: calc(100% + 9px);
+  inset-inline-end: 0;
+  z-index: 35;
+  inline-size: min(336px, calc(100vw - 28px));
+  padding: 16px 18px 15px;
+  border: 1px solid var(--cospace-border-strong);
+  border-radius: var(--cospace-radius-dialog);
+  background: var(--cospace-surface-raised);
+  color: var(--cospace-text-primary);
+  box-shadow: 0 18px 46px -20px color-mix(in srgb, var(--cospace-shadow) 44%, transparent), 0 3px 8px color-mix(in srgb, var(--cospace-shadow) 10%, transparent);
+  white-space: normal;
+}
+.space-wordcount-kicker { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--cospace-text-secondary); font-size: 10.5px; }
+.space-wordcount-kicker .is-live { color: var(--cospace-success); }
+.space-wordcount-total { display: flex; align-items: baseline; gap: 7px; margin: 5px 0 12px; }
+.space-wordcount-total strong { font-family: var(--cospace-font-display); font-size: 36px; font-weight: 400; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.space-wordcount-total span { color: var(--cospace-text-secondary); font-size: 13px; }
+.space-wordcount-breakdown { display: flex; flex-direction: column; gap: 7px; padding: 11px 12px; border: 1px solid var(--cospace-border); border-radius: 9px; background: var(--cospace-surface-rail); }
+.space-wordcount-breakdown > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--cospace-text-secondary); font-size: 11.5px; }
+.space-wordcount-breakdown span { display: inline-flex; align-items: center; gap: 6px; }
+.space-wordcount-breakdown i { display: inline-block; inline-size: 5px; block-size: 5px; border-radius: 50%; background: var(--cospace-accent); }
+.space-wordcount-breakdown > div + div i { background: var(--cospace-suggestion); }
+.space-wordcount-breakdown b { color: var(--cospace-text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.space-wordcount-pop p { margin: 12px 0 0; color: var(--cospace-text-secondary); font-size: 10.5px; line-height: 1.7; }
+@container space-app (max-width: 1101px) {
+  .space-app .space-outline-rail {
+    position: fixed;
+    inset-block: 64px 44px;
+    inset-inline-end: 16px;
+    z-index: 45;
+    inline-size: min(300px, calc(100vw - 32px));
+    max-block-size: none;
+    box-shadow: 0 22px 48px -18px color-mix(in srgb, var(--cospace-shadow) 50%, transparent);
+  }
+}
+@container space-app (max-width: 760px) {
+  .space-doc-status { padding-inline: 12px; }
+  .space-doc-status-note { display: none; }
+  .space-doc-wordcount { margin-inline-start: auto; }
+  .space-app .space-outline-toggle span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .space-outline-rail,
+  .space-wordcount-pop { scroll-behavior: auto; }
+}
 .space-app .space-save-trigger,.space-save-heading button { display:grid; place-items:center; flex:none; inline-size:24px; min-block-size:28px; padding:0; border:0; background:transparent; color:var(--cospace-text-secondary); border-radius:6px; cursor:pointer; }
 .space-save-trigger:is(:hover,[aria-expanded=true]),.space-save-heading button:hover { background:var(--cospace-surface-canvas); color:var(--cospace-text-primary); }
 .space-save-popover { position:absolute; inset-block-start:100%; inset-inline-end:12px; z-index:12; inline-size:min(368px,calc(100% - 24px)); max-block-size:65dvh; overflow:auto; border:1px solid var(--cospace-border); border-radius:12px; box-sizing:border-box; background:var(--cospace-surface-raised); color:var(--cospace-text-primary); box-shadow:0 6px 22px color-mix(in srgb,var(--cospace-shadow) 18%,transparent); }
@@ -1080,3 +1297,77 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-drop-marker { background:var(--cospace-accent); pointer-events:none; }
 .space-milkdown-root .ProseMirror .selectedCell { position:relative; }
 .space-milkdown-root .ProseMirror .selectedCell::after { content:""; position:absolute; inset:0; pointer-events:none; background:color-mix(in srgb,var(--cospace-accent) 14%,transparent); }
+
+/* Local images inside the Milkdown tree. The ProseMirror node only stores the
+   durable assets/<id>.<ext> reference; the visible src is a temporary URL. */
+.space-asset-image {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+  margin: 18px 0;
+  padding: 3px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  line-height: 0;
+}
+.space-asset-image img {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  max-inline-size: 100%;
+  border: 1px solid var(--cospace-border);
+  border-radius: 7px;
+  background: var(--cospace-surface-rail);
+}
+.space-asset-image.is-selected { border-color: var(--cospace-accent); }
+.space-asset-image.is-loading img { min-block-size: 120px; }
+.space-asset-image.is-unavailable img { display: none; }
+.space-asset-image.is-unavailable::before {
+  display: grid;
+  place-items: center;
+  min-block-size: 96px;
+  padding: 12px;
+  border: 1px dashed var(--cospace-border-strong);
+  border-radius: 7px;
+  background: var(--cospace-surface-rail);
+  color: var(--cospace-text-secondary);
+  content: attr(data-unavailable);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.space-app .space-asset-image-delete {
+  position: absolute;
+  inset-block-start: -34px;
+  inset-inline-start: 0;
+  display: none;
+  align-items: center;
+  gap: 5px;
+  block-size: 28px;
+  min-block-size: 28px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--cospace-danger) 38%, var(--cospace-border));
+  border-radius: 7px;
+  background: var(--cospace-surface-raised);
+  color: var(--cospace-danger);
+  font-size: 11px;
+  line-height: 1;
+  box-shadow: 0 6px 16px -10px color-mix(in srgb, var(--cospace-shadow) 45%, transparent);
+}
+.space-app .space-asset-image.is-selected .space-asset-image-delete { display: inline-flex; }
+.space-image-placeholder {
+  display: block;
+  min-block-size: 90px;
+  margin: 18px 0;
+  padding: 16px;
+  border: 1px dashed var(--cospace-border-strong);
+  border-radius: 8px;
+  background: var(--cospace-surface-rail);
+  color: var(--cospace-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.space-paste-notice.is-error { border-color: color-mix(in srgb, var(--cospace-danger) 38%, var(--cospace-border)); color: var(--cospace-danger); }
+@media (prefers-reduced-motion: reduce) {
+  .space-asset-image { scroll-behavior: auto; }
+}

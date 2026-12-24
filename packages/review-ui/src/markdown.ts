@@ -1,4 +1,5 @@
 import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
+import { parseImageAssetReference } from '@cospace/adapter-contract';
 import MarkdownIt from 'markdown-it';
 import type { Env, MarkdownItOptions, Token } from 'markdown-it';
 import type {
@@ -21,6 +22,7 @@ export {
 
 type MarkdownRenderEnv = Env & {
   parseDocumentLink?: DocumentLinkParser;
+  assetUrls?: Readonly<Record<string, string>>;
   suggestions?: MarkdownSuggestion[];
   sourceOffset?: number;
   projection?: ReviewProjection;
@@ -111,6 +113,21 @@ const htmlEscapes: Record<string, string> = {
 
 const escapeHtml = (value: unknown) =>
   String(value).replace(/[&<>"]/g, (character) => htmlEscapes[character] ?? character);
+
+const defaultImageRenderer = markdown.renderer.rules.image!;
+markdown.renderer.rules.image = (tokens, index, options, env, self) => {
+  const token = requiredAt(tokens, index);
+  const src = token.attrGet('src');
+  if (typeof src === 'string' && parseImageAssetReference(src)) {
+    const resolved = (env as MarkdownRenderEnv | undefined)?.assetUrls?.[src];
+    if (!resolved) {
+      const alt = String(token.content || '').trim();
+      return `<span class="space-image-placeholder" role="img" aria-label="${escapeHtml(alt)}">${escapeHtml(alt)}</span>`;
+    }
+    token.attrSet('src', resolved);
+  }
+  return defaultImageRenderer(tokens, index, options, env, self);
+};
 
 const inlineMarkdown = (value: string) =>
   markdown.renderInline(String(value)).replace(/\n/g, '<br>');
@@ -802,6 +819,7 @@ export function renderMarkdown(
   source: string,
   suggestions: MarkdownSuggestion[] = [],
   parseDocumentLink?: MarkdownRenderEnv['parseDocumentLink'],
+  assetUrls?: Readonly<Record<string, string>>,
 ): string {
   const active = suggestions.filter(
     (item) => item.status === 'pending' || item.status === 'conflicted',
@@ -814,6 +832,7 @@ export function renderMarkdown(
     return markdown.renderer.render(tokens, markdown.options, {
       suggestions: active,
       parseDocumentLink,
+      assetUrls,
     });
   }
   const projection = createReviewProjection(source, active);
@@ -825,6 +844,7 @@ export function renderMarkdown(
     return markdown.renderer.render(tokens, markdown.options, {
       suggestions: active,
       parseDocumentLink,
+      assetUrls,
     });
   }
   const tokens = markdown.parse(projection.source, {});
@@ -833,6 +853,7 @@ export function renderMarkdown(
   placeProjectionFallbacks(tokens, projection);
   const env: ProjectionRenderEnv = {
     parseDocumentLink,
+    assetUrls,
     projection,
     deletedEdits: new Set<string>(),
     insertedEdits: new Set<string>(),

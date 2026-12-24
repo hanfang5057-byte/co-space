@@ -1,6 +1,13 @@
 import { dispatchReviewApi } from './review-api.ts';
 export { dispatchReviewApi } from './review-api.ts';
 export type { ReviewApiHandler, ReviewApiHandlers } from './review-api.ts';
+export {
+  fetchRemoteImageAsset,
+  fetchRemoteImageAssetForHost,
+  isUnsafeImageHost,
+} from './remote-image.ts';
+import { fetchRemoteImageAssetForHost } from './remote-image.ts';
+import type { FetchImageAsset } from './review-api.ts';
 import { assertReviewHostMethod, validateReviewApiArgs } from '@cospace/adapter-contract';
 import { commentProcessingPrompt } from '@cospace/adapter-contract/prompts';
 import { createId } from '@cospace/id';
@@ -53,6 +60,7 @@ interface HostApiOptions {
     created?: boolean;
     workspace?: { workspaceId?: string | null; title?: string | null; path?: string | null };
   }>;
+  fetchImageAsset?: FetchImageAsset;
   kernel: ReviewKernel;
 }
 export interface HostApiDispatch {
@@ -118,7 +126,13 @@ function parseHostArgs(value: unknown): HostDispatchArgs {
 }
 
 /** Host-facing façade. All mutations share the document store used by the agent tools. */
-export function createHostApi({ prompt, getUser, resolveTarget, kernel }: HostApiOptions) {
+export function createHostApi({
+  prompt,
+  getUser,
+  resolveTarget,
+  fetchImageAsset = fetchRemoteImageAssetForHost,
+  kernel,
+}: HostApiOptions) {
   if (!kernel) throw new TypeError('Host API requires the shared ReviewKernel');
   const review = kernel;
   // Requests that are still running, keyed by operation identity. A retry that
@@ -266,7 +280,7 @@ export function createHostApi({ prompt, getUser, resolveTarget, kernel }: HostAp
       }
       default: {
         const input = validateReviewApiArgs(hostMethod, args ?? {});
-        return dispatchReviewApi(review, hostMethod, input);
+        return dispatchReviewApi(review, hostMethod, input, { fetchImageAsset });
       }
     }
   };

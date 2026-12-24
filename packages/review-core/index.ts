@@ -37,6 +37,27 @@ export {
   syncDocumentTitle,
 } from './src/documents.ts';
 export { updateCollaborationInstructions } from './src/collaboration.ts';
+export {
+  IMAGE_ASSET_MIME_TYPES,
+  IMAGE_ASSET_META_PREFIX,
+  MAX_IMAGE_ASSET_BYTES,
+  decodeAssetBase64,
+  decodeStoredImageAsset,
+  encodeAssetBase64,
+  imageAssetInfo,
+  imageAssetMetaKey,
+  imageAssetName,
+  imageAssetReference,
+  parseImageAssetReference,
+  sniffImageMime,
+} from './src/assets.ts';
+export type {
+  ImageAssetData,
+  ImageAssetInfo,
+  ImageAssetMimeType,
+  ImageAssetStorage,
+  StoredImageAsset,
+} from './src/assets.ts';
 export { ReviewKernel } from './src/kernel.ts';
 export { REVIEW_STORAGE_CONTRACT, assertReviewStorage } from './src/storage-contract.ts';
 export {

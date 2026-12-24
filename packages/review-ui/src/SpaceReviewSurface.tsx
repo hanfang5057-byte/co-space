@@ -7,6 +7,13 @@ import { EditorFloats } from './EditorFloats.tsx';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { MarkdownEditor } from './markdown-editor.tsx';
 import { MarkdownReview } from './MarkdownReview.tsx';
+import { DocumentOutline } from './DocumentOutline.tsx';
+import { DocumentWordCount } from './DocumentWordCount.tsx';
+import { extractDocumentOutline } from './document-outline.ts';
+import type { DocumentOutlineHeading } from './document-outline.ts';
+import { countDocumentWords } from './document-stats.ts';
+import { ImageAssetClient, prefetchImageAssets } from './image-assets.ts';
+import { collectImageAssetReferences } from './markdown-images.ts';
 import { measureAnnotationRail } from './annotation-layout.ts';
 import type { AnnotationItem, RailLayout, RectBox } from './annotation-layout.ts';
 import {
@@ -35,6 +42,8 @@ interface ReviewSurfaceProps {
   t?: Translator;
   dockEditorToolbar?: boolean;
   readOnly?: boolean;
+  outlineOpen?: boolean;
+  onOutlineClose?: () => void;
 }
 
 /**
@@ -51,6 +60,8 @@ export function SpaceReviewSurface({
   t = defaultT,
   dockEditorToolbar = false,
   readOnly = false,
+  outlineOpen = false,
+  onOutlineClose = () => {},
 }: ReviewSurfaceProps) {
   const [composerOpen, setComposerOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -72,6 +83,8 @@ export function SpaceReviewSurface({
     height: 0,
     minHeight: 0,
   });
+  const [activeHeadingIndex, setActiveHeadingIndex] = useState(-1);
+  const [assetVersion, setAssetVersion] = useState(0);
   const commentFieldId = useId(),
     commentTitleId = useId(),
     commentHintId = useId(),
@@ -123,6 +136,92 @@ export function SpaceReviewSurface({
     editorRef,
     markEditDirty,
   } = review;
+  // The draft content is the controller's live copy; the accepted body is the
+  // only source for review mode. Both reading aids derive from that one value.
+  const visibleMarkdown = editing
+    ? (editInitialContent ?? doc?.content ?? '')
+    : (doc?.content ?? '');
+  const wordCount = useMemo(() => countDocumentWords(visibleMarkdown), [visibleMarkdown]);
+  const outlineHeadings = useMemo(() => extractDocumentOutline(visibleMarkdown), [visibleMarkdown]);
+  const imageAssets = useMemo(
+    () =>
+      adapter?.reviewApi ? new ImageAssetClient(adapter.reviewApi.request, doc?.id ?? null) : null,
+    [adapter?.reviewApi, doc?.id],
+  );
+  const assetReferences = useMemo(
+    () => collectImageAssetReferences(visibleMarkdown),
+    [visibleMarkdown],
+  );
+  useEffect(() => () => imageAssets?.dispose(), [imageAssets]);
+  useEffect(() => {
+    if (!imageAssets) return;
+    const missing = assetReferences.filter((reference) => !imageAssets.urlFor(reference));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void prefetchImageAssets(imageAssets, missing).then(() => {
+      if (!cancelled) setAssetVersion((version) => version + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [assetReferences, imageAssets]);
+  const assetUrls = useMemo(() => {
+    const urls: Record<string, string> = {};
+    if (!imageAssets) return urls;
+    for (const reference of assetReferences) {
+      const url = imageAssets.urlFor(reference);
+      if (url) urls[reference] = url;
+    }
+    return urls;
+  }, [assetReferences, imageAssets, assetVersion]);
+  const jumpToHeading = (heading: DocumentOutlineHeading) => {
+    const scroller = scrollRef.current;
+    const element =
+      surface.current?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')[heading.index];
+    if (!scroller || !element) return;
+    const reduceMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const top =
+      scroller.scrollTop +
+      element.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top -
+      120;
+    scroller.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? 'auto' : 'smooth' });
+    setActiveHeadingIndex(heading.index);
+  };
+  useEffect(() => {
+    if (!outlineOpen) return;
+    const scroller = scrollRef.current;
+    const surfaceElement = surface.current;
+    if (!scroller || !surfaceElement) return;
+    const update = () => {
+      const headings = Array.from(
+        surfaceElement.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6'),
+      );
+      if (headings.length === 0) {
+        setActiveHeadingIndex(-1);
+        return;
+      }
+      const threshold = scroller.getBoundingClientRect().top + 160;
+      let active = 0;
+      for (let index = 0; index < headings.length; index += 1) {
+        if (headings[index]!.getBoundingClientRect().top <= threshold) active = index;
+        else break;
+      }
+      setActiveHeadingIndex((previous) => (previous === active ? previous : active));
+    };
+    update();
+    scroller.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
+    observer?.observe(surfaceElement);
+    return () => {
+      scroller.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      observer?.disconnect();
+    };
+  }, [outlineOpen, editing, outlineHeadings, resizeTick, surface]);
   const restoreModeScroll = () => {
     const snapshot = modeScrollPositions.current;
     modeScrollPositions.current = null;
@@ -254,7 +353,7 @@ export function SpaceReviewSurface({
   // first line. The same DOM ranges drive the text highlights, connector dots
   // and SVG paths, so all three stay in sync with the Markdown source.
   useLayoutEffect(() => {
-    if (!hasAnnotations || !doc) {
+    if (!hasAnnotations || !doc || outlineOpen) {
       setLayout((previous) =>
         previous.height === 0 &&
         !previous.lines.length &&
@@ -294,6 +393,7 @@ export function SpaceReviewSurface({
     });
   }, [
     hasAnnotations,
+    outlineOpen,
     items,
     suggestions,
     liveComments,
@@ -639,155 +739,122 @@ export function SpaceReviewSurface({
       ? { left: fabPosition.left, top: fabPosition.top }
       : null;
   return (
-    <section
-      className={`space-paper-wrap${editing ? ' is-editing' : ''}`}
-      aria-label={t('paper.aria')}
-      ref={scrollRef}
-    >
-      {editing && dockEditorToolbar && (
-        <div className="space-editor-toolbar-host">
-          {toolbar && <EditorToolbar {...toolbar} t={t} />}
-        </div>
-      )}
-      <div
-        className={`space-doc-stage${hasAnnotations ? ' has-annotations' : ''}`}
-        ref={stageRef}
-        style={{ zoom }}
+    <>
+      <section
+        className={`space-paper-wrap${editing ? ' is-editing' : ''}`}
+        aria-label={t('paper.aria')}
+        ref={scrollRef}
       >
+        {editing && dockEditorToolbar && (
+          <div className="space-editor-toolbar-host">
+            {toolbar && <EditorToolbar {...toolbar} t={t} />}
+          </div>
+        )}
         <div
-          ref={surface}
-          onClickCapture={handleMarkdownLinkClick}
-          onAuxClickCapture={handleMarkdownLinkClick}
-          onPointerMove={editing ? undefined : trackHover}
-          onPointerLeave={closeHover}
-          className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/, '').trim() ? '' : ' is-empty'}`}
-          tabIndex={-1}
+          className={`space-doc-stage${outlineOpen || hasAnnotations ? ' has-annotations' : ''}`}
+          ref={stageRef}
+          style={{ zoom }}
         >
-          {editing ? (
-            <MarkdownEditor
-              key={review.editorKey}
-              parseDocumentLink={adapter?.navigation?.parseDocumentLink}
-              onInputPending={review.onInputPending}
-              markdown={editInitialContent ?? doc.content}
-              onToolbar={dockEditorToolbar ? setToolbar : undefined}
-              editorRef={editorRef}
-              onChange={(markdown) => markEditDirty(markdown)}
-              onEditorReady={dockEditorToolbar ? undefined : restoreModeScroll}
+          <div
+            ref={surface}
+            onClickCapture={handleMarkdownLinkClick}
+            onAuxClickCapture={handleMarkdownLinkClick}
+            onPointerMove={editing ? undefined : trackHover}
+            onPointerLeave={closeHover}
+            className={`space-paper${doc.content.replace(/^# [^\r\n]*(?:\r?\n)+/, '').trim() ? '' : ' is-empty'}`}
+            tabIndex={-1}
+          >
+            {editing ? (
+              <MarkdownEditor
+                key={review.editorKey}
+                parseDocumentLink={adapter?.navigation?.parseDocumentLink}
+                onInputPending={review.onInputPending}
+                markdown={editInitialContent ?? doc.content}
+                onToolbar={dockEditorToolbar ? setToolbar : undefined}
+                editorRef={editorRef}
+                onChange={(markdown) => markEditDirty(markdown)}
+                onEditorReady={dockEditorToolbar ? undefined : restoreModeScroll}
+                assetImages={imageAssets}
+                t={t}
+                autoFocus={review.autoFocus}
+              />
+            ) : (
+              <MarkdownReview
+                key="review"
+                parseDocumentLink={adapter?.navigation?.parseDocumentLink}
+                markdown={doc.content}
+                suggestions={suggestions}
+                assetUrls={assetUrls}
+                label={t('edit.contentLabel')}
+                onRendered={() => setResizeTick((tick) => tick + 1)}
+                onReady={restoreModeScroll}
+              />
+            )}
+          </div>
+          <div className="space-anchor-layer" aria-hidden="true">
+            {layout.highlights?.map((highlight) => (
+              <span
+                key={highlight.key}
+                className={`space-anchor-rect is-${highlight.kind} is-${highlight.tone || highlight.kind}${highlight.deleted ? ' is-deleted' : ''}${highlight.active ? ' is-active' : ''}${highlight.caret ? ' is-caret' : ''}${highlight.outline ? ' is-outline' : ''}`}
+                style={{
+                  left: highlight.left,
+                  top: highlight.top,
+                  width: highlight.width,
+                  height: highlight.height,
+                }}
+              />
+            ))}
+          </div>
+          {outlineOpen && (
+            <DocumentOutline
+              headings={outlineHeadings}
+              activeIndex={activeHeadingIndex}
+              onJump={jumpToHeading}
+              onClose={onOutlineClose}
               t={t}
-              autoFocus={review.autoFocus}
-            />
-          ) : (
-            <MarkdownReview
-              key="review"
-              parseDocumentLink={adapter?.navigation?.parseDocumentLink}
-              markdown={doc.content}
-              suggestions={suggestions}
-              label={t('edit.contentLabel')}
-              onRendered={() => setResizeTick((tick) => tick + 1)}
-              onReady={restoreModeScroll}
             />
           )}
-        </div>
-        <div className="space-anchor-layer" aria-hidden="true">
-          {layout.highlights?.map((highlight) => (
-            <span
-              key={highlight.key}
-              className={`space-anchor-rect is-${highlight.kind} is-${highlight.tone || highlight.kind}${highlight.deleted ? ' is-deleted' : ''}${highlight.active ? ' is-active' : ''}${highlight.caret ? ' is-caret' : ''}${highlight.outline ? ' is-outline' : ''}`}
-              style={{
-                left: highlight.left,
-                top: highlight.top,
-                width: highlight.width,
-                height: highlight.height,
-              }}
-            />
-          ))}
-        </div>
-        {hasAnnotations && (
-          <aside
-            className="space-comment-rail"
-            ref={railRef}
-            aria-label={t('annotations.title')}
-            style={{ minHeight: layout.minHeight || undefined }}
-          >
-            <div className="space-comment-spacer" style={{ height: layout.height || 0 }} />
-            <div className="space-comment-balloons is-positioned">
-              {suggestionItems.map((annotation) => (
-                <SuggestionBalloon
-                  key={annotation.key}
-                  item={annotation.item}
-                  active={active === annotation.item.id}
-                  busy={busy}
-                  t={t}
-                  onActivate={() => activateSuggestion(annotation.item.id)}
-                  readOnly={readOnly}
-                  onDecide={(decision) => decide(annotation.item.id, decision)}
-                  onPointerEnter={keepHover}
-                  onPointerLeave={closeHover}
-                  setRef={(id, el) => {
-                    if (el) cardRefs.current.set(id, el);
-                    else cardRefs.current.delete(id);
-                  }}
-                  style={{
-                    top: layout.positions[annotation.key],
-                    visibility:
-                      layout.positions[annotation.key] === undefined ? 'hidden' : undefined,
-                    ...(hoverPreview?.key === annotation.key
-                      ? {
-                          '--hover-x': `${hoverPreview.left}px`,
-                          '--hover-y': `${hoverPreview.top}px`,
-                          '--preview-zoom': String(previewZoom),
-                        }
-                      : {}),
-                  }}
-                  className={hoverPreview?.key === annotation.key ? 'is-hover-preview' : ''}
-                />
-              ))}
-              {liveComments.map((comment) => (
-                <CommentBalloon
-                  key={comment.id}
-                  comment={comment}
-                  author={user}
-                  active={activeComment === comment.id}
-                  busy={busy}
-                  t={t}
-                  statusText={statusText}
-                  readOnly={readOnly}
-                  confirming={confirmDelete === comment.id}
-                  onAskDelete={askDelete}
-                  onConfirmDelete={doDelete}
-                  onCancelDelete={() => setConfirmDelete(null)}
-                  onActivate={activateFromBalloon}
-                  onPointerEnter={keepHover}
-                  onPointerLeave={closeHover}
-                  setRef={(id, el) => {
-                    if (el) commentRefs.current.set(id, el);
-                    else commentRefs.current.delete(id);
-                  }}
-                  style={{
-                    top: layout.positions[`comment:${comment.id}`],
-                    visibility:
-                      layout.positions[`comment:${comment.id}`] === undefined
-                        ? 'hidden'
-                        : undefined,
-                    ...(hoverPreview?.key === `comment:${comment.id}`
-                      ? {
-                          '--hover-x': `${hoverPreview.left}px`,
-                          '--hover-y': `${hoverPreview.top}px`,
-                          '--preview-zoom': String(previewZoom),
-                        }
-                      : {}),
-                  }}
-                  className={
-                    hoverPreview?.key === `comment:${comment.id}` ? 'is-hover-preview' : ''
-                  }
-                />
-              ))}
-            </div>
-            {staleComments.length > 0 && (
-              <section className="space-comment-stale" aria-label={t('comment.staleGroup')}>
-                <h3>{t('comment.staleGroup')}</h3>
-                <p className="space-muted">{t('comment.staleHint')}</p>
-                {staleComments.map((comment) => (
+          {!outlineOpen && hasAnnotations && (
+            <aside
+              className="space-comment-rail"
+              ref={railRef}
+              aria-label={t('annotations.title')}
+              style={{ minHeight: layout.minHeight || undefined }}
+            >
+              <div className="space-comment-spacer" style={{ height: layout.height || 0 }} />
+              <div className="space-comment-balloons is-positioned">
+                {suggestionItems.map((annotation) => (
+                  <SuggestionBalloon
+                    key={annotation.key}
+                    item={annotation.item}
+                    active={active === annotation.item.id}
+                    busy={busy}
+                    t={t}
+                    onActivate={() => activateSuggestion(annotation.item.id)}
+                    readOnly={readOnly}
+                    onDecide={(decision) => decide(annotation.item.id, decision)}
+                    onPointerEnter={keepHover}
+                    onPointerLeave={closeHover}
+                    setRef={(id, el) => {
+                      if (el) cardRefs.current.set(id, el);
+                      else cardRefs.current.delete(id);
+                    }}
+                    style={{
+                      top: layout.positions[annotation.key],
+                      visibility:
+                        layout.positions[annotation.key] === undefined ? 'hidden' : undefined,
+                      ...(hoverPreview?.key === annotation.key
+                        ? {
+                            '--hover-x': `${hoverPreview.left}px`,
+                            '--hover-y': `${hoverPreview.top}px`,
+                            '--preview-zoom': String(previewZoom),
+                          }
+                        : {}),
+                    }}
+                    className={hoverPreview?.key === annotation.key ? 'is-hover-preview' : ''}
+                  />
+                ))}
+                {liveComments.map((comment) => (
                   <CommentBalloon
                     key={comment.id}
                     comment={comment}
@@ -801,225 +868,279 @@ export function SpaceReviewSurface({
                     onAskDelete={askDelete}
                     onConfirmDelete={doDelete}
                     onCancelDelete={() => setConfirmDelete(null)}
-                    onActivate={() => {}}
+                    onActivate={activateFromBalloon}
+                    onPointerEnter={keepHover}
+                    onPointerLeave={closeHover}
                     setRef={(id, el) => {
                       if (el) commentRefs.current.set(id, el);
                       else commentRefs.current.delete(id);
                     }}
+                    style={{
+                      top: layout.positions[`comment:${comment.id}`],
+                      visibility:
+                        layout.positions[`comment:${comment.id}`] === undefined
+                          ? 'hidden'
+                          : undefined,
+                      ...(hoverPreview?.key === `comment:${comment.id}`
+                        ? {
+                            '--hover-x': `${hoverPreview.left}px`,
+                            '--hover-y': `${hoverPreview.top}px`,
+                            '--preview-zoom': String(previewZoom),
+                          }
+                        : {}),
+                    }}
+                    className={
+                      hoverPreview?.key === `comment:${comment.id}` ? 'is-hover-preview' : ''
+                    }
                   />
                 ))}
-              </section>
-            )}
-          </aside>
-        )}
-        {layout.lines.length > 0 && (
-          <svg className="space-comment-lines" aria-hidden="true">
-            {layout.lines.map((line) => (
-              <g key={line.key} className={line.active ? 'is-active' : undefined}>
-                <path
-                  pathLength="1"
-                  className={`space-connector-line is-${line.kind} is-${line.tone}`}
-                  d={line.d}
-                />
-                <circle
-                  className={`space-connector-dot is-origin is-${line.kind} is-${line.tone}`}
-                  cx={line.x1}
-                  cy={line.y1}
-                  r="2"
-                />
-                <circle
-                  className={`space-connector-dot is-target is-${line.kind} is-${line.tone}`}
-                  cx={line.x2}
-                  cy={line.y2}
-                  r="4"
-                />
-              </g>
-            ))}
-          </svg>
-        )}
-      </div>
-      {editing && dockEditorToolbar && toolbar && <EditorFloats {...toolbar} t={t} />}
-      <div className="space-comment-layer">
-        {!readOnly && selection && !composerOpen && !busy && (
-          <button
-            ref={fabRef}
-            type="button"
-            className={`space-comment-fab${!positionedFab && fabBelow ? ' is-below' : ''}${positionedFab ? ' is-positioned' : ''}`}
-            style={
-              positionedFab || {
-                left: fabLeft,
-                top: fabBelow ? (anchor?.bottom || 0) + 10 : (anchor?.top || 0) - 10,
-              }
-            }
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={openComposer}
-            aria-haspopup="dialog"
-            aria-keyshortcuts="Control+Alt+M Meta+Alt+M"
-            aria-label={t('comment.bubble')}
-            title={t('comment.shortcut')}
-          >
-            <CommentIcon />
-            <span>{t('comment.bubble')}</span>
-          </button>
-        )}
-        <SpaceDialog
-          open={Boolean(selection && composerOpen)}
-          onClose={() => {
-            setComposerOpen(false);
-            setMessage('');
-          }}
-          labelledBy={commentTitleId}
-          title={t('comment.addTitle')}
-          closeLabel={t('dialog.close')}
-          className="space-comment-dialog"
-          initialFocusRef={textareaRef}
-          actions={
-            selection && (
-              <>
-                <button type="button" onClick={closeComposer}>
-                  {t('comment.cancel')}
-                </button>
-                <button
-                  type="button"
-                  className="is-primary"
-                  disabled={busy || !draft.trim()}
-                  onClick={saveComment}
-                >
-                  {t('comment.save')}
-                </button>
-              </>
-            )
-          }
-        >
-          {selection && (
-            <>
-              <p className="space-comment-selected">
-                {t('comment.selected', { quote: selection.quote })}
-              </p>
-              <label htmlFor={commentFieldId}>{t('comment.label')}</label>
-              <textarea
-                ref={textareaRef}
-                autoFocus
-                id={commentFieldId}
-                rows={4}
-                maxLength={4000}
-                aria-describedby={commentHintId}
-                value={draft}
-                onChange={(event) => {
-                  setDraft(event.target.value);
-                  if (message) setMessage('');
-                }}
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                    event.preventDefault();
-                    if (!busy && draft.trim()) void saveComment();
-                  }
-                }}
-              />
-              <p id={commentHintId} className="space-comment-hint">
-                {t('comment.submitHint')}
-              </p>
-              {message && (
-                <p className="space-comment-error" role="alert">
-                  {message}
-                </p>
+              </div>
+              {staleComments.length > 0 && (
+                <section className="space-comment-stale" aria-label={t('comment.staleGroup')}>
+                  <h3>{t('comment.staleGroup')}</h3>
+                  <p className="space-muted">{t('comment.staleHint')}</p>
+                  {staleComments.map((comment) => (
+                    <CommentBalloon
+                      key={comment.id}
+                      comment={comment}
+                      author={user}
+                      active={activeComment === comment.id}
+                      busy={busy}
+                      t={t}
+                      statusText={statusText}
+                      readOnly={readOnly}
+                      confirming={confirmDelete === comment.id}
+                      onAskDelete={askDelete}
+                      onConfirmDelete={doDelete}
+                      onCancelDelete={() => setConfirmDelete(null)}
+                      onActivate={() => {}}
+                      setRef={(id, el) => {
+                        if (el) commentRefs.current.set(id, el);
+                        else commentRefs.current.delete(id);
+                      }}
+                    />
+                  ))}
+                </section>
               )}
-            </>
+            </aside>
           )}
-        </SpaceDialog>
-        <SpaceDialog
-          open={Boolean(review.editSaveError) && !confirmDiscard}
-          onClose={review.dismissEditSaveError}
-          labelledBy={editSaveErrorTitleId}
-          title={t('edit.saveErrorTitle')}
-          closeLabel={t('dialog.close')}
-          className="space-comment-dialog"
-          actions={
-            <>
-              <button
-                type="button"
-                disabled={review.editSaveState === 'saving'}
-                onClick={() => void copyDraft()}
-              >
-                {t('edit.copyDraft')}
-              </button>
-              {!remoteDeleted && (
+          {!outlineOpen && layout.lines.length > 0 && (
+            <svg className="space-comment-lines" aria-hidden="true">
+              {layout.lines.map((line) => (
+                <g key={line.key} className={line.active ? 'is-active' : undefined}>
+                  <path
+                    pathLength="1"
+                    className={`space-connector-line is-${line.kind} is-${line.tone}`}
+                    d={line.d}
+                  />
+                  <circle
+                    className={`space-connector-dot is-origin is-${line.kind} is-${line.tone}`}
+                    cx={line.x1}
+                    cy={line.y1}
+                    r="2"
+                  />
+                  <circle
+                    className={`space-connector-dot is-target is-${line.kind} is-${line.tone}`}
+                    cx={line.x2}
+                    cy={line.y2}
+                    r="4"
+                  />
+                </g>
+              ))}
+            </svg>
+          )}
+        </div>
+        {editing && dockEditorToolbar && toolbar && <EditorFloats {...toolbar} t={t} />}
+        <div className="space-comment-layer">
+          {!readOnly && selection && !composerOpen && !busy && (
+            <button
+              ref={fabRef}
+              type="button"
+              className={`space-comment-fab${!positionedFab && fabBelow ? ' is-below' : ''}${positionedFab ? ' is-positioned' : ''}`}
+              style={
+                positionedFab || {
+                  left: fabLeft,
+                  top: fabBelow ? (anchor?.bottom || 0) + 10 : (anchor?.top || 0) - 10,
+                }
+              }
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={openComposer}
+              aria-haspopup="dialog"
+              aria-keyshortcuts="Control+Alt+M Meta+Alt+M"
+              aria-label={t('comment.bubble')}
+              title={t('comment.shortcut')}
+            >
+              <CommentIcon />
+              <span>{t('comment.bubble')}</span>
+            </button>
+          )}
+          <SpaceDialog
+            open={Boolean(selection && composerOpen)}
+            onClose={() => {
+              setComposerOpen(false);
+              setMessage('');
+            }}
+            labelledBy={commentTitleId}
+            title={t('comment.addTitle')}
+            closeLabel={t('dialog.close')}
+            className="space-comment-dialog"
+            initialFocusRef={textareaRef}
+            actions={
+              selection && (
+                <>
+                  <button type="button" onClick={closeComposer}>
+                    {t('comment.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    className="is-primary"
+                    disabled={busy || !draft.trim()}
+                    onClick={saveComment}
+                  >
+                    {t('comment.save')}
+                  </button>
+                </>
+              )
+            }
+          >
+            {selection && (
+              <>
+                <p className="space-comment-selected">
+                  {t('comment.selected', { quote: selection.quote })}
+                </p>
+                <label htmlFor={commentFieldId}>{t('comment.label')}</label>
+                <textarea
+                  ref={textareaRef}
+                  autoFocus
+                  id={commentFieldId}
+                  rows={4}
+                  maxLength={4000}
+                  aria-describedby={commentHintId}
+                  value={draft}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    if (message) setMessage('');
+                  }}
+                  onKeyDown={(event) => {
+                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                      event.preventDefault();
+                      if (!busy && draft.trim()) void saveComment();
+                    }
+                  }}
+                />
+                <p id={commentHintId} className="space-comment-hint">
+                  {t('comment.submitHint')}
+                </p>
+                {message && (
+                  <p className="space-comment-error" role="alert">
+                    {message}
+                  </p>
+                )}
+              </>
+            )}
+          </SpaceDialog>
+          <SpaceDialog
+            open={Boolean(review.editSaveError) && !confirmDiscard}
+            onClose={review.dismissEditSaveError}
+            labelledBy={editSaveErrorTitleId}
+            title={t('edit.saveErrorTitle')}
+            closeLabel={t('dialog.close')}
+            className="space-comment-dialog"
+            actions={
+              <>
                 <button
                   type="button"
                   disabled={review.editSaveState === 'saving'}
-                  onClick={() => {
-                    void review.persistEdit({ showError: true }).catch(() => {});
-                  }}
+                  onClick={() => void copyDraft()}
                 >
-                  {t('edit.retrySave')}
+                  {t('edit.copyDraft')}
                 </button>
-              )}
-              <button type="button" autoFocus onClick={review.dismissEditSaveError}>
-                {t('edit.keepEditing')}
-              </button>
-              <button type="button" className="is-danger" onClick={() => setConfirmDiscard(true)}>
-                {t('edit.discardAndReload')}
-              </button>
-            </>
-          }
-        >
-          <p role="alert">{review.editSaveError}</p>
-          <p className="space-muted">
-            {remoteDeleted ? t('edit.remoteDeleted') : t('edit.saveErrorKeepEditing')}
-          </p>
-          {draftCopyState && (
-            <p role="status">
-              {draftCopyState === 'copied' ? t('edit.draftCopied') : t('edit.copyFailed')}
+                {!remoteDeleted && (
+                  <button
+                    type="button"
+                    disabled={review.editSaveState === 'saving'}
+                    onClick={() => {
+                      void review.persistEdit({ showError: true }).catch(() => {});
+                    }}
+                  >
+                    {t('edit.retrySave')}
+                  </button>
+                )}
+                <button type="button" autoFocus onClick={review.dismissEditSaveError}>
+                  {t('edit.keepEditing')}
+                </button>
+                <button type="button" className="is-danger" onClick={() => setConfirmDiscard(true)}>
+                  {t('edit.discardAndReload')}
+                </button>
+              </>
+            }
+          >
+            <p role="alert">{review.editSaveError}</p>
+            <p className="space-muted">
+              {remoteDeleted ? t('edit.remoteDeleted') : t('edit.saveErrorKeepEditing')}
             </p>
-          )}
-        </SpaceDialog>
-        <SpaceDialog
-          open={confirmDiscard && Boolean(review.editSaveError)}
-          onClose={() => {
-            if (!discarding) setConfirmDiscard(false);
-          }}
-          labelledBy={`${editSaveErrorTitleId}-discard`}
-          title={t('edit.discardConfirmTitle')}
-          closeLabel={t('dialog.close')}
-          className="space-comment-dialog"
-          actions={
-            <>
-              <button
-                type="button"
-                autoFocus
-                disabled={discarding}
-                onClick={() => setConfirmDiscard(false)}
-              >
-                {t('home.cancel')}
-              </button>
-              <button
-                type="button"
-                className="is-danger"
-                disabled={discarding}
-                onClick={() => void discardDraft()}
-              >
-                {t('edit.discardConfirmAction')}
-              </button>
-            </>
-          }
-        >
-          <p role="alert">{t('edit.discardConfirmDescription', { version: doc?.version ?? '' })}</p>
-          {discardError && (
-            <p className="space-draft-error" role="alert">
-              {discardError}
+            {draftCopyState && (
+              <p role="status">
+                {draftCopyState === 'copied' ? t('edit.draftCopied') : t('edit.copyFailed')}
+              </p>
+            )}
+          </SpaceDialog>
+          <SpaceDialog
+            open={confirmDiscard && Boolean(review.editSaveError)}
+            onClose={() => {
+              if (!discarding) setConfirmDiscard(false);
+            }}
+            labelledBy={`${editSaveErrorTitleId}-discard`}
+            title={t('edit.discardConfirmTitle')}
+            closeLabel={t('dialog.close')}
+            className="space-comment-dialog"
+            actions={
+              <>
+                <button
+                  type="button"
+                  autoFocus
+                  disabled={discarding}
+                  onClick={() => setConfirmDiscard(false)}
+                >
+                  {t('home.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="is-danger"
+                  disabled={discarding}
+                  onClick={() => void discardDraft()}
+                >
+                  {t('edit.discardConfirmAction')}
+                </button>
+              </>
+            }
+          >
+            <p role="alert">
+              {t('edit.discardConfirmDescription', { version: doc?.version ?? '' })}
             </p>
-          )}
-        </SpaceDialog>
-        {!readOnly &&
-          composerOpen &&
-          (selectionHints || selection?.rects || []).map((rect, index) => (
-            <span
-              key={index}
-              className="space-selection-hint"
-              style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
-            />
-          ))}
-      </div>
-    </section>
+            {discardError && (
+              <p className="space-draft-error" role="alert">
+                {discardError}
+              </p>
+            )}
+          </SpaceDialog>
+          {!readOnly &&
+            composerOpen &&
+            (selectionHints || selection?.rects || []).map((rect, index) => (
+              <span
+                key={index}
+                className="space-selection-hint"
+                style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
+              />
+            ))}
+        </div>
+      </section>
+      <footer className="space-doc-status">
+        <span className="space-doc-status-note">
+          {editing ? t('status.editing') : t('status.readonly')}
+        </span>
+        <DocumentWordCount count={wordCount} editing={editing} t={t} />
+      </footer>
+    </>
   );
 }
