@@ -308,6 +308,99 @@ test('pure block deletions remain visible as struck-through Markdown blocks', ()
   assert.equal(withoutReviewAnnotations(html), withoutReviewAnnotations(renderMarkdown(accepted)));
 });
 
+test('a deleted paragraph remains visible in the review preview', () => {
+  const source =
+    '三步审阅流程：查看建议并逐条决定。\n\n升级注意：升级前先备份，保留旧版本。\n\n## 五、架构与数据安全\n\n- 内容\n';
+  const expected = '升级注意：升级前先备份，保留旧版本。\n\n';
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(source, [
+    {
+      id: 'delete-paragraph',
+      status: 'pending',
+      order: 0,
+      from,
+      to: from + expected.length,
+      expected,
+      replacement: '',
+    },
+  ]);
+
+  assert.match(
+    html,
+    /<p><del class="space-src space-suggestion-delete" data-src-from="\d+" data-src-to="\d+" data-suggestion-id="delete-paragraph">升级注意：升级前先备份，保留旧版本。<\/del><\/p>/,
+  );
+  assert.ok(html.indexOf('升级注意') < html.indexOf('<h2><span class="space-src"'));
+  const deletedText = html.match(
+    /<del[^>]*data-src-from="(\d+)" data-src-to="(\d+)"[^>]*>升级注意：升级前先备份，保留旧版本。<\/del>/,
+  );
+  assert.ok(deletedText);
+  assert.equal(source.slice(Number(deletedText[1]), Number(deletedText[2])), expected.trim());
+  const accepted = source.slice(0, from) + source.slice(from + expected.length);
+  assert.equal(withoutReviewAnnotations(html), withoutReviewAnnotations(renderMarkdown(accepted)));
+});
+
+test('a deleted paragraph keeps its own block instead of merging into the next paragraph', () => {
+  const source = '前文。\n\n升级注意：升级前先备份，保留旧版本。\n\n后文。\n';
+  const expected = '升级注意：升级前先备份，保留旧版本。\n\n';
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(source, [
+    {
+      id: 'delete-middle-paragraph',
+      status: 'pending',
+      order: 0,
+      from,
+      to: from + expected.length,
+      expected,
+      replacement: '',
+    },
+  ]);
+
+  assert.match(
+    html,
+    /<p><del class="space-src space-suggestion-delete" data-src-from="\d+" data-src-to="\d+" data-suggestion-id="delete-middle-paragraph">升级注意：升级前先备份，保留旧版本。<\/del><\/p>\s*<p><span class="space-src"[^>]*>后文。<\/span><\/p>/,
+  );
+  const accepted = source.slice(0, from) + source.slice(from + expected.length);
+  assert.equal(withoutReviewAnnotations(html), withoutReviewAnnotations(renderMarkdown(accepted)));
+});
+
+test('a deletion whose text was the only anchor in a block still renders its marker', () => {
+  const cases = [
+    { name: 'heading text', source: '# Why heading\n\nB', expected: 'Why heading' },
+    { name: 'blockquote text', source: '> quoted\n\nB', expected: 'quoted' },
+    { name: 'list item text', source: '- one\n- two\n', expected: 'one' },
+    {
+      name: 'table cell text',
+      source: '| a | b |\n| --- | --- |\n| x | y |\n',
+      expected: 'x',
+    },
+    { name: 'task item text', source: '- [ ] todo\n- [x] done\n', expected: 'todo' },
+    { name: 'link label', source: 'A [label](https://e.test) B', expected: 'label' },
+    {
+      name: 'image paragraph',
+      source: 'A\n\n![alt](https://e.test/a.png)\n\nB',
+      expected: '![alt](https://e.test/a.png)\n\n',
+    },
+  ];
+  for (const [index, item] of cases.entries()) {
+    const from = item.source.indexOf(item.expected);
+    assert.ok(from >= 0, item.name);
+    const id = `missing-anchor-${index}`;
+    const html = renderMarkdown(item.source, [
+      {
+        id,
+        status: 'pending',
+        order: 0,
+        from,
+        to: from + item.expected.length,
+        expected: item.expected,
+        replacement: '',
+      },
+    ]);
+    assert.ok(html.includes(`data-suggestion-id="${id}"`), item.name);
+    assert.match(html, /space-suggestion-delete/, item.name);
+  }
+});
+
 test('suggestion previews preserve inline Markdown context when ranges include delimiters', () => {
   const source = '普通、**粗体**、删除线';
   const expected = '**粗体**';

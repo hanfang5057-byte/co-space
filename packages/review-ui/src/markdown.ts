@@ -34,6 +34,7 @@ type ProjectionRenderEnv = MarkdownRenderEnv & {
   projection: ReviewProjection;
   deletedEdits: Set<string>;
   insertedEdits: Set<string>;
+  blockDeletions: Set<string>;
 };
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false });
@@ -486,34 +487,46 @@ function renderDeletedMarkdownBlock(edit: MarkdownSuggestion): string {
   const tokens = markdown.parse(edit.expected, {});
   annotateTokens(tokens, edit.expected, markdown.utils.unescapeAll);
   const deletion = { ...edit, from: 0, to: edit.expected.length, replacement: '' };
-  return markdown.renderer.render(tokens, markdown.options, {
+  const html = markdown.renderer.render(tokens, markdown.options, {
     suggestions: [deletion],
     sourceOffset: edit.from,
   });
+  // Images, thematic breaks and other Markdown atoms have no text run to carry
+  // the deletion marker. Keep the marker and its source range around the whole
+  // rendered atom instead of dropping the suggestion from the review surface.
+  return html.includes(`data-suggestion-id="${suggestionId(edit)}"`)
+    ? html
+    : `<del class="space-src space-suggestion-delete" data-src-from="${edit.from}" data-src-to="${edit.to}" data-suggestion-id="${suggestionId(edit)}">${html}</del>`;
 }
 
-function isBlockMarkdown(source: string): boolean {
+/**
+ * A suggestion that removes an entire source block (a paragraph, heading, list
+ * item and so on) cannot be drawn inline: the projected source no longer has
+ * text to anchor it to. Detect those edits from the original block ranges so
+ * they can be rendered as a standalone deleted block instead of leaking into
+ * the next block's text.
+ */
+function sourceBlockRanges(source: string): SourceRange[] {
   const tokens = markdown.parse(source, {});
-  return (
-    tokens.some(
-      (token) =>
-        token.level === 0 &&
-        token.nesting === 1 &&
-        [
-          'heading_open',
-          'blockquote_open',
-          'bullet_list_open',
-          'ordered_list_open',
-          'table_open',
-        ].includes(token.type),
-    ) ||
-    tokens.some((token) => token.level === 0 && ['fence', 'code_block', 'hr'].includes(token.type))
-  );
+  annotateTokens(tokens, source, markdown.utils.unescapeAll);
+  return tokens.flatMap((token) => {
+    if (token.type === 'inline') return [];
+    const range = spaceMeta(token).spaceBlockRange;
+    if (!range) return [];
+    let to = range.to;
+    while (to > range.from && /\s/.test(source[to - 1]!)) to -= 1;
+    return [{ from: range.from, to }];
+  });
 }
 
-function attachDeletedBlocks(tokens: Token[], edits: ProjectionEdit[]): void {
+function isWholeBlockDeletion(edit: ProjectionEdit, blockRanges: SourceRange[]): boolean {
+  if (!edit.expected || edit.replacement) return false;
+  return blockRanges.some((range) => edit.from <= range.from && edit.to >= range.to);
+}
+
+function attachUnrenderedDeletions(tokens: Token[], edits: ProjectionEdit[]): void {
   for (const edit of edits) {
-    if (!edit.expected || edit.replacement || !isBlockMarkdown(edit.expected)) continue;
+    if (!edit.expected || edit.replacement) continue;
     const nextBlock = tokens.findIndex(
       (token) =>
         token.level === 0 &&
@@ -553,10 +566,12 @@ function renderProjectedSourceSegments(
     from + Math.round((offset / (text.length || 1)) * (sourceEnd - from));
   const textAt = (offset: number) =>
     Math.round(((offset - from) / (sourceEnd - from || 1)) * text.length);
-  const relevant = projection.edits.filter((edit) =>
-    edit.previewFrom === edit.previewTo
-      ? edit.previewFrom >= from && edit.previewFrom <= sourceEnd
-      : edit.previewFrom < sourceEnd && edit.previewTo > from,
+  const relevant = projection.edits.filter(
+    (edit) =>
+      !env.blockDeletions.has(edit.id) &&
+      (edit.previewFrom === edit.previewTo
+        ? edit.previewFrom >= from && edit.previewFrom <= sourceEnd
+        : edit.previewFrom < sourceEnd && edit.previewTo > from),
   );
   const points = new Set([0, text.length]);
   for (const edit of relevant) {
@@ -851,23 +866,31 @@ export function renderMarkdown(
   joinEmptyOrderedListWithFollowingBlock(tokens);
   annotateTokens(tokens, projection.source, markdown.utils.unescapeAll);
   placeProjectionFallbacks(tokens, projection);
+  const hasDeletions = projection.edits.some((item) => item.expected && !item.replacement);
+  const blockRanges = hasDeletions ? sourceBlockRanges(source) : [];
+  const blockDeletions = new Set(
+    projection.edits
+      .filter((item) => isWholeBlockDeletion(item, blockRanges))
+      .map((item) => item.id),
+  );
   const env: ProjectionRenderEnv = {
     parseDocumentLink,
     assetUrls,
     projection,
     deletedEdits: new Set<string>(),
     insertedEdits: new Set<string>(),
+    blockDeletions,
   };
   const html = markdown.renderer.render(tokens, markdown.options, env);
-  const missingBlockDeletes = projection.edits.filter(
-    (item) =>
-      item.expected &&
-      !item.replacement &&
-      !env.deletedEdits.has(item.id) &&
-      isBlockMarkdown(item.expected),
+  // Every pending deletion must remain visible. Normally it is marked against
+  // its projected text run; when its entire anchor text is gone (or its block
+  // was removed), render the deleted Markdown as its own block instead of
+  // silently dropping the suggestion.
+  const missingDeletions = projection.edits.filter(
+    (item) => item.expected && !item.replacement && !env.deletedEdits.has(item.id),
   );
-  if (!missingBlockDeletes.length) return html;
-  attachDeletedBlocks(tokens, missingBlockDeletes);
+  if (!missingDeletions.length) return html;
+  attachUnrenderedDeletions(tokens, missingDeletions);
   return markdown.renderer.render(tokens, markdown.options, env);
 }
 
