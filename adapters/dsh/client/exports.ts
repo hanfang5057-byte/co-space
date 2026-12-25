@@ -1,12 +1,10 @@
 /** Export one CoSpace document through the host's file sink. */
-import { createDocx, exportFileName } from '../../../packages/review-ui/src/export.ts';
+import { decodeAssetBase64 } from '../../../packages/adapter-contract/src/index.ts';
+import { buildDocumentExport } from '../../../packages/review-ui/src/document-export.ts';
 import type { SpaceExportFile } from '../../../packages/review-ui/src/export.ts';
 interface ExportAdapter {
   reviewApi: {
-    request(
-      method: 'readDocument',
-      args: { docId: string },
-    ): Promise<{ title?: string; content?: string } | null>;
+    request(method: string, args: Record<string, unknown>): Promise<unknown>;
   };
   files?: { saveExport?(file: SpaceExportFile): Promise<boolean | void> };
 }
@@ -24,21 +22,25 @@ export async function exportSpaceDocument(
   format: string,
 ): Promise<void> {
   if (format !== 'md' && format !== 'docx') throw new Error('Unsupported export format');
-  const snapshot = await adapter?.reviewApi?.request?.('readDocument', { docId });
+  const requested = await adapter?.reviewApi?.request?.('readDocument', { docId });
+  const snapshot =
+    requested && typeof requested === 'object'
+      ? (requested as { title?: unknown; content?: unknown })
+      : null;
   if (!snapshot || typeof snapshot.content !== 'string') throw new Error('Document unavailable');
-  const name = exportFileName(snapshot.title ?? docId, format);
-  const file =
-    format === 'md'
-      ? {
-          name,
-          type: 'text/markdown;charset=utf-8',
-          bytes: new TextEncoder().encode(snapshot.content),
-        }
-      : {
-          name,
-          type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          bytes: new Uint8Array(await createDocx(snapshot.content).arrayBuffer()),
-        };
+  const file = await buildDocumentExport({
+    title: typeof snapshot.title === 'string' ? snapshot.title : docId,
+    content: snapshot.content,
+    format,
+    readImage: async (id) => {
+      const raw = await adapter.reviewApi.request('readImageAsset', { id });
+      if (!raw || typeof raw !== 'object') return null;
+      const asset = raw as { base64?: unknown; mimeType?: unknown };
+      if (typeof asset.base64 !== 'string' || typeof asset.mimeType !== 'string') return null;
+      const bytes = decodeAssetBase64(asset.base64);
+      return bytes ? { bytes, mimeType: asset.mimeType } : null;
+    },
+  });
   const saved = await adapter?.files?.saveExport?.(file);
   if (saved !== true) throw new Error('Export saving was not accepted');
 }

@@ -37,6 +37,13 @@ export {
   syncDocumentTitle,
 } from './src/documents.ts';
 export { updateCollaborationInstructions } from './src/collaboration.ts';
+export { IMAGE_ASSET_META_PREFIX, imageAssetMetaKey } from './src/assets.ts';
+export type {
+  ImageAssetData,
+  ImageAssetMimeType,
+  ImageAssetStorage,
+  StoredImageAsset,
+} from './src/assets.ts';
 export { ReviewKernel } from './src/kernel.ts';
 export {
   FIRST_RUN_SAMPLE_LANGUAGES,

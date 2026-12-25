@@ -1,17 +1,28 @@
 import { documentSummary } from '@cospace/review-core';
+import { createId } from '@cospace/id';
 import {
+  createStoredImageAsset,
+  decodeStoredImageAsset,
+  imageAssetInfo,
   validateReviewApiArgs,
   validateReviewApiResult,
+  type ImageAssetStorage,
   type ReviewApiMethod,
   type ReviewApiRequestMap,
   type ReviewApiResultMap,
 } from '@cospace/adapter-contract';
 import type { ReviewKernel } from '@cospace/review-core';
 
+export interface ReviewApiContext {
+  /** Host storage port for immutable local document image bytes. */
+  assets?: ImageAssetStorage;
+}
+
 /** One complete, contextually typed handler for an authoritative Review API method. */
 export type ReviewApiHandler<K extends ReviewApiMethod> = (
   kernel: ReviewKernel,
   args: ReviewApiRequestMap[K],
+  context?: ReviewApiContext,
 ) => ReviewApiResultMap[K] | Promise<ReviewApiResultMap[K]>;
 
 /**
@@ -22,6 +33,50 @@ export type ReviewApiHandler<K extends ReviewApiMethod> = (
 export type ReviewApiHandlers = { [K in ReviewApiMethod]: ReviewApiHandler<K> };
 
 const reviewApiHandlers: ReviewApiHandlers = {
+  saveImageAsset: async (kernel, input, context) => {
+    if (!context?.assets)
+      throw Object.assign(new Error('Image storage is unavailable'), {
+        code: 'UNSUPPORTED_SCHEMA',
+        faultDomain: 'storage',
+      });
+    // The document must exist before an immutable asset is attached to it.
+    if (!(await kernel.readReviewDocument(input.docId)))
+      throw Object.assign(new Error('Document not found'), {
+        code: 'DOCUMENT_NOT_FOUND',
+        faultDomain: 'core',
+      });
+    const stored = createStoredImageAsset({
+      id: createId(),
+      docId: input.docId,
+      ...(input.name === undefined ? {} : { name: input.name }),
+      dataBase64: input.dataBase64,
+      createdAt: new Date().toISOString(),
+    });
+    if (!stored.ok)
+      throw Object.assign(new Error('Image content is invalid'), {
+        code: stored.code,
+        faultDomain: 'user',
+      });
+    await context.assets.putAsset(stored.asset);
+    return imageAssetInfo(stored.asset);
+  },
+  readImageAsset: async (_kernel, input, context) => {
+    if (!context?.assets)
+      throw Object.assign(new Error('Image storage is unavailable'), {
+        code: 'UNSUPPORTED_SCHEMA',
+        faultDomain: 'storage',
+      });
+    const raw = await context.assets.getAsset(input.id);
+    if (raw === null) return null;
+    const stored = decodeStoredImageAsset(raw);
+    if (!stored || stored.id !== input.id) {
+      throw Object.assign(new Error('Stored image asset is invalid'), {
+        code: 'UNSUPPORTED_SCHEMA',
+        faultDomain: 'storage',
+      });
+    }
+    return { ...imageAssetInfo(stored), base64: stored.base64 };
+  },
   listSpaces: async () => [{ id: 'personal', name: 'Space' }],
   listDocuments: async (kernel) => (await kernel.listDocuments()).map(documentSummary),
   getDocumentSummaries: async (kernel) => (await kernel.listDocuments()).map(documentSummary),
@@ -173,8 +228,9 @@ export async function dispatchReviewApi<K extends ReviewApiMethod>(
   kernel: ReviewKernel,
   method: K,
   args: ReviewApiRequestMap[K],
+  context?: ReviewApiContext,
 ): Promise<ReviewApiResultMap[K]> {
   const input = validateReviewApiArgs(method, args);
-  const result = await handlerFor(method)(kernel, input);
+  const result = await handlerFor(method)(kernel, input, context);
   return validateReviewApiResult(method, result);
 }

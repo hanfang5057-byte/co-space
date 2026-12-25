@@ -200,6 +200,7 @@ export function useSpaceReview(
   const editorRef = useRef<{
     getMarkdown(): string;
     snapshot?(): string | null;
+    waitForPending?(): Promise<void>;
     focus?(): void;
   } | null>(null);
   const autoEditedRef = useRef(new Set<string>());
@@ -461,8 +462,10 @@ export function useSpaceReview(
 
   const captureEditor = () => {
     const editor = editorRef.current;
-    return () => {
+    return async () => {
       if (!editor || editor !== editorRef.current || !ownsEditor()) return null;
+      await editor.waitForPending?.();
+      if (editor !== editorRef.current || !ownsEditor()) return null;
       return editor.snapshot ? editor.snapshot() : editor.getMarkdown();
     };
   };

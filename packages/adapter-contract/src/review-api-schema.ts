@@ -158,6 +158,18 @@ const reviewTreeSnapshotSchema = z.object({
   treeRevision: nonNegativeInteger,
 });
 
+const imageAssetMimeTypeSchema = z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const imageAssetInfoSchema = z.object({
+  id: text,
+  ref: text,
+  docId: nullableText,
+  name: text,
+  mimeType: imageAssetMimeTypeSchema,
+  size: nonNegativeInteger,
+  createdAt: timestamp,
+});
+const MAX_IMAGE_BASE64_CHARACTERS = 14_000_000;
+
 const reviewInstructionsSchema = z.object({
   scope: z.enum(['global', 'document']).optional(),
   docId: optionalText,
@@ -232,6 +244,18 @@ const createDocumentRequest = z.union([
  * types and validators, so no alternate schema can be injected into execution.
  */
 const reviewApiContract = {
+  saveImageAsset: {
+    request: z.strictObject({
+      docId: text,
+      name: z.string().max(240).optional(),
+      dataBase64: z.string().min(1).max(MAX_IMAGE_BASE64_CHARACTERS),
+    }),
+    response: imageAssetInfoSchema,
+  },
+  readImageAsset: {
+    request: z.strictObject({ id: text }),
+    response: imageAssetInfoSchema.extend({ base64: z.string() }).nullable(),
+  },
   listSpaces: {
     request: emptyRequest,
     response: z.array(z.object({ id: text, name: text })),
@@ -463,6 +487,7 @@ export type ReviewSuggestion = z.output<typeof reviewSuggestionSchema>;
 export type ReviewTreeSnapshot = z.output<typeof reviewTreeSnapshotSchema>;
 export type ReviewCommentResult = z.output<typeof createCommentResultSchema>;
 export type ReviewInstructions = z.output<typeof reviewInstructionsSchema>;
+export type ReviewImageAsset = z.output<typeof imageAssetInfoSchema>;
 
 /** Runtime method names are derived from the same registry as the types. */
 export const REVIEW_API_METHODS = Object.freeze(

@@ -24,6 +24,7 @@ import { IndexedDbReviewStorage } from '../../packages/storage-indexeddb/index.t
 import {
   assertReviewApiMethod,
   createReviewApi,
+  decodeStoredImageAsset,
   validateReviewApiArgs,
 } from '../../packages/adapter-contract/src/index.ts';
 import type {
@@ -37,7 +38,28 @@ import {
 } from '../../packages/transport-mcp/kernel-bridge.ts';
 import { safeErrorCode, safeFaultDomain } from '../../packages/diagnostics/src/index.ts';
 import type { ChangeSet } from '../../packages/transport-http/change-feed.ts';
-const reviewStorage = new IndexedDbReviewStorage({ onCommit: publishCommittedChange });
+const reviewStorage = new IndexedDbReviewStorage({
+  onCommit: publishCommittedChange,
+  validateAsset: (key, value) => {
+    const asset = decodeStoredImageAsset(value);
+    return asset !== null && key === `asset:${asset.id}`;
+  },
+  verifyAsset: async (key, value) => {
+    const asset = decodeStoredImageAsset(value);
+    if (asset === null || key !== `asset:${asset.id}`) return false;
+    if (typeof createImageBitmap !== 'function') return true;
+    try {
+      const bitmap = await createImageBitmap(
+        new Blob([new Uint8Array(asset.data)], { type: asset.mimeType }),
+      );
+      const valid = bitmap.width > 0 && bitmap.height > 0;
+      bitmap.close();
+      return valid;
+    } catch {
+      return false;
+    }
+  },
+});
 const reviewKernel = new ReviewKernel(reviewStorage);
 
 // One chunked transfer at a time. A token keeps every message to one part, so a
@@ -58,7 +80,8 @@ const reviewApi = createReviewApi({
   request: async <K extends ReviewApiMethod>(
     method: K,
     args: ReviewApiRequestMap[K],
-  ): Promise<ReviewApiResultMap[K]> => dispatchReviewApi(reviewKernel, method, args),
+  ): Promise<ReviewApiResultMap[K]> =>
+    dispatchReviewApi(reviewKernel, method, args, { assets: reviewStorage.assets }),
 });
 // Only the browser's disconnect callback can establish a registration failure.
 // Never relay raw lastError text or trust a code supplied by the native process.

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState } from 'react';
-import { createDocx, exportFileName } from './export.ts';
+import { decodeAssetBase64 } from '@cospace/adapter-contract';
+import { buildDocumentExport } from './document-export.ts';
 import { supportsCapability } from '../../adapter-contract/src/index.ts';
 import { SpaceDialog } from './SpaceDialog.tsx';
 import { defaultT } from './locale.ts';
@@ -34,25 +35,17 @@ export function useDocumentExport({
       try {
         const snapshot = await adapter.reviewApi.request('readDocument', { docId });
         if (!snapshot || typeof snapshot.content !== 'string') return false;
-        const filename = exportFileName(
-          snapshot.title || t('export.untitled'),
+        const file = await buildDocumentExport({
+          title: snapshot.title || t('export.untitled'),
+          content: snapshot.content,
           format,
-          t('export.untitled'),
-        );
-        const file =
-          format === 'md'
-            ? {
-                name: filename,
-                type: 'text/markdown;charset=utf-8',
-                bytes: new TextEncoder().encode(snapshot.content),
-              }
-            : format === 'docx'
-              ? {
-                  name: filename,
-                  type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                  bytes: new Uint8Array(await createDocx(snapshot.content).arrayBuffer()),
-                }
-              : null;
+          readImage: async (id) => {
+            const asset = await adapter.reviewApi.request('readImageAsset', { id });
+            if (!asset) return null;
+            const bytes = decodeAssetBase64(asset.base64);
+            return bytes ? { bytes, mimeType: asset.mimeType } : null;
+          },
+        });
         if (
           !file ||
           !supportsCapability(adapter.capabilities, 'files.export.save') ||

@@ -6,6 +6,7 @@ import { commentProcessingPrompt } from '@cospace/adapter-contract/prompts';
 import { createId } from '@cospace/id';
 import type { ReviewKernel } from '@cospace/review-core';
 import type {
+  ImageAssetStorage,
   ReviewApiMethod,
   ReviewApiRequestMap,
   ReviewApiResultMap,
@@ -53,6 +54,7 @@ interface HostApiOptions {
     created?: boolean;
     workspace?: { workspaceId?: string | null; title?: string | null; path?: string | null };
   }>;
+  assets?: ImageAssetStorage;
   kernel: ReviewKernel;
 }
 export interface HostApiDispatch {
@@ -118,7 +120,7 @@ function parseHostArgs(value: unknown): HostDispatchArgs {
 }
 
 /** Host-facing façade. All mutations share the document store used by the agent tools. */
-export function createHostApi({ prompt, getUser, resolveTarget, kernel }: HostApiOptions) {
+export function createHostApi({ prompt, getUser, resolveTarget, assets, kernel }: HostApiOptions) {
   if (!kernel) throw new TypeError('Host API requires the shared ReviewKernel');
   const review = kernel;
   // Requests that are still running, keyed by operation identity. A retry that
@@ -266,7 +268,7 @@ export function createHostApi({ prompt, getUser, resolveTarget, kernel }: HostAp
       }
       default: {
         const input = validateReviewApiArgs(hostMethod, args ?? {});
-        return dispatchReviewApi(review, hostMethod, input);
+        return dispatchReviewApi(review, hostMethod, input, { ...(assets ? { assets } : {}) });
       }
     }
   };

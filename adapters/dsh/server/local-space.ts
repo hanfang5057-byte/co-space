@@ -76,7 +76,7 @@ export function createDshLocalSpace({
         now: () => new Date().toISOString(),
       });
       await kernel.recoverInterruptedSends();
-      api = createHostApi({ kernel, prompt, getUser, resolveTarget });
+      api = createHostApi({ kernel, prompt, getUser, resolveTarget, assets: storage.assets });
       events = createChangeStreamHandler(changes, { diagnostics: streamDiagnostics });
       const current: Runtime = {
         changes,

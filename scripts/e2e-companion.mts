@@ -816,7 +816,7 @@ async function runSidebarScenario() {
         document.querySelector('.space-tools-menu-trigger')?.click();
         setTimeout(() => {
           const button = [...document.querySelectorAll('.space-tools-menu-panel button')]
-            .find((item) => item.textContent.endsWith(${JSON.stringify(extensionName)}));
+            .find((item) => item.textContent.includes(${JSON.stringify(extensionName)}));
           button?.click();
         }, 0);
       })`,

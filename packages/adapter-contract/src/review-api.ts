@@ -32,6 +32,7 @@ export type {
   ReviewSuggestion,
   ReviewDocumentSummary,
   ReviewInstructions,
+  ReviewImageAsset,
   ReviewTreeSnapshot,
 } from './review-api-schema.ts';
 

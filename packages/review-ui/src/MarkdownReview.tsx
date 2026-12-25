@@ -11,6 +11,8 @@ interface MarkdownReviewProps {
   suggestions: Suggestion[];
   /** Accessible name for the rendered document. */
   label: string;
+  /** Object URLs for managed local images, keyed by their Markdown reference. */
+  assetUrls?: Readonly<Record<string, string>>;
   /** Called after the rendered DOM is ready for anchor measurement. */
   onRendered?(): void;
   /** Called after rendering so the host can restore the document scroll. */
@@ -23,12 +25,13 @@ export function MarkdownReview({
   parseDocumentLink,
   suggestions,
   label,
+  assetUrls,
   onRendered,
   onReady,
 }: MarkdownReviewProps) {
   const html = useMemo(
-    () => renderMarkdown(markdown, suggestions, parseDocumentLink),
-    [markdown, suggestions, parseDocumentLink],
+    () => renderMarkdown(markdown, suggestions, parseDocumentLink, assetUrls),
+    [markdown, suggestions, parseDocumentLink, assetUrls],
   );
   const callbacksRef = useRef({ onRendered, onReady });
   callbacksRef.current = { onRendered, onReady };

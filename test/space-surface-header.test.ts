@@ -41,8 +41,11 @@ test('the shared header keeps the controls a document review needs', () => {
   // so the seat would only crowd the controls.
   const header = controls.slice(controls.indexOf('export function SpaceSurfaceHeader'));
   assert.doesNotMatch(header, /space-pending-chip/);
-  // The save state has no seat of its own: it rides on the switch thumb.
-  assert.doesNotMatch([app, documentView, controls, reviewSurface].join('\n'), /space-doc-status/);
+  // The save state has no seat of its own: it rides on the switch thumb. The
+  // footer status bar belongs to the document surface (word count), not the
+  // shared header.
+  assert.doesNotMatch([app, documentView, controls].join('\n'), /space-doc-status/);
+  assert.match(reviewSurface, /space-doc-status/);
   assert.match(header, /ReviewZoomControls/);
   assert.match(header, /ReviewSendButton/);
   assert.match(header, /compact=\{sidebar\}/);

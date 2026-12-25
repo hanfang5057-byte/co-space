@@ -1,4 +1,5 @@
 import { classifyLink, type DocumentLinkParser } from './markdown-link.ts';
+import { parseImageAssetReference } from '@cospace/adapter-contract';
 export interface PasteNotice {
   links: boolean;
   lists: boolean;
@@ -17,7 +18,10 @@ export function cleanPaste(
     'script,style,iframe,object,embed,link,meta,source,video,audio,svg',
   ))
     node.remove();
-  for (const img of root.querySelectorAll('img')) img.replaceWith(img.alt);
+  for (const img of root.querySelectorAll('img')) {
+    if (parseImageAssetReference(img.getAttribute('src') ?? '')) continue;
+    img.replaceWith(img.alt);
+  }
   for (const a of root.querySelectorAll('a'))
     if (classifyLink(a.getAttribute('href') ?? '', parseDocumentLink).kind === 'blocked') {
       links = true;
@@ -26,21 +30,21 @@ export function cleanPaste(
   const lists = wordLists(root);
   for (const node of root.querySelectorAll<HTMLElement>('*')) {
     const { fontWeight, fontStyle, textDecorationLine, textAlign } = node.style;
+    const allowed = [
+      'href',
+      'rowspan',
+      'colspan',
+      'start',
+      'data-item-type',
+      'data-checked',
+      'data-language',
+      'data-pm-slice',
+      'title',
+    ];
+    if (node.tagName === 'IMG' && parseImageAssetReference(node.getAttribute('src') ?? ''))
+      allowed.push('src', 'alt');
     for (const name of node.getAttributeNames())
-      if (
-        ![
-          'href',
-          'rowspan',
-          'colspan',
-          'start',
-          'data-item-type',
-          'data-checked',
-          'data-language',
-          'data-pm-slice',
-          'title',
-        ].includes(name)
-      )
-        node.removeAttribute(name);
+      if (!allowed.includes(name)) node.removeAttribute(name);
     Object.assign(node.style, { fontWeight, fontStyle, textDecorationLine, textAlign });
   }
   let changed = false;
