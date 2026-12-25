@@ -2092,7 +2092,15 @@ test(
       const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
       assert.equal(await page.evaluate("el.querySelectorAll(':scope > hr').length"), 2);
       await page.evaluate(
-        "el.focus();el.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',keyCode:65,metaKey:true,bubbles:true,cancelable:true}));true",
+        `(() => {
+          const mac = /Mac|iP(hone|[oa]d)/.test(navigator.platform);
+          el.focus();
+          el.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'a', code: 'KeyA', keyCode: 65, metaKey: mac, ctrlKey: !mac,
+            bubbles: true, cancelable: true,
+          }));
+          return true;
+        })()`,
       );
       await wait("getSelection().toString().includes('正文')");
       await page.evaluate(
