@@ -205,6 +205,7 @@ pub fn serve(extension_origin: &str) -> i32 {
     if !pending_handshake {
         let _ = update_service.start_periodic();
     }
+    crate::preview_upgrade::upgrade_legacy_port_record(&directory, dev_session.is_some());
     let preview = crate::preview::Preview::start(
         crate::bridge::Bridge::for_profile(&profile),
         &directory,

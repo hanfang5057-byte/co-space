@@ -8,8 +8,10 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
   Each browser profile keeps its loopback port and a random review locator,
   separately for the development and release hosts; the Host rejects another
   locator even when it reuses that port. If the saved port is unavailable, the
-  Host falls back to a fresh loopback port but keeps the locator. An already
-  open review page still needs a reload after the Host restarts.
+  Host falls back to a fresh loopback port but keeps the locator. An older
+  preview port record without a locator is upgraded once at Host startup and
+  keeps its port. An already open review page still needs a reload after the
+  Host restarts.
 
 ## DSH 0.4.0, Browser extension 0.1.10 and Companion 0.3.8
 

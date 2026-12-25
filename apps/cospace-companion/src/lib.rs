@@ -38,5 +38,6 @@ pub mod mcp;
 mod mcp_contract_generated;
 pub mod paths;
 mod preview;
+mod preview_upgrade;
 pub mod update;
 pub mod version;

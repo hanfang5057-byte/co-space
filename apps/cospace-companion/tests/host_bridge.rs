@@ -1049,6 +1049,68 @@ fn review_url_restart_reuses_identity_and_routes_reads_and_writes() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+const UPGRADE_PROFILE: &str = "hostupgrade";
+
+#[test]
+fn review_upgrade_keeps_the_port_and_assigns_a_locator() {
+    let home = test_home("upgrade");
+    let mut first = spawn_review_host(&home, UPGRADE_PROFILE, None);
+    let first_url = review_url_after_handshake(
+        &mut first,
+        &home,
+        UPGRADE_PROFILE,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    let first_address = url::Url::parse(&first_url).expect("first review URL");
+    let first_port = first_address.port().expect("first review port");
+    let (first_locator, _) = review_url_parts(&first_url);
+    stop_review_host(first);
+
+    let record_path = port_record_file(&home, UPGRADE_PROFILE, false);
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(&record_path).expect("pre-upgrade record"))
+            .expect("pre-upgrade record JSON");
+    std::fs::write(
+        &record_path,
+        serde_json::to_vec(&json!({ "schema": 1, "port": record["port"] }))
+            .expect("legacy record JSON"),
+    )
+    .expect("write legacy record");
+
+    let mut upgraded = spawn_review_host(&home, UPGRADE_PROFILE, None);
+    let upgraded_url = review_url_after_handshake(
+        &mut upgraded,
+        &home,
+        UPGRADE_PROFILE,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    let upgraded_address = url::Url::parse(&upgraded_url).expect("upgraded review URL");
+    assert_eq!(upgraded_address.port(), Some(first_port));
+    let (upgraded_locator, _) = review_url_parts(&upgraded_url);
+    assert_ne!(upgraded_locator, first_locator);
+    let upgraded_record: Value =
+        serde_json::from_slice(&std::fs::read(&record_path).expect("upgraded record should exist"))
+            .expect("upgraded record JSON");
+    assert_eq!(upgraded_record["schema"], 2);
+    assert_eq!(upgraded_record["locator"], upgraded_locator);
+    assert_read_write_through_review(&mut upgraded, first_port, &upgraded_url, REVIEW_DOCUMENT);
+    stop_review_host(upgraded);
+
+    let mut restarted = spawn_review_host(&home, UPGRADE_PROFILE, None);
+    let restarted_url = review_url_after_handshake(
+        &mut restarted,
+        &home,
+        UPGRADE_PROFILE,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    assert_eq!(restarted_url, upgraded_url);
+    stop_review_host(restarted);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn review_locator_is_scoped_to_the_profile_not_the_listening_port() {
     let home = test_home("locator");

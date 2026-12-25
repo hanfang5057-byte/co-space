@@ -26,7 +26,6 @@ const MAX_CLIENTS: usize = 32;
 const ASSET_CHUNK: usize = 192 * 1024;
 const MAX_ASSET_SIZE: usize = 8 * 1024 * 1024;
 const PORT_RECORD_SCHEMA: u32 = 2;
-const LEGACY_PORT_RECORD_SCHEMA: u32 = 1;
 const PORT_RECORD_LIMIT: u64 = 256;
 const LOCATOR_BYTES: usize = 24;
 /// Keep this encoded length in sync with `preview-route.ts`.
@@ -39,11 +38,10 @@ struct Changes {
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
-struct PortRecord {
-    schema: u32,
-    port: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    locator: Option<String>,
+pub(crate) struct PortRecord {
+    pub(crate) schema: u32,
+    pub(crate) port: u16,
+    pub(crate) locator: String,
 }
 
 /// A stable address belongs to one host kind inside one browser profile.
@@ -51,7 +49,7 @@ struct PortRecord {
 /// The bridge directory already separates browser profiles and the development
 /// home. The host-kind suffix keeps a debug Host from borrowing the release
 /// Host's port even when both are pointed at the same profile directory.
-fn port_record_path(bridge_directory: &Path, debug_host: bool) -> PathBuf {
+pub(crate) fn port_record_path(bridge_directory: &Path, debug_host: bool) -> PathBuf {
     bridge_directory.join(if debug_host {
         "preview-port-debug.json"
     } else {
@@ -66,37 +64,28 @@ fn valid_locator(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-fn new_locator() -> Option<String> {
+pub(crate) fn new_locator() -> Option<String> {
     let mut bytes = [0; LOCATOR_BYTES];
     getrandom::getrandom(&mut bytes).ok()?;
     Some(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-fn read_port_record(path: &Path) -> Option<PortRecord> {
+pub(crate) fn read_port_record(path: &Path) -> Option<PortRecord> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if !metadata.file_type().is_file() || metadata.len() > PORT_RECORD_LIMIT {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let mut record: PortRecord = serde_json::from_slice(&bytes).ok()?;
-    if record.port == 0 {
-        return None;
-    }
-    match record.schema {
-        LEGACY_PORT_RECORD_SCHEMA => {
-            record.locator = None;
-            Some(record)
-        }
-        PORT_RECORD_SCHEMA if record.locator.as_deref().is_some_and(valid_locator) => Some(record),
-        _ => None,
-    }
+    let record: PortRecord = serde_json::from_slice(&bytes).ok()?;
+    (record.schema == PORT_RECORD_SCHEMA && record.port != 0 && valid_locator(&record.locator))
+        .then_some(record)
 }
 
-fn write_port_record(path: &Path, port: u16, locator: &str) -> io::Result<()> {
+pub(crate) fn write_port_record(path: &Path, port: u16, locator: &str) -> io::Result<()> {
     let bytes = serde_json::to_vec(&PortRecord {
         schema: PORT_RECORD_SCHEMA,
         port,
-        locator: Some(locator.to_owned()),
+        locator: locator.to_owned(),
     })
     .map_err(io::Error::other)?;
     let Some(directory) = path.parent() else {
@@ -132,8 +121,8 @@ fn write_port_record(path: &Path, port: u16, locator: &str) -> io::Result<()> {
 
 fn bind_listener(port_record: &Path) -> io::Result<(TcpListener, String)> {
     let saved = read_port_record(port_record);
-    let locator = match saved.as_ref().and_then(|record| record.locator.as_deref()) {
-        Some(locator) => locator.to_owned(),
+    let locator = match saved.as_ref().map(|record| record.locator.clone()) {
+        Some(locator) => locator,
         None => {
             new_locator().ok_or_else(|| io::Error::other("preview locator entropy unavailable"))?
         }
@@ -663,7 +652,7 @@ mod tests {
         write_port_record(&path, 43127, &locator).expect("write port record");
         let record = read_port_record(&path).expect("saved record");
         assert_eq!(record.port, 43127);
-        assert_eq!(record.locator.as_deref(), Some(locator.as_str()));
+        assert_eq!(record.locator, locator);
         std::fs::write(&path, br#"{"schema":2,"port":43127}"#).expect("write missing locator");
         assert_eq!(read_port_record(&path), None);
         std::fs::write(&path, br#"{"schema":3,"port":43127}"#).expect("write invalid schema");
@@ -671,9 +660,7 @@ mod tests {
         std::fs::write(&path, br#"{"schema":1,"port":0}"#).expect("write invalid port");
         assert_eq!(read_port_record(&path), None);
         std::fs::write(&path, br#"{"schema":1,"port":43127}"#).expect("write legacy record");
-        let legacy = read_port_record(&path).expect("legacy record");
-        assert_eq!(legacy.port, 43127);
-        assert_eq!(legacy.locator, None);
+        assert_eq!(read_port_record(&path), None);
         std::fs::write(&path, vec![b' '; 1024]).expect("write oversized record");
         assert_eq!(read_port_record(&path), None);
         let _ = std::fs::remove_dir_all(&directory);
@@ -687,32 +674,11 @@ mod tests {
         let port = first.local_addr().expect("first address").port();
         let record = read_port_record(&path).expect("first saved record");
         assert_eq!(record.port, port);
-        assert_eq!(record.locator.as_deref(), Some(first_locator.as_str()));
+        assert_eq!(record.locator, first_locator);
         drop(first);
         let (second, second_locator) = bind_listener(&path).expect("second preview listener");
         assert_eq!(second.local_addr().expect("second address").port(), port);
         assert_eq!(second_locator, first_locator);
-        let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn legacy_port_record_keeps_its_port_and_gains_a_locator() {
-        let directory = temporary_directory("legacy");
-        let path = port_record_path(&directory, false);
-        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("probe a port");
-        let port = probe.local_addr().expect("probe address").port();
-        drop(probe);
-        std::fs::write(&path, format!(r#"{{"schema":1,"port":{port}}}"#).as_bytes())
-            .expect("write legacy port record");
-        let (listener, locator) = bind_listener(&path).expect("migrated preview listener");
-        assert_eq!(
-            listener.local_addr().expect("listener address").port(),
-            port
-        );
-        assert!(valid_locator(&locator));
-        let record = read_port_record(&path).expect("migrated record");
-        assert_eq!(record.schema, PORT_RECORD_SCHEMA);
-        assert_eq!(record.locator.as_deref(), Some(locator.as_str()));
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -730,7 +696,7 @@ mod tests {
         assert_eq!(returned_locator, locator);
         let record = read_port_record(&path).expect("replacement record");
         assert_eq!(record.port, port);
-        assert_eq!(record.locator.as_deref(), Some(locator.as_str()));
+        assert_eq!(record.locator, locator);
         drop(occupied);
         drop(listener);
         let (restarted, restarted_locator) = bind_listener(&path).expect("restarted listener");
