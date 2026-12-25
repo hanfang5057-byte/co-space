@@ -45,6 +45,16 @@ export type {
   StoredImageAsset,
 } from './src/assets.ts';
 export { ReviewKernel } from './src/kernel.ts';
+export {
+  FIRST_RUN_SAMPLE_LANGUAGES,
+  FIRST_RUN_SAMPLE_OPERATION_ID,
+  firstRunSampleTemplate,
+} from './src/first-run-sample.ts';
+export type {
+  FirstRunSampleLanguage,
+  FirstRunSampleSuggestion,
+  FirstRunSampleTemplate,
+} from './src/first-run-sample.ts';
 export { REVIEW_STORAGE_CONTRACT, assertReviewStorage } from './src/storage-contract.ts';
 export {
   COMMENT_PROCESSING_STATUSES,

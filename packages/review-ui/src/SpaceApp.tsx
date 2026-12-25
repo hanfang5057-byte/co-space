@@ -129,10 +129,12 @@ function SpaceAppContent({
   adapter,
   t = defaultT,
   theme,
+  firstRunSampleLanguage,
 }: {
   adapter: SpaceAdapter;
   t?: Translator;
   theme?: { tokens?: Record<string, string> };
+  firstRunSampleLanguage?: 'zh' | 'en';
 }) {
   const sessionId = adapter.conversation?.current?.id || null;
   const api: SpaceApi = adapter.reviewApi.request;
@@ -166,11 +168,15 @@ function SpaceAppContent({
   const [diagnosticSummary, setDiagnosticSummary] = useState<DiagnosticSummary | null>(null),
     [diagnosticCopyState, setDiagnosticCopyState] = useState('');
   const [profileBackupOpen, setProfileBackupOpen] = useState(false);
+  const [initialTreeLoaded, setInitialTreeLoaded] = useState(false);
   const diagnosticTitleId = useId();
   const [narrowWorkbench, setNarrowWorkbench] = useState(false),
     [sidebarOpen, setSidebarOpen] = useState(() => !docId);
   const docIdRef = useRef(docId);
   docIdRef.current = docId;
+  const openedWithDocumentLinkRef = useRef(Boolean(docId));
+  const navigationEpochRef = useRef(0);
+  const firstRunAttemptedRef = useRef(false);
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null),
     [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const workbenchShellRef = useRef<HTMLDivElement | null>(null);
@@ -201,6 +207,7 @@ function SpaceAppContent({
   }, []);
   const selectDocument = useCallback(
     async (next: string | null, { replace = false }: { replace?: boolean } = {}) => {
+      navigationEpochRef.current += 1;
       if (next !== docId && draftGuards && !(await draftGuards.prepare())) {
         setError(t('service.unsavedChanges'));
         return false;
@@ -219,6 +226,7 @@ function SpaceAppContent({
     if (!navigation) return;
     const onPopState = () => {
       void (async () => {
+        navigationEpochRef.current += 1;
         const next = navigation.getDocumentId?.() || null;
         if (next !== docIdRef.current && draftGuards && !(await draftGuards.prepare())) {
           navigation.setDocumentId?.(docIdRef.current, { replace: true });
@@ -258,13 +266,74 @@ function SpaceAppContent({
   });
   useEffect(() => {
     let cancelled = false;
-    reloadDocs().catch((e) => {
-      if (!cancelled) setError(errorText(e, translateNow.current));
-    });
+    reloadDocs()
+      .then(() => {
+        if (!cancelled) setInitialTreeLoaded(true);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(errorText(e, translateNow.current));
+      });
     return () => {
       cancelled = true;
     };
   }, [reloadDocs]);
+  useEffect(() => {
+    if (!initialTreeLoaded || firstRunAttemptedRef.current || !firstRunSampleLanguage) return;
+    firstRunAttemptedRef.current = true;
+    if (
+      openedWithDocumentLinkRef.current ||
+      docIdRef.current ||
+      documents.length > 0 ||
+      tree.nodes.length > 0 ||
+      tree.treeRevision !== 0
+    )
+      return;
+
+    let cancelled = false;
+    const navigationEpoch = navigationEpochRef.current;
+    void (async () => {
+      try {
+        const created = await call('initializeFirstRunSample', {
+          baseTreeRevision: tree.treeRevision,
+          language: firstRunSampleLanguage,
+        });
+        if (cancelled) return;
+        await reloadDocs();
+        if (
+          cancelled ||
+          navigationEpochRef.current !== navigationEpoch ||
+          docIdRef.current !== null
+        )
+          return;
+        await selectDocument(created.id);
+      } catch (failure) {
+        if (cancelled) return;
+        const expectedRace = [
+          'TREE_CONFLICT',
+          'FIRST_RUN_SAMPLE_UNAVAILABLE',
+          'OPERATION_ID_CONFLICT',
+          'OPERATION_EXPIRED',
+        ].some((code) => errorHasCode(failure, code));
+        if (expectedRace) {
+          await reloadDocs().catch(() => {});
+          return;
+        }
+        setError(errorText(failure, translateNow.current));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    call,
+    documents.length,
+    firstRunSampleLanguage,
+    initialTreeLoaded,
+    reloadDocs,
+    selectDocument,
+    tree.nodes.length,
+    tree.treeRevision,
+  ]);
   useEffect(() => {
     if (!docId) return;
     const node = tree.nodes.find(
@@ -284,6 +353,7 @@ function SpaceAppContent({
     }));
   }, [docId, tree]);
   const createDocumentAt = async (parentId: string | null) => {
+    navigationEpochRef.current += 1;
     if (draftGuards && !(await draftGuards.prepare())) {
       setError(t('service.unsavedChanges'));
       return;
@@ -291,12 +361,27 @@ function SpaceAppContent({
     setBusy(true);
     setError('');
     try {
-      const created = await call('createDocument', {
-        title: t('document.untitled'),
-        parentId,
-        baseTreeRevision: tree.treeRevision,
-        operationId: requestId(),
-      });
+      let created;
+      try {
+        created = await call('createDocument', {
+          title: t('document.untitled'),
+          parentId,
+          baseTreeRevision: tree.treeRevision,
+          operationId: requestId(),
+        });
+      } catch (conflict) {
+        if (!errorHasCode(conflict, 'TREE_CONFLICT')) throw conflict;
+        // The first-run sample (or another window) can advance the real tree
+        // between a click and its write. Re-read before applying the user's
+        // already-requested new document once.
+        const latest = await call('getTreeSnapshot', {});
+        created = await call('createDocument', {
+          title: t('document.untitled'),
+          parentId,
+          baseTreeRevision: latest.treeRevision,
+          operationId: requestId(),
+        });
+      }
       if (parentId) setExpanded((current) => ({ ...current, [parentId]: true }));
       await reloadDocs();
       setAutoEditDocId(created.id);
@@ -473,6 +558,7 @@ function SpaceAppContent({
     nextFilter: HomeFilter = 'all',
     nextSort: HomeSort = sort,
   ) => {
+    navigationEpochRef.current += 1;
     if (docId && !(await backToHome())) return;
     setWorkbenchSection(section);
     setFolderId(null);
@@ -1220,14 +1306,23 @@ export function SpaceApp({
   adapter,
   t = defaultT,
   theme,
+  firstRunSampleLanguage,
 }: {
   adapter: SpaceAdapter;
   t?: Translator;
   theme?: { tokens?: Record<string, string> };
+  firstRunSampleLanguage?: 'zh' | 'en';
 }) {
   return (
     <ServiceGate adapter={adapter} t={t} theme={theme}>
-      {(guarded) => <SpaceAppContent adapter={guarded} t={t} theme={theme} />}
+      {(guarded) => (
+        <SpaceAppContent
+          adapter={guarded}
+          t={t}
+          theme={theme}
+          firstRunSampleLanguage={firstRunSampleLanguage}
+        />
+      )}
     </ServiceGate>
   );
 }

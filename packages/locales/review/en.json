@@ -102,6 +102,7 @@
   "agent.codex": "Codex",
   "agent.deepseek": "DeepSeek",
   "agent.glm": "GLM",
+  "sample.suggestionAuthor": "CoSpace sample",
   "suggestion.unknownTime": "Time unknown",
   "suggestion.unavailable": "This suggestion can no longer be located. Refresh the document.",
   "suggestion.pendingStatus": "Pending review",

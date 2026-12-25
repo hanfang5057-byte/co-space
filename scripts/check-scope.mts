@@ -57,7 +57,7 @@ const scopes: Record<string, string[]> = {
   'review-ui': [
     moduleTests('packages/review-ui'),
     rootTests(
-      '{space-*,markdown-*,annotation-*,document-*,hover-preview,home-documents,comment-range,theme-contract}',
+      '{first-run-sample*,space-*,markdown-*,annotation-*,document-*,hover-preview,home-documents,comment-range,theme-contract}',
     ),
   ],
   site: [moduleTests('apps/site'), rootTests('{site-*,semver-order,brand-metadata,build-version}')],
@@ -109,6 +109,7 @@ const browserTests = new Set([
   'test/document-session-react',
   'test/extension-change-channel',
   'test/extension-e2e-report',
+  'test/first-run-sample-surface',
   'test/hover-preview',
   'test/markdown-editor-refresh',
   'test/popup-model',

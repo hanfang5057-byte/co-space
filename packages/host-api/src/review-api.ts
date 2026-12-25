@@ -134,6 +134,14 @@ const reviewApiHandlers: ReviewApiHandlers = {
       operationId: input.operationId,
       ...(input.title === undefined ? { content: input.content } : { title: input.title }),
     }),
+  initializeFirstRunSample: async (kernel, input) =>
+    validateReviewApiResult(
+      'initializeFirstRunSample',
+      await kernel.initializeFirstRunSample({
+        baseTreeRevision: input.baseTreeRevision,
+        language: input.language,
+      }),
+    ),
   readDocument: async (kernel, input) =>
     validateReviewApiResult('readDocument', await kernel.readReviewDocument(input.docId)),
   readCollaboration: async (kernel, input) =>

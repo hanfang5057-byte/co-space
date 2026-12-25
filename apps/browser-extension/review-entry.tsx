@@ -314,6 +314,9 @@ const root = document.getElementById('root');
 if (!root) throw new Error('Missing review root element');
 document.documentElement.lang = translateExtension('htmlLang');
 document.title = translateExtension('name');
+const firstRunSampleLanguage = document.documentElement.lang.toLowerCase().startsWith('zh')
+  ? 'zh'
+  : 'en';
 function ReviewPage() {
   const [inUse, setInUse] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -354,7 +357,11 @@ function ReviewPage() {
       {translateExtension('popup.bridge.checking')}
     </main>
   ) : (
-    <SpaceApp adapter={adapter} t={translateReview} />
+    <SpaceApp
+      adapter={adapter}
+      t={translateReview}
+      firstRunSampleLanguage={firstRunSampleLanguage}
+    />
   );
 }
 createRoot(root).render(<ReviewPage />);
