@@ -4,10 +4,12 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
-- Keep the Companion review link's loopback port stable across Native Messaging
-  Host restarts. The port record is scoped to the browser profile and to the
-  development or release host; if the saved port is unavailable, the Host falls
-  back to a fresh loopback port.
+- Keep the Companion review link stable across Native Messaging Host restarts.
+  Each browser profile keeps its loopback port and a random review locator,
+  separately for the development and release hosts; the Host rejects another
+  locator even when it reuses that port. If the saved port is unavailable, the
+  Host falls back to a fresh loopback port but keeps the locator. An already
+  open review page still needs a reload after the Host restarts.
 
 ## DSH 0.4.0, Browser extension 0.1.10 and Companion 0.3.8
 

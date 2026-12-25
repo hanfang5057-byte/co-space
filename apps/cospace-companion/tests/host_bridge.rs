@@ -672,7 +672,13 @@ fn debug_host_rejects_release_extensions_and_exits_with_its_session() {
 
 const PORT_PROFILE: &str = "hostport";
 
-fn review_url_after_handshake(host: &mut Host, home: &std::path::Path) -> String {
+fn review_url_after_handshake(
+    host: &mut Host,
+    home: &std::path::Path,
+    profile: &str,
+    build_kind: &str,
+    document: &str,
+) -> String {
     host.frame(&json!({
         "id": "preview-handshake",
         "method": "ping",
@@ -681,10 +687,11 @@ fn review_url_after_handshake(host: &mut Host, home: &std::path::Path) -> String
             "extensionVersion": "0.1.3",
             "minSupportedProtocolVersion": 1,
             "maxSupportedProtocolVersion": 1,
+            "buildKind": build_kind,
         },
     }));
     let handshake = host.read_frame();
-    assert_eq!(handshake["result"]["buildKind"], "release");
+    assert_eq!(handshake["result"]["buildKind"], build_kind);
     host.frame(&json!({
         "id": "preview-ready",
         "method": "previewReady",
@@ -694,7 +701,7 @@ fn review_url_after_handshake(host: &mut Host, home: &std::path::Path) -> String
     assert_eq!(ready["id"], "preview-ready");
     assert!(ready.get("error").is_none(), "previewReady failed: {ready}");
 
-    let mut client = wait_for_socket(home, PORT_PROFILE);
+    let mut client = wait_for_socket(home, profile);
     client
         .write_all(
             format!(
@@ -702,7 +709,7 @@ fn review_url_after_handshake(host: &mut Host, home: &std::path::Path) -> String
                 serde_json::to_string(&json!({
                     "id": "issue00000000001",
                     "method": "issueReviewPreview",
-                    "args": { "docId": "document-one" },
+                    "args": { "docId": document },
                 }))
                 .unwrap()
             )
@@ -723,72 +730,459 @@ fn review_url_after_handshake(host: &mut Host, home: &std::path::Path) -> String
         .to_owned()
 }
 
-#[test]
-fn host_reuses_the_review_port_after_restart() {
-    let home = home().with_file_name(format!("cospace-host-port-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).expect("temp port home");
-    let spawn = || {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cospace-companion"))
-            .arg(ORIGIN)
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("LOCALAPPDATA", home.join("AppData/Local"))
-            .env_remove("XDG_DATA_HOME")
-            .env("COSPACE_BROWSER_PROFILE", PORT_PROFILE)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn port host");
-        let stdin = child.stdin.take().expect("port host stdin");
-        let stdout = child.stdout.take().expect("port host stdout");
-        Host {
-            child,
-            stdin: Some(stdin),
-            stdout,
+const IDENTITY_PROFILE_A: &str = "hostidentitya";
+const IDENTITY_PROFILE_B: &str = "hostidentityb";
+const KIND_PROFILE: &str = "hostkind";
+const REVIEW_DOCUMENT: &str = "review-document";
+
+fn test_home(name: &str) -> PathBuf {
+    let directory = home().with_file_name(format!("cospace-host-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("temp test home");
+    directory
+}
+
+fn spawn_review_host(
+    home: &std::path::Path,
+    profile: &str,
+    dev_session: Option<&std::path::Path>,
+) -> Host {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cospace-companion"));
+    command
+        .arg(ORIGIN)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("COSPACE_DEV_SESSION")
+        .env("COSPACE_BROWSER_PROFILE", profile)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(session) = dev_session {
+        command.env("COSPACE_DEV_SESSION", session);
+    }
+    let mut child = command.spawn().expect("spawn review host");
+    let stdin = child.stdin.take().expect("review host stdin");
+    let stdout = child.stdout.take().expect("review host stdout");
+    Host {
+        child,
+        stdin: Some(stdin),
+        stdout,
+    }
+}
+
+fn stop_review_host(mut host: Host) {
+    host.stdin.take();
+    let status = host.child.wait().expect("wait for review host");
+    assert!(status.success(), "review host exit status {status:?}");
+}
+
+fn review_url_parts(url: &str) -> (String, String) {
+    let parsed = url::Url::parse(url).expect("review URL");
+    let mut parts = parsed.path().trim_matches('/').split('/');
+    assert_eq!(parts.next(), Some("review"));
+    let locator = parts.next().expect("review locator").to_owned();
+    let encoded = parts.next().expect("encoded document").to_owned();
+    assert_eq!(parts.next(), None);
+    (locator, encoded)
+}
+
+fn write_dev_session(path: &std::path::Path) {
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("test clock")
+            .as_millis(),
+    )
+    .expect("timestamp");
+    std::fs::write(
+        path,
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "ownerPid": 4242,
+            "heartbeatAt": now,
+        }))
+        .expect("session JSON"),
+    )
+    .expect("write dev session");
+}
+
+fn port_record_file(home: &std::path::Path, profile: &str, debug: bool) -> PathBuf {
+    home.join(".cospace-browser-bridge")
+        .join(profile)
+        .join(if debug {
+            "preview-port-debug.json"
+        } else {
+            "preview-port-release.json"
+        })
+}
+
+fn rewrite_port_record(home: &std::path::Path, profile: &str, debug: bool, port: u16) {
+    let path = port_record_file(home, profile, debug);
+    let mut record: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read port record"))
+            .expect("port record JSON");
+    record["port"] = json!(port);
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&record).expect("port record JSON"),
+    )
+    .expect("rewrite port record");
+}
+
+#[derive(Debug)]
+struct HttpReply {
+    status: u16,
+    body: String,
+}
+
+fn http_reply(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    include_origin: bool,
+) -> HttpReply {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect preview");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .expect("preview read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(4)))
+        .expect("preview write timeout");
+    let authority = format!("127.0.0.1:{port}");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
+    if let Some(body) = body {
+        if include_origin {
+            request.push_str(&format!("Origin: http://{authority}\r\n"));
         }
-    };
+        request.push_str("Content-Type: application/json\r\n");
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    request.push_str("\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .expect("write preview request");
+    if let Some(body) = body {
+        stream.write_all(body).expect("write preview body");
+    }
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .expect("read preview response");
+    let response = String::from_utf8_lossy(&response);
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .expect("preview response body");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|value| value.parse::<u16>().ok())
+        .expect("preview status");
+    HttpReply {
+        status,
+        body: body.to_owned(),
+    }
+}
 
-    let mut first = spawn();
-    let first_url = review_url_after_handshake(&mut first, &home);
-    assert!(first_url.starts_with("http://127.0.0.1:"));
-    let first_address = url::Url::parse(&first_url).expect("review URL");
-    let mut stream =
-        std::net::TcpStream::connect(("127.0.0.1", first_address.port().expect("review port")))
-            .expect("connect review page");
-    let author = format!(
-        "{}:{}",
-        first_address.host_str().expect("review host"),
-        first_address.port().expect("review port")
+fn read_document_through_preview(
+    host: &mut Host,
+    port: u16,
+    path: &str,
+    document: &str,
+    result: Value,
+) -> HttpReply {
+    let path = path.to_owned();
+    let request = std::thread::spawn(move || http_reply(port, "GET", &path, None, false));
+    let forwarded = host.read_frame();
+    assert_eq!(forwarded["kind"], "mcp-request", "{forwarded}");
+    assert_eq!(forwarded["method"], "readReviewDocument");
+    assert_eq!(forwarded["args"]["kernelBridgeVersion"], 1);
+    assert_eq!(
+        forwarded["args"]["kernelArguments"][0].as_str(),
+        Some(document)
     );
-    stream
-        .write_all(
-            format!(
-                "GET {} HTTP/1.1\r\nHost: {author}\r\nConnection: close\r\n\r\n",
-                first_address.path(),
-            )
-            .as_bytes(),
-        )
-        .expect("request review page");
-    let mut page = String::new();
-    stream
-        .read_to_string(&mut page)
-        .expect("read review page response");
-    assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
-    drop(stream);
-    first.stdin.take();
-    let status = first.child.wait().expect("first port host exit");
-    assert!(status.success(), "first port host exit status {status:?}");
+    let id = forwarded["id"].clone();
+    host.frame(&json!({ "id": id, "result": result }));
+    request.join().expect("document request thread")
+}
 
-    let mut second = spawn();
-    let second_url = review_url_after_handshake(&mut second, &home);
+fn call_preview_api(
+    host: &mut Host,
+    port: u16,
+    path: &str,
+    document: &str,
+    method: &str,
+    args: Value,
+    result: Value,
+) -> HttpReply {
+    let body = serde_json::to_vec(&json!({ "method": method, "args": args })).expect("API body");
+    let path = path.to_owned();
+    let method = method.to_owned();
+    let request = std::thread::spawn(move || http_reply(port, "POST", &path, Some(&body), true));
+    let forwarded = host.read_frame();
+    assert_eq!(forwarded["kind"], "mcp-request", "{forwarded}");
+    assert_eq!(forwarded["method"], "previewReviewApi");
+    assert_eq!(forwarded["args"]["method"].as_str(), Some(method.as_str()));
+    assert_eq!(forwarded["args"]["args"]["docId"].as_str(), Some(document));
+    let id = forwarded["id"].clone();
+    host.frame(&json!({ "id": id, "result": result }));
+    request.join().expect("preview API request thread")
+}
+
+fn assert_read_write_through_review(host: &mut Host, port: u16, url: &str, document: &str) {
+    let address = url::Url::parse(url).expect("review URL");
+    let page = address.path().to_owned();
+    let expected_document = json!({ "id": document, "content": "from the requested host" });
+    let reply = read_document_through_preview(
+        host,
+        port,
+        &format!("{page}document"),
+        document,
+        expected_document.clone(),
+    );
+    assert_eq!(reply.status, 200, "document request: {reply:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).expect("document response"),
+        expected_document
+    );
+
+    let read_result = json!({ "content": "from the requested host" });
+    let reply = call_preview_api(
+        host,
+        port,
+        &format!("{page}api"),
+        document,
+        "readDocument",
+        json!({ "docId": document }),
+        read_result.clone(),
+    );
+    assert_eq!(reply.status, 200, "read API: {reply:?}");
+    let body: Value = serde_json::from_str(&reply.body).expect("read API response");
+    assert_eq!(body["result"], read_result);
+
+    let write_result = json!({ "revision": 2 });
+    let reply = call_preview_api(
+        host,
+        port,
+        &format!("{page}api"),
+        document,
+        "updateDocument",
+        json!({
+            "docId": document,
+            "expectedVersion": 1,
+            "content": "changed through the old review link"
+        }),
+        write_result.clone(),
+    );
+    assert_eq!(reply.status, 200, "write API: {reply:?}");
+    let body: Value = serde_json::from_str(&reply.body).expect("write API response");
+    assert_eq!(body["result"], write_result);
+}
+
+fn assert_locator_rejected(host: &mut Host, port: u16, url: &str, document: &str) {
+    let address = url::Url::parse(url).expect("review URL");
+    let page = address.path().to_owned();
+    for route in ["", "document", "events", "preview.js", "preview.css"] {
+        let reply = http_reply(port, "GET", &format!("{page}{route}"), None, false);
+        assert_eq!(
+            reply.status, 404,
+            "another host's locator reached {route}: {reply:?}"
+        );
+    }
+    let body = serde_json::to_vec(&json!({
+        "method": "updateDocument",
+        "args": {
+            "docId": document,
+            "expectedVersion": 0,
+            "content": "a wrong host must not write"
+        }
+    }))
+    .expect("API body");
+    let reply = http_reply(port, "POST", &format!("{page}api"), Some(&body), true);
+    assert_eq!(
+        reply.status, 404,
+        "another host's locator reached the write API: {reply:?}"
+    );
+    host.frame(&json!({ "id": "after-wrong-locator", "method": "agents" }));
+    let next = host.read_frame();
+    assert_eq!(
+        next["id"].as_str(),
+        Some("after-wrong-locator"),
+        "a wrong-locator request was relayed: {next}"
+    );
+}
+
+#[test]
+fn review_url_restart_reuses_identity_and_routes_reads_and_writes() {
+    let home = test_home("identity");
+    let mut first = spawn_review_host(&home, PORT_PROFILE, None);
+    let first_url =
+        review_url_after_handshake(&mut first, &home, PORT_PROFILE, "release", REVIEW_DOCUMENT);
+    assert!(first_url.starts_with("http://127.0.0.1:"));
+    let first_address = url::Url::parse(&first_url).expect("first review URL");
+    let first_port = first_address.port().expect("first review port");
+    let page = http_reply(first_port, "GET", first_address.path(), None, false);
+    assert_eq!(page.status, 200, "review page: {page:?}");
+    let (_, encoded_document) = review_url_parts(&first_url);
+    let old_path = format!("/review/{encoded_document}/");
+    let old_link = http_reply(first_port, "GET", &old_path, None, false);
+    assert_eq!(
+        old_link.status, 404,
+        "a link without a locator: {old_link:?}"
+    );
+    assert_read_write_through_review(&mut first, first_port, &first_url, REVIEW_DOCUMENT);
+    stop_review_host(first);
+
+    let mut second = spawn_review_host(&home, PORT_PROFILE, None);
+    let second_url =
+        review_url_after_handshake(&mut second, &home, PORT_PROFILE, "release", REVIEW_DOCUMENT);
     assert_eq!(
         second_url, first_url,
-        "host restart must reuse the stable review port"
+        "host restart must reuse both the stable port and locator"
     );
-    second.stdin.take();
-    let status = second.child.wait().expect("second port host exit");
-    assert!(status.success(), "second port host exit status {status:?}");
+    assert_read_write_through_review(&mut second, first_port, &first_url, REVIEW_DOCUMENT);
+    stop_review_host(second);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn review_locator_is_scoped_to_the_profile_not_the_listening_port() {
+    let home = test_home("locator");
+    let mut a = spawn_review_host(&home, IDENTITY_PROFILE_A, None);
+    let a_url = review_url_after_handshake(
+        &mut a,
+        &home,
+        IDENTITY_PROFILE_A,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    let a_address = url::Url::parse(&a_url).expect("profile A review URL");
+    let a_port = a_address.port().expect("profile A review port");
+    let (a_locator, _) = review_url_parts(&a_url);
+    stop_review_host(a);
+
+    let mut b = spawn_review_host(&home, IDENTITY_PROFILE_B, None);
+    let b_url = review_url_after_handshake(
+        &mut b,
+        &home,
+        IDENTITY_PROFILE_B,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    stop_review_host(b);
+    rewrite_port_record(&home, IDENTITY_PROFILE_B, false, a_port);
+    let mut b = spawn_review_host(&home, IDENTITY_PROFILE_B, None);
+    let b_on_a_url = review_url_after_handshake(
+        &mut b,
+        &home,
+        IDENTITY_PROFILE_B,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    let b_address = url::Url::parse(&b_on_a_url).expect("profile B review URL");
+    assert_eq!(b_address.port(), Some(a_port));
+    let (b_locator, _) = review_url_parts(&b_on_a_url);
+    assert_eq!(
+        review_url_parts(&b_url).0,
+        b_locator,
+        "profile B's own locator stays stable"
+    );
+    assert_ne!(b_locator, a_locator);
+    assert_locator_rejected(&mut b, a_port, &a_url, REVIEW_DOCUMENT);
+    let page = http_reply(a_port, "GET", b_address.path(), None, false);
+    assert_eq!(page.status, 200, "profile B's own page: {page:?}");
+
+    let mut a_fallback = spawn_review_host(&home, IDENTITY_PROFILE_A, None);
+    let a_fallback_url = review_url_after_handshake(
+        &mut a_fallback,
+        &home,
+        IDENTITY_PROFILE_A,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    let fallback_address = url::Url::parse(&a_fallback_url).expect("fallback review URL");
+    let fallback_port = fallback_address.port().expect("fallback review port");
+    assert_ne!(fallback_port, a_port);
+    assert_eq!(
+        review_url_parts(&a_fallback_url).0,
+        a_locator,
+        "port fallback must keep the profile A locator"
+    );
+    assert_read_write_through_review(
+        &mut a_fallback,
+        fallback_port,
+        &a_fallback_url,
+        REVIEW_DOCUMENT,
+    );
+    stop_review_host(a_fallback);
+    stop_review_host(b);
+
+    let mut a_restarted = spawn_review_host(&home, IDENTITY_PROFILE_A, None);
+    let a_restarted_url = review_url_after_handshake(
+        &mut a_restarted,
+        &home,
+        IDENTITY_PROFILE_A,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    assert_eq!(a_restarted_url, a_fallback_url);
+    assert_read_write_through_review(
+        &mut a_restarted,
+        fallback_port,
+        &a_fallback_url,
+        REVIEW_DOCUMENT,
+    );
+    stop_review_host(a_restarted);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn review_debug_and_release_hosts_keep_separate_locators_when_they_reuse_a_port() {
+    let home = test_home("kind");
+    let session_path = home.join("dev-session.json");
+    let mut release = spawn_review_host(&home, KIND_PROFILE, None);
+    let release_url = review_url_after_handshake(
+        &mut release,
+        &home,
+        KIND_PROFILE,
+        "release",
+        REVIEW_DOCUMENT,
+    );
+    let release_address = url::Url::parse(&release_url).expect("release review URL");
+    let release_port = release_address.port().expect("release review port");
+    let (release_locator, _) = review_url_parts(&release_url);
+    stop_review_host(release);
+
+    write_dev_session(&session_path);
+    let mut debug = spawn_review_host(&home, KIND_PROFILE, Some(&session_path));
+    let debug_url =
+        review_url_after_handshake(&mut debug, &home, KIND_PROFILE, "debug", REVIEW_DOCUMENT);
+    let (debug_locator, _) = review_url_parts(&debug_url);
+    assert_ne!(debug_locator, release_locator);
+    stop_review_host(debug);
+
+    rewrite_port_record(&home, KIND_PROFILE, true, release_port);
+    write_dev_session(&session_path);
+    let mut debug = spawn_review_host(&home, KIND_PROFILE, Some(&session_path));
+    let debug_on_release_url =
+        review_url_after_handshake(&mut debug, &home, KIND_PROFILE, "debug", REVIEW_DOCUMENT);
+    let debug_address = url::Url::parse(&debug_on_release_url).expect("debug review URL");
+    assert_eq!(debug_address.port(), Some(release_port));
+    assert_eq!(review_url_parts(&debug_on_release_url).0, debug_locator);
+    assert_locator_rejected(&mut debug, release_port, &release_url, REVIEW_DOCUMENT);
+    let page = http_reply(release_port, "GET", debug_address.path(), None, false);
+    assert_eq!(page.status, 200, "debug page after port reuse: {page:?}");
+    stop_review_host(debug);
+
+    let release_record: Value = serde_json::from_slice(
+        &std::fs::read(port_record_file(&home, KIND_PROFILE, false)).expect("release port record"),
+    )
+    .expect("release port record JSON");
+    assert_eq!(release_record["port"], release_port);
+    assert_eq!(release_record["locator"], release_locator);
     let _ = std::fs::remove_dir_all(&home);
 }

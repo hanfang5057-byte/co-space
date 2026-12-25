@@ -25,8 +25,12 @@ const MAX_ENCODED_DOCUMENT_ID: usize = (MAX_DOCUMENT_ID_BYTES * 4).div_ceil(3);
 const MAX_CLIENTS: usize = 32;
 const ASSET_CHUNK: usize = 192 * 1024;
 const MAX_ASSET_SIZE: usize = 8 * 1024 * 1024;
-const PORT_RECORD_SCHEMA: u32 = 1;
-const PORT_RECORD_LIMIT: u64 = 128;
+const PORT_RECORD_SCHEMA: u32 = 2;
+const LEGACY_PORT_RECORD_SCHEMA: u32 = 1;
+const PORT_RECORD_LIMIT: u64 = 256;
+const LOCATOR_BYTES: usize = 24;
+/// Keep this encoded length in sync with `preview-route.ts`.
+const LOCATOR_ENCODED_LEN: usize = 32;
 
 #[derive(Default)]
 struct Changes {
@@ -34,10 +38,12 @@ struct Changes {
     documents: HashMap<String, u64>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 struct PortRecord {
     schema: u32,
     port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    locator: Option<String>,
 }
 
 /// A stable address belongs to one host kind inside one browser profile.
@@ -53,20 +59,44 @@ fn port_record_path(bridge_directory: &Path, debug_host: bool) -> PathBuf {
     })
 }
 
-fn read_port_record(path: &Path) -> Option<u16> {
+fn valid_locator(value: &str) -> bool {
+    value.len() == LOCATOR_ENCODED_LEN
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn new_locator() -> Option<String> {
+    let mut bytes = [0; LOCATOR_BYTES];
+    getrandom::getrandom(&mut bytes).ok()?;
+    Some(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn read_port_record(path: &Path) -> Option<PortRecord> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if !metadata.file_type().is_file() || metadata.len() > PORT_RECORD_LIMIT {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let record: PortRecord = serde_json::from_slice(&bytes).ok()?;
-    (record.schema == PORT_RECORD_SCHEMA && record.port != 0).then_some(record.port)
+    let mut record: PortRecord = serde_json::from_slice(&bytes).ok()?;
+    if record.port == 0 {
+        return None;
+    }
+    match record.schema {
+        LEGACY_PORT_RECORD_SCHEMA => {
+            record.locator = None;
+            Some(record)
+        }
+        PORT_RECORD_SCHEMA if record.locator.as_deref().is_some_and(valid_locator) => Some(record),
+        _ => None,
+    }
 }
 
-fn write_port_record(path: &Path, port: u16) -> io::Result<()> {
+fn write_port_record(path: &Path, port: u16, locator: &str) -> io::Result<()> {
     let bytes = serde_json::to_vec(&PortRecord {
         schema: PORT_RECORD_SCHEMA,
         port,
+        locator: Some(locator.to_owned()),
     })
     .map_err(io::Error::other)?;
     let Some(directory) = path.parent() else {
@@ -100,20 +130,29 @@ fn write_port_record(path: &Path, port: u16) -> io::Result<()> {
     result
 }
 
-fn bind_listener(port_record: &Path) -> io::Result<TcpListener> {
-    if let Some(port) = read_port_record(port_record) {
-        if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
-            return Ok(listener);
+fn bind_listener(port_record: &Path) -> io::Result<(TcpListener, String)> {
+    let saved = read_port_record(port_record);
+    let locator = match saved.as_ref().and_then(|record| record.locator.as_deref()) {
+        Some(locator) => locator.to_owned(),
+        None => {
+            new_locator().ok_or_else(|| io::Error::other("preview locator entropy unavailable"))?
         }
-    }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    };
+    let listener = match saved
+        .as_ref()
+        .and_then(|record| TcpListener::bind((Ipv4Addr::LOCALHOST, record.port)).ok())
+    {
+        Some(listener) => listener,
+        None => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+    };
     let port = listener.local_addr()?.port();
-    let _ = write_port_record(port_record, port);
-    Ok(listener)
+    let _ = write_port_record(port_record, port, &locator);
+    Ok((listener, locator))
 }
 
 pub(crate) struct Preview {
     port: u16,
+    locator: String,
     changes: Mutex<Changes>,
     stopped: AtomicBool,
     chinese: AtomicBool,
@@ -126,10 +165,11 @@ impl Preview {
         bridge_directory: &Path,
         debug_host: bool,
     ) -> io::Result<Arc<Self>> {
-        let listener = bind_listener(&port_record_path(bridge_directory, debug_host))?;
+        let (listener, locator) = bind_listener(&port_record_path(bridge_directory, debug_host))?;
         listener.set_nonblocking(true)?;
         let service = Arc::new(Self {
             port: listener.local_addr()?.port(),
+            locator,
             changes: Mutex::default(),
             stopped: AtomicBool::new(false),
             chinese: AtomicBool::new(false),
@@ -160,7 +200,10 @@ impl Preview {
             return None;
         }
         let encoded = URL_SAFE_NO_PAD.encode(document.as_bytes());
-        Some(format!("http://127.0.0.1:{}/review/{encoded}/", self.port))
+        Some(format!(
+            "http://127.0.0.1:{}/review/{}/{encoded}/",
+            self.port, self.locator
+        ))
     }
 
     pub(crate) fn changed(&self, document: &str) {
@@ -216,11 +259,17 @@ impl Preview {
         let Some(request) = request(&mut stream, self.port)? else {
             return respond(&mut stream, "400 Bad Request", "text/plain", b"Bad Request");
         };
-        let route = request
+        let Some((locator, path)) = request
             .path
             .strip_prefix("/review/")
-            .and_then(|path| path.split_once('/'));
-        let Some((document, route)) = route.and_then(|(encoded, route)| {
+            .and_then(|path| path.split_once('/'))
+        else {
+            return respond(&mut stream, "404 Not Found", "text/plain", b"Not Found");
+        };
+        if locator != self.locator.as_str() {
+            return respond(&mut stream, "404 Not Found", "text/plain", b"Not Found");
+        }
+        let Some((document, route)) = path.split_once('/').and_then(|(encoded, route)| {
             decode_document_id(encoded).map(|document| (document, route))
         }) else {
             return respond(&mut stream, "404 Not Found", "text/plain", b"Not Found");
@@ -568,10 +617,18 @@ pub(crate) fn valid_url(value: &str) -> bool {
     let Ok(url) = url::Url::parse(value) else {
         return false;
     };
-    let document = url
+    let Some(path) = url
         .path()
         .strip_prefix("/review/")
-        .and_then(|path| path.strip_suffix('/'));
+        .and_then(|path| path.strip_suffix('/'))
+    else {
+        return false;
+    };
+    let mut segments = path.split('/');
+    let (Some(locator), Some(encoded), None) = (segments.next(), segments.next(), segments.next())
+    else {
+        return false;
+    };
     url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
         && url.port().is_some()
@@ -579,7 +636,8 @@ pub(crate) fn valid_url(value: &str) -> bool {
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
-        && document.and_then(decode_document_id).is_some()
+        && valid_locator(locator)
+        && decode_document_id(encoded).is_some()
 }
 
 #[cfg(test)]
@@ -600,13 +658,22 @@ mod tests {
     fn port_record_round_trips_and_rejects_invalid_content() {
         let directory = temporary_directory("record");
         let path = port_record_path(&directory, false);
+        let locator = "A".repeat(LOCATOR_ENCODED_LEN);
         assert_eq!(read_port_record(&path), None);
-        write_port_record(&path, 43127).expect("write port record");
-        assert_eq!(read_port_record(&path), Some(43127));
-        std::fs::write(&path, br#"{"schema":2,"port":43127}"#).expect("write invalid schema");
+        write_port_record(&path, 43127, &locator).expect("write port record");
+        let record = read_port_record(&path).expect("saved record");
+        assert_eq!(record.port, 43127);
+        assert_eq!(record.locator.as_deref(), Some(locator.as_str()));
+        std::fs::write(&path, br#"{"schema":2,"port":43127}"#).expect("write missing locator");
+        assert_eq!(read_port_record(&path), None);
+        std::fs::write(&path, br#"{"schema":3,"port":43127}"#).expect("write invalid schema");
         assert_eq!(read_port_record(&path), None);
         std::fs::write(&path, br#"{"schema":1,"port":0}"#).expect("write invalid port");
         assert_eq!(read_port_record(&path), None);
+        std::fs::write(&path, br#"{"schema":1,"port":43127}"#).expect("write legacy record");
+        let legacy = read_port_record(&path).expect("legacy record");
+        assert_eq!(legacy.port, 43127);
+        assert_eq!(legacy.locator, None);
         std::fs::write(&path, vec![b' '; 1024]).expect("write oversized record");
         assert_eq!(read_port_record(&path), None);
         let _ = std::fs::remove_dir_all(&directory);
@@ -616,12 +683,36 @@ mod tests {
     fn saved_port_is_reused_after_listener_restart() {
         let directory = temporary_directory("restart");
         let path = port_record_path(&directory, false);
-        let first = bind_listener(&path).expect("first preview listener");
+        let (first, first_locator) = bind_listener(&path).expect("first preview listener");
         let port = first.local_addr().expect("first address").port();
-        assert_eq!(read_port_record(&path), Some(port));
+        let record = read_port_record(&path).expect("first saved record");
+        assert_eq!(record.port, port);
+        assert_eq!(record.locator.as_deref(), Some(first_locator.as_str()));
         drop(first);
-        let second = bind_listener(&path).expect("second preview listener");
+        let (second, second_locator) = bind_listener(&path).expect("second preview listener");
         assert_eq!(second.local_addr().expect("second address").port(), port);
+        assert_eq!(second_locator, first_locator);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn legacy_port_record_keeps_its_port_and_gains_a_locator() {
+        let directory = temporary_directory("legacy");
+        let path = port_record_path(&directory, false);
+        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("probe a port");
+        let port = probe.local_addr().expect("probe address").port();
+        drop(probe);
+        std::fs::write(&path, format!(r#"{{"schema":1,"port":{port}}}"#).as_bytes())
+            .expect("write legacy port record");
+        let (listener, locator) = bind_listener(&path).expect("migrated preview listener");
+        assert_eq!(
+            listener.local_addr().expect("listener address").port(),
+            port
+        );
+        assert!(valid_locator(&locator));
+        let record = read_port_record(&path).expect("migrated record");
+        assert_eq!(record.schema, PORT_RECORD_SCHEMA);
+        assert_eq!(record.locator.as_deref(), Some(locator.as_str()));
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -629,15 +720,25 @@ mod tests {
     fn unavailable_saved_port_falls_back_and_is_replaced() {
         let directory = temporary_directory("fallback");
         let path = port_record_path(&directory, false);
+        let locator = "B".repeat(LOCATOR_ENCODED_LEN);
         let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("occupy a port");
         let occupied_port = occupied.local_addr().expect("occupied address").port();
-        write_port_record(&path, occupied_port).expect("write occupied port");
-        let listener = bind_listener(&path).expect("preview listener");
+        write_port_record(&path, occupied_port, &locator).expect("write occupied port");
+        let (listener, returned_locator) = bind_listener(&path).expect("preview listener");
         let port = listener.local_addr().expect("listener address").port();
         assert_ne!(port, occupied_port);
-        assert_eq!(read_port_record(&path), Some(port));
+        assert_eq!(returned_locator, locator);
+        let record = read_port_record(&path).expect("replacement record");
+        assert_eq!(record.port, port);
+        assert_eq!(record.locator.as_deref(), Some(locator.as_str()));
         drop(occupied);
         drop(listener);
+        let (restarted, restarted_locator) = bind_listener(&path).expect("restarted listener");
+        assert_eq!(
+            restarted.local_addr().expect("restart address").port(),
+            port
+        );
+        assert_eq!(restarted_locator, locator);
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -647,15 +748,18 @@ mod tests {
         let release = port_record_path(&directory, false);
         let debug = port_record_path(&directory, true);
         assert_ne!(release, debug);
-        write_port_record(&release, 43127).expect("write release port");
+        write_port_record(&release, 43127, &"D".repeat(LOCATOR_ENCODED_LEN))
+            .expect("write release port");
         assert_eq!(read_port_record(&debug), None);
         let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn local_review_links_encode_document_ids_and_reject_other_origins() {
+        let locator = "C".repeat(LOCATOR_ENCODED_LEN);
         let preview = Preview {
             port: 12345,
+            locator: locator.clone(),
             changes: Mutex::default(),
             stopped: AtomicBool::new(false),
             chinese: AtomicBool::new(false),
@@ -663,7 +767,19 @@ mod tests {
         };
         let url = preview.issue("draft / 文档").expect("document URL");
         assert!(valid_url(&url));
+        assert!(url.contains(&format!("/review/{locator}/")));
         assert_eq!(preview.issue("draft / 文档").as_deref(), Some(url.as_str()));
+        let encoded = URL_SAFE_NO_PAD.encode("draft / 文档");
+        assert!(!valid_url(&format!(
+            "http://127.0.0.1:12345/review/{encoded}/"
+        )));
+        assert!(!valid_url(&format!(
+            "http://127.0.0.1:12345/review/{}/{encoded}/",
+            "x".repeat(LOCATOR_ENCODED_LEN - 1)
+        )));
+        assert!(!valid_url(&format!(
+            "http://127.0.0.1:12345/review/{locator}/{encoded}/extra/"
+        )));
         assert!(!valid_url(&url.replace("127.0.0.1", "example.com")));
         assert!(!valid_url(&format!("{url}?docId=another")));
         assert!(preview.issue("").is_none());
