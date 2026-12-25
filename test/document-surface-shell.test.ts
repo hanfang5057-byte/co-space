@@ -2085,6 +2085,95 @@ test(
   },
 );
 test(
+  'select-all mixed rich HTML image paste replaces boundary blocks instead of shrinking the range',
+  writingOptions,
+  async () => {
+    await writingPage('---\n\n正文\n\n---', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      assert.equal(await page.evaluate("el.querySelectorAll(':scope > hr').length"), 2);
+      await page.evaluate(
+        `(() => {
+          const mac = /Mac|iP(hone|[oa]d)/.test(navigator.platform);
+          el.focus();
+          el.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'a', code: 'KeyA', keyCode: 65, metaKey: mac, ctrlKey: !mac,
+            bubbles: true, cancelable: true,
+          }));
+          return true;
+        })()`,
+      );
+      await wait("getSelection().toString().includes('正文')");
+      await page.evaluate(
+        `(() => {
+          const bytes=Uint8Array.from(atob(window.pngBase64),char=>char.charCodeAt(0));
+          const data=new DataTransfer();
+          data.items.add(new File([bytes],'inline.png',{type:'image/png'}));
+          data.setData('text/html','<p><strong>替换</strong> <img src="https://images.example.test/inline.png" alt="图"> 完成</p>');
+          data.setData('text/plain','替换  完成');
+          el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+        })();true`,
+      );
+      await wait("document.querySelectorAll('.space-asset-image').length===1");
+      await wait(
+        "window.probeDoc.content.includes('](assets/') && window.probeDoc.content.includes('替换')",
+      );
+      const saved = String(await page.evaluate('window.probeDoc.content'));
+      assert.equal(saved.includes('---'), false, saved);
+      assert.equal(saved.includes('正文'), false, saved);
+      assert.ok(saved.includes('替换') && saved.includes('完成'), saved);
+      assert.equal(await page.evaluate("el.querySelectorAll(':scope > hr').length"), 0, saved);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate("el.querySelectorAll(':scope > hr').length"), 2, saved);
+      assert.equal(await page.evaluate("el.textContent.includes('正文')"), true);
+    });
+  },
+);
+test(
+  'node-selected boundary block is replaced by mixed rich HTML image paste',
+  writingOptions,
+  async () => {
+    await writingPage('前言\n\n---\n\n后文', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      const rect = JSON.parse(
+        String(
+          await page.evaluate(
+            "JSON.stringify(el.querySelector(':scope > hr').getBoundingClientRect())",
+          ),
+        ),
+      ) as { left: number; top: number; width: number; height: number };
+      await page.click({
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+      });
+      await wait("!!document.querySelector('.ProseMirror-selectednode')");
+      await page.evaluate(
+        `(() => {
+          const bytes=Uint8Array.from(atob(window.pngBase64),char=>char.charCodeAt(0));
+          const data=new DataTransfer();
+          data.items.add(new File([bytes],'inline.png',{type:'image/png'}));
+          data.setData('text/html','<p><strong>替换</strong> <img src="https://images.example.test/inline.png" alt="图"> 完成</p>');
+          data.setData('text/plain','替换  完成');
+          el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+        })();true`,
+      );
+      await wait("document.querySelectorAll('.space-asset-image').length===1");
+      await wait(
+        "window.probeDoc.content.includes('](assets/') && window.probeDoc.content.includes('替换')",
+      );
+      const saved = String(await page.evaluate('window.probeDoc.content'));
+      assert.equal(saved.includes('---'), false, saved);
+      assert.ok(saved.includes('前言') && saved.includes('后文'), saved);
+      assert.equal(await page.evaluate("el.querySelectorAll(':scope > hr').length"), 0);
+      await page.evaluate("tool('Undo');true");
+      assert.equal(await page.evaluate("el.querySelectorAll(':scope > hr').length"), 1);
+      assert.equal(
+        await page.evaluate("el.textContent.includes('前言') && el.textContent.includes('后文')"),
+        true,
+      );
+    });
+  },
+);
+test(
   'a pending image paste maps to its original caret while the user keeps editing elsewhere',
   writingOptions,
   async () => {

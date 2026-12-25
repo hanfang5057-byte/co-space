@@ -8,8 +8,9 @@ import {
   deleteColumn,
   deleteRow,
 } from '@milkdown/kit/prose/tables';
-import { TextSelection, type Command, type EditorState } from '@milkdown/kit/prose/state';
+import type { Command, EditorState } from '@milkdown/kit/prose/state';
 import { closeHistory } from '@milkdown/kit/prose/history';
+import { textSelectionAt } from './editor-selection.ts';
 
 // GFM still owns parsing and editing. Keep the scroll container, with all
 // interactive controls outside the contenteditable tree.
@@ -27,7 +28,7 @@ export const exitTable: Command = (state, dispatch) => {
     const pos = tableStart + table.nodeSize - 1;
     const tr = state.tr;
     if (!state.doc.nodeAt(pos)?.isTextblock) tr.insert(pos, state.schema.nodes.paragraph!.create());
-    dispatch(tr.setSelection(TextSelection.create(tr.doc, pos + 1)).scrollIntoView());
+    dispatch(tr.setSelection(textSelectionAt(tr.doc, pos + 1)).scrollIntoView());
   }
   return true;
 };

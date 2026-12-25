@@ -1,10 +1,11 @@
-import { Plugin, PluginKey, Selection, TextSelection } from '@milkdown/kit/prose/state';
+import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorState } from '@milkdown/kit/prose/state';
 import type { EditorView, NodeView } from '@milkdown/kit/prose/view';
 import type { Node as ProseNode } from '@milkdown/kit/prose/model';
 import { parseImageAssetReference } from '@cospace/adapter-contract';
 import type { ImageAssetClient } from './image-assets.ts';
 import { errorText } from './locale.ts';
+import { pendingSelectionAt, textSelectionAt } from './editor-selection.ts';
 import type { Translator } from './locale.ts';
 
 type ReportError = (message: string) => void;
@@ -181,12 +182,12 @@ async function importRichHtmlWithFiles(
   t: Translator,
   report: ReportError,
 ): Promise<void> {
-  const selection = view.state.selection;
-  if (!canPasteRichHtmlAt(view.state, selection.from, selection.to)) {
+  const originalSelection = view.state.selection;
+  if (!canPasteRichHtmlAt(view.state, originalSelection.from, originalSelection.to)) {
     report(t('image.cannotInsertHere'));
     return;
   }
-  const id = beginPendingInsertion(view, selection.from, selection.to);
+  const id = beginPendingInsertion(view, originalSelection.from, originalSelection.to);
   const template = document.createElement('template');
   template.innerHTML = html;
   const images = Array.from(template.content.querySelectorAll<HTMLImageElement>('img'));
@@ -235,9 +236,17 @@ async function importRichHtmlWithFiles(
     previousSelection.from === pending.from && previousSelection.to === pending.to;
   removePendingInsertion(view, id);
   try {
-    view.dispatch(
-      view.state.tr.setSelection(TextSelection.create(view.state.doc, pending.from, pending.to)),
+    const targetSelection = pendingSelectionAt(
+      view.state.doc,
+      originalSelection,
+      pending.from,
+      pending.to,
     );
+    if (!targetSelection) {
+      report(t('image.importCanceled'));
+      return;
+    }
+    view.dispatch(view.state.tr.setSelection(targetSelection));
     let pasted = false;
     insertingOrderId = id;
     try {
@@ -259,26 +268,22 @@ async function importRichHtmlWithFiles(
     const max = after.doc.content.size;
     const safeFrom = Math.max(0, Math.min(max, from));
     const safeTo = Math.max(safeFrom, Math.min(max, to));
-    try {
-      view.dispatch(
-        after.tr
-          .setSelection(TextSelection.create(after.doc, safeFrom, safeTo))
-          .setMeta('addToHistory', false),
-      );
-    } catch {
-      view.dispatch(
-        after.tr
-          .setSelection(Selection.near(after.doc.resolve(safeFrom), 1))
-          .setMeta('addToHistory', false),
-      );
-    }
+    view.dispatch(
+      after.tr
+        .setSelection(textSelectionAt(after.doc, safeFrom, safeTo))
+        .setMeta('addToHistory', false),
+    );
   } catch {
     if (!view.isDestroyed) {
       report(t('image.errorInvalid'));
       if (previousSelection instanceof TextSelection) {
         try {
           view.dispatch(
-            view.state.tr.setSelection(previousSelection).setMeta('addToHistory', false),
+            view.state.tr
+              .setSelection(
+                textSelectionAt(view.state.doc, previousSelection.from, previousSelection.to),
+              )
+              .setMeta('addToHistory', false),
           );
         } catch {}
       }
