@@ -5,7 +5,7 @@ import type { Node as ProseNode } from '@milkdown/kit/prose/model';
 import { parseImageAssetReference } from '@cospace/adapter-contract';
 import type { ImageAssetClient } from './image-assets.ts';
 import { errorText } from './locale.ts';
-import { textSelectionAt } from './editor-selection.ts';
+import { pendingSelectionAt, textSelectionAt } from './editor-selection.ts';
 import type { Translator } from './locale.ts';
 
 type ReportError = (message: string) => void;
@@ -182,12 +182,12 @@ async function importRichHtmlWithFiles(
   t: Translator,
   report: ReportError,
 ): Promise<void> {
-  const selection = view.state.selection;
-  if (!canPasteRichHtmlAt(view.state, selection.from, selection.to)) {
+  const originalSelection = view.state.selection;
+  if (!canPasteRichHtmlAt(view.state, originalSelection.from, originalSelection.to)) {
     report(t('image.cannotInsertHere'));
     return;
   }
-  const id = beginPendingInsertion(view, selection.from, selection.to);
+  const id = beginPendingInsertion(view, originalSelection.from, originalSelection.to);
   const template = document.createElement('template');
   template.innerHTML = html;
   const images = Array.from(template.content.querySelectorAll<HTMLImageElement>('img'));
@@ -236,9 +236,17 @@ async function importRichHtmlWithFiles(
     previousSelection.from === pending.from && previousSelection.to === pending.to;
   removePendingInsertion(view, id);
   try {
-    view.dispatch(
-      view.state.tr.setSelection(textSelectionAt(view.state.doc, pending.from, pending.to)),
+    const targetSelection = pendingSelectionAt(
+      view.state.doc,
+      originalSelection,
+      pending.from,
+      pending.to,
     );
+    if (!targetSelection) {
+      report(t('image.importCanceled'));
+      return;
+    }
+    view.dispatch(view.state.tr.setSelection(targetSelection));
     let pasted = false;
     insertingOrderId = id;
     try {
