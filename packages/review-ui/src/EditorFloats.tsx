@@ -51,6 +51,19 @@ function bounds(element: HTMLElement) {
   };
 }
 
+function firstLineCenter(element: HTMLElement) {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  let top = Number.POSITIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (const rect of Array.from(range.getClientRects())) {
+    if (rect.height <= 0 || rect.top >= top) continue;
+    top = rect.top;
+    bottom = rect.bottom;
+  }
+  return Number.isFinite(top) ? (top + bottom) / 2 : null;
+}
+
 function positionHandles(root: HTMLElement, element: HTMLElement, cell: boolean) {
   const rect = element.getBoundingClientRect();
   const table = element.closest('table')?.parentElement?.getBoundingClientRect();
@@ -60,7 +73,10 @@ function positionHandles(root: HTMLElement, element: HTMLElement, cell: boolean)
   const x = anchor.left - width - 4;
   // When the gutter has scrolled offscreen, use the trailing visible edge.
   root.style.left = (x >= left ? x : right - width - 4) + 'px';
-  const y = rect.top + (cell ? rect.height / 2 - 13 : 0);
+  // Center the block handles on the actual first line (lists, quotes and code
+  // can inset it), in the same viewport coordinates the fixed bar uses.
+  const firstLine = firstLineCenter(element);
+  const y = cell ? rect.top + rect.height / 2 - 13 : (firstLine ?? rect.top + rect.height / 2) - 13;
   root.style.top = Math.max(top, Math.min(bottom - 26, y)) + 'px';
   root.style.visibility =
     rect.bottom <= top || rect.top >= bottom || rect.right <= left || rect.left >= right

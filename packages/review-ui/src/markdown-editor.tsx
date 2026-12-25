@@ -470,6 +470,79 @@ function preserveLineEndings(source: string, next: string, parse: (text: string)
   }
 }
 
+/**
+ * Crepe's virtual caret spans the font box, which is centered in the line box
+ * but taller than the visible glyphs. Center it on the current block's text
+ * size so it reads as aligned with the input line instead of hanging below it.
+ * The caret lives inside the zoomed document stage, so viewport measurements
+ * must be converted back to the offset parent's local CSS pixels.
+ */
+function alignVirtualCursor(view: EditorView, zoom: number) {
+  if (view.isDestroyed || !view.state.selection.empty) return;
+  const cursor = view.dom.querySelector<HTMLElement>(':scope > .prosemirror-virtual-cursor');
+  if (!cursor) return;
+  const head = view.state.selection.$head;
+  let block: HTMLElement | null = null;
+  try {
+    const at = view.domAtPos(head.pos);
+    const candidate = at.node instanceof HTMLElement ? at.node : at.node.parentElement;
+    if (candidate && candidate !== view.dom && view.dom.contains(candidate)) block = candidate;
+    if (!block && head.depth > 0) {
+      const nodeDom = view.nodeDOM(head.before());
+      if (nodeDom instanceof HTMLElement) block = nodeDom;
+    }
+    if (!block) {
+      let node: Node | null = at.node;
+      while (node && node !== view.dom) {
+        if (node instanceof HTMLElement) {
+          block = node;
+          break;
+        }
+        node = node.parentNode;
+      }
+    }
+  } catch {
+    return;
+  }
+  if (!block) return;
+  const fontSize = Number.parseFloat(getComputedStyle(block).fontSize);
+  if (!Number.isFinite(fontSize) || fontSize <= 0) return;
+  const rect = view.coordsAtPos(head.pos);
+  const parent = cursor.offsetParent instanceof HTMLElement ? cursor.offsetParent : view.dom;
+  const parentRect = parent.getBoundingClientRect();
+  const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const height = (rect.bottom - rect.top) / scale;
+  cursor.style.height = `${fontSize}px`;
+  cursor.style.left = `${(rect.left - parentRect.left) / scale - parent.clientLeft}px`;
+  cursor.style.top = `${(rect.top - parentRect.top) / scale - parent.clientTop + (height - fontSize) / 2}px`;
+}
+
+function alignedCursorPlugin(getZoom: () => number) {
+  return new Plugin({
+    view(view) {
+      let frame = 0;
+      const align = () => {
+        frame = 0;
+        alignVirtualCursor(view, getZoom());
+      };
+      const schedule = () => {
+        if (!frame) frame = requestAnimationFrame(align);
+      };
+      const observer = new ResizeObserver(schedule);
+      observer.observe(view.dom);
+      document.addEventListener('selectionchange', schedule);
+      return {
+        update: schedule,
+        destroy() {
+          observer.disconnect();
+          document.removeEventListener('selectionchange', schedule);
+          if (frame) cancelAnimationFrame(frame);
+        },
+      };
+    },
+  });
+}
+
 type ToolbarBinding = Omit<React.ComponentProps<typeof EditorToolbar>, 't'>;
 interface MarkdownEditorProps {
   parseDocumentLink?: DocumentLinkParser;
@@ -489,6 +562,7 @@ interface MarkdownEditorProps {
   assetImages?: ImageAssetClient | null;
   suggestions?: Suggestion[];
   autoFocus?: boolean;
+  zoom?: number;
 }
 export function MarkdownEditor({
   parseDocumentLink,
@@ -504,11 +578,14 @@ export function MarkdownEditor({
   assetImages = null,
   suggestions = [],
   autoFocus = false,
+  zoom = 1,
 }: MarkdownEditorProps) {
   const parserRef = useRef(parseDocumentLink);
   parserRef.current = parseDocumentLink;
   const assetImagesRef = useRef(assetImages);
   assetImagesRef.current = assetImages;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const viewRef = useRef<EditorView | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imagePickerTargetRef = useRef<{
@@ -595,6 +672,7 @@ export function MarkdownEditor({
           text: callbacksRef.current.t('edit.placeholder'),
           mode: 'block',
         });
+      builder.editor.use($prose(() => alignedCursorPlugin(() => zoomRef.current)));
       const pendingImports = new Set<Promise<void>>();
       // Protect the draft synchronously. Only serialization is debounced.
       const changed = (composition?: boolean) => {
@@ -800,6 +878,11 @@ export function MarkdownEditor({
   useLayoutEffect(() => {
     syncRef.current?.(markdown);
   }, [markdown, activeSuggestions]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (view) alignVirtualCursor(view, zoom);
+  }, [zoom]);
 
   useLayoutEffect(() => {
     if (!onToolbar || !toolbar || readOnly) return;

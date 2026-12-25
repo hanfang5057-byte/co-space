@@ -1204,6 +1204,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
   font-size: 10.5px;
 }
 .space-doc-status-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.space-doc-status-leading { display: flex; align-items: center; gap: 6px; min-inline-size: 0; }
 .space-doc-wordcount { position: relative; flex: none; }
 .space-app .space-wordcount-trigger {
   display: inline-flex;
@@ -1253,17 +1254,17 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-wordcount-breakdown > div + div i { background: var(--cospace-suggestion); }
 .space-wordcount-breakdown b { color: var(--cospace-text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
 .space-wordcount-pop p { margin: 12px 0 0; color: var(--cospace-text-secondary); font-size: 10.5px; line-height: 1.7; }
-@container space-app (max-width: 1101px) {
-  .space-app .space-outline-rail {
-    position: fixed;
-    inset-block: 64px 44px;
-    inset-inline-end: 16px;
-    z-index: 45;
-    inline-size: min(300px, calc(100vw - 32px));
-    max-block-size: none;
-    box-shadow: 0 22px 48px -18px color-mix(in srgb, var(--cospace-shadow) 50%, transparent);
-  }
-}
+/* The outline joins the left margin only when the paper and the annotation
+   rail still fit beside it at the current zoom. SpaceReviewSurface measures
+   that with the existing resize signal; otherwise the outline floats over the
+   left edge of the scrollport. */
+.space-app .space-doc-stage { --outline-dock-width: 180px; --outline-dock-gap: 12px; }
+.space-app .space-doc-stage.is-outline-docked:not(.has-annotations) { grid-template-columns: var(--outline-dock-width) 794px; gap: var(--outline-dock-gap); }
+.space-app .space-doc-stage.is-outline-docked.has-annotations { grid-template-columns: var(--outline-dock-width) 794px 280px; gap: var(--outline-dock-gap); }
+.space-app .space-doc-stage.is-outline-docked .space-outline-rail { grid-column: 1; grid-row: 1; inline-size: var(--outline-dock-width); }
+.space-app .space-doc-stage.is-outline-docked .space-paper { grid-column: 2; grid-row: 1; }
+.space-app .space-doc-stage.is-outline-docked .space-comment-rail { grid-column: 3; grid-row: 1; }
+.space-app .space-outline-rail.is-overlay { position: fixed; z-index: 45; max-block-size: none; box-shadow: 0 22px 48px -18px color-mix(in srgb, var(--cospace-shadow) 50%, transparent); }
 @container space-app (max-width: 760px) {
   .space-doc-status { padding-inline: 12px; }
   .space-doc-status-note { display: none; }
@@ -1276,7 +1277,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 }
 .space-app .space-save-trigger,.space-save-heading button { display:grid; place-items:center; flex:none; inline-size:24px; min-block-size:28px; padding:0; border:0; background:transparent; color:var(--cospace-text-secondary); border-radius:6px; cursor:pointer; }
 .space-save-trigger:is(:hover,[aria-expanded=true]),.space-save-heading button:hover { background:var(--cospace-surface-canvas); color:var(--cospace-text-primary); }
-.space-save-popover { position:absolute; inset-block-start:100%; inset-inline-end:12px; z-index:12; inline-size:min(368px,calc(100% - 24px)); max-block-size:65dvh; overflow:auto; border:1px solid var(--cospace-border); border-radius:12px; box-sizing:border-box; background:var(--cospace-surface-raised); color:var(--cospace-text-primary); box-shadow:0 6px 22px color-mix(in srgb,var(--cospace-shadow) 18%,transparent); }
+.space-save-popover { position:absolute; inset-block-end:100%; inset-inline-end:12px; z-index:12; margin-block-end:8px; inline-size:min(368px,calc(100% - 24px)); max-block-size:65dvh; overflow:auto; border:1px solid var(--cospace-border); border-radius:12px; box-sizing:border-box; background:var(--cospace-surface-raised); color:var(--cospace-text-primary); box-shadow:0 6px 22px color-mix(in srgb,var(--cospace-shadow) 18%,transparent); }
 .space-save-heading { display:flex; align-items:center; justify-content:space-between; padding:8px 12px 4px 16px; font-size:13px; }
 .space-save-popover :is(.space-remote-change,.space-draft-safety) { flex-direction:column; align-items:stretch; font-size:13px; line-height:1.5; border:0; background:transparent; }
 .space-save-popover .space-remote-change > div { flex-wrap:wrap; }
@@ -1286,6 +1287,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 /* Editor affordances live outside the editable tree and never affect layout. */
 .space-block-tools,.space-insert-menu,.space-drop-marker { position:fixed; z-index:30; }
 .space-block-tools { display:flex; color:var(--cospace-text-secondary); }
+.space-block-tools button { min-block-size:26px; }
 .space-editor-floats button { display:flex; align-items:center; justify-content:center; gap:10px; padding:0; width:26px; height:26px; border:0; border-radius:6px; background:var(--cospace-surface-paper); color:inherit; font:inherit; cursor:pointer; }
 .space-block-tools button:not([data-axis=insert]) { cursor:grab; touch-action:none; }
 .space-block-tools [data-axis=column] { position:fixed; left:var(--column-x); top:var(--column-y); }

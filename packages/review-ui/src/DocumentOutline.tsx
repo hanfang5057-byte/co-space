@@ -9,12 +9,16 @@ export function DocumentOutline({
   onJump,
   onClose,
   t,
+  overlay = false,
+  style,
 }: {
   headings: DocumentOutlineHeading[];
   activeIndex: number;
   onJump(heading: DocumentOutlineHeading): void;
   onClose(): void;
   t: Translator;
+  overlay?: boolean;
+  style?: React.CSSProperties;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -32,8 +36,9 @@ export function DocumentOutline({
   }, [activeIndex, visible]);
   return (
     <aside
-      className="space-outline-rail"
+      className={`space-outline-rail${overlay ? ' is-overlay' : ''}`}
       aria-label={t('outline.title')}
+      style={style}
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return;
         event.preventDefault();
