@@ -14,7 +14,10 @@ import { extractDocumentOutline, extractRenderedDocumentOutline } from './docume
 import type { DocumentOutlineHeading } from './document-outline.ts';
 import { countDocumentWords } from './document-stats.ts';
 import { ImageAssetClient, prefetchImageAssets } from './image-assets.ts';
-import { collectImageAssetReferences } from './markdown-images.ts';
+import {
+  collectImageAssetReferences,
+  collectReviewImageAssetReferences,
+} from './markdown-images.ts';
 import { measureAnnotationRail } from './annotation-layout.ts';
 import type { AnnotationItem, RailLayout, RectBox } from './annotation-layout.ts';
 import {
@@ -162,9 +165,12 @@ export function SpaceReviewSurface({
   );
   const assetReferences = useMemo(
     () =>
-      collectImageAssetReferences(
-        editing ? visibleMarkdown : previewMarkdownSource(visibleMarkdown, suggestions),
-      ),
+      editing
+        ? collectImageAssetReferences(visibleMarkdown)
+        : collectReviewImageAssetReferences(
+            visibleMarkdown,
+            previewMarkdownSource(visibleMarkdown, suggestions),
+          ),
     [editing, visibleMarkdown, suggestions],
   );
   useEffect(() => () => imageAssets?.dispose(), [imageAssets]);
