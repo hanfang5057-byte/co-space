@@ -205,7 +205,12 @@ pub fn serve(extension_origin: &str) -> i32 {
     if !pending_handshake {
         let _ = update_service.start_periodic();
     }
-    let preview = crate::preview::Preview::start(crate::bridge::Bridge::for_profile(&profile)).ok();
+    let preview = crate::preview::Preview::start(
+        crate::bridge::Bridge::for_profile(&profile),
+        &directory,
+        dev_session.is_some(),
+    )
+    .ok();
     let state: Shared = Arc::new(Mutex::new(State {
         native_ready: false,
         debug_host: dev_session.is_some(),

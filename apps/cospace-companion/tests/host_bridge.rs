@@ -499,6 +499,58 @@ fn debug_host_rejects_release_extensions_and_exits_with_its_session() {
     let accepted = host.read_frame();
     assert_eq!(accepted["result"]["buildKind"], "debug");
 
+    host.frame(&json!({
+        "id": "preview-ready-debug",
+        "method": "previewReady",
+        "payload": { "language": "en" },
+    }));
+    let ready = host.read_frame();
+    assert_eq!(ready["id"], "preview-ready-debug");
+    assert!(ready.get("error").is_none(), "previewReady failed: {ready}");
+    let mut preview_client = wait_for_socket(&home, profile);
+    preview_client
+        .write_all(
+            format!(
+                "{}\n",
+                serde_json::to_string(&json!({
+                    "id": "issue00000000003",
+                    "method": "issueReviewPreview",
+                    "args": { "docId": "debug-document" },
+                }))
+                .unwrap()
+            )
+            .as_bytes(),
+        )
+        .expect("issue debug review preview");
+    let mut preview_line = String::new();
+    {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(&preview_client);
+        reader
+            .read_line(&mut preview_line)
+            .expect("debug review preview reply");
+    }
+    let preview_reply: Value =
+        serde_json::from_str(preview_line.trim_end()).expect("debug review preview JSON");
+    let debug_url = preview_reply["result"]
+        .as_str()
+        .expect("debug issueReviewPreview result");
+    let debug_port = url::Url::parse(debug_url)
+        .expect("debug review URL")
+        .port()
+        .expect("debug review port");
+    let bridge_directory = home.join(".cospace-browser-bridge").join(profile);
+    let debug_record: Value = serde_json::from_slice(
+        &std::fs::read(bridge_directory.join("preview-port-debug.json"))
+            .expect("debug port record"),
+    )
+    .expect("debug port record JSON");
+    assert_eq!(debug_record["port"], debug_port);
+    assert!(
+        !bridge_directory.join("preview-port-release.json").exists(),
+        "a debug Host must not use the release port record"
+    );
+
     // Detection ignores the isolated test entry and release-only real entries.
     host.frame(&json!({ "id": "agents-release-only", "method": "agents" }));
     let agents = host.read_frame();
@@ -616,4 +668,127 @@ fn debug_host_rejects_release_extensions_and_exits_with_its_session() {
     assert!(exited.success(), "debug host exit status {exited:?}");
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&real_home);
+}
+
+const PORT_PROFILE: &str = "hostport";
+
+fn review_url_after_handshake(host: &mut Host, home: &std::path::Path) -> String {
+    host.frame(&json!({
+        "id": "preview-handshake",
+        "method": "ping",
+        "payload": {
+            "protocolVersion": 1,
+            "extensionVersion": "0.1.3",
+            "minSupportedProtocolVersion": 1,
+            "maxSupportedProtocolVersion": 1,
+        },
+    }));
+    let handshake = host.read_frame();
+    assert_eq!(handshake["result"]["buildKind"], "release");
+    host.frame(&json!({
+        "id": "preview-ready",
+        "method": "previewReady",
+        "payload": { "language": "en" },
+    }));
+    let ready = host.read_frame();
+    assert_eq!(ready["id"], "preview-ready");
+    assert!(ready.get("error").is_none(), "previewReady failed: {ready}");
+
+    let mut client = wait_for_socket(home, PORT_PROFILE);
+    client
+        .write_all(
+            format!(
+                "{}\n",
+                serde_json::to_string(&json!({
+                    "id": "issue00000000001",
+                    "method": "issueReviewPreview",
+                    "args": { "docId": "document-one" },
+                }))
+                .unwrap()
+            )
+            .as_bytes(),
+        )
+        .expect("issue review preview");
+    let mut line = String::new();
+    {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(&client);
+        reader.read_line(&mut line).expect("review preview reply");
+    }
+    let reply: Value = serde_json::from_str(line.trim_end()).expect("review preview JSON");
+    assert_eq!(reply["id"], "issue00000000001");
+    reply["result"]
+        .as_str()
+        .expect("issueReviewPreview result")
+        .to_owned()
+}
+
+#[test]
+fn host_reuses_the_review_port_after_restart() {
+    let home = home().with_file_name(format!("cospace-host-port-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("temp port home");
+    let spawn = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cospace-companion"))
+            .arg(ORIGIN)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("LOCALAPPDATA", home.join("AppData/Local"))
+            .env_remove("XDG_DATA_HOME")
+            .env("COSPACE_BROWSER_PROFILE", PORT_PROFILE)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn port host");
+        let stdin = child.stdin.take().expect("port host stdin");
+        let stdout = child.stdout.take().expect("port host stdout");
+        Host {
+            child,
+            stdin: Some(stdin),
+            stdout,
+        }
+    };
+
+    let mut first = spawn();
+    let first_url = review_url_after_handshake(&mut first, &home);
+    assert!(first_url.starts_with("http://127.0.0.1:"));
+    let first_address = url::Url::parse(&first_url).expect("review URL");
+    let mut stream =
+        std::net::TcpStream::connect(("127.0.0.1", first_address.port().expect("review port")))
+            .expect("connect review page");
+    let author = format!(
+        "{}:{}",
+        first_address.host_str().expect("review host"),
+        first_address.port().expect("review port")
+    );
+    stream
+        .write_all(
+            format!(
+                "GET {} HTTP/1.1\r\nHost: {author}\r\nConnection: close\r\n\r\n",
+                first_address.path(),
+            )
+            .as_bytes(),
+        )
+        .expect("request review page");
+    let mut page = String::new();
+    stream
+        .read_to_string(&mut page)
+        .expect("read review page response");
+    assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
+    drop(stream);
+    first.stdin.take();
+    let status = first.child.wait().expect("first port host exit");
+    assert!(status.success(), "first port host exit status {status:?}");
+
+    let mut second = spawn();
+    let second_url = review_url_after_handshake(&mut second, &home);
+    assert_eq!(
+        second_url, first_url,
+        "host restart must reuse the stable review port"
+    );
+    second.stdin.take();
+    let status = second.child.wait().expect("second port host exit");
+    assert!(status.success(), "second port host exit status {status:?}");
+    let _ = std::fs::remove_dir_all(&home);
 }

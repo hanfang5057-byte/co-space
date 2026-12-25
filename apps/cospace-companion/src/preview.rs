@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::bridge::Bridge;
@@ -24,11 +25,91 @@ const MAX_ENCODED_DOCUMENT_ID: usize = (MAX_DOCUMENT_ID_BYTES * 4).div_ceil(3);
 const MAX_CLIENTS: usize = 32;
 const ASSET_CHUNK: usize = 192 * 1024;
 const MAX_ASSET_SIZE: usize = 8 * 1024 * 1024;
+const PORT_RECORD_SCHEMA: u32 = 1;
+const PORT_RECORD_LIMIT: u64 = 128;
 
 #[derive(Default)]
 struct Changes {
     clock: u64,
     documents: HashMap<String, u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PortRecord {
+    schema: u32,
+    port: u16,
+}
+
+/// A stable address belongs to one host kind inside one browser profile.
+///
+/// The bridge directory already separates browser profiles and the development
+/// home. The host-kind suffix keeps a debug Host from borrowing the release
+/// Host's port even when both are pointed at the same profile directory.
+fn port_record_path(bridge_directory: &Path, debug_host: bool) -> PathBuf {
+    bridge_directory.join(if debug_host {
+        "preview-port-debug.json"
+    } else {
+        "preview-port-release.json"
+    })
+}
+
+fn read_port_record(path: &Path) -> Option<u16> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.file_type().is_file() || metadata.len() > PORT_RECORD_LIMIT {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let record: PortRecord = serde_json::from_slice(&bytes).ok()?;
+    (record.schema == PORT_RECORD_SCHEMA && record.port != 0).then_some(record.port)
+}
+
+fn write_port_record(path: &Path, port: u16) -> io::Result<()> {
+    let bytes = serde_json::to_vec(&PortRecord {
+        schema: PORT_RECORD_SCHEMA,
+        port,
+    })
+    .map_err(io::Error::other)?;
+    let Some(directory) = path.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "preview port record has no parent directory",
+        ));
+    };
+    crate::paths::create_private_directory(directory)?;
+    let temporary = directory.join(format!(".preview-port-{}.tmp", crate::ids::create_id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)?;
+        #[cfg(unix)]
+        std::fs::File::open(directory)?.sync_all()?;
+        Ok::<(), io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn bind_listener(port_record: &Path) -> io::Result<TcpListener> {
+    if let Some(port) = read_port_record(port_record) {
+        if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            return Ok(listener);
+        }
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    let _ = write_port_record(port_record, port);
+    Ok(listener)
 }
 
 pub(crate) struct Preview {
@@ -40,8 +121,12 @@ pub(crate) struct Preview {
 }
 
 impl Preview {
-    pub(crate) fn start(bridge: Bridge) -> io::Result<Arc<Self>> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    pub(crate) fn start(
+        bridge: Bridge,
+        bridge_directory: &Path,
+        debug_host: bool,
+    ) -> io::Result<Arc<Self>> {
+        let listener = bind_listener(&port_record_path(bridge_directory, debug_host))?;
         listener.set_nonblocking(true)?;
         let service = Arc::new(Self {
             port: listener.local_addr()?.port(),
@@ -500,6 +585,72 @@ pub(crate) fn valid_url(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temporary_directory(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "cospace-preview-port-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("create preview test directory");
+        directory
+    }
+
+    #[test]
+    fn port_record_round_trips_and_rejects_invalid_content() {
+        let directory = temporary_directory("record");
+        let path = port_record_path(&directory, false);
+        assert_eq!(read_port_record(&path), None);
+        write_port_record(&path, 43127).expect("write port record");
+        assert_eq!(read_port_record(&path), Some(43127));
+        std::fs::write(&path, br#"{"schema":2,"port":43127}"#).expect("write invalid schema");
+        assert_eq!(read_port_record(&path), None);
+        std::fs::write(&path, br#"{"schema":1,"port":0}"#).expect("write invalid port");
+        assert_eq!(read_port_record(&path), None);
+        std::fs::write(&path, vec![b' '; 1024]).expect("write oversized record");
+        assert_eq!(read_port_record(&path), None);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn saved_port_is_reused_after_listener_restart() {
+        let directory = temporary_directory("restart");
+        let path = port_record_path(&directory, false);
+        let first = bind_listener(&path).expect("first preview listener");
+        let port = first.local_addr().expect("first address").port();
+        assert_eq!(read_port_record(&path), Some(port));
+        drop(first);
+        let second = bind_listener(&path).expect("second preview listener");
+        assert_eq!(second.local_addr().expect("second address").port(), port);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn unavailable_saved_port_falls_back_and_is_replaced() {
+        let directory = temporary_directory("fallback");
+        let path = port_record_path(&directory, false);
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("occupy a port");
+        let occupied_port = occupied.local_addr().expect("occupied address").port();
+        write_port_record(&path, occupied_port).expect("write occupied port");
+        let listener = bind_listener(&path).expect("preview listener");
+        let port = listener.local_addr().expect("listener address").port();
+        assert_ne!(port, occupied_port);
+        assert_eq!(read_port_record(&path), Some(port));
+        drop(occupied);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn preview_port_records_are_separated_between_host_kinds() {
+        let directory = temporary_directory("kinds");
+        let release = port_record_path(&directory, false);
+        let debug = port_record_path(&directory, true);
+        assert_ne!(release, debug);
+        write_port_record(&release, 43127).expect("write release port");
+        assert_eq!(read_port_record(&debug), None);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     #[test]
     fn local_review_links_encode_document_ids_and_reject_other_origins() {

@@ -4,6 +4,11 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+- Keep the Companion review link's loopback port stable across Native Messaging
+  Host restarts. The port record is scoped to the browser profile and to the
+  development or release host; if the saved port is unavailable, the Host falls
+  back to a fresh loopback port.
+
 ## DSH 0.4.0, Browser extension 0.1.10 and Companion 0.3.8
 
 - DSH users on older hosts should upgrade DSH before installing the plugin. Stay on plugin 0.3.7 if the host cannot yet be upgraded.
