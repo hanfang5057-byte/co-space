@@ -173,10 +173,22 @@ editing, suggestion decisions, comments, preferences, and export. Recent
 documents in the extension popup open the extension review page.
 
 The Native Messaging Host listens on `127.0.0.1` and streams document changes
-from the extension. Any local client can use the HTTP review service. Links
-stay usable for the lifetime of that Host. When the Host restarts, read the
-document again to obtain its current address. The MCP tool catalog stays the
-same across standalone and embedded review.
+from the extension. Any local client with the review link can use the HTTP
+review service. Each link carries a random Host locator for its browser profile
+and host kind (development or release), and the Host rejects preview routes
+that do not match its own locator. That keeps a link to one profile's documents
+from following a recycled loopback port to another profile or Host. The locator
+identifies a Host and profile; it is not an authorization boundary.
+
+The Host remembers its port and locator across restarts. An older preview port
+record without a locator is upgraded once at Host startup and keeps its port.
+If the saved port is unavailable, the Host chooses a new one but keeps the
+locator; read the document again to obtain its current address. Stable links
+are not live sessions: when the Host restarts, an already open page's event
+stream closes and the page shows its closed state. Reload or reopen the link
+after the Host returns. Links from versions without a locator are not carried
+over. The MCP tool catalog stays the same across standalone and embedded
+review.
 
 ## Build and test
 

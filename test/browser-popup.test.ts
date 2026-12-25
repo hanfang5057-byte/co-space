@@ -1292,7 +1292,7 @@ test('packaged extension theme contrast', { skip: !chromeBinary, timeout: 180000
           : popup;
       const bootstrap = preview
         ? `
- history.replaceState(null,'','/review/ZG9j/');
+ history.replaceState(null,'','/review/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ZG9j/');
  window.fetch=async()=>Response.json({result:{id:'doc',title:'Preview',content:'Preview content',version:0,revision:1,createdAt:null,updatedAt:'2026-01-01T00:00:00.000Z',suggestions:[],comments:[],editable:true}});
  `
         : await entry('en', mode, false, true);

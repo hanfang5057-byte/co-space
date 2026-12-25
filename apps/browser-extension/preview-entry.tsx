@@ -18,6 +18,7 @@ import {
 import { SpaceAlertDialog } from '../../packages/review-ui/src/SpaceDialog.tsx';
 import { useCurrentUser } from '../../packages/review-ui/src/current-user.ts';
 import { BROWSER_EXTENSION_VERSION } from './version.ts';
+import { previewDocumentIdFromPath } from './preview-route.ts';
 import { en, translate, zh } from '../../packages/review-ui/src/locale.ts';
 import { themeRootProps } from '../../packages/review-ui/src/theme/index.ts';
 import '../../packages/review-ui/src/space.css';
@@ -26,20 +27,6 @@ import './preview.css';
 
 const dictionary = document.documentElement.lang === 'zh' ? zh : en;
 const t = (key: string, vars?: Record<string, string | number>) => translate(dictionary, key, vars);
-
-/** Read the document locator from the local review URL. The Host validates it independently. */
-function documentId(): string | null {
-  const encoded = /^\/review\/([A-Za-z0-9_-]{1,1067})\/$/.exec(location.pathname)?.[1];
-  if (!encoded) return null;
-  try {
-    const bytes = Uint8Array.from(atob(encoded.replaceAll('-', '+').replaceAll('_', '/')), (char) =>
-      char.charCodeAt(0),
-    );
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes) || null;
-  } catch {
-    return null;
-  }
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -165,7 +152,7 @@ function ReviewPreview({ docId, adapter }: { docId: string; adapter: SpaceAdapte
 }
 
 const root = document.getElementById('root');
-const docId = documentId();
+const docId = previewDocumentIdFromPath(location.pathname);
 if (root) {
   const renderer = createRoot(root);
   renderer.render(

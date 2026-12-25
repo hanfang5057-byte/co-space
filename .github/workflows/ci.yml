@@ -395,6 +395,8 @@ jobs:
       - installer-windows
       - companion-windows
       - companion-test
+      - companion-preview-macos
+      - companion-preview-windows
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -425,6 +427,8 @@ jobs:
           BUILDS: ${{ needs.builds.result }}
           COMPANION_WINDOWS: ${{ needs.companion-windows.result }}
           COMPANION_TEST: ${{ needs.companion-test.result }}
+          COMPANION_PREVIEW_MACOS: ${{ needs.companion-preview-macos.result }}
+          COMPANION_PREVIEW_WINDOWS: ${{ needs.companion-preview-windows.result }}
           SCOPE: ${{ needs.scope.result }}
           EXTENSION: ${{ needs.extension-round-trip.result }}
           EXTENSION_VERIFIED: ${{ needs.extension-round-trip.outputs.archive }}
@@ -466,6 +470,22 @@ jobs:
               exit 1
             }
           fi
+          for result in "$COMPANION_PREVIEW_MACOS" "$COMPANION_PREVIEW_WINDOWS"; do
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              case "$REQUIRED_EXTENSION:$result" in
+                true:success|false:skipped) ;;
+                *)
+                  echo "::error::Unexpected Companion review-link check result: $REQUIRED_EXTENSION:$result"
+                  exit 1
+                  ;;
+              esac
+            else
+              test "$result" = success || {
+                echo "::error::Companion review-link checks failed: $result"
+                exit 1
+              }
+            fi
+          done
           for pair in "$REQUIRED_BROWSER_DEV:$BROWSER_DEV" \
                       "$REQUIRED_INSTALLER:$INSTALLER_MACOS" "$REQUIRED_INSTALLER_WINDOWS:$INSTALLER_WINDOWS"; do
             case "$pair" in
@@ -521,6 +541,37 @@ jobs:
           key-suffix: companion-test
           target-dir: apps/cospace-companion/target-test
       - run: npm run check:scope -- companion
+
+  companion-preview-macos:
+    name: Verify Companion review links (macos-latest)
+    needs: scope
+    if: github.event_name != 'pull_request' || needs.scope.outputs.extension == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TARGET_DIR: apps/cospace-companion/target-preview
+    steps: &companion-preview-steps
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: ./.github/actions/cargo-cache
+        with:
+          key-suffix: companion-preview
+          target-dir: apps/cospace-companion/target-preview
+      # Only the Host/port boundary touched by review-link stability: real
+      # loopback connections and Host restarts, without a full companion run.
+      - name: Verify native review URL identity and port reuse
+        run: cargo test --locked --manifest-path apps/cospace-companion/Cargo.toml --test host_bridge review_ -- --test-threads=1
+      - name: Verify preview port and locator records
+        run: cargo test --locked --manifest-path apps/cospace-companion/Cargo.toml --lib preview::tests
+
+  companion-preview-windows:
+    name: Verify Companion review links (windows-latest)
+    needs: scope
+    if: github.event_name != 'pull_request' || needs.scope.outputs.extension == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TARGET_DIR: apps/cospace-companion/target-preview
+    steps: *companion-preview-steps
 
   companion-windows:
     name: Verify Rust Companion Windows cross-check

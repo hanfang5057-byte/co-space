@@ -146,7 +146,7 @@ test('every trigger selects checks and the protected gate requires selected job 
   assert.match(scope, /check-pr-scope\.mts --all/u);
   assert.match(
     verify,
-    /fi\n\s+for pair in "\$REQUIRED_BROWSER_DEV:\$BROWSER_DEV" \\\n\s+"\$REQUIRED_INSTALLER:\$INSTALLER_MACOS" "\$REQUIRED_INSTALLER_WINDOWS:\$INSTALLER_WINDOWS"; do\n\s+case "\$pair" in\n\s+true:success\|false:skipped\)/u,
+    /done\n\s+for pair in "\$REQUIRED_BROWSER_DEV:\$BROWSER_DEV" \\\n\s+"\$REQUIRED_INSTALLER:\$INSTALLER_MACOS" "\$REQUIRED_INSTALLER_WINDOWS:\$INSTALLER_WINDOWS"; do\n\s+case "\$pair" in\n\s+true:success\|false:skipped\)/u,
   );
 });
 
@@ -256,6 +256,8 @@ test(
       BUILDS: 'success',
       COMPANION_WINDOWS: 'success',
       COMPANION_TEST: 'success',
+      COMPANION_PREVIEW_MACOS: 'success',
+      COMPANION_PREVIEW_WINDOWS: 'success',
       SCOPE: 'success',
       EXTENSION: 'success',
       EXTENSION_VERIFIED: createHash('sha256').update(bytes).digest('hex'),
@@ -282,6 +284,32 @@ test(
     assert.match(failed.stdout + failed.stderr, /Unexpected check result: true:skipped/u);
     const missingDigest = runGate({ EXTENSION_VERIFIED: '' });
     assert.notEqual(missingDigest.status, 0);
+
+    const skippedPreview = runGate({ COMPANION_PREVIEW_MACOS: 'skipped' });
+    assert.notEqual(skippedPreview.status, 0);
+    assert.match(
+      skippedPreview.stdout + skippedPreview.stderr,
+      /Companion review-link checks failed: skipped/u,
+    );
+    const requiredSkippedPreview = runGate({
+      GITHUB_EVENT_NAME: 'pull_request',
+      REQUIRED_EXTENSION: 'true',
+      COMPANION_PREVIEW_MACOS: 'skipped',
+    });
+    assert.notEqual(requiredSkippedPreview.status, 0);
+    assert.match(
+      requiredSkippedPreview.stdout + requiredSkippedPreview.stderr,
+      /Unexpected Companion review-link check result: true:skipped/u,
+    );
+    const unselectedPreview = runGate({
+      GITHUB_EVENT_NAME: 'pull_request',
+      REQUIRED_EXTENSION: 'false',
+      EXTENSION: 'skipped',
+      EXTENSION_VERIFIED: '',
+      COMPANION_PREVIEW_MACOS: 'skipped',
+      COMPANION_PREVIEW_WINDOWS: 'skipped',
+    });
+    assert.equal(unselectedPreview.status, 0, unselectedPreview.stdout + unselectedPreview.stderr);
   },
 );
 
@@ -330,7 +358,44 @@ test('the protected workspace gate requires the Windows cross-check result', () 
   assert.match(verify, /^\s+- companion-test$/mu);
   assert.match(verify, /COMPANION_WINDOWS: \$\{\{ needs\.companion-windows\.result \}\}/u);
   assert.match(verify, /COMPANION_TEST: \$\{\{ needs\.companion-test\.result \}\}/u);
+  assert.match(verify, /^\s+- companion-preview-macos$/mu);
+  assert.match(verify, /^\s+- companion-preview-windows$/mu);
+  assert.match(
+    verify,
+    /COMPANION_PREVIEW_MACOS: \$\{\{ needs\.companion-preview-macos\.result \}\}/u,
+  );
+  assert.match(
+    verify,
+    /COMPANION_PREVIEW_WINDOWS: \$\{\{ needs\.companion-preview-windows\.result \}\}/u,
+  );
   assert.match(verify, /for result in [^\n]*"\$COMPANION_WINDOWS"[^\n]*"\$COMPANION_TEST"/u);
+});
+
+test('native review-link checks use the small Host/port scope on macOS and Windows', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = (name: string) =>
+    new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n)`, 'mu').exec(workflow)?.[1];
+  const macos = job('companion-preview-macos');
+  const windows = job('companion-preview-windows');
+  assert.ok(macos);
+  assert.ok(windows);
+  for (const [preview, runner] of [
+    [macos, 'macos-latest'],
+    [windows, 'windows-latest'],
+  ] as const) {
+    assert.match(preview, /needs: scope[\s\S]*needs\.scope\.outputs\.extension == 'true'/u);
+    assert.match(preview, new RegExp(`runs-on: ${runner}`, 'u'));
+  }
+  assert.match(macos, /steps: &companion-preview-steps/u);
+  assert.match(windows, /steps: \*companion-preview-steps/u);
+  assert.match(
+    macos,
+    /cargo test --locked --manifest-path apps\/cospace-companion\/Cargo\.toml --test host_bridge review_ -- --test-threads=1/u,
+  );
+  assert.match(
+    macos,
+    /cargo test --locked --manifest-path apps\/cospace-companion\/Cargo\.toml --lib preview::tests/u,
+  );
 });
 
 test('the extension gate distinguishes skipped, verified, and malformed selection', () => {
