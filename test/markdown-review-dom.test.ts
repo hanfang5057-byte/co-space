@@ -30,6 +30,12 @@ const entry = [
   '  });',
   '  return box.innerHTML.replace(/\\s+/g, " ").trim();',
   '};',
+  'const stripDeletedBlocks = (html) => {',
+  '  const box = document.createElement("div");',
+  '  box.innerHTML = html;',
+  '  box.querySelectorAll(".space-suggestion-delete-block").forEach((element) => element.remove());',
+  '  return box.innerHTML;',
+  '};',
   'const results = { cases: [], equivalence: [], order: false, mixed: null, clicked: null };',
   'for (const [index, item] of cases.entries()) {',
   '  const from = item.source.indexOf(item.expected);',
@@ -71,6 +77,28 @@ const entry = [
   'wordDelete?.dispatchEvent(new MouseEvent("click", { bubbles: true }));',
   'host.innerHTML = renderMarkdown("# Why heading\\n\\nB", []);',
   'results.rejected = { marker: Boolean(host.querySelector("[data-suggestion-id]")), heading: host.querySelector("h1")?.textContent ?? null };',
+  'const nestedListSource = "- one\\n- two\\n- three\\n\\nEnd\\n";',
+  'const nestedListFrom = nestedListSource.indexOf("- two\\n");',
+  'const nestedListExpected = "- two\\n";',
+  'const nestedListHtml = renderMarkdown(nestedListSource, [{ id: "nested-list-item", status: "pending", order: 0, from: nestedListFrom, to: nestedListFrom + nestedListExpected.length, expected: nestedListExpected, replacement: "" }]);',
+  'host.innerHTML = nestedListHtml;',
+  'const nestedListAccepted = nestedListSource.slice(0, nestedListFrom) + nestedListSource.slice(nestedListFrom + nestedListExpected.length);',
+  'results.nestedList = {',
+  '  lists: host.querySelectorAll("ul").length,',
+  '  items: [...host.querySelectorAll("ul > li")].map((element) => ({ text: element.textContent?.trim() ?? "", deleted: element.classList.contains("space-suggestion-delete-block") })),',
+  '  equal: normalize(stripDeletedBlocks(nestedListHtml)) === normalize(renderMarkdown(nestedListAccepted)),',
+  '};',
+  'const nestedTableSource = "| h |\\n| --- |\\n| one |\\n| two |\\n| three |\\n\\nEnd\\n";',
+  'const nestedTableFrom = nestedTableSource.indexOf("| two |\\n");',
+  'const nestedTableExpected = "| two |\\n";',
+  'const nestedTableHtml = renderMarkdown(nestedTableSource, [{ id: "nested-table-row", status: "pending", order: 0, from: nestedTableFrom, to: nestedTableFrom + nestedTableExpected.length, expected: nestedTableExpected, replacement: "" }]);',
+  'host.innerHTML = nestedTableHtml;',
+  'const nestedTableAccepted = nestedTableSource.slice(0, nestedTableFrom) + nestedTableSource.slice(nestedTableFrom + nestedTableExpected.length);',
+  'results.nestedTable = {',
+  '  tables: host.querySelectorAll("table").length,',
+  '  rows: [...host.querySelectorAll("tbody tr")].map((element) => ({ text: element.textContent?.trim() ?? "", deleted: element.classList.contains("space-suggestion-delete-block") })),',
+  '  equal: normalize(stripDeletedBlocks(nestedTableHtml)) === normalize(renderMarkdown(nestedTableAccepted)),',
+  '};',
   'window.__reviewDom = results;',
 ].join('\n');
 
@@ -92,6 +120,16 @@ test(
         mixed: { deleteText: string; insertText: string; blockText: string };
         clicked: string;
         rejected: { marker: boolean; heading: string };
+        nestedList: {
+          lists: number;
+          items: Array<{ text: string; deleted: boolean }>;
+          equal: boolean;
+        };
+        nestedTable: {
+          tables: number;
+          rows: Array<{ text: string; deleted: boolean }>;
+          equal: boolean;
+        };
       };
       for (const item of result.cases) {
         assert.equal(item.found, true, item.name);
@@ -118,6 +156,20 @@ test(
       });
       assert.equal(result.clicked, 'word-replacement');
       assert.deepEqual(result.rejected, { marker: false, heading: 'Why heading' });
+      assert.equal(result.nestedList.lists, 1);
+      assert.deepEqual(result.nestedList.items, [
+        { text: 'one', deleted: false },
+        { text: 'two', deleted: true },
+        { text: 'three', deleted: false },
+      ]);
+      assert.equal(result.nestedList.equal, true);
+      assert.equal(result.nestedTable.tables, 1);
+      assert.deepEqual(result.nestedTable.rows, [
+        { text: 'one', deleted: false },
+        { text: 'two', deleted: true },
+        { text: 'three', deleted: false },
+      ]);
+      assert.equal(result.nestedTable.equal, true);
     });
   },
 );

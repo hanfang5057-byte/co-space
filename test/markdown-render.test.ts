@@ -510,6 +510,80 @@ test('a deleted block before a leaf block stays in source order', () => {
   }
 });
 
+test('a deleted list item stays inside the original list between its neighbors', () => {
+  const source = '- one\n- two\n- three\n\nEnd\n';
+  const expected = '- two\n';
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(source, [
+    {
+      id: 'nested-list-item',
+      status: 'pending',
+      order: 0,
+      from,
+      to: from + expected.length,
+      expected,
+      replacement: '',
+    },
+  ]);
+
+  assert.equal((html.match(/<ul>/g) || []).length, 1);
+  assert.match(
+    html,
+    /<li><span[^>]*>one<\/span><\/li>\s*<li class="space-suggestion-delete-block"><del[^>]*data-suggestion-id="nested-list-item"[^>]*>two<\/del><\/li>\s*<li><span[^>]*>three<\/span><\/li>/,
+  );
+  const marker = html.match(
+    /<del[^>]*data-src-from="(\d+)" data-src-to="(\d+)"[^>]*data-suggestion-id="nested-list-item"/,
+  );
+  assert.ok(marker);
+  assert.equal(source.slice(Number(marker[1]), Number(marker[2])), 'two');
+  const accepted = source.slice(0, from) + source.slice(from + expected.length);
+  const withoutDeletedItem = html.replace(
+    /\s*<li[^>]*class="[^"]*space-suggestion-delete-block[^"]*"[^>]*>[\s\S]*?<\/li>/,
+    '',
+  );
+  assert.equal(
+    withoutReviewAnnotations(withoutDeletedItem),
+    withoutReviewAnnotations(renderMarkdown(accepted)),
+  );
+});
+
+test('a deleted table row stays inside the original table between its neighbors', () => {
+  const source = '| h |\n| --- |\n| one |\n| two |\n| three |\n\nEnd\n';
+  const expected = '| two |\n';
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(source, [
+    {
+      id: 'nested-table-row',
+      status: 'pending',
+      order: 0,
+      from,
+      to: from + expected.length,
+      expected,
+      replacement: '',
+    },
+  ]);
+
+  assert.equal((html.match(/<table>/g) || []).length, 1);
+  assert.match(
+    html,
+    /<tr>\s*<td><span[^>]*>one<\/span><\/td>\s*<\/tr>\s*<tr class="space-suggestion-delete-block">\s*<td><del[^>]*data-suggestion-id="nested-table-row"[^>]*>two<\/del><\/td>\s*<\/tr>\s*<tr>\s*<td><span[^>]*>three<\/span><\/td>\s*<\/tr>/,
+  );
+  const marker = html.match(
+    /<del[^>]*data-src-from="(\d+)" data-src-to="(\d+)"[^>]*data-suggestion-id="nested-table-row"/,
+  );
+  assert.ok(marker);
+  assert.equal(source.slice(Number(marker[1]), Number(marker[2])), 'two');
+  const accepted = source.slice(0, from) + source.slice(from + expected.length);
+  const withoutDeletedRow = html.replace(
+    /\s*<tr[^>]*class="[^"]*space-suggestion-delete-block[^"]*"[^>]*>[\s\S]*?<\/tr>/,
+    '',
+  );
+  assert.equal(
+    withoutReviewAnnotations(withoutDeletedRow),
+    withoutReviewAnnotations(renderMarkdown(accepted)),
+  );
+});
+
 test('a deletion spanning partial and whole blocks stays at its source position', () => {
   const source = '甲段旧尾\n\n中间整段\n\n新段开头乙\n';
   const expected = '旧尾\n\n中间整段\n\n新段';

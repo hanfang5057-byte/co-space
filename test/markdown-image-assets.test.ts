@@ -80,3 +80,126 @@ test('deleted images stay in the review asset set and keep their resolved source
   assert.doesNotMatch(html, /src="assets\//);
   assert.match(html, /<p><span class="space-src"[^>]*>正文<\/span><\/p>/);
 });
+
+test('an inline deleted managed image keeps its resolved image and non-empty marker', () => {
+  const source = `前文![](${one})后文`;
+  const expected = `![](${one})`;
+  const from = source.indexOf(expected);
+  const suggestion = {
+    id: 'inline-image',
+    status: 'pending' as const,
+    order: 1,
+    from,
+    to: from + expected.length,
+    expected,
+    replacement: '',
+  };
+  const html = renderMarkdown(source, [suggestion], undefined, { [one]: 'blob:inline-image' });
+
+  assert.match(
+    html,
+    /<del[^>]*data-suggestion-id="inline-image"[^>]*><img src="blob:inline-image" alt=""><\/del>/,
+  );
+  assert.doesNotMatch(html, /<del[^>]*><\/del>/);
+  const missing = renderMarkdown(source, [suggestion], undefined, {});
+  assert.match(
+    missing,
+    /<del[^>]*data-suggestion-id="inline-image"[^>]*><span class="space-image-placeholder"/,
+  );
+  assert.doesNotMatch(missing, /<del[^>]*><\/del>/);
+});
+
+test('a deletion spanning text and a managed image marks the image with its source range', () => {
+  const source = `前文![](${one})后文`;
+  const expected = `前文![](${one})后`;
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(
+    source,
+    [
+      {
+        id: 'text-and-image',
+        status: 'pending',
+        order: 1,
+        from,
+        to: from + expected.length,
+        expected,
+        replacement: '',
+      },
+    ],
+    undefined,
+    { [one]: 'blob:text-and-image' },
+  );
+
+  assert.match(
+    html,
+    /<del[^>]*data-suggestion-id="text-and-image"[^>]*>前文<img src="blob:text-and-image" alt="">后<\/del>/,
+  );
+  assert.match(html, new RegExp(`data-src-from="${from}" data-src-to="${from + expected.length}"`));
+});
+
+test('a conflicted inline image deletion stays a visible source-range diff', () => {
+  const source = `前文![](${one})后文`;
+  const expected = `![](${one})`;
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(
+    source,
+    [
+      {
+        id: 'conflicted-image',
+        status: 'conflicted',
+        order: 1,
+        from,
+        to: from + expected.length,
+        expected,
+        replacement: '',
+      },
+    ],
+    undefined,
+    { [one]: 'blob:conflicted-image' },
+  );
+
+  assert.match(
+    html,
+    /<del[^>]*data-suggestion-id="conflicted-image"[^>]*>!\[\]\(assets\/AbCdEf0123456789\.png\)<\/del>/,
+  );
+  assert.match(html, new RegExp(`data-src-from="${from}" data-src-to="${from + expected.length}"`));
+  assert.doesNotMatch(html, /<del[^>]*><\/del>/);
+});
+
+test('a pending inline image deletion stays visible beside a conflicted suggestion', () => {
+  const source = `旧词保留 ![](${one})后文`;
+  const imageFrom = source.indexOf(`![](${one})`);
+  const wordFrom = source.indexOf('旧词');
+  const html = renderMarkdown(
+    source,
+    [
+      {
+        id: 'mixed-pending-image',
+        status: 'pending',
+        order: 1,
+        from: imageFrom,
+        to: imageFrom + `![](${one})`.length,
+        expected: `![](${one})`,
+        replacement: '',
+      },
+      {
+        id: 'mixed-conflicted-word',
+        status: 'conflicted',
+        order: 2,
+        from: wordFrom,
+        to: wordFrom + 2,
+        expected: '旧词',
+        replacement: '新词',
+      },
+    ],
+    undefined,
+    { [one]: 'blob:mixed-inline-image' },
+  );
+
+  assert.match(
+    html,
+    /<del[^>]*data-suggestion-id="mixed-pending-image"[^>]*>!\[\]\(assets\/AbCdEf0123456789\.png\)<\/del>/,
+  );
+  assert.match(html, /data-suggestion-id="mixed-conflicted-word"/);
+  assert.doesNotMatch(html, /<del[^>]*><\/del>/);
+});
