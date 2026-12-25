@@ -1328,8 +1328,199 @@ test(
     );
   },
 );
+test('the outline stays inside a narrow sidebar at every zoom', writingOptions, async () => {
+  const suggestions = [
+    {
+      id: 'suggestion-1',
+      status: 'pending',
+      baseVersion: 0,
+      from: 2,
+      to: 4,
+      expected: '总览',
+      replacement: '概览',
+      order: 1,
+      createdAt: '2026-12-24T10:00:00.000Z',
+    },
+  ];
+  await withBrowserPage(
+    surfaceEntry('sidebar')
+      .replace(
+        'window.probeDoc = documentState;',
+        "documentState.content='# 总览\\n\\n第一段\\n\\n## 第一节\\n\\n内容';window.probeDoc=documentState;",
+      )
+      .replace('      suggestions: [],', `      suggestions: ${JSON.stringify(suggestions)},`),
+    async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      const settle = () =>
+        page.evaluate(
+          'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+        );
+      const measure = async () =>
+        JSON.parse(
+          String(
+            await page.evaluate(`JSON.stringify((()=>{
+                const wrap=document.querySelector('.space-paper-wrap');
+                const stage=document.querySelector('.space-doc-stage');
+                const outline=document.querySelector('.space-outline-rail');
+                const footer=document.querySelector('.space-doc-status');
+                const toolbar=document.querySelector('.space-format-bar');
+                const wrapRect=wrap.getBoundingClientRect();
+                const outlineRect=outline.getBoundingClientRect();
+                const footerRect=footer.getBoundingClientRect();
+                return {
+                  zoom:parseFloat(getComputedStyle(stage).zoom)||1,
+                  docked:stage.classList.contains('is-outline-docked'),
+                  wrap:{left:wrapRect.left,right:wrapRect.right,top:wrapRect.top,bottom:wrapRect.bottom,width:wrapRect.width},
+                  footer:{top:footerRect.top},
+                  toolbar:toolbar?{bottom:toolbar.getBoundingClientRect().bottom}:null,
+                  outline:{left:outlineRect.left,right:outlineRect.right,top:outlineRect.top,bottom:outlineRect.bottom,width:outlineRect.width,height:outlineRect.height,position:getComputedStyle(outline).position},
+                };
+              })())`),
+          ),
+        );
+      const assertInside = (current: Awaited<ReturnType<typeof measure>>) => {
+        assert.equal(current.docked, false);
+        assert.equal(current.outline.position, 'fixed');
+        assert.ok(current.outline.left >= current.wrap.left - 0.5, JSON.stringify(current));
+        assert.ok(current.outline.right <= current.wrap.right + 0.5, JSON.stringify(current));
+        assert.ok(current.outline.top >= current.wrap.top - 0.5, JSON.stringify(current));
+        if (current.toolbar)
+          assert.ok(current.outline.top >= current.toolbar.bottom - 0.5, JSON.stringify(current));
+        assert.ok(current.outline.bottom <= current.footer.top + 0.5, JSON.stringify(current));
+        assert.ok(
+          current.outline.width <= Math.min(300, current.wrap.width - 32) + 1,
+          JSON.stringify(current),
+        );
+      };
+      const point = async (selector: string) =>
+        JSON.parse(
+          String(
+            await page.evaluate(`JSON.stringify((()=>{
+                const element=document.querySelector(${JSON.stringify(selector)});
+                const rect=element.getBoundingClientRect();
+                const x=rect.left+rect.width/2;
+                const y=rect.top+rect.height/2;
+                return {x,y,ok:element.contains(document.elementFromPoint(x,y))};
+              })())`),
+          ),
+        ) as { x: number; y: number; ok: boolean };
+      const hit = async (selector: string) => {
+        const target = await point(selector);
+        assert.equal(target.ok, true, selector);
+        return target;
+      };
+      const zoom = async (value: string, clicks: number, label: string) => {
+        for (let click = 0; click < clicks; click += 1)
+          await page.evaluate(
+            `document.querySelector('.space-zoom-tools [aria-label="${label}"]').click();true`,
+          );
+        await wait(
+          `getComputedStyle(document.querySelector('.space-doc-stage')).zoom==='${value}'`,
+        );
+        await settle();
+      };
+      const pointerRoundTrip = async () => {
+        const close = await hit('.space-outline-close');
+        await page.moveMouse(close.x, close.y);
+        await page.click(close);
+        await wait("!document.querySelector('.space-outline-rail')");
+        assert.equal(
+          await page.evaluate(
+            "document.activeElement===document.querySelector('.space-outline-toggle')",
+          ),
+          true,
+        );
+        const toggle = await hit('.space-outline-toggle');
+        await page.moveMouse(toggle.x, toggle.y);
+        await page.click(toggle);
+        await wait("!!document.querySelector('.space-outline-rail')");
+        await settle();
+        const item = await hit('.space-outline-item:last-child');
+        await page.moveMouse(item.x, item.y);
+        await page.click(item);
+        await wait(
+          "document.querySelector('.space-outline-item.is-active')?.textContent==='第一节'",
+        );
+        await wait("document.querySelector('.space-paper-wrap').scrollTop>0");
+        await page.pressKey('Escape', 'Escape', 27);
+        await wait("!document.querySelector('.space-outline-rail')");
+        assert.equal(
+          await page.evaluate(
+            "document.activeElement===document.querySelector('.space-outline-toggle')",
+          ),
+          true,
+        );
+      };
+
+      await page.setViewport(320, 800);
+      await wait("!!document.querySelector('.space-mode-switch')");
+      await wait("!!document.querySelector('.space-comment-rail .space-annotation-balloon')");
+      for (const width of [320, 390]) {
+        await page.setViewport(width, 800);
+        await settle();
+        await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
+        await wait("!!document.querySelector('.space-outline-rail')");
+        await settle();
+        let current = await measure();
+        assert.equal(current.zoom, 1);
+        assertInside(current);
+        await zoom('0.8', 2, 'Zoom out');
+        current = await measure();
+        assert.equal(current.zoom, 0.8);
+        assertInside(current);
+        await zoom('1', 2, 'Zoom in');
+        current = await measure();
+        assert.equal(current.zoom, 1);
+        assertInside(current);
+        await zoom('1.4', 4, 'Zoom in');
+        current = await measure();
+        assert.equal(current.zoom, 1.4);
+        assertInside(current);
+        await pointerRoundTrip();
+        if (width === 390) {
+          await page.evaluate(
+            "(()=>{const wrap=document.querySelector('.space-paper-wrap');wrap.scrollTop=0;wrap.scrollLeft=0;return true})()",
+          );
+          await settle();
+          const heading = JSON.parse(
+            String(
+              await page.evaluate(`JSON.stringify((()=>{
+                  const heading=document.querySelector('.space-markdown-review-content h1');
+                  const range=document.createRange();
+                  range.selectNodeContents(heading);
+                  const rect=range.getBoundingClientRect();
+                  return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+                })())`),
+            ),
+          ) as { x: number; y: number };
+          await page.moveMouse(heading.x, heading.y);
+          await wait("!!document.querySelector('.space-annotation-balloon.is-hover-preview')");
+          const accept = await point(
+            '.space-annotation-balloon.is-hover-preview .space-annotation-action.is-accept',
+          );
+          await page.moveMouse(accept.x, accept.y);
+          await wait(
+            "getComputedStyle(document.querySelector('.space-annotation-balloon.is-hover-preview .space-annotation-action.is-accept')).pointerEvents==='auto'",
+          );
+          assert.equal(
+            (
+              await point(
+                '.space-annotation-balloon.is-hover-preview .space-annotation-action.is-accept',
+              )
+            ).ok,
+            true,
+          );
+          await page.click(accept);
+          await wait("window.reviewCalls.includes('decide')");
+          await settle();
+        }
+        await zoom('1', 4, 'Zoom out');
+      }
+    },
+  );
+});
 test(
-  'the outline overlays without adding overflow in a narrow sidebar surface',
+  'the floating outline stays inside the expanded-sidebar viewport at every zoom',
   writingOptions,
   async () => {
     const suggestions = [
@@ -1345,42 +1536,149 @@ test(
         createdAt: '2026-12-24T10:00:00.000Z',
       },
     ];
-    await withBrowserPage(
-      surfaceEntry('sidebar')
-        .replace(
-          'window.probeDoc = documentState;',
-          "documentState.content='# 总览\\n\\n第一段\\n\\n## 第一节\\n\\n内容';window.probeDoc=documentState;",
-        )
-        .replace('      suggestions: [],', `      suggestions: ${JSON.stringify(suggestions)},`),
+    await writingPage(
+      '# 总览\n\n第一段\n\n## 第一节\n\n内容',
       async (page) => {
         const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
-        await page.setViewport(1080, 800);
-        await wait("!!document.querySelector('.space-mode-switch')");
+        const settle = () =>
+          page.evaluate(
+            'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+          );
+        const measure = async () =>
+          JSON.parse(
+            String(
+              await page.evaluate(`JSON.stringify((()=>{
+                const wrap=document.querySelector('.space-paper-wrap');
+                const stage=document.querySelector('.space-doc-stage');
+                const outline=document.querySelector('.space-outline-rail');
+                const footer=document.querySelector('.space-doc-status');
+                const toolbar=document.querySelector('.space-format-bar');
+                const wrapRect=wrap.getBoundingClientRect();
+                const outlineRect=outline.getBoundingClientRect();
+                const footerRect=footer.getBoundingClientRect();
+                return {
+                  zoom:parseFloat(getComputedStyle(stage).zoom)||1,
+                  docked:stage.classList.contains('is-outline-docked'),
+                  wrap:{left:wrapRect.left,right:wrapRect.right,top:wrapRect.top,bottom:wrapRect.bottom},
+                  footer:{top:footerRect.top},
+                  toolbar:toolbar?{bottom:toolbar.getBoundingClientRect().bottom}:null,
+                  outline:{left:outlineRect.left,right:outlineRect.right,top:outlineRect.top,bottom:outlineRect.bottom,width:outlineRect.width,height:outlineRect.height,position:getComputedStyle(outline).position},
+                };
+              })())`),
+            ),
+          );
+        const assertInside = (current: Awaited<ReturnType<typeof measure>>) => {
+          assert.ok(current.outline.left >= current.wrap.left - 0.5, JSON.stringify(current));
+          assert.ok(current.outline.right <= current.wrap.right + 0.5, JSON.stringify(current));
+          assert.ok(current.outline.top >= current.wrap.top - 0.5, JSON.stringify(current));
+          if (current.toolbar)
+            assert.ok(current.outline.top >= current.toolbar.bottom - 0.5, JSON.stringify(current));
+          assert.ok(current.outline.bottom <= current.footer.top + 0.5, JSON.stringify(current));
+          assert.ok(
+            current.outline.width <= Math.min(300, current.wrap.right - current.wrap.left - 32) + 1,
+            JSON.stringify(current),
+          );
+        };
+        const zoomTo = async (value: string, clicks: number, label: string) => {
+          for (let click = 0; click < clicks; click += 1)
+            await page.evaluate(
+              `document.querySelector('.space-zoom-tools [aria-label="${label}"]').click();true`,
+            );
+          await wait(
+            `getComputedStyle(document.querySelector('.space-doc-stage')).zoom==='${value}'`,
+          );
+          await settle();
+          return measure();
+        };
+        const point = async (selector: string) =>
+          JSON.parse(
+            String(
+              await page.evaluate(`JSON.stringify((()=>{
+                const element=document.querySelector(${JSON.stringify(selector)});
+                const rect=element.getBoundingClientRect();
+                const x=rect.left+rect.width/2;
+                const y=rect.top+rect.height/2;
+                return {x,y,ok:element.contains(document.elementFromPoint(x,y))};
+              })())`),
+            ),
+          ) as { x: number; y: number; ok: boolean };
+        const hit = async (selector: string) => {
+          const target = await point(selector);
+          assert.equal(target.ok, true, selector);
+          return target;
+        };
+
         await wait("!!document.querySelector('.space-comment-rail .space-annotation-balloon')");
+        await page.evaluate("document.querySelector('.space-workbench-collapse').click();true");
+        await wait(
+          "!document.querySelector('.space-workbench-shell').classList.contains('is-collapsed')",
+        );
         await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
         await wait("!!document.querySelector('.space-outline-rail')");
-        await page.evaluate(
-          'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+        await settle();
+        let current = await measure();
+        assert.equal(current.zoom, 1);
+        assert.equal(current.docked, false);
+        assertInside(current);
+
+        // The suggestion action stays reachable while the outline is floating.
+        const acceptPoint = await point('.space-annotation-action.is-accept');
+        await page.moveMouse(acceptPoint.x, acceptPoint.y);
+        await wait(
+          "getComputedStyle(document.querySelector('.space-annotation-action.is-accept')).pointerEvents==='auto'",
         );
+        assert.equal((await point('.space-annotation-action.is-accept')).ok, true);
+        await page.click(acceptPoint);
+        await wait("window.reviewCalls.includes('decide')");
+        await settle();
+
+        current = await zoomTo('0.8', 2, 'Zoom out');
+        assert.equal(current.docked, true);
+        assertInside(current);
+        current = await zoomTo('1', 2, 'Zoom in');
+        assert.equal(current.docked, false);
+        assertInside(current);
+        current = await zoomTo('1.4', 4, 'Zoom in');
+        assert.equal(current.docked, false);
+        assertInside(current);
+
+        // Real pointer targets and keyboard return still work at the
+        // narrowest overlay state.
+        const close = await hit('.space-outline-close');
+        await page.moveMouse(close.x, close.y);
+        await page.click(close);
+        await wait("!document.querySelector('.space-outline-rail')");
         assert.equal(
           await page.evaluate(
-            "document.querySelector('.space-doc-stage').classList.contains('is-outline-docked')",
-          ),
-          false,
-        );
-        assert.equal(
-          await page.evaluate(
-            "getComputedStyle(document.querySelector('.space-outline-rail')).position==='fixed'",
+            "document.activeElement===document.querySelector('.space-outline-toggle')",
           ),
           true,
         );
+
+        const toggle = await hit('.space-outline-toggle');
+        await page.moveMouse(toggle.x, toggle.y);
+        await page.click(toggle);
+        await wait("!!document.querySelector('.space-outline-rail')");
+        await settle();
+        const item = await hit('.space-outline-item');
+        await page.moveMouse(item.x, item.y);
+        await page.click(item);
+        await wait(
+          "document.querySelector('.space-outline-item.is-active')?.textContent==='第一节'",
+        );
+        await wait("document.querySelector('.space-paper-wrap').scrollTop>0");
+        await page.pressKey('Escape', 'Escape', 27);
+        await wait("!document.querySelector('.space-outline-rail')");
         assert.equal(
           await page.evaluate(
-            "(()=>{const wrap=document.querySelector('.space-paper-wrap');return wrap.scrollWidth<=wrap.clientWidth+1})()",
+            "document.activeElement===document.querySelector('.space-outline-toggle')",
           ),
           true,
         );
       },
+      '',
+      suggestions,
+      false,
     );
   },
 );
@@ -1412,12 +1710,16 @@ test(
             const required=(outlineWidth+gap+paperWidth)*zoom;
             const outlineRect=outline.getBoundingClientRect();
             const paperRect=paper.getBoundingClientRect();
+            const wrapRect=wrap.getBoundingClientRect();
+            const footer=document.querySelector('.space-doc-status').getBoundingClientRect();
             const toolbar=document.querySelector('.space-format-bar');
             return {
               docked:stage.classList.contains('is-outline-docked'),
               expected:required<=available+1,
-              outline:{left:outlineRect.left,right:outlineRect.right,top:outlineRect.top,bottom:outlineRect.bottom,position:getComputedStyle(outline).position},
+              outline:{left:outlineRect.left,right:outlineRect.right,top:outlineRect.top,bottom:outlineRect.bottom,width:outlineRect.width,position:getComputedStyle(outline).position},
               paper:{left:paperRect.left,right:paperRect.right},
+              wrap:{left:wrapRect.left,right:wrapRect.right,top:wrapRect.top,width:wrapRect.width},
+              footer:{top:footer.top},
               scrollWidth:wrap.scrollWidth,
               clientWidth:wrap.clientWidth,
               zoom,
@@ -1435,6 +1737,17 @@ test(
         return layout();
       };
       const assertGeometry = (current: Awaited<ReturnType<typeof layout>>) => {
+        assert.ok(current.outline.left >= current.wrap.left - 0.5, JSON.stringify(current));
+        assert.ok(current.outline.right <= current.wrap.right + 0.5, JSON.stringify(current));
+        assert.ok(
+          current.outline.top >= (current.toolbar?.bottom ?? current.wrap.top) - 0.5,
+          JSON.stringify(current),
+        );
+        assert.ok(current.outline.bottom <= current.footer.top + 0.5, JSON.stringify(current));
+        assert.ok(
+          current.outline.width <= Math.min(300, current.wrap.width - 32) + 1,
+          JSON.stringify(current),
+        );
         if (current.docked) {
           assert.ok(current.outline.right <= current.paper.left + 0.5, JSON.stringify(current));
           assert.ok(current.scrollWidth <= current.clientWidth + 1, JSON.stringify(current));

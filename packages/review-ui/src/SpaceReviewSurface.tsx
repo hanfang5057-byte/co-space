@@ -352,6 +352,10 @@ export function SpaceReviewSurface({
       top: Math.max(wrapRect.top + 16, (toolbarRect?.bottom ?? 0) + 8),
       bottom: Math.max(8, innerHeight - wrapRect.bottom + 16),
       width: Math.max(0, Math.min(300, wrapRect.width - 32)),
+      // The outline lives inside the zoomed stage. Counter the paper zoom while
+      // floating so its viewport-measured rectangle applies 1:1, like the
+      // annotation hover preview.
+      zoom: 1 / scale,
     });
   }, [outlineOpen, hasAnnotations, zoom, resizeTick, editing, toolbar]);
   useEffect(() => {
