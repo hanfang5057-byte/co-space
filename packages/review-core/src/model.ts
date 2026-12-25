@@ -1,4 +1,5 @@
 /** Persisted states available to suggestion workflows and storage adapters. */
+import type { ImageAssetStorage } from './assets.ts';
 export const SUGGESTION_STATUSES = ['pending', 'accepted', 'rejected', 'conflicted'] as const;
 /**
  * Persisted review lifecycle shown to users and stored for compatibility.
@@ -337,6 +338,8 @@ export interface TreeTransactionScope {
  * - transaction results are JSON-serializable; `undefined` is stored as `null`.
  */
 export interface ReviewStorage {
+  /** Local image bytes are optional for text-only test doubles. */
+  assets?: ImageAssetStorage;
   readDocument(
     id: string,
   ): ReviewDocument | null | undefined | Promise<ReviewDocument | null | undefined>;

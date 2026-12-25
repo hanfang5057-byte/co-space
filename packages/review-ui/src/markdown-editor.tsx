@@ -6,6 +6,8 @@ import type { PasteNotice } from './editor-paste.ts';
 import { EditorLink, linkTarget } from './editor-link.tsx';
 import { tableView } from './editor-table.ts';
 import { editorInput, type EditorUpdate } from './editor-input.ts';
+import { imageAssetsPlugin, importImageFiles } from './editor-images.ts';
+import type { ImageAssetClient } from './image-assets.ts';
 import { EditorToolbar } from './EditorToolbar.tsx';
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { browserDiagnostic } from '../../diagnostics/src/browser.ts';
@@ -472,7 +474,11 @@ type ToolbarBinding = Omit<React.ComponentProps<typeof EditorToolbar>, 't'>;
 interface MarkdownEditorProps {
   parseDocumentLink?: DocumentLinkParser;
   markdown: string;
-  editorRef: React.MutableRefObject<{ getMarkdown(): string; focus?(): void } | null>;
+  editorRef: React.MutableRefObject<{
+    getMarkdown(): string;
+    waitForPending?(): Promise<void>;
+    focus?(): void;
+  } | null>;
   onChange(markdown: string): void;
   onInputPending?(): void;
   onDecorationsReady?(): void;
@@ -480,6 +486,7 @@ interface MarkdownEditorProps {
   onToolbar?: (toolbar: ToolbarBinding | null) => void;
   t(key: string, vars?: Record<string, string | number>): string;
   readOnly?: boolean;
+  assetImages?: ImageAssetClient | null;
   suggestions?: Suggestion[];
   autoFocus?: boolean;
 }
@@ -494,11 +501,24 @@ export function MarkdownEditor({
   onToolbar,
   t,
   readOnly = false,
+  assetImages = null,
   suggestions = [],
   autoFocus = false,
 }: MarkdownEditorProps) {
   const parserRef = useRef(parseDocumentLink);
   parserRef.current = parseDocumentLink;
+  const assetImagesRef = useRef(assetImages);
+  assetImagesRef.current = assetImages;
+  const viewRef = useRef<EditorView | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imagePickerTargetRef = useRef<{
+    from: number;
+    to: number;
+    doc: EditorView['state']['doc'];
+    view: EditorView;
+  } | null>(null);
+  const trackPendingRef = useRef<((task: Promise<void>) => void) | null>(null);
+  const [imageError, setImageError] = useState('');
   const [notice, setNotice] = useState<PasteNotice | null>(null);
   useEffect(() => {
     if (!notice) return;
@@ -575,19 +595,42 @@ export function MarkdownEditor({
           text: callbacksRef.current.t('edit.placeholder'),
           mode: 'block',
         });
+      const pendingImports = new Set<Promise<void>>();
       // Protect the draft synchronously. Only serialization is debounced.
       const changed = (composition?: boolean) => {
         if (cancelled || !ready) return;
         if (composition !== undefined) composing = composition;
         clearTimeout(delivery);
         callbacksRef.current.onInputPending?.();
-        if (composing) return;
+        // Pending image bytes are an unfinished input intent too. Do not let a
+        // debounced serialization clear the session's inputPending state until
+        // every import has either been inserted or explicitly canceled.
+        if (composing || pendingImports.size > 0) return;
         delivery = setTimeout(() => {
-          if (cancelled || composing || view.composing) return;
+          if (cancelled || composing || view.composing || pendingImports.size > 0) return;
           const content = snapshot();
           if (content !== null) callbacksRef.current.onChange(content);
         }, 200);
       };
+      const waitForPending = async () => {
+        while (pendingImports.size > 0) await Promise.allSettled([...pendingImports]);
+      };
+      const trackPending = (task: Promise<void>) => {
+        if (cancelled) return;
+        clearTimeout(delivery);
+        const tracked = task
+          .catch(() => {})
+          .finally(() => {
+            pendingImports.delete(tracked);
+            if (!cancelled) {
+              callbacksRef.current.onInputPending?.();
+              changed();
+            }
+          });
+        pendingImports.add(tracked);
+        callbacksRef.current.onInputPending?.();
+      };
+      trackPendingRef.current = trackPending;
       const observers = new Set<(update?: EditorUpdate) => void>();
       if (!readOnly)
         builder.editor.use(
@@ -602,6 +645,16 @@ export function MarkdownEditor({
             ),
           ),
         );
+      builder.editor.use(
+        $prose(() =>
+          imageAssetsPlugin(
+            assetImagesRef.current ?? null,
+            callbacksRef.current.t,
+            (message) => setImageError(message),
+            trackPending,
+          ),
+        ),
+      );
       await builder.create();
       created = true;
       if (cancelled) {
@@ -624,6 +677,7 @@ export function MarkdownEditor({
       // The debounced Markdown listener can still be pending on exit.
       // Preserve original bytes for untouched or fully undone documents.
       const view = builder.editor.action((ctx: MilkdownContext) => ctx.get(editorViewCtx));
+      viewRef.current = view;
       // ProseMirror installs this one-shot document listener for invisible
       // selections (e.g. table cells). Destroy can precede the next selection
       // change, leaving the detached view retained. Only release our own guard.
@@ -636,6 +690,15 @@ export function MarkdownEditor({
       if (!readOnly)
         setToolbar({
           openLink: () => setTarget(linkTarget(view)),
+          onInsertImage: () => {
+            imagePickerTargetRef.current = {
+              from: view.state.selection.from,
+              to: view.state.selection.to,
+              doc: view.state.doc,
+              view,
+            };
+            fileInputRef.current?.click();
+          },
           view,
           ctx: builder.editor.ctx,
           subscribe(fn) {
@@ -661,7 +724,7 @@ export function MarkdownEditor({
         clearTimeout(delivery);
         return published;
       };
-      editorRef.current = Object.assign(builder, { snapshot });
+      editorRef.current = Object.assign(builder, { snapshot, waitForPending });
       // Editable drafts are keyed by session and clean rebase. Their own
       // delayed Markdown echo must never be parsed back into the live view.
       const syncDocument = (nextMarkdown: string) => {
@@ -727,6 +790,8 @@ export function MarkdownEditor({
       ready = false;
       syncRef.current = null;
       if (editorRef.current === builder) editorRef.current = null;
+      trackPendingRef.current = null;
+      viewRef.current = null;
       releaseSelectionGuard?.();
       if (builder && created) void builder.destroy();
     };
@@ -774,6 +839,42 @@ export function MarkdownEditor({
             {t('dialog.close')}
           </button>
         </div>
+      )}
+      {imageError && (
+        <div className="space-paste-notice is-error" role="alert">
+          {imageError}{' '}
+          <button type="button" onClick={() => setImageError('')}>
+            {t('dialog.close')}
+          </button>
+        </div>
+      )}
+      {!readOnly && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []).filter((file) =>
+              file.type.startsWith('image/'),
+            );
+            event.currentTarget.value = '';
+            if (!files.length || !viewRef.current || !assetImagesRef.current) return;
+            const target = imagePickerTargetRef.current ?? undefined;
+            imagePickerTargetRef.current = null;
+            const task = importImageFiles(
+              viewRef.current,
+              files,
+              assetImagesRef.current,
+              callbacksRef.current.t,
+              (message) => setImageError(message),
+              target,
+            );
+            if (trackPendingRef.current) trackPendingRef.current(task);
+            else void task;
+          }}
+        />
       )}
     </>
   );

@@ -26,6 +26,10 @@ const ERROR_KEYS = {
   TITLE_INVALID: 'edit.titleInvalid',
   VERSION_CONFLICT: 'edit.versionConflict',
   UNSUPPORTED_SCHEMA: 'error.storageCorrupt',
+  IMAGE_UNSUPPORTED: 'image.errorUnsupported',
+  IMAGE_TOO_LARGE: 'image.errorTooLarge',
+  IMAGE_INVALID: 'image.errorInvalid',
+  IMAGE_STORAGE_UNAVAILABLE: 'image.errorStorageUnavailable',
 };
 
 const PLACEHOLDER = /\{([A-Za-z0-9_]+)\}/g;

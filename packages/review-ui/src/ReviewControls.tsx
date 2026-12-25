@@ -123,7 +123,7 @@ export function ReviewToolsMenu({
               <div className="space-tools-menu-divider" role="separator" />
               <p>{t('export.button')}</p>
               <button type="button" disabled={exporting} onClick={() => run(() => onExport('md'))}>
-                Markdown <span>.md</span>
+                Markdown <span>.md / .zip</span>
               </button>
               <button
                 type="button"

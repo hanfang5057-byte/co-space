@@ -6,10 +6,11 @@ import {
   readBackupManifest,
   validateBackup,
 } from './backup.ts';
-import type { BackupManifest } from './backup.ts';
+import type { AssetBackupValidator, AssetBackupVerifier, BackupManifest } from './backup.ts';
 import { fail } from './errors.ts';
 import { digestText } from './fingerprint.ts';
 import { placementOfRow } from './placements.ts';
+import { isRecord } from './records.ts';
 
 /**
  * Compare the parts and their joined archive with the exported manifest.
@@ -71,6 +72,8 @@ export async function restoreBackupParts(
   db: IDBDatabase,
   parts: string[],
   manifest: unknown,
+  validateAsset?: AssetBackupValidator,
+  verifyAsset?: AssetBackupVerifier,
 ): Promise<{ documents: number; folders: number; preserved: number }> {
   if (!Array.isArray(parts) || parts.length === 0)
     fail('INVALID_INPUT', 'No backup parts were provided.');
@@ -82,7 +85,7 @@ export async function restoreBackupParts(
     if (!parsed) fail('INVALID_INPUT', 'The backup manifest is invalid.');
     await verifyBackupParts(parts, joined, parsed);
   }
-  return restoreWithin(db, joined, MAX_CHUNKED_BACKUP_BYTES);
+  return restoreWithin(db, joined, MAX_CHUNKED_BACKUP_BYTES, validateAsset, verifyAsset);
 }
 
 /** Restore one archive into an empty profile. */
@@ -90,14 +93,18 @@ export function restoreBackupText(
   db: IDBDatabase,
   text: string,
   limit: number,
+  validateAsset?: AssetBackupValidator,
+  verifyAsset?: AssetBackupVerifier,
 ): Promise<{ documents: number; folders: number; preserved: number }> {
-  return restoreWithin(db, text, limit);
+  return restoreWithin(db, text, limit, validateAsset, verifyAsset);
 }
 
-function restoreWithin(
+async function restoreWithin(
   db: IDBDatabase,
   text: string,
   limit: number,
+  validateAsset?: AssetBackupValidator,
+  verifyAsset?: AssetBackupVerifier,
 ): Promise<{ documents: number; folders: number; preserved: number }> {
   if (new TextEncoder().encode(text).byteLength > limit)
     fail('LIMIT_EXCEEDED', 'The backup file is too large.');
@@ -107,7 +114,18 @@ function restoreWithin(
   } catch {
     fail('INVALID_INPUT', 'The backup file is not valid JSON.');
   }
-  const { stores, preserved } = validateBackup(backup, BACKUP_DATABASE_VERSION);
+  const { stores, preserved } = validateBackup(backup, BACKUP_DATABASE_VERSION, validateAsset);
+  if (verifyAsset) {
+    for (const record of stores.meta) {
+      if (
+        isRecord(record) &&
+        typeof record.key === 'string' &&
+        record.key.startsWith('asset:') &&
+        !(await verifyAsset(record.key, record.value))
+      )
+        fail('INVALID_INPUT', 'The backup contains an undecodable image asset record.');
+    }
+  }
   return new Promise((resolve, reject) => {
     const tx = db.transaction([...BACKUP_STORES, 'placements'], 'readwrite');
     const counts: number[] = [];

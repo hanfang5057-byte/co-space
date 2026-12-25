@@ -31,8 +31,29 @@ export type {
   ReviewSuggestion,
   ReviewDocumentSummary,
   ReviewInstructions,
+  ReviewImageAsset,
   ReviewTreeSnapshot,
 } from './review-api.ts';
+export {
+  createStoredImageAsset,
+  decodeAssetBase64,
+  decodeStoredImageAsset,
+  encodeAssetBase64,
+  imageAssetInfo,
+  imageAssetName,
+  imageAssetReference,
+  parseImageAssetReference,
+  sniffImageMime,
+  MAX_IMAGE_ASSET_BYTES,
+  IMAGE_ASSET_MIME_TYPES,
+} from './image-asset.ts';
+export type {
+  ImageAssetData,
+  ImageAssetInfo,
+  ImageAssetMimeType,
+  ImageAssetStorage,
+  StoredImageAsset,
+} from './image-asset.ts';
 
 /**
  * Stable, optional host capabilities. These describe host integration only;

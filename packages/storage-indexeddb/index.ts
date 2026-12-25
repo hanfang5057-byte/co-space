@@ -6,10 +6,13 @@ import type {
   TreeTransactionScope,
 } from '@cospace/review-core';
 import {
+  IMAGE_ASSET_META_PREFIX,
+  imageAssetMetaKey,
   assertTreeRevision,
   assertWritableReviewDocument,
   assertWritableReviewTree,
 } from '@cospace/review-core';
+import type { ImageAssetStorage, StoredImageAsset } from '@cospace/review-core';
 import { estimateBackup, exportBackupChunks, exportBackupText } from './backup-export.ts';
 import { restoreBackupParts, restoreBackupText } from './backup-restore.ts';
 import {
@@ -18,7 +21,12 @@ import {
   inspectTreeStores,
   MAX_BACKUP_BYTES,
 } from './backup.ts';
-import type { BackupEstimate, BackupManifest } from './backup.ts';
+import type {
+  AssetBackupValidator,
+  AssetBackupVerifier,
+  BackupEstimate,
+  BackupManifest,
+} from './backup.ts';
 import { fail } from './errors.ts';
 import { requestValue } from './idb.ts';
 import { expireOperations } from './operations.ts';
@@ -211,16 +219,23 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   backupByteLimit: number;
   /** How long an upgrade may wait for another connection before failing. */
   openTimeoutMs: number;
+  validateAsset?: AssetBackupValidator;
+  verifyAsset?: AssetBackupVerifier;
+  assets: ImageAssetStorage;
   constructor({
     indexedDB = globalThis.indexedDB,
     onCommit = () => {},
     backupByteLimit = MAX_BACKUP_BYTES,
     openTimeoutMs = 2000,
+    validateAsset,
+    verifyAsset,
   }: {
     indexedDB?: IDBFactory;
     onCommit?: (change: ChangeSet) => void;
     backupByteLimit?: number;
     openTimeoutMs?: number;
+    validateAsset?: AssetBackupValidator;
+    verifyAsset?: AssetBackupVerifier;
   } = {}) {
     if (!indexedDB) throw new TypeError('IndexedDB is unavailable');
     if (!Number.isSafeInteger(openTimeoutMs) || openTimeoutMs < 0)
@@ -228,10 +243,18 @@ export class IndexedDbReviewStorage implements ReviewStorage {
     this.indexedDB = indexedDB;
     this.backupByteLimit = backupByteLimit;
     this.openTimeoutMs = openTimeoutMs;
+    this.validateAsset = validateAsset;
+    this.verifyAsset = verifyAsset;
     this.onCommit = (change) => {
       try {
         onCommit(change);
       } catch {}
+    };
+    this.assets = {
+      putAsset: (asset) => this.#writeAsset(asset),
+      getAsset: (id) => this.#readAsset(id),
+      listAssets: () => this.#listAssets(),
+      deleteAssets: (ids) => this.#deleteAssets(ids),
     };
   }
   async #open(): Promise<IDBDatabase> {
@@ -243,6 +266,78 @@ export class IndexedDbReviewStorage implements ReviewStorage {
       pending.waiters.add(waiter);
       armOpenWaiter(pending, waiter);
     });
+  }
+
+  async #readAsset(id: string): Promise<StoredImageAsset | null> {
+    if (!/^[0-9A-Za-z]{16}$/.test(id)) return null;
+    const db = await this.#open();
+    try {
+      const row = await requestValue<{ value?: unknown } | undefined>(
+        db.transaction('meta').objectStore('meta').get(imageAssetMetaKey(id)),
+      );
+      if (row === undefined) return null;
+      if (row.value === null || typeof row.value !== 'object' || Array.isArray(row.value))
+        throw Object.assign(new Error('Stored image asset is invalid'), {
+          code: 'UNSUPPORTED_SCHEMA',
+          faultDomain: 'core',
+        });
+      return row.value as StoredImageAsset;
+    } finally {
+      db.close();
+    }
+  }
+
+  async #listAssets(): Promise<StoredImageAsset[]> {
+    const db = await this.#open();
+    try {
+      const rows = await requestValue<Array<{ key?: unknown; value?: unknown }>>(
+        db.transaction('meta').objectStore('meta').getAll(),
+      );
+      return rows
+        .filter((row) => typeof row.key === 'string' && row.key.startsWith(IMAGE_ASSET_META_PREFIX))
+        .map((row) => {
+          if (row.value === null || typeof row.value !== 'object' || Array.isArray(row.value))
+            throw Object.assign(new Error('Stored image asset is invalid'), {
+              code: 'UNSUPPORTED_SCHEMA',
+              faultDomain: 'core',
+            });
+          return row.value as StoredImageAsset;
+        });
+    } finally {
+      db.close();
+    }
+  }
+
+  async #writeAsset(asset: StoredImageAsset): Promise<void> {
+    const db = await this.#open();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('meta', 'readwrite');
+        tx.objectStore('meta').put({ key: imageAssetMetaKey(asset.id), value: asset });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async #deleteAssets(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await this.#open();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('meta', 'readwrite');
+        const store = tx.objectStore('meta');
+        for (const id of ids) if (/^[0-9A-Za-z]{16}$/.test(id)) store.delete(imageAssetMetaKey(id));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
   }
   async readDocument(id: string) {
     const db = await this.#open();
@@ -333,7 +428,13 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   ): Promise<{ documents: number; folders: number; preserved: number }> {
     const db = await this.#open();
     try {
-      return await restoreBackupText(db, text, this.backupByteLimit);
+      return await restoreBackupText(
+        db,
+        text,
+        this.backupByteLimit,
+        this.validateAsset,
+        this.verifyAsset,
+      );
     } finally {
       db.close();
     }
@@ -344,7 +445,7 @@ export class IndexedDbReviewStorage implements ReviewStorage {
   ): Promise<{ documents: number; folders: number; preserved: number }> {
     const db = await this.#open();
     try {
-      return await restoreBackupParts(db, parts, manifest);
+      return await restoreBackupParts(db, parts, manifest, this.validateAsset, this.verifyAsset);
     } finally {
       db.close();
     }

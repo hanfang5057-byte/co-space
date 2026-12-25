@@ -11,6 +11,7 @@ import {
   Table,
   Ellipsis,
   ChevronDown,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { undo, redo } from '@milkdown/kit/prose/history';
 import { toggleMark } from '@milkdown/kit/prose/commands';
@@ -44,7 +45,13 @@ function blockLabel(view: EditorView, t: Translate) {
     : t('format.body');
 }
 
-function controls(view: EditorView, ctx: Ctx, t: Translate, openLink: () => void) {
+function controls(
+  view: EditorView,
+  ctx: Ctx,
+  t: Translate,
+  openLink: () => void,
+  onInsertImage?: () => void,
+) {
   const { state } = view;
   const {
     schema: { marks },
@@ -77,6 +84,10 @@ function controls(view: EditorView, ctx: Ctx, t: Translate, openLink: () => void
     if (dispatch) openLink();
     return true;
   };
+  const insertImage: Command = (_s, dispatch) => {
+    if (dispatch) onInsertImage?.();
+    return true;
+  };
   return [
     { Icon: Undo2, label: t('format.undo'), cmd: undo },
     { Icon: Redo2, label: t('format.redo'), cmd: redo },
@@ -85,6 +96,11 @@ function controls(view: EditorView, ctx: Ctx, t: Translate, openLink: () => void
     { Icon: Strikethrough, label: t('format.strike'), ...mark('strike_through') },
     { Icon: Code, label: t('format.inline'), ...mark('inlineCode') },
     { Icon: Link, label: t('format.link'), ...mark('link'), cmd: link },
+    {
+      Icon: ImageIcon,
+      label: t('image.insert'),
+      cmd: insertImage,
+    },
     ...actions,
     ...levels,
   ];
@@ -96,11 +112,13 @@ export function EditorToolbar({
   t,
   openLink,
   subscribe,
+  onInsertImage,
 }: {
   view: EditorView;
   ctx: Ctx;
   t: Translate;
   openLink: () => void;
+  onInsertImage?: () => void;
   subscribe: (fn: (update?: EditorUpdate) => void) => () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -108,7 +126,7 @@ export function EditorToolbar({
   const [menu, setMenu] = useState<'heading' | 'more' | 'table' | null>(null);
   const [width, setWidth] = useState(0);
   const [, refresh] = useState('');
-  const items = controls(view, ctx, t, openLink);
+  const items = controls(view, ctx, t, openLink, onInsertImage);
   const tools = tableTools(view.state, t);
   const levels = items.slice(-7);
   // 12px padding, 98px style picker, then 32px per icon plus its 2px gap.
@@ -162,7 +180,7 @@ export function EditorToolbar({
   useLayoutEffect(
     () =>
       subscribe(() => {
-        const current = controls(view, ctx, t, openLink);
+        const current = controls(view, ctx, t, openLink, onInsertImage);
         refresh(
           JSON.stringify([
             blockLabel(view, t),
@@ -171,7 +189,7 @@ export function EditorToolbar({
           ]),
         );
       }),
-    [subscribe, view, ctx, t, openLink],
+    [subscribe, view, ctx, t, openLink, onInsertImage],
   );
   useLayoutEffect(() => {
     const bar = root.current!;

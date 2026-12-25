@@ -4,6 +4,9 @@ import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createDshLocalSpace } from '../adapters/dsh/server/local-space.ts';
+import { imageFixtures } from './support/image-fixtures.ts';
+import { buildDocumentExport } from '../packages/review-ui/src/document-export.ts';
+import { unzipSync } from 'fflate';
 
 test('DSH opens storage lazily, serves the in-process API and releases profile ownership', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-dsh-local-'));
@@ -103,6 +106,65 @@ test('the lazy DSH service port reaches the real kernel without runtime method p
     assert.equal((await runtime.toolService.getTreeSnapshot()).documents.length, 1);
   } finally {
     await runtime.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a real DSH profile persists image bytes across reopen and exports the referenced image', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cospace-dsh-image-'));
+  const home = path.join(root, 'profile');
+  let runtime: ReturnType<typeof createDshLocalSpace> | null = createDshLocalSpace({ home });
+  try {
+    const { api, kernel } = await runtime.ensure();
+    const doc = await kernel.createDocument({
+      content: '# Image profile',
+      operationId: 'create-dsh-image-doc',
+    });
+    const png = imageFixtures['image/png'];
+    const image = await api.dispatch('saveImageAsset', {
+      docId: doc.id,
+      name: 'profile.png',
+      dataBase64: png.base64,
+    });
+    await api.dispatch('updateDocument', {
+      docId: doc.id,
+      baseVersion: doc.version,
+      content: `# Image profile\n\n![发布流程](${image.ref})`,
+      operationId: 'edit-dsh-image-doc',
+    });
+    await runtime.close();
+    runtime = null;
+
+    runtime = createDshLocalSpace({ home });
+    const reopened = await runtime.ensure();
+    const read = await reopened.api.dispatch('readDocument', { docId: doc.id });
+    assert.ok(read);
+    assert.ok(read.content.includes(image.ref));
+    const imageRead = await reopened.api.dispatch('readImageAsset', { id: image.id });
+    assert.equal(imageRead?.base64, png.base64);
+    for (const format of ['md', 'docx'] as const) {
+      const exported = await buildDocumentExport({
+        title: read.title,
+        content: read.content,
+        format,
+        readImage: async (id) => {
+          const asset = await reopened.api.dispatch('readImageAsset', { id });
+          return asset
+            ? {
+                bytes: Uint8Array.from(Buffer.from(asset.base64, 'base64')),
+                mimeType: asset.mimeType,
+              }
+            : null;
+        },
+      });
+      const files = unzipSync(exported.bytes);
+      const media = Object.entries(files).find(([name]) =>
+        format === 'md' ? name === image.ref : name.startsWith('word/media/'),
+      );
+      assert.deepEqual(media?.[1], png.bytes);
+    }
+  } finally {
+    if (runtime) await runtime.close();
     await rm(root, { recursive: true, force: true });
   }
 });
