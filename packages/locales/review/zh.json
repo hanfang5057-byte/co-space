@@ -102,6 +102,7 @@
   "agent.codex": "Codex",
   "agent.deepseek": "DeepSeek",
   "agent.glm": "GLM",
+  "sample.suggestionAuthor": "CoSpace 示例",
   "suggestion.unknownTime": "时间未知",
   "suggestion.unavailable": "此建议的位置不可用，请刷新文档。",
   "suggestion.pendingStatus": "待审",

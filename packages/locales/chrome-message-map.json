@@ -419,6 +419,10 @@
     "name": "review_agent_glm",
     "placeholders": []
   },
+  "review.sample.suggestionAuthor": {
+    "name": "review_sample_suggestionAuthor",
+    "placeholders": []
+  },
   "review.suggestion.unknownTime": {
     "name": "review_suggestion_unknownTime",
     "placeholders": []

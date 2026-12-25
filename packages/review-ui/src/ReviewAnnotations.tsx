@@ -255,6 +255,7 @@ export function SuggestionBalloon({
   useEffect(() => {
     setConfirmDiscard(false);
   }, [item.id, item.status]);
+  const sampleSuggestion = item.author === 'sample';
   const agent =
     item.author && ['workbuddy', 'claude', 'codex', 'deepseek', 'glm'].includes(item.author)
       ? item.author
@@ -271,8 +272,8 @@ export function SuggestionBalloon({
     >
       <div className="space-suggestion-head">
         <AnnotationIdentity
-          name={agentDisplayName(agent, t)}
-          avatarVariant={agent}
+          name={sampleSuggestion ? t('sample.suggestionAuthor') : agentDisplayName(agent, t)}
+          avatarVariant={sampleSuggestion ? 'agent' : agent}
           createdAt={item.createdAt}
           fallback={t('agent.agent')}
           fallbackTime={t('suggestion.unknownTime')}
