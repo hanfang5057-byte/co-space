@@ -88,6 +88,10 @@ export function SpaceReviewSurface({
     minHeight: 0,
   });
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(-1);
+  const [outlineDocked, setOutlineDocked] = useState(false);
+  const [outlineOverlayStyle, setOutlineOverlayStyle] = useState<React.CSSProperties | undefined>(
+    undefined,
+  );
   const [assetVersion, setAssetVersion] = useState(0);
   const commentFieldId = useId(),
     commentTitleId = useId(),
@@ -308,6 +312,48 @@ export function SpaceReviewSurface({
       window.removeEventListener('resize', update);
     };
   }, [doc?.content]);
+  useLayoutEffect(() => {
+    if (!outlineOpen) {
+      setOutlineDocked(false);
+      setOutlineOverlayStyle(undefined);
+      return;
+    }
+    const wrap = scrollRef.current;
+    const stage = stageRef.current;
+    const paper = surface.current;
+    if (!wrap || !stage || !paper) return;
+    const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    const wrapStyle = getComputedStyle(wrap);
+    const available =
+      wrap.clientWidth - parseFloat(wrapStyle.paddingLeft) - parseFloat(wrapStyle.paddingRight);
+    const stageStyle = getComputedStyle(stage);
+    const outlineWidth = parseFloat(stageStyle.getPropertyValue('--outline-dock-width')) || 180;
+    const gap = parseFloat(stageStyle.getPropertyValue('--outline-dock-gap')) || 12;
+    const paperWidth = paper.getBoundingClientRect().width / scale;
+    const rail = railRef.current;
+    const railWidth = rail ? rail.getBoundingClientRect().width / scale : 0;
+    const railVisible = railWidth > 0.5;
+    const required = outlineWidth + gap + paperWidth + (railVisible ? gap + railWidth : 0);
+    // At container widths that collapse the annotation rail the paper gets the
+    // whole width; docking the outline there would re-expand the hidden rail
+    // column and add horizontal overflow.
+    const docked = !(hasAnnotations && !railVisible) && required * scale <= available + 1;
+    setOutlineDocked(docked);
+    if (docked) {
+      setOutlineOverlayStyle(undefined);
+      return;
+    }
+    const wrapRect = wrap.getBoundingClientRect();
+    const toolbarRect = wrap
+      .querySelector<HTMLElement>('.space-format-bar')
+      ?.getBoundingClientRect();
+    setOutlineOverlayStyle({
+      left: wrapRect.left + 16,
+      top: Math.max(wrapRect.top + 16, (toolbarRect?.bottom ?? 0) + 8),
+      bottom: Math.max(8, innerHeight - wrapRect.bottom + 16),
+      width: Math.max(0, Math.min(300, wrapRect.width - 32)),
+    });
+  }, [outlineOpen, hasAnnotations, zoom, resizeTick, editing, toolbar]);
   useEffect(() => {
     if (!document.fonts?.ready) return;
     let alive = true;
@@ -417,6 +463,7 @@ export function SpaceReviewSurface({
   }, [
     hasAnnotations,
     outlineOpen,
+    outlineDocked,
     items,
     suggestions,
     liveComments,
@@ -774,7 +821,7 @@ export function SpaceReviewSurface({
           </div>
         )}
         <div
-          className={`space-doc-stage${outlineOpen ? ' has-outline' : ''}${hasAnnotations ? ' has-annotations' : ''}`}
+          className={`space-doc-stage${outlineOpen ? ' has-outline' : ''}${hasAnnotations ? ' has-annotations' : ''}${outlineOpen && outlineDocked ? ' is-outline-docked' : ''}`}
           ref={stageRef}
           style={{ zoom }}
         >
@@ -800,6 +847,7 @@ export function SpaceReviewSurface({
                 assetImages={imageAssets}
                 t={t}
                 autoFocus={review.autoFocus}
+                zoom={zoom}
               />
             ) : (
               <MarkdownReview
@@ -835,6 +883,8 @@ export function SpaceReviewSurface({
               onJump={jumpToHeading}
               onClose={onOutlineClose}
               t={t}
+              overlay={!outlineDocked}
+              style={outlineDocked ? undefined : outlineOverlayStyle}
             />
           )}
           {hasAnnotations && (

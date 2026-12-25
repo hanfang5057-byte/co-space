@@ -1255,30 +1255,16 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-wordcount-breakdown b { color: var(--cospace-text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
 .space-wordcount-pop p { margin: 12px 0 0; color: var(--cospace-text-secondary); font-size: 10.5px; line-height: 1.7; }
 /* The outline joins the left margin only when the paper and the annotation
-   rail still fit beside it; narrower surfaces use the floating drawer. */
-.space-main { container: space-main / inline-size; }
-@container space-main (min-width: 1375px) {
-  .space-app .space-doc-stage.has-outline:not(.has-annotations) { grid-template-columns: 210px 794px; gap: 14px; }
-  .space-app .space-doc-stage.has-outline.has-annotations { grid-template-columns: 210px 794px 280px; gap: 14px; }
-  .space-app .space-doc-stage.has-outline .space-outline-rail { grid-column: 1; grid-row: 1; inline-size: 210px; }
-  .space-app .space-doc-stage.has-outline .space-paper { grid-column: 2; grid-row: 1; }
-  .space-app .space-doc-stage.has-outline .space-comment-rail { grid-column: 3; grid-row: 1; }
-  .space-app .space-paper-wrap:has(.space-outline-rail) { padding-inline: 24px; }
-}
-@container space-main (max-width: 1374px) {
-  .space-app .space-outline-rail {
-    position: fixed;
-    inset-block: 64px 44px;
-    inset-inline-start: 72px;
-    inset-inline-end: auto;
-    z-index: 45;
-    inline-size: min(300px, calc(100vw - 88px));
-    max-block-size: none;
-    box-shadow: 0 22px 48px -18px color-mix(in srgb, var(--cospace-shadow) 50%, transparent);
-  }
-  .space-sidebar-app .space-outline-rail { inset-inline-start: 16px; inline-size: min(300px, calc(100vw - 32px)); }
-  .space-workbench-shell:not(.is-collapsed) .space-outline-rail { inset-inline-start: auto; inset-inline-end: 16px; }
-}
+   rail still fit beside it at the current zoom. SpaceReviewSurface measures
+   that with the existing resize signal; otherwise the outline floats over the
+   left edge of the scrollport. */
+.space-app .space-doc-stage { --outline-dock-width: 180px; --outline-dock-gap: 12px; }
+.space-app .space-doc-stage.is-outline-docked:not(.has-annotations) { grid-template-columns: var(--outline-dock-width) 794px; gap: var(--outline-dock-gap); }
+.space-app .space-doc-stage.is-outline-docked.has-annotations { grid-template-columns: var(--outline-dock-width) 794px 280px; gap: var(--outline-dock-gap); }
+.space-app .space-doc-stage.is-outline-docked .space-outline-rail { grid-column: 1; grid-row: 1; inline-size: var(--outline-dock-width); }
+.space-app .space-doc-stage.is-outline-docked .space-paper { grid-column: 2; grid-row: 1; }
+.space-app .space-doc-stage.is-outline-docked .space-comment-rail { grid-column: 3; grid-row: 1; }
+.space-app .space-outline-rail.is-overlay { position: fixed; z-index: 45; max-block-size: none; box-shadow: 0 22px 48px -18px color-mix(in srgb, var(--cospace-shadow) 50%, transparent); }
 @container space-app (max-width: 760px) {
   .space-doc-status { padding-inline: 12px; }
   .space-doc-status-note { display: none; }

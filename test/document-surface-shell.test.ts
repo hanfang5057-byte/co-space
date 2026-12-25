@@ -70,6 +70,7 @@ function surfaceEntry(surface: 'page' | 'sidebar'): string {
     };
     window.originalBody=content;window.probeDoc = documentState;window.bump=()=>{summary.revision=2};
     window.writes=[];
+    window.reviewCalls=[];
     window.pngBase64='iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAF0lEQVR42mP+////pts+zJtu+zAwMAAAPtMGthpBSVcAAAAASUVORK5CYII=';
     window.imageAssets=new Map();window.imageCalls=[];window.imageSeq=0;
     let current='doc-1';
@@ -82,6 +83,7 @@ function surfaceEntry(surface: 'page' | 'sidebar'): string {
       treeRevision: 1,
     };
     const request = async (method, args) => {
+      window.reviewCalls.push(method);
       if (method === 'getTreeSnapshot') return structuredClone(tree);
       if (method === 'getDocumentSummaries') return structuredClone([summary]);
       if(method==='readDocument'&&window.pauseRemote){await new Promise(resolve=>window.deliver=resolve);window.pauseRemote=false;window.delivered=true;}
@@ -1167,46 +1169,355 @@ test(
       '# 总览\n\n第一段\n\n## 第一节\n\n内容',
       async (page) => {
         const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+        const settle = () =>
+          page.evaluate(
+            'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+          );
+        const layout = async () =>
+          JSON.parse(
+            String(
+              await page.evaluate(`JSON.stringify((()=>{
+                const wrap=document.querySelector('.space-paper-wrap');
+                const stage=document.querySelector('.space-doc-stage');
+                const outline=document.querySelector('.space-outline-rail');
+                const paper=document.querySelector('.space-paper');
+                const rail=document.querySelector('.space-comment-rail');
+                const zoom=parseFloat(getComputedStyle(stage).zoom)||1;
+                const wrapStyle=getComputedStyle(wrap);
+                const available=wrap.clientWidth-parseFloat(wrapStyle.paddingLeft)-parseFloat(wrapStyle.paddingRight);
+                const paperWidth=paper.getBoundingClientRect().width/zoom;
+                const railWidth=rail?rail.getBoundingClientRect().width/zoom:0;
+                const stageStyle=getComputedStyle(stage);
+                const outlineWidth=parseFloat(stageStyle.getPropertyValue('--outline-dock-width'))||180;
+                const gap=parseFloat(stageStyle.getPropertyValue('--outline-dock-gap'))||12;
+                const required=(outlineWidth+gap+paperWidth+(railWidth?gap+railWidth:0))*zoom;
+                const outlineRect=outline?outline.getBoundingClientRect():null;
+                const paperRect=paper.getBoundingClientRect();
+                const railRect=rail?rail.getBoundingClientRect():null;
+                const wrapRect=wrap.getBoundingClientRect();
+                const toolbar=document.querySelector('.space-format-bar');
+                return {
+                  docked:stage.classList.contains('is-outline-docked'),
+                  expected:required<=available+1,
+                  outline:outlineRect?{left:outlineRect.left,right:outlineRect.right,top:outlineRect.top,bottom:outlineRect.bottom,position:getComputedStyle(outline).position}:null,
+                  paper:{left:paperRect.left,right:paperRect.right},
+                  rail:railRect?{left:railRect.left,right:railRect.right}:null,
+                  wrap:{left:wrapRect.left,right:wrapRect.right},
+                  scrollWidth:wrap.scrollWidth,
+                  clientWidth:wrap.clientWidth,
+                  zoom,
+                  toolbar:toolbar?{top:toolbar.getBoundingClientRect().top,bottom:toolbar.getBoundingClientRect().bottom}:null,
+                };
+              })())`),
+            ),
+          );
+        const settledLayout = async () => {
+          await settle();
+          await until(async () => {
+            const current = await layout();
+            return current.docked === current.expected;
+          }, 'outline placement settles');
+          return layout();
+        };
+        const assertGeometry = (current: Awaited<ReturnType<typeof layout>>) => {
+          assert.ok(current.outline, JSON.stringify(current));
+          if (current.docked) {
+            assert.ok(current.outline.right <= current.paper.left + 0.5, JSON.stringify(current));
+            if (current.rail)
+              assert.ok(current.paper.right <= current.rail.left + 0.5, JSON.stringify(current));
+            assert.ok(current.scrollWidth <= current.clientWidth + 1, JSON.stringify(current));
+          } else {
+            assert.equal(current.outline.position, 'fixed', JSON.stringify(current));
+            assert.ok(current.outline.left >= current.wrap.left - 0.5, JSON.stringify(current));
+            if (current.rail)
+              assert.ok(current.outline.right <= current.rail.left + 0.5, JSON.stringify(current));
+          }
+        };
+        const acceptsSuggestion = () =>
+          page.evaluate(`(()=>{
+            const button=document.querySelector('.space-annotation-action.is-accept');
+            const rect=button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+          })()`);
         await wait("!!document.querySelector('.space-comment-rail .space-annotation-balloon')");
         await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
         await wait("!!document.querySelector('.space-outline-rail')");
-        const layout = JSON.parse(
+        let current = await settledLayout();
+        assert.equal(current.docked, true);
+        assertGeometry(current);
+
+        // The outline must not cover the suggestion action it sits beside.
+        const acceptPoint = JSON.parse(
           String(
-            await page.evaluate(`JSON.stringify((() => {
-              const outline = document.querySelector('.space-outline-rail').getBoundingClientRect();
-              const paper = document.querySelector('.space-paper').getBoundingClientRect();
-              const rail = document.querySelector('.space-comment-rail').getBoundingClientRect();
-              const wrap = document.querySelector('.space-paper-wrap');
-              return { outlineRight: outline.right, paperLeft: paper.left, paperRight: paper.right, railLeft: rail.left, scrollWidth: wrap.scrollWidth, clientWidth: wrap.clientWidth };
+            await page.evaluate(`JSON.stringify((()=>{
+              const button=document.querySelector('.space-annotation-action.is-accept');
+              const rect=button.getBoundingClientRect();
+              return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
             })())`),
           ),
-        );
-        assert.ok(layout.outlineRight <= layout.paperLeft, JSON.stringify(layout));
-        assert.ok(layout.paperRight <= layout.railLeft, JSON.stringify(layout));
-        assert.ok(layout.scrollWidth <= layout.clientWidth + 1, JSON.stringify(layout));
-        assert.equal(
-          await page.evaluate(
-            "!!document.querySelector('.space-comment-rail .space-annotation-balloon')",
-          ),
-          true,
-        );
-        // Narrower surfaces keep the annotation rail and float the outline to
-        // the left of the paper instead of replacing the rail.
-        await page.setViewport(1200, 800);
+        ) as { x: number; y: number };
+        await page.moveMouse(acceptPoint.x, acceptPoint.y);
         await wait(
-          "getComputedStyle(document.querySelector('.space-outline-rail')).position==='fixed'",
+          "getComputedStyle(document.querySelector('.space-annotation-action.is-accept')).pointerEvents==='auto'",
         );
-        assert.equal(
-          await page.evaluate(
-            "!!document.querySelector('.space-comment-rail .space-annotation-balloon') && document.querySelector('.space-outline-rail').getBoundingClientRect().left < document.querySelector('.space-paper').getBoundingClientRect().left",
-          ),
-          true,
+        assert.equal(await acceptsSuggestion(), true);
+        await page.click(acceptPoint);
+        await wait("window.reviewCalls.includes('decide')");
+        await settle();
+
+        await page.evaluate(
+          "[...document.querySelectorAll('.space-outline-item')].find(item=>item.textContent==='第一节').click();true",
         );
+        await wait(
+          "document.querySelector('.space-outline-item.is-active')?.textContent==='第一节'",
+        );
+        await wait("document.querySelector('.space-paper-wrap').scrollTop>0");
+        await page.evaluate("document.querySelector('.space-outline-item').focus();true");
+        await page.evaluate(
+          "document.querySelector('.space-outline-item').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));true",
+        );
+        await wait("!document.querySelector('.space-outline-rail')");
+        await page.evaluate("document.querySelector('.space-paper-wrap').scrollTop=0;true");
+        await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
+        await wait("!!document.querySelector('.space-outline-rail')");
+        current = await settledLayout();
+        assert.equal(current.docked, true);
+        assertGeometry(current);
+
+        // The dock/overlay choice follows the real available width at every
+        // intermediate size, including widths where the rail already overflows.
+        for (const width of [1420, 1400, 1380, 1360, 1340, 1200, 1440]) {
+          await page.setViewport(width, 900);
+          current = await settledLayout();
+          assertGeometry(current);
+        }
+
+        await page.evaluate("document.querySelector('.space-workbench-collapse').click();true");
+        await wait(
+          "!document.querySelector('.space-workbench-shell').classList.contains('is-collapsed')",
+        );
+        current = await settledLayout();
+        assert.equal(current.docked, false);
+        assertGeometry(current);
+        await page.evaluate("document.querySelector('.space-workbench-collapse').click();true");
+        await wait(
+          "document.querySelector('.space-workbench-shell').classList.contains('is-collapsed')",
+        );
+        current = await settledLayout();
+        assert.equal(current.docked, true);
+        assertGeometry(current);
+
+        await page.evaluate(
+          'document.querySelector(\'.space-zoom-tools [aria-label="Zoom in"]\').click();true',
+        );
+        await wait("getComputedStyle(document.querySelector('.space-doc-stage')).zoom==='1.1'");
+        current = await settledLayout();
+        assert.equal(current.docked, false);
+        assertGeometry(current);
+        await page.evaluate(
+          'document.querySelector(\'.space-zoom-tools [aria-label="Zoom out"]\').click();true',
+        );
+        await wait("getComputedStyle(document.querySelector('.space-doc-stage')).zoom==='1'");
+        current = await settledLayout();
+        assert.equal(current.docked, true);
+        assertGeometry(current);
       },
       '',
       suggestions,
       false,
     );
+  },
+);
+test(
+  'the outline overlays without adding overflow in a narrow sidebar surface',
+  writingOptions,
+  async () => {
+    const suggestions = [
+      {
+        id: 'suggestion-1',
+        status: 'pending',
+        baseVersion: 0,
+        from: 0,
+        to: 0,
+        expected: '',
+        replacement: '建议',
+        order: 1,
+        createdAt: '2026-12-24T10:00:00.000Z',
+      },
+    ];
+    await withBrowserPage(
+      surfaceEntry('sidebar')
+        .replace(
+          'window.probeDoc = documentState;',
+          "documentState.content='# 总览\\n\\n第一段\\n\\n## 第一节\\n\\n内容';window.probeDoc=documentState;",
+        )
+        .replace('      suggestions: [],', `      suggestions: ${JSON.stringify(suggestions)},`),
+      async (page) => {
+        const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+        await page.setViewport(1080, 800);
+        await wait("!!document.querySelector('.space-mode-switch')");
+        await wait("!!document.querySelector('.space-comment-rail .space-annotation-balloon')");
+        await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
+        await wait("!!document.querySelector('.space-outline-rail')");
+        await page.evaluate(
+          'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+        );
+        assert.equal(
+          await page.evaluate(
+            "document.querySelector('.space-doc-stage').classList.contains('is-outline-docked')",
+          ),
+          false,
+        );
+        assert.equal(
+          await page.evaluate(
+            "getComputedStyle(document.querySelector('.space-outline-rail')).position==='fixed'",
+          ),
+          true,
+        );
+        assert.equal(
+          await page.evaluate(
+            "(()=>{const wrap=document.querySelector('.space-paper-wrap');return wrap.scrollWidth<=wrap.clientWidth+1})()",
+          ),
+          true,
+        );
+      },
+    );
+  },
+);
+test(
+  'the outline stays reachable while editing and the toolbar is not covered',
+  writingOptions,
+  async () => {
+    await writingPage('# 标题\n\n正文\n\n## 第二节\n\n内容', async (page) => {
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      const settle = () =>
+        page.evaluate(
+          'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+        );
+      const layout = async () =>
+        JSON.parse(
+          String(
+            await page.evaluate(`JSON.stringify((()=>{
+            const wrap=document.querySelector('.space-paper-wrap');
+            const stage=document.querySelector('.space-doc-stage');
+            const outline=document.querySelector('.space-outline-rail');
+            const paper=document.querySelector('.space-paper');
+            const zoom=parseFloat(getComputedStyle(stage).zoom)||1;
+            const wrapStyle=getComputedStyle(wrap);
+            const available=wrap.clientWidth-parseFloat(wrapStyle.paddingLeft)-parseFloat(wrapStyle.paddingRight);
+            const stageStyle=getComputedStyle(stage);
+            const outlineWidth=parseFloat(stageStyle.getPropertyValue('--outline-dock-width'))||180;
+            const gap=parseFloat(stageStyle.getPropertyValue('--outline-dock-gap'))||12;
+            const paperWidth=paper.getBoundingClientRect().width/zoom;
+            const required=(outlineWidth+gap+paperWidth)*zoom;
+            const outlineRect=outline.getBoundingClientRect();
+            const paperRect=paper.getBoundingClientRect();
+            const toolbar=document.querySelector('.space-format-bar');
+            return {
+              docked:stage.classList.contains('is-outline-docked'),
+              expected:required<=available+1,
+              outline:{left:outlineRect.left,right:outlineRect.right,top:outlineRect.top,bottom:outlineRect.bottom,position:getComputedStyle(outline).position},
+              paper:{left:paperRect.left,right:paperRect.right},
+              scrollWidth:wrap.scrollWidth,
+              clientWidth:wrap.clientWidth,
+              zoom,
+              toolbar:toolbar?{top:toolbar.getBoundingClientRect().top,bottom:toolbar.getBoundingClientRect().bottom}:null,
+            };
+          })())`),
+          ),
+        );
+      const settledLayout = async () => {
+        await settle();
+        await until(async () => {
+          const current = await layout();
+          return current.docked === current.expected;
+        }, 'outline placement settles');
+        return layout();
+      };
+      const assertGeometry = (current: Awaited<ReturnType<typeof layout>>) => {
+        if (current.docked) {
+          assert.ok(current.outline.right <= current.paper.left + 0.5, JSON.stringify(current));
+          assert.ok(current.scrollWidth <= current.clientWidth + 1, JSON.stringify(current));
+        } else {
+          assert.equal(current.outline.position, 'fixed', JSON.stringify(current));
+        }
+      };
+      const toolbarReachable = () =>
+        page.evaluate(`(()=>{
+        const toolbar=document.querySelector('.space-format-bar');
+        const rect=toolbar.getBoundingClientRect();
+        const hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+        return Boolean(hit)&&toolbar.contains(hit);
+      })()`);
+
+      await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
+      await wait("!!document.querySelector('.space-outline-rail')");
+      let current = await settledLayout();
+      assert.equal(current.docked, true);
+      assertGeometry(current);
+      assert.equal(await toolbarReachable(), true);
+
+      await page.evaluate("document.querySelector('.space-save-trigger').click();true");
+      await wait("!!document.querySelector('.space-save-popover .space-draft-safety')");
+      assert.equal(
+        await page.evaluate(`(()=>{
+        const popover=document.querySelector('.space-save-popover');
+        const rect=popover.getBoundingClientRect();
+        return popover.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+      })()`),
+        true,
+      );
+      await page.evaluate(
+        "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));true",
+      );
+      await wait("!document.querySelector('.space-save-popover')");
+
+      await page.evaluate(
+        '(()=>{for(let i=0;i<4;i+=1)document.querySelector(\'.space-zoom-tools [aria-label="Zoom in"]\').click();return true})()',
+      );
+      await wait("getComputedStyle(document.querySelector('.space-doc-stage')).zoom==='1.4'");
+      current = await settledLayout();
+      assert.equal(current.docked, false);
+      assertGeometry(current);
+      assert.ok(current.toolbar, JSON.stringify(current));
+      assert.ok(current.outline.top >= current.toolbar.bottom - 0.5, JSON.stringify(current));
+      assert.equal(await toolbarReachable(), true);
+
+      await page.evaluate(
+        "[...document.querySelectorAll('.space-outline-item')].find(item=>item.textContent==='第二节').click();true",
+      );
+      await wait("document.querySelector('.space-outline-item.is-active')?.textContent==='第二节'");
+      await wait("document.querySelector('.space-paper-wrap').scrollTop>0");
+      await page.evaluate("document.querySelector('.space-outline-item').focus();true");
+      await page.evaluate(
+        "document.querySelector('.space-outline-item').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));true",
+      );
+      await wait("!document.querySelector('.space-outline-rail')");
+
+      await page.evaluate(
+        '(()=>{for(let i=0;i<4;i+=1)document.querySelector(\'.space-zoom-tools [aria-label="Zoom out"]\').click();return true})()',
+      );
+      await wait("getComputedStyle(document.querySelector('.space-doc-stage')).zoom==='1'");
+      await page.evaluate("document.querySelector('.space-paper-wrap').scrollTop=0;true");
+      await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
+      await wait("!!document.querySelector('.space-outline-rail')");
+      current = await settledLayout();
+      assert.equal(current.docked, true);
+      assertGeometry(current);
+
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await wait("!!document.querySelector('.space-markdown-review')");
+      current = await settledLayout();
+      assert.equal(current.docked, true);
+      assertGeometry(current);
+
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await wait("!!document.querySelector('.space-format-bar')");
+      current = await settledLayout();
+      assert.equal(current.docked, true);
+      assertGeometry(current);
+      assert.equal(await toolbarReachable(), true);
+    });
   },
 );
 test(
@@ -1865,9 +2176,11 @@ test('the block handles center on the first text line', writingOptions, async ()
             const bar=document.querySelector('.space-block-tools');
             const blockRect=block.getBoundingClientRect();
             const barRect=bar.getBoundingClientRect();
-            const cs=getComputedStyle(block);
+            const range=document.createRange();
+            range.selectNodeContents(block);
+            const line=[...range.getClientRects()].filter(r=>r.height>0).sort((a,b)=>a.top-b.top)[0];
             const buttons=[...bar.querySelectorAll('button')].map(b=>b.getBoundingClientRect());
-            return {lineCenter:blockRect.top+parseFloat(cs.lineHeight)/2, barCenter:barRect.top+barRect.height/2, heights:buttons.map(r=>r.height), centers:buttons.map(r=>r.top+r.height/2)};
+            return {lineCenter:(line.top+line.bottom)/2, barCenter:barRect.top+barRect.height/2, heights:buttons.map(r=>r.height), centers:buttons.map(r=>r.top+r.height/2)};
           })())`),
         ),
       );
@@ -1890,6 +2203,149 @@ test('the block handles center on the first text line', writingOptions, async ()
     }
   });
 });
+test(
+  'caret and block handles stay on the first text line at every zoom',
+  writingOptions,
+  async () => {
+    const filler = Array.from({ length: 10 }, (_, index) => `填充段落 ${index + 1}。`).join('\n\n');
+    const source = [
+      '# 标题',
+      '',
+      '第一段',
+      '',
+      '第二段',
+      '',
+      '- 列表一',
+      '- 列表二',
+      '',
+      '> 引用一',
+      '',
+      '```js',
+      'const x = 1;',
+      '```',
+      '',
+      filler,
+      '',
+      '结尾',
+    ].join('\n');
+    await writingPage(source, async (page) => {
+      const settle = () =>
+        page.evaluate(
+          'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+        );
+      const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+      const setCaret = async (needle: string) => {
+        await page.evaluate('el.focus();true');
+        await settle();
+        await page.evaluate(`(()=>{
+        const block=[...el.querySelectorAll(':scope > *')].find(b=>b.textContent.includes(${JSON.stringify(needle)}));
+        const walker=document.createTreeWalker(block,NodeFilter.SHOW_TEXT);
+        let node=null;
+        while(walker.nextNode()){if(walker.currentNode.textContent.trim()){node=walker.currentNode;break;}}
+        getSelection().collapse(node,0);
+        return true;
+      })()`);
+        await settle();
+      };
+      const measure = async (needle: string) => {
+        await page.evaluate(`(()=>{
+        const block=[...el.querySelectorAll(':scope > *')].find(b=>b.textContent.includes(${JSON.stringify(needle)}));
+        const rect=block.getBoundingClientRect();
+        block.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:rect.left+5,clientY:rect.top+5}));
+        return true;
+      })()`);
+        await settle();
+        await settle();
+        return JSON.parse(
+          String(
+            await page.evaluate(`JSON.stringify((()=>{
+            const block=[...el.querySelectorAll(':scope > *')].find(b=>b.textContent.includes(${JSON.stringify(needle)}));
+            const walker=document.createTreeWalker(block,NodeFilter.SHOW_TEXT);
+            let node=null;
+            while(walker.nextNode()){if(walker.currentNode.textContent.trim()){node=walker.currentNode;break;}}
+            const range=document.createRange();
+            range.selectNode(node);
+            const line=[...range.getClientRects()].filter(r=>r.height>0).sort((a,b)=>a.top-b.top)[0];
+            const cursor=document.querySelector('.prosemirror-virtual-cursor').getBoundingClientRect();
+            const bar=document.querySelector('.space-block-tools').getBoundingClientRect();
+            const selection=getSelection();
+            return {
+              lineCenter:(line.top+line.bottom)/2,
+              caretCenter:(cursor.top+cursor.bottom)/2,
+              handleCenter:(bar.top+bar.bottom)/2,
+              lineLeft:line.left,
+              caretLeft:cursor.left,
+              active:document.activeElement===el,
+              selectionInBlock:block.contains(selection.anchorNode),
+              zoom:getComputedStyle(document.querySelector('.space-doc-stage')).zoom,
+            };
+          })())`),
+          ),
+        ) as {
+          lineCenter: number;
+          caretCenter: number;
+          handleCenter: number;
+          lineLeft: number;
+          caretLeft: number;
+          active: boolean;
+          selectionInBlock: boolean;
+          zoom: string;
+        };
+      };
+      const assertAligned = (measured: Awaited<ReturnType<typeof measure>>) => {
+        assert.ok(measured.active && measured.selectionInBlock, JSON.stringify(measured));
+        assert.ok(
+          Math.abs(measured.caretCenter - measured.lineCenter) <= 1,
+          JSON.stringify(measured),
+        );
+        assert.ok(Math.abs(measured.caretLeft - measured.lineLeft) <= 2, JSON.stringify(measured));
+        assert.ok(
+          Math.abs(measured.handleCenter - measured.lineCenter) <= 1,
+          JSON.stringify(measured),
+        );
+      };
+      for (const [zoom, clicks] of [
+        ['1', 0],
+        ['1.1', 1],
+        ['1.3', 2],
+      ] as const) {
+        for (let click = 0; click < clicks; click += 1) {
+          await page.evaluate(
+            'document.querySelector(\'.space-zoom-tools [aria-label="Zoom in"]\').click();true',
+          );
+        }
+        if (clicks > 0) {
+          await wait(
+            `getComputedStyle(document.querySelector('.space-doc-stage')).zoom==='${zoom}'`,
+          );
+          await settle();
+        }
+        for (const needle of ['标题', '第二段', '列表一', '引用一', 'const x']) {
+          await setCaret(needle);
+          assertAligned(await measure(needle));
+        }
+        await page.evaluate(
+          "(()=>{document.querySelector('.space-paper-wrap').scrollTop=160;return true})()",
+        );
+        await settle();
+        await setCaret('第二段');
+        assertAligned(await measure('第二段'));
+        await page.evaluate("document.querySelector('.space-paper-wrap').scrollTop=0;true");
+        await settle();
+      }
+      for (let index = 0; index < 3; index += 1) {
+        await page.evaluate(
+          'document.querySelector(\'.space-zoom-tools [aria-label="Zoom out"]\').click();true',
+        );
+      }
+      await wait("getComputedStyle(document.querySelector('.space-doc-stage')).zoom==='1'");
+      await page.setViewport(1000, 800);
+      await settle();
+      await setCaret('第二段');
+      assertAligned(await measure('第二段'));
+    });
+  },
+);
 test('the virtual caret is centered on the current line text size', writingOptions, async () => {
   await writingPage('# 标题\n\n正文', async (page) => {
     const settle = () =>
