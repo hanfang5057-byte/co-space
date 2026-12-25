@@ -322,7 +322,6 @@ export function SpaceDocumentView({
                     : undefined
                 }
               />
-              {draftOptions}
             </>
           ) : null
         }
@@ -349,6 +348,7 @@ export function SpaceDocumentView({
             adapter={adapter}
             t={t}
             dockEditorToolbar
+            draftOptions={draftOptions}
             outlineOpen={outlineOpen}
             onOutlineClose={() => {
               setOutlineOpen(false);
