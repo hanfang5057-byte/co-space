@@ -1873,7 +1873,12 @@ test('the block handles center on the first text line', writingOptions, async ()
       );
     };
     for (const selector of ['p', 'h1']) {
-      const result = await geometry(selector);
+      const result = (await geometry(selector)) as {
+        lineCenter: number;
+        barCenter: number;
+        heights: number[];
+        centers: number[];
+      };
       assert.ok(Math.abs(result.barCenter - result.lineCenter) <= 1, JSON.stringify(result));
       assert.deepEqual(
         result.heights.map((height) => Math.round(height)),
