@@ -42,6 +42,7 @@ interface ReviewSurfaceProps {
   adapter?: SpaceAdapter;
   t?: Translator;
   dockEditorToolbar?: boolean;
+  draftOptions?: React.ReactNode;
   readOnly?: boolean;
   outlineOpen?: boolean;
   onOutlineClose?: () => void;
@@ -60,6 +61,7 @@ export function SpaceReviewSurface({
   adapter,
   t = defaultT,
   dockEditorToolbar = false,
+  draftOptions = null,
   readOnly = false,
   outlineOpen = false,
   onOutlineClose = () => {},
@@ -374,7 +376,7 @@ export function SpaceReviewSurface({
   // first line. The same DOM ranges drive the text highlights, connector dots
   // and SVG paths, so all three stay in sync with the Markdown source.
   useLayoutEffect(() => {
-    if (!hasAnnotations || !doc || outlineOpen) {
+    if (!hasAnnotations || !doc) {
       setLayout((previous) =>
         previous.height === 0 &&
         !previous.lines.length &&
@@ -772,7 +774,7 @@ export function SpaceReviewSurface({
           </div>
         )}
         <div
-          className={`space-doc-stage${outlineOpen || hasAnnotations ? ' has-annotations' : ''}`}
+          className={`space-doc-stage${outlineOpen ? ' has-outline' : ''}${hasAnnotations ? ' has-annotations' : ''}`}
           ref={stageRef}
           style={{ zoom }}
         >
@@ -835,7 +837,7 @@ export function SpaceReviewSurface({
               t={t}
             />
           )}
-          {!outlineOpen && hasAnnotations && (
+          {hasAnnotations && (
             <aside
               className="space-comment-rail"
               ref={railRef}
@@ -945,7 +947,7 @@ export function SpaceReviewSurface({
               )}
             </aside>
           )}
-          {!outlineOpen && layout.lines.length > 0 && (
+          {layout.lines.length > 0 && (
             <svg className="space-comment-lines" aria-hidden="true">
               {layout.lines.map((line) => (
                 <g key={line.key} className={line.active ? 'is-active' : undefined}>
@@ -1157,9 +1159,12 @@ export function SpaceReviewSurface({
         </div>
       </section>
       <footer className="space-doc-status">
-        <span className="space-doc-status-note">
-          {editing ? t('status.editing') : t('status.readonly')}
-        </span>
+        <div className="space-doc-status-leading">
+          <span className="space-doc-status-note">
+            {editing ? t('status.editing') : t('status.readonly')}
+          </span>
+          {draftOptions}
+        </div>
         <DocumentWordCount count={wordCount} editing={editing} t={t} />
       </footer>
     </>

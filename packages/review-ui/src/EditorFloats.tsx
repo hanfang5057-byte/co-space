@@ -60,7 +60,12 @@ function positionHandles(root: HTMLElement, element: HTMLElement, cell: boolean)
   const x = anchor.left - width - 4;
   // When the gutter has scrolled offscreen, use the trailing visible edge.
   root.style.left = (x >= left ? x : right - width - 4) + 'px';
-  const y = rect.top + (cell ? rect.height / 2 - 13 : 0);
+  // Center the block handles on the first text line, like the caret, instead
+  // of pinning them to the block's top edge.
+  const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
+  const y = cell
+    ? rect.top + rect.height / 2 - 13
+    : rect.top + (Number.isFinite(lineHeight) ? (lineHeight - 26) / 2 : 0);
   root.style.top = Math.max(top, Math.min(bottom - 26, y)) + 'px';
   root.style.visibility =
     rect.bottom <= top || rect.top >= bottom || rect.right <= left || rect.left >= right

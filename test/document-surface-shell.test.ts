@@ -1147,6 +1147,69 @@ test(
   },
 );
 test(
+  'the outline sits left of the paper without hiding the annotation rail',
+  writingOptions,
+  async () => {
+    const suggestions = [
+      {
+        id: 'suggestion-1',
+        status: 'pending',
+        baseVersion: 0,
+        from: 0,
+        to: 0,
+        expected: '',
+        replacement: '建议',
+        order: 1,
+        createdAt: '2026-12-24T10:00:00.000Z',
+      },
+    ];
+    await writingPage(
+      '# 总览\n\n第一段\n\n## 第一节\n\n内容',
+      async (page) => {
+        const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+        await wait("!!document.querySelector('.space-comment-rail .space-annotation-balloon')");
+        await page.evaluate("document.querySelector('.space-outline-toggle').click();true");
+        await wait("!!document.querySelector('.space-outline-rail')");
+        const layout = JSON.parse(
+          String(
+            await page.evaluate(`JSON.stringify((() => {
+              const outline = document.querySelector('.space-outline-rail').getBoundingClientRect();
+              const paper = document.querySelector('.space-paper').getBoundingClientRect();
+              const rail = document.querySelector('.space-comment-rail').getBoundingClientRect();
+              const wrap = document.querySelector('.space-paper-wrap');
+              return { outlineRight: outline.right, paperLeft: paper.left, paperRight: paper.right, railLeft: rail.left, scrollWidth: wrap.scrollWidth, clientWidth: wrap.clientWidth };
+            })())`),
+          ),
+        );
+        assert.ok(layout.outlineRight <= layout.paperLeft, JSON.stringify(layout));
+        assert.ok(layout.paperRight <= layout.railLeft, JSON.stringify(layout));
+        assert.ok(layout.scrollWidth <= layout.clientWidth + 1, JSON.stringify(layout));
+        assert.equal(
+          await page.evaluate(
+            "!!document.querySelector('.space-comment-rail .space-annotation-balloon')",
+          ),
+          true,
+        );
+        // Narrower surfaces keep the annotation rail and float the outline to
+        // the left of the paper instead of replacing the rail.
+        await page.setViewport(1200, 800);
+        await wait(
+          "getComputedStyle(document.querySelector('.space-outline-rail')).position==='fixed'",
+        );
+        assert.equal(
+          await page.evaluate(
+            "!!document.querySelector('.space-comment-rail .space-annotation-balloon') && document.querySelector('.space-outline-rail').getBoundingClientRect().left < document.querySelector('.space-paper').getBoundingClientRect().left",
+          ),
+          true,
+        );
+      },
+      '',
+      suggestions,
+      false,
+    );
+  },
+);
+test(
   'review outline follows pending heading suggestions that change the rendered order',
   writingOptions,
   async () => {
@@ -1757,6 +1820,114 @@ test(
     });
   },
 );
+test(
+  'the draft options sit in the document footer so the mode switch keeps its seat',
+  writingOptions,
+  async () => {
+    await writingPage(
+      '# 文档\n\n正文',
+      async (page) => {
+        const wait = (expr: string) => until(async () => Boolean(await page.evaluate(expr)), expr);
+        const seats = `JSON.stringify(['.space-outline-toggle','.space-mode-switch','.space-zoom-tools'].map(selector => Math.round(document.querySelector(selector).getBoundingClientRect().left)))`;
+        const before = await page.evaluate(seats);
+        await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+        await wait("!!document.querySelector('.space-format-bar [aria-label=Link]')");
+        await wait("!!document.querySelector('.space-save-trigger')");
+        assert.equal(await page.evaluate(seats), before);
+        assert.equal(
+          await page.evaluate(
+            "!!document.querySelector('.space-doc-status .space-save-trigger') && !document.querySelector('.space-top .space-save-trigger')",
+          ),
+          true,
+        );
+      },
+      '',
+      [],
+      false,
+    );
+  },
+);
+test('the block handles center on the first text line', writingOptions, async () => {
+  await writingPage('# 标题\n\n正文', async (page) => {
+    const settle = () =>
+      page.evaluate(
+        'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+      );
+    const geometry = async (selector: string) => {
+      await page.evaluate(
+        `(()=>{const block=el.querySelector('${selector}');const r=block.getBoundingClientRect();block.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:r.left+5,clientY:r.top+5}));return true})()`,
+      );
+      await settle();
+      return JSON.parse(
+        String(
+          await page.evaluate(`JSON.stringify((()=>{
+            const block=el.querySelector('${selector}');
+            const bar=document.querySelector('.space-block-tools');
+            const blockRect=block.getBoundingClientRect();
+            const barRect=bar.getBoundingClientRect();
+            const cs=getComputedStyle(block);
+            const buttons=[...bar.querySelectorAll('button')].map(b=>b.getBoundingClientRect());
+            return {lineCenter:blockRect.top+parseFloat(cs.lineHeight)/2, barCenter:barRect.top+barRect.height/2, heights:buttons.map(r=>r.height), centers:buttons.map(r=>r.top+r.height/2)};
+          })())`),
+        ),
+      );
+    };
+    for (const selector of ['p', 'h1']) {
+      const result = await geometry(selector);
+      assert.ok(Math.abs(result.barCenter - result.lineCenter) <= 1, JSON.stringify(result));
+      assert.deepEqual(
+        result.heights.map((height) => Math.round(height)),
+        [26, 26],
+        JSON.stringify(result),
+      );
+      for (const center of result.centers)
+        assert.ok(Math.abs(center - result.lineCenter) <= 1, JSON.stringify(result));
+    }
+  });
+});
+test('the virtual caret is centered on the current line text size', writingOptions, async () => {
+  await writingPage('# 标题\n\n正文', async (page) => {
+    const settle = () =>
+      page.evaluate(
+        'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+      );
+    const caret = async (selector: string) => {
+      await page.evaluate('el.focus();true');
+      await settle();
+      await page.evaluate(
+        `(()=>{const node=el.querySelector('${selector}');getSelection().collapse(node.firstChild,0);return true})()`,
+      );
+      await settle();
+      return JSON.parse(
+        String(
+          await page.evaluate(`JSON.stringify((()=>{
+              const node=el.querySelector('${selector}');
+              const cursor=document.querySelector('.prosemirror-virtual-cursor');
+              const rect=cursor.getBoundingClientRect();
+              const line=node.getBoundingClientRect();
+              const cs=getComputedStyle(node);return {height:rect.height, top:rect.top, bottom:rect.bottom, fontSize:parseFloat(cs.fontSize), lineHeight:parseFloat(cs.lineHeight), lineTop:line.top, lineBottom:line.bottom};
+            })())`),
+        ),
+      );
+    };
+    const paragraph = await caret('p');
+    assert.ok(Math.abs(paragraph.height - paragraph.fontSize) <= 1, JSON.stringify(paragraph));
+    assert.ok(
+      Math.abs(
+        (paragraph.top + paragraph.bottom) / 2 - (paragraph.lineTop + paragraph.lineHeight / 2),
+      ) <= 1,
+      JSON.stringify(paragraph),
+    );
+    const heading = await caret('h1');
+    assert.ok(Math.abs(heading.height - heading.fontSize) <= 1, JSON.stringify(heading));
+    assert.ok(
+      Math.abs((heading.top + heading.bottom) / 2 - (heading.lineTop + heading.lineHeight / 2)) <=
+        2,
+      JSON.stringify(heading),
+    );
+  });
+});
+
 test(
   'failed autosave opens nonmodal options without moving the narrow editor',
   writingOptions,

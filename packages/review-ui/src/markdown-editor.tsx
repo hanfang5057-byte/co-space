@@ -470,6 +470,65 @@ function preserveLineEndings(source: string, next: string, parse: (text: string)
   }
 }
 
+/**
+ * Crepe's virtual caret spans the font box, which is centered in the line box
+ * but taller than the visible glyphs. Center it on the current block's text
+ * size so it reads as aligned with the input line instead of hanging below it.
+ */
+function alignedCursorPlugin() {
+  return new Plugin({
+    view(view) {
+      let frame = 0;
+      const align = () => {
+        frame = 0;
+        if (view.isDestroyed || !view.state.selection.empty) return;
+        const cursor = view.dom.querySelector<HTMLElement>(':scope > .prosemirror-virtual-cursor');
+        if (!cursor) return;
+        const head = view.state.selection.$head;
+        let block: HTMLElement | null = null;
+        const at = view.domAtPos(head.pos);
+        const candidate = at.node instanceof HTMLElement ? at.node : at.node.parentElement;
+        if (candidate && candidate !== view.dom && view.dom.contains(candidate)) block = candidate;
+        if (!block) {
+          const nodeDom = view.nodeDOM(head.before());
+          if (nodeDom instanceof HTMLElement) block = nodeDom;
+        }
+        if (!block) {
+          let node: Node | null = at.node;
+          while (node && node !== view.dom) {
+            if (node instanceof HTMLElement) {
+              block = node;
+              break;
+            }
+            node = node.parentNode;
+          }
+        }
+        if (!block) return;
+        const fontSize = Number.parseFloat(getComputedStyle(block).fontSize);
+        if (!Number.isFinite(fontSize) || fontSize <= 0) return;
+        const rect = view.coordsAtPos(head.pos);
+        const editorTop = view.dom.getBoundingClientRect().top;
+        cursor.style.height = `${fontSize}px`;
+        cursor.style.top = `${rect.top - editorTop + (rect.bottom - rect.top - fontSize) / 2}px`;
+      };
+      const schedule = () => {
+        if (!frame) frame = requestAnimationFrame(align);
+      };
+      const observer = new ResizeObserver(schedule);
+      observer.observe(view.dom);
+      document.addEventListener('selectionchange', schedule);
+      return {
+        update: schedule,
+        destroy() {
+          observer.disconnect();
+          document.removeEventListener('selectionchange', schedule);
+          if (frame) cancelAnimationFrame(frame);
+        },
+      };
+    },
+  });
+}
+
 type ToolbarBinding = Omit<React.ComponentProps<typeof EditorToolbar>, 't'>;
 interface MarkdownEditorProps {
   parseDocumentLink?: DocumentLinkParser;
@@ -595,6 +654,7 @@ export function MarkdownEditor({
           text: callbacksRef.current.t('edit.placeholder'),
           mode: 'block',
         });
+      builder.editor.use($prose(() => alignedCursorPlugin()));
       const pendingImports = new Set<Promise<void>>();
       // Protect the draft synchronously. Only serialization is debounced.
       const changed = (composition?: boolean) => {
