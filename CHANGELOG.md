@@ -4,6 +4,10 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+## DSH 0.4.1, Browser extension 0.1.11 and Companion 0.3.9
+
+- DSH plugin and the browser extension share the new manual editing workspace: a custom formatting toolbar and keyboard menu, block handles, slash commands, table and link dialogs, literal and rich-text paste, an outline, word count, and local image insertion and export. Switching between editing and review keeps the reading position, while the toolbar, bottom action bar, outline and comment column adapt from wide to narrow layouts. A fresh workspace now opens an ordinary sample document with preset suggestions instead of a separate onboarding surface.
+- DSH review cards now confirm batch decisions against the revision and exact suggestion IDs shown to the user. Document titles can be renamed through one shared title contract, a failed remote read keeps the local draft, conflicting suggestions can be discarded without changing the document, and editing limits say which items still need attention.
 - Keep the Companion review link stable across Native Messaging Host restarts.
   Each browser profile keeps its loopback port and a random review locator,
   separately for the development and release hosts; the Host rejects another
@@ -12,6 +16,9 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
   preview port record without a locator is upgraded once at Host startup and
   keeps its port. An already open review page still needs a reload after the
   Host restarts.
+- Companion 0.3.9 also includes the 0.3.8 changes: it checks Agent
+  configuration against the active environment, improves native host
+  diagnostics, and hardens Windows uninstall handling.
 
 ## DSH 0.4.0, Browser extension 0.1.10 and Companion 0.3.8
 
