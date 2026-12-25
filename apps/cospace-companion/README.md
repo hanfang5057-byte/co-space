@@ -177,7 +177,8 @@ from the extension. Any local client with the review link can use the HTTP
 review service. Each link carries a random Host locator for its browser profile
 and host kind (development or release), and the Host rejects preview routes
 that do not match its own locator. That keeps a link to one profile's documents
-from following a recycled loopback port to another profile or Host.
+from following a recycled loopback port to another profile or Host. The locator
+identifies a Host and profile; it is not an authorization boundary.
 
 The Host remembers its port and locator across restarts. If the saved port is
 unavailable, it chooses a new one but keeps the locator; read the document again
