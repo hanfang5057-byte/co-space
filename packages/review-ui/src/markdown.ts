@@ -8,7 +8,12 @@ import type {
   ProjectionEdit,
   ReviewProjection,
 } from './markdown-projection.ts';
-import { annotateTokens, requiredAt, spaceMeta } from './markdown-source.ts';
+import {
+  annotateTokens,
+  findMatchingMarkdownBracket,
+  requiredAt,
+  spaceMeta,
+} from './markdown-source.ts';
 import type { SourceRange, SpaceMeta, SpaceToken, TextRun } from './markdown-source.ts';
 import { createReviewProjection, replacementStructure } from './markdown-projection.ts';
 
@@ -28,6 +33,7 @@ type MarkdownRenderEnv = Env & {
   projection?: ReviewProjection;
   deletedEdits?: Set<string>;
   insertedEdits?: Set<string>;
+  deletionBlock?: MarkdownSuggestion;
 };
 
 type ProjectionRenderEnv = MarkdownRenderEnv & {
@@ -39,11 +45,20 @@ type ProjectionRenderEnv = MarkdownRenderEnv & {
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: false });
 
+const deletionAtom = (html: string, env?: Env) => {
+  const edit = (env as MarkdownRenderEnv | undefined)?.deletionBlock;
+  if (!edit) return html;
+  return `<del class="space-src space-suggestion-delete" data-src-from="${edit.from}" data-src-to="${edit.to}" data-suggestion-id="${suggestionId(edit)}">${html}</del>`;
+};
+
 markdown.renderer.rules.link_open = (tokens, index, options, env: MarkdownRenderEnv = {}) => {
   const token = tokens[index]!;
   const href = String(token.attrGet('href') ?? '');
-  if (classifyLink(href, env.parseDocumentLink).kind === 'blocked') return '<a>';
-  return markdown.renderer.renderToken(tokens, index, options);
+  const meta = spaceMeta(token);
+  const before = meta.spaceBeforeHtml || '';
+  const after = meta.spaceAfterHtml || '';
+  if (classifyLink(href, env.parseDocumentLink).kind === 'blocked') return `${before}<a>${after}`;
+  return `${before}${markdown.renderer.renderToken(tokens, index, options)}${after}`;
 };
 const deletedMarkdown = new MarkdownIt({ html: false, linkify: false, breaks: false });
 
@@ -97,10 +112,29 @@ deletedMarkdown.renderer.rules.link_close = () => '';
 deletedMarkdown.renderer.rules.image = (tokens: Token[], index: number) =>
   escapeHtml(requiredAt(tokens, index).content);
 
-markdown.renderer.rules.space_task_checkbox = (tokens: Token[], index: number) => {
+markdown.renderer.rules.space_task_checkbox = (
+  tokens: Token[],
+  index: number,
+  _options: Required<MarkdownItOptions>,
+  env?: Env,
+) => {
   const checked = spaceMeta(requiredAt(tokens, index)).spaceTaskChecked;
-  return `<input class="space-task-checkbox" type="checkbox" disabled${checked ? ' checked' : ''}>`;
+  return deletionAtom(
+    `<input class="space-task-checkbox" type="checkbox" disabled${checked ? ' checked' : ''}>`,
+    env,
+  );
 };
+
+markdown.renderer.rules.hr = (tokens, index, options, env) => {
+  const token = requiredAt(tokens, index);
+  const trailing = token.block ? '\n' : '';
+  return (
+    deletionAtom(`${markdown.renderer.renderToken(tokens, index, options).trim()}`, env) + trailing
+  );
+};
+
+markdown.renderer.rules.hardbreak = (tokens, index, options, env) =>
+  deletionAtom(markdown.renderer.renderToken(tokens, index, options).trim(), env) + '\n';
 
 const clamp = (value: number, minimum: number, maximum: number) =>
   Math.max(minimum, Math.min(maximum, value));
@@ -123,11 +157,14 @@ markdown.renderer.rules.image = (tokens, index, options, env, self) => {
     const resolved = (env as MarkdownRenderEnv | undefined)?.assetUrls?.[src];
     if (!resolved) {
       const alt = String(token.content || '').trim();
-      return `<span class="space-image-placeholder" role="img" aria-label="${escapeHtml(alt)}">${escapeHtml(alt)}</span>`;
+      return deletionAtom(
+        `<span class="space-image-placeholder" role="img" aria-label="${escapeHtml(alt)}">${escapeHtml(alt)}</span>`,
+        env,
+      );
     }
     token.attrSet('src', resolved);
   }
-  return defaultImageRenderer(tokens, index, options, env, self);
+  return deletionAtom(defaultImageRenderer(tokens, index, options, env, self), env);
 };
 
 const inlineMarkdown = (value: string) =>
@@ -323,7 +360,11 @@ function joinEmptyOrderedListWithFollowingBlock(tokens: Token[]) {
 
 function projectedDeletion(edit: MarkdownSuggestion, mode: 'code' | 'markdown'): string {
   const content =
-    mode === 'code' ? escapeHtml(edit.expected) : deletedMarkdown.renderInline(edit.expected);
+    edit.expected && !edit.expected.trim()
+      ? sourceTextForDisplay(edit.expected)
+      : mode === 'code'
+        ? escapeHtml(edit.expected)
+        : deletedMarkdown.renderInline(edit.expected);
   return `<del class="space-src space-suggestion-delete" data-src-from="${edit.from}" data-src-to="${edit.to}" data-suggestion-id="${suggestionId(edit)}">${content}</del>`;
 }
 
@@ -483,17 +524,23 @@ function attachInsertedTableRows(
   return true;
 }
 
-function renderDeletedMarkdownBlock(edit: MarkdownSuggestion): string {
+function renderDeletedMarkdownBlock(edit: MarkdownSuggestion, env: MarkdownRenderEnv): string {
   const tokens = markdown.parse(edit.expected, {});
   annotateTokens(tokens, edit.expected, markdown.utils.unescapeAll);
   const deletion = { ...edit, from: 0, to: edit.expected.length, replacement: '' };
   const html = markdown.renderer.render(tokens, markdown.options, {
     suggestions: [deletion],
     sourceOffset: edit.from,
+    assetUrls: env.assetUrls,
+    parseDocumentLink: env.parseDocumentLink,
+    deletionBlock: edit,
   });
   // Images, thematic breaks and other Markdown atoms have no text run to carry
   // the deletion marker. Keep the marker and its source range around the whole
   // rendered atom instead of dropping the suggestion from the review surface.
+  if (!html.trim()) {
+    return `<p><del class="space-src space-suggestion-delete" data-src-from="${edit.from}" data-src-to="${edit.to}" data-suggestion-id="${suggestionId(edit)}">${sourceTextForDisplay(edit.expected)}</del></p>`;
+  }
   return html.includes(`data-suggestion-id="${suggestionId(edit)}"`)
     ? html
     : `<del class="space-src space-suggestion-delete" data-src-from="${edit.from}" data-src-to="${edit.to}" data-suggestion-id="${suggestionId(edit)}">${html}</del>`;
@@ -524,13 +571,170 @@ function isWholeBlockDeletion(edit: ProjectionEdit, blockRanges: SourceRange[]):
   return blockRanges.some((range) => edit.from <= range.from && edit.to >= range.to);
 }
 
-function attachUnrenderedDeletions(tokens: Token[], edits: ProjectionEdit[]): void {
+function appendSpaceHtml(
+  token: Token,
+  edge: 'spaceBeforeHtml' | 'spaceAfterHtml',
+  html: string,
+): void {
+  const meta = spaceMeta(token);
+  token.meta = { ...(token.meta || {}), [edge]: `${meta[edge] || ''}${html}` };
+}
+
+function findPointContainer(tokens: Token[], point: number): number {
+  let container = -1;
+  let level = -1;
+  for (const [index, token] of tokens.entries()) {
+    if (token.nesting !== 1) continue;
+    const range = spaceMeta(token).spaceBlockRange;
+    if (!range || point < range.from || point > range.to) continue;
+    if (token.level < level) continue;
+    container = index;
+    level = token.level;
+  }
+  return container;
+}
+
+function attachDeletionInInline(
+  tokens: Token[],
+  inlineIndex: number,
+  source: string,
+  point: number,
+  markup: string,
+): boolean {
+  const inline = requiredAt(tokens, inlineIndex) as SpaceToken;
+  const children = (inline.children || []) as SpaceToken[];
+  for (const child of children) {
+    if (child.type !== 'link_open') continue;
+    const open = spaceMeta(child).spaceLinkOpen;
+    if (open === undefined || !Number.isInteger(open) || open < 0) continue;
+    const close = findMatchingMarkdownBracket(source, open);
+    if (close < 0 || point <= open || point > close) continue;
+    appendSpaceHtml(child, 'spaceAfterHtml', markup);
+    return true;
+  }
+  const mappedChildren = children.flatMap((child) => {
+    const meta = spaceMeta(child);
+    const ranges = meta.spaceRuns || (meta.spaceSrc ? [meta.spaceSrc] : []);
+    return child.type === 'text' && ranges.length ? [{ child, ranges }] : [];
+  });
+  const next = mappedChildren.find((entry) => entry.ranges.some((range) => range.from >= point));
+  if (next) {
+    appendSpaceHtml(next.child, 'spaceBeforeHtml', markup);
+    return true;
+  }
+  const previous = mappedChildren
+    .filter((entry) => entry.ranges.some((range) => range.to <= point))
+    .at(-1);
+  if (previous) {
+    appendSpaceHtml(previous.child, 'spaceAfterHtml', markup);
+    return true;
+  }
+  return false;
+}
+
+function markdownTableCellIndex(source: string, point: number): number {
+  let rowStart = source.lastIndexOf('\n', point - 1) + 1;
+  let rowEnd = source.indexOf('\n', point);
+  if (rowEnd < 0) rowEnd = source.length;
+  while (rowStart < rowEnd && /[ \t]/.test(source[rowStart]!)) rowStart += 1;
+  const startsWithPipe = source[rowStart] === '|';
+  let cell = 0;
+  let codeTicks = 0;
+  for (let index = rowStart; index < point && index < rowEnd; index += 1) {
+    if (source[index] === '\\') {
+      index += 1;
+      continue;
+    }
+    if (source[index] === '`') {
+      let end = index;
+      while (source[end + 1] === '`') end += 1;
+      const run = end - index + 1;
+      if (!codeTicks) codeTicks = run;
+      else if (codeTicks === run) codeTicks = 0;
+      index = end;
+      continue;
+    }
+    if (codeTicks) continue;
+    if (source[index] === '|') cell += 1;
+  }
+  return Math.max(0, cell - (startsWithPipe ? 1 : 0));
+}
+
+function attachDeletionInContainer(
+  tokens: Token[],
+  source: string,
+  containerIndex: number,
+  closeByOpen: Map<number, number>,
+  edit: ProjectionEdit,
+  markup: string,
+): boolean {
+  const closeIndex = closeByOpen.get(containerIndex);
+  if (closeIndex === undefined) return false;
+  const inlineIndex = tokens
+    .slice(containerIndex + 1, closeIndex)
+    .findIndex((token) => token.type === 'inline');
+  if (
+    inlineIndex >= 0 &&
+    attachDeletionInInline(
+      tokens,
+      containerIndex + 1 + inlineIndex,
+      source,
+      edit.previewFrom,
+      markup,
+    )
+  )
+    return true;
+  appendSpaceHtml(requiredAt(tokens, closeIndex), 'spaceAfterHtml', markup);
+  return true;
+}
+
+function attachDeletionAtPoint(
+  tokens: Token[],
+  source: string,
+  edit: ProjectionEdit,
+  markup: string,
+): boolean {
+  const closeByOpen = pairTokenBlocks(tokens);
+  const containerIndex = findPointContainer(tokens, edit.previewFrom);
+  if (containerIndex < 0) return false;
+  const container = requiredAt(tokens, containerIndex);
+  if (container.type === 'tr_open') {
+    const closeIndex = closeByOpen.get(containerIndex);
+    if (closeIndex === undefined) return false;
+    const cellIndex = markdownTableCellIndex(source, edit.previewFrom);
+    const cellOpens = tokens
+      .slice(containerIndex + 1, closeIndex)
+      .map((token, index) => ({ token, index: containerIndex + 1 + index }))
+      .filter(
+        ({ token }) =>
+          (token.type === 'th_open' || token.type === 'td_open') &&
+          token.level === container.level + 1,
+      );
+    const cell = cellOpens[cellIndex];
+    return cell
+      ? attachDeletionInContainer(tokens, source, cell.index, closeByOpen, edit, markup)
+      : false;
+  }
+  return attachDeletionInContainer(tokens, source, containerIndex, closeByOpen, edit, markup);
+}
+
+function attachUnrenderedDeletions(
+  tokens: Token[],
+  source: string,
+  edits: ProjectionEdit[],
+  blockDeletions: Set<string>,
+  env: MarkdownRenderEnv,
+): void {
   for (const edit of edits) {
     if (!edit.expected || edit.replacement) continue;
+    const markup = projectedDeletion(edit, 'markdown');
+    if (!blockDeletions.has(edit.id) && attachDeletionAtPoint(tokens, source, edit, markup)) {
+      continue;
+    }
     const nextBlock = tokens.findIndex(
       (token) =>
         token.level === 0 &&
-        token.nesting === 1 &&
+        token.nesting >= 0 &&
         Number.isInteger(spaceMeta(token).spaceBlockRange?.from) &&
         (spaceMeta(token).spaceBlockRange?.from ?? -1) >= edit.previewFrom,
     );
@@ -543,7 +747,7 @@ function attachUnrenderedDeletions(tokens: Token[], edits: ProjectionEdit[]): vo
       nesting: 0,
       level: 0,
       children: null,
-      content: `${renderDeletedMarkdownBlock(edit)}\n`,
+      content: `${renderDeletedMarkdownBlock(edit, env)}\n`,
       markup: '',
       info: '',
       meta: null,
@@ -566,13 +770,16 @@ function renderProjectedSourceSegments(
     from + Math.round((offset / (text.length || 1)) * (sourceEnd - from));
   const textAt = (offset: number) =>
     Math.round(((offset - from) / (sourceEnd - from || 1)) * text.length);
-  const relevant = projection.edits.filter(
-    (edit) =>
-      !env.blockDeletions.has(edit.id) &&
-      (edit.previewFrom === edit.previewTo
-        ? edit.previewFrom >= from && edit.previewFrom <= sourceEnd
-        : edit.previewFrom < sourceEnd && edit.previewTo > from),
-  );
+  const relevant = projection.edits.filter((edit) => {
+    if (edit.previewFrom === edit.previewTo) {
+      if (edit.previewFrom < from || edit.previewFrom > sourceEnd) return false;
+      return (
+        !env.blockDeletions.has(edit.id) ||
+        (edit.previewFrom > from && edit.previewFrom < sourceEnd)
+      );
+    }
+    return edit.previewFrom < sourceEnd && edit.previewTo > from;
+  });
   const points = new Set([0, text.length]);
   for (const edit of relevant) {
     points.add(
@@ -890,8 +1097,12 @@ export function renderMarkdown(
     (item) => item.expected && !item.replacement && !env.deletedEdits.has(item.id),
   );
   if (!missingDeletions.length) return html;
-  attachUnrenderedDeletions(tokens, missingDeletions);
-  return markdown.renderer.render(tokens, markdown.options, env);
+  attachUnrenderedDeletions(tokens, projection.source, missingDeletions, blockDeletions, env);
+  return markdown.renderer.render(tokens, markdown.options, {
+    ...env,
+    deletedEdits: new Set<string>(),
+    insertedEdits: new Set<string>(),
+  });
 }
 
 /**

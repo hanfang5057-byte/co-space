@@ -365,20 +365,48 @@ test('a deleted paragraph keeps its own block instead of merging into the next p
 
 test('a deletion whose text was the only anchor in a block still renders its marker', () => {
   const cases = [
-    { name: 'heading text', source: '# Why heading\n\nB', expected: 'Why heading' },
-    { name: 'blockquote text', source: '> quoted\n\nB', expected: 'quoted' },
-    { name: 'list item text', source: '- one\n- two\n', expected: 'one' },
+    {
+      name: 'heading text',
+      source: '# Why heading\n\nB',
+      expected: 'Why heading',
+      pattern: /^<h1><del[^>]*ID[^>]*>Why heading<\/del><\/h1>/,
+    },
+    {
+      name: 'blockquote text',
+      source: '> quoted\n\nB',
+      expected: 'quoted',
+      pattern: /^<blockquote><del[^>]*ID[^>]*>quoted<\/del><\/blockquote>/,
+    },
+    {
+      name: 'list item text',
+      source: '- one\n- two\n',
+      expected: 'one',
+      pattern: /^<ul>\s*<li><del[^>]*ID[^>]*>one<\/del><\/li>\s*<li>/,
+    },
     {
       name: 'table cell text',
       source: '| a | b |\n| --- | --- |\n| x | y |\n',
       expected: 'x',
+      pattern: /<td><del[^>]*ID[^>]*>x<\/del><\/td>\s*<td>/,
     },
-    { name: 'task item text', source: '- [ ] todo\n- [x] done\n', expected: 'todo' },
-    { name: 'link label', source: 'A [label](https://e.test) B', expected: 'label' },
+    {
+      name: 'task item text',
+      source: '- [ ] todo\n- [x] done\n',
+      expected: 'todo',
+      pattern: /^<ul>\s*<li><span[^>]*>\[ \]<\/span><del[^>]*ID[^>]*>todo<\/del><\/li>\s*<li/,
+    },
+    {
+      name: 'link label',
+      source: 'A [label](https://e.test) B',
+      expected: 'label',
+      pattern:
+        /<a href="https:\/\/e\.test"><del[^>]*ID[^>]*>label<\/del><\/a><span[^>]*> B<\/span>/,
+    },
     {
       name: 'image paragraph',
       source: 'A\n\n![alt](https://e.test/a.png)\n\nB',
       expected: '![alt](https://e.test/a.png)\n\n',
+      pattern: /<p><del[^>]*ID[^>]*><img[^>]*alt="alt"><\/del><\/p>/,
     },
   ];
   for (const [index, item] of cases.entries()) {
@@ -398,7 +426,217 @@ test('a deletion whose text was the only anchor in a block still renders its mar
     ]);
     assert.ok(html.includes(`data-suggestion-id="${id}"`), item.name);
     assert.match(html, /space-suggestion-delete/, item.name);
+    assert.match(
+      html,
+      new RegExp(item.pattern.source.replace('ID', `data-suggestion-id="${id}"`)),
+      item.name,
+    );
+    const range = html.match(
+      new RegExp(
+        `<del[^>]*data-src-from="(\\d+)" data-src-to="(\\d+)"[^>]*data-suggestion-id="${id}"`,
+      ),
+    );
+    assert.ok(range, item.name);
+    assert.ok(
+      item.source.slice(Number(range[1]), Number(range[2])).includes(item.expected.trim()),
+      item.name,
+    );
+    const accepted = item.source.slice(0, from) + item.source.slice(from + item.expected.length);
+    assert.equal(
+      withoutReviewAnnotations(html),
+      withoutReviewAnnotations(renderMarkdown(accepted)),
+      item.name,
+    );
   }
+});
+
+test('a fallback deletion does not suppress another suggestion rendered in the same pass', () => {
+  const source = '旧词保留\n\n整段删除\n\n结尾';
+  const wordFrom = source.indexOf('旧词');
+  const blockFrom = source.indexOf('整段删除');
+  const html = renderMarkdown(source, [
+    {
+      id: 'word-replacement',
+      status: 'pending',
+      order: 0,
+      from: wordFrom,
+      to: wordFrom + 2,
+      expected: '旧词',
+      replacement: '新词',
+    },
+    {
+      id: 'block-deletion',
+      status: 'pending',
+      order: 1,
+      from: blockFrom,
+      to: blockFrom + '整段删除\n\n'.length,
+      expected: '整段删除\n\n',
+      replacement: '',
+    },
+  ]);
+
+  assert.match(
+    html,
+    /<del[^>]*data-suggestion-id="word-replacement"[^>]*>旧词<\/del><ins[^>]*data-suggestion-id="word-replacement"[^>]*>新词<\/ins>/,
+  );
+  assert.match(html, /<p><del[^>]*data-suggestion-id="block-deletion"[^>]*>整段删除<\/del><\/p>/);
+  const accepted =
+    source.slice(0, wordFrom) +
+    '新词' +
+    source.slice(wordFrom + 2, blockFrom) +
+    source.slice(blockFrom + '整段删除\n\n'.length);
+  assert.equal(withoutReviewAnnotations(html), withoutReviewAnnotations(renderMarkdown(accepted)));
+});
+
+test('a deleted block before a leaf block stays in source order', () => {
+  for (const source of ['Gone\n\n---\n\nKeep\n', 'Gone\n\n```js\nconst x = 1;\n```\n\nKeep\n']) {
+    const expected = 'Gone\n\n';
+    const html = renderMarkdown(source, [
+      {
+        id: 'before-leaf',
+        status: 'pending',
+        order: 0,
+        from: 0,
+        to: expected.length,
+        expected,
+        replacement: '',
+      },
+    ]);
+    assert.ok(
+      html.indexOf('Gone') < html.indexOf('<hr>') || html.indexOf('Gone') < html.indexOf('<pre'),
+      source,
+    );
+    assert.match(html, /<p><del[^>]*>Gone<\/del><\/p>\s*(?:<hr>|<pre)/);
+  }
+});
+
+test('a deletion spanning partial and whole blocks stays at its source position', () => {
+  const source = '甲段旧尾\n\n中间整段\n\n新段开头乙\n';
+  const expected = '旧尾\n\n中间整段\n\n新段';
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(source, [
+    {
+      id: 'cross-block',
+      status: 'pending',
+      order: 0,
+      from,
+      to: from + expected.length,
+      expected,
+      replacement: '',
+    },
+  ]);
+
+  assert.ok(html.indexOf('甲段') < html.indexOf('旧尾'));
+  assert.ok(html.indexOf('旧尾') < html.indexOf('开头乙'));
+  assert.equal((html.match(/<p>/g) || []).length, 1);
+  const accepted = source.slice(0, from) + source.slice(from + expected.length);
+  assert.equal(withoutReviewAnnotations(html), withoutReviewAnnotations(renderMarkdown(accepted)));
+});
+
+test('adjacent block deletions keep their source order', () => {
+  const source = 'A\n\nOne\n\nTwo\n\nB\n';
+  const one = 'One\n\n';
+  const two = 'Two\n\n';
+  const oneFrom = source.indexOf(one);
+  const twoFrom = source.indexOf(two);
+  const html = renderMarkdown(source, [
+    {
+      id: 'delete-one',
+      status: 'pending',
+      order: 0,
+      from: oneFrom,
+      to: oneFrom + one.length,
+      expected: one,
+      replacement: '',
+    },
+    {
+      id: 'delete-two',
+      status: 'pending',
+      order: 1,
+      from: twoFrom,
+      to: twoFrom + two.length,
+      expected: two,
+      replacement: '',
+    },
+  ]);
+
+  assert.ok(html.indexOf('One') < html.indexOf('Two'));
+  assert.ok(html.indexOf('Two') < html.indexOf('B'));
+  const accepted =
+    source.slice(0, oneFrom) +
+    source.slice(oneFrom + one.length, twoFrom) +
+    source.slice(twoFrom + two.length);
+  assert.equal(withoutReviewAnnotations(html), withoutReviewAnnotations(renderMarkdown(accepted)));
+});
+
+test('a deleted thematic break keeps its marker around the atom', () => {
+  const source = 'A\n\n---\n\nB\n';
+  const expected = '---\n\n';
+  const from = source.indexOf(expected);
+  const html = renderMarkdown(source, [
+    {
+      id: 'delete-rule',
+      status: 'pending',
+      order: 0,
+      from,
+      to: from + expected.length,
+      expected,
+      replacement: '',
+    },
+  ]);
+  assert.match(html, /<del[^>]*data-suggestion-id="delete-rule"[^>]*><hr><\/del>/);
+  assert.ok(html.indexOf('<del') < html.indexOf('<hr>'));
+  const next = html.match(/<span class="space-src"[^>]*>B<\/span>/);
+  assert.ok(next?.index !== undefined && html.indexOf('<hr>') < next.index);
+});
+
+test('whitespace-only deletions keep a visible marker', () => {
+  for (const [source, expected, glyph] of [
+    ['A\n\nB', '\n', '↵'],
+    ['A B', ' ', '·'],
+  ] as const) {
+    const from = source.indexOf(expected);
+    const html = renderMarkdown(source, [
+      {
+        id: 'whitespace',
+        status: 'pending',
+        order: 0,
+        from,
+        to: from + expected.length,
+        expected,
+        replacement: '',
+      },
+    ]);
+    assert.match(html, new RegExp(`<del[^>]*data-suggestion-id="whitespace"[^>]*>[^<]*${glyph}`));
+  }
+});
+
+test('mixed conflicted suggestions keep every suggestion marker', () => {
+  const source = '旧词保留\n\n整段删除\n\n结尾';
+  const wordFrom = source.indexOf('旧词');
+  const blockFrom = source.indexOf('整段删除');
+  const html = renderMarkdown(source, [
+    {
+      id: 'conflicted-word',
+      status: 'conflicted',
+      order: 0,
+      from: wordFrom,
+      to: wordFrom + 2,
+      expected: '旧词',
+      replacement: '新词',
+    },
+    {
+      id: 'pending-block',
+      status: 'pending',
+      order: 1,
+      from: blockFrom,
+      to: blockFrom + '整段删除\n\n'.length,
+      expected: '整段删除\n\n',
+      replacement: '',
+    },
+  ]);
+  assert.match(html, /<del[^>]*data-suggestion-id="conflicted-word"[^>]*>旧词<\/del>/);
+  assert.match(html, /<del[^>]*data-suggestion-id="pending-block"[^>]*>整段删除<\/del>/);
 });
 
 test('suggestion previews preserve inline Markdown context when ranges include delimiters', () => {

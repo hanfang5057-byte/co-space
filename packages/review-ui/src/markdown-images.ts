@@ -16,3 +16,17 @@ export function collectImageAssetReferences(source: string): string[] {
   }
   return [...found];
 }
+
+/**
+ * Managed image references needed while showing a review preview. Pending
+ * suggestions can add images to the projection and remove images from it, so
+ * both the accepted source and the projected preview stay in the asset set.
+ */
+export function collectReviewImageAssetReferences(source: string, previewSource: string): string[] {
+  return [
+    ...new Set([
+      ...collectImageAssetReferences(source),
+      ...collectImageAssetReferences(previewSource),
+    ]),
+  ];
+}

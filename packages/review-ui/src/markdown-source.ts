@@ -145,7 +145,7 @@ function findTextMatch(
   return null;
 }
 
-function findMatchingMarkdownBracket(source: string, openIndex: number): number {
+export function findMatchingMarkdownBracket(source: string, openIndex: number): number {
   let depth = 0;
   let codeTicks = 0;
   for (let index = openIndex; index < source.length; index += 1) {

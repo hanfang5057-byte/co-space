@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { previewMarkdownSource, renderMarkdown } from '../packages/review-ui/src/markdown.ts';
-import { collectImageAssetReferences } from '../packages/review-ui/src/markdown-images.ts';
+import {
+  collectImageAssetReferences,
+  collectReviewImageAssetReferences,
+} from '../packages/review-ui/src/markdown-images.ts';
 
 const one = 'assets/AbCdEf0123456789.png';
 const two = 'assets/ZyXwVu9876543210.jpg';
@@ -48,4 +51,32 @@ test('pending image suggestions use the same managed-asset resolution as accepte
   const html = renderMarkdown(accepted, pending, undefined, { [one]: 'blob:pending-image' });
   assert.match(html, /<img src="blob:pending-image" alt="新增">/);
   assert.doesNotMatch(html, /src="assets\//);
+});
+
+test('deleted images stay in the review asset set and keep their resolved source and marker', () => {
+  const source = `# 文档\n\n删除文字 ![删除](${one})\n\n---\n\n正文`;
+  const expected = `删除文字 ![删除](${one})\n\n---\n\n`;
+  const from = source.indexOf(expected);
+  const suggestion = {
+    id: 'delete-image-block',
+    status: 'pending' as const,
+    order: 1,
+    from,
+    to: from + expected.length,
+    expected,
+    replacement: '',
+  };
+  const preview = previewMarkdownSource(source, [suggestion]);
+  assert.deepEqual(collectReviewImageAssetReferences(source, preview), [one]);
+  assert.deepEqual(collectReviewImageAssetReferences(`![旧](${one})`, `![新](${two})`), [one, two]);
+  const html = renderMarkdown(source, [suggestion], undefined, { [one]: 'blob:deleted-image' });
+
+  assert.match(
+    html,
+    /<del[^>]*data-suggestion-id="delete-image-block"[^>]*><img src="blob:deleted-image" alt="删除"><\/del>/,
+  );
+  assert.match(html, /<del[^>]*data-suggestion-id="delete-image-block"[^>]*><hr><\/del>/);
+  assert.doesNotMatch(html, /space-image-placeholder/);
+  assert.doesNotMatch(html, /src="assets\//);
+  assert.match(html, /<p><span class="space-src"[^>]*>正文<\/span><\/p>/);
 });
