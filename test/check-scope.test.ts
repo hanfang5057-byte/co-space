@@ -5,6 +5,8 @@ import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
+import { tarStream } from './support/tar-fixtures.ts';
 import {
   assess,
   ciReleaseGate,
@@ -667,10 +669,11 @@ test('release CLI rejects plain text, wrong packages and damaged entries without
   assert.doesNotMatch(readFileSync(output, 'utf8'), /^artifact=/m);
 
   const version = JSON.parse(readFileSync('release/npm-version.json', 'utf8')).version;
-  const pack = (name: string, overrides: Record<string, string> = {}): string => {
-    const staging = mkdtempSync(path.join(tmpdir(), 'release-pack-'));
-    const packageDirectory = path.join(staging, 'package');
-    mkdirSync(packageDirectory);
+  const pack = (
+    name: string,
+    overrides: Record<string, string> = {},
+    extraEntries: Record<string, string> = {},
+  ): string => {
     const files: Record<string, string> = {
       'package.json': JSON.stringify({
         name: 'dsh-plugin-space',
@@ -688,16 +691,20 @@ test('release CLI rejects plain text, wrong packages and damaged entries without
       LICENSE: 'MIT\n',
       ...overrides,
     };
-    for (const [file, content] of Object.entries(files))
-      writeFileSync(path.join(packageDirectory, file), content);
+    // Build just the intended entries, independent of host tar defaults and filesystem metadata.
+    const entries = Object.fromEntries(
+      Object.entries(files).map(([file, content]) => [`package/${file}`, content]),
+    );
     const target = path.join(cwd, name);
-    const tar = spawnSync('tar', ['-czf', target, '-C', staging, 'package'], {
-      encoding: 'utf8',
-    });
-    rmSync(staging, { recursive: true, force: true });
-    if (tar.error || tar.status !== 0) return '';
+    writeFileSync(target, gzipSync(tarStream({ ...extraEntries, ...entries })));
     return target;
   };
+  const extra = pack('extra-metadata.tgz', {}, { '._package': 'metadata' });
+  const extraResult = run('dsh', extra);
+  assert.notEqual(extraResult.status, 0);
+  assert.match(extraResult.stdout, /"reason":"invalid_artifact"/);
+
+  // The CLI still uses system tar to extract structurally valid archives.
   const probe = spawnSync('tar', ['--version'], { encoding: 'utf8' });
   if (probe.status === 0) {
     const wrong = pack('wrong-package.tgz', {
