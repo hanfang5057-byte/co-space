@@ -54,7 +54,6 @@ test('document change sync records failed recovery attempts with the shared voca
     component: 'browser',
     runtimeId: randomUUID(),
   });
-  // Channel state reuses the stream event the SSE transport already publishes.
   log('stream.state', { outcome: 'connected' });
   log('sync.failure', {
     level: 'warn',
@@ -70,14 +69,12 @@ test('document change sync records failed recovery attempts with the shared voca
     errorCode: 'SECRET',
     message: 'private document',
   });
-  assert.equal(records.length, 3);
-  assert.equal(records[0]!.event, 'stream.state');
-  assert.equal(records[0]!.outcome, 'connected');
-  assert.equal(records[1]!.event, 'sync.failure');
-  assert.equal(records[1]!.operation, 'getDocumentSummaries');
-  assert.equal(records[1]!.errorCode, 'INVALID_INPUT');
-  assert.equal(records[2]!.operation, undefined);
-  assert.equal(records[2]!.errorCode, undefined);
+  assert.equal(records.length, 2);
+  assert.equal(records[0]!.event, 'sync.failure');
+  assert.equal(records[0]!.operation, 'getDocumentSummaries');
+  assert.equal(records[0]!.errorCode, 'INVALID_INPUT');
+  assert.equal(records[1]!.operation, undefined);
+  assert.equal(records[1]!.errorCode, undefined);
   assert.doesNotMatch(JSON.stringify(records), /SECRET|not-a-method|private document/);
 });
 
@@ -331,20 +328,19 @@ test('hostile error getters and fields cannot escape diagnostics sanitization', 
   assert.equal(records.length, 0);
 });
 
-test('page diagnostic buffer is bounded and copied without exposing caller fields', async () => {
-  const { browserDiagnostic, browserDiagnosticsSnapshot } =
-    await import('../packages/diagnostics/src/browser.ts');
-  for (let i = 0; i < 120; i++)
-    browserDiagnostic('request.failure', {
-      errorCode: 'REQUEST_FAILED',
-      message: 'secret token',
-      count: i,
-    });
-  const snapshot = browserDiagnosticsSnapshot();
-  assert.equal(snapshot.length, 100);
-  assert.doesNotMatch(JSON.stringify(snapshot), /secret|token/);
-  snapshot[0]!.event = 'modified';
-  assert.notEqual(browserDiagnosticsSnapshot()[0]!.event, 'modified');
+test('browser failures reach the console sanitized without retaining page history', async (t) => {
+  const browser = await import('../packages/diagnostics/src/browser.ts');
+  const records: unknown[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => records.push(args));
+  browser.browserDiagnostic('request.failure', {
+    level: 'error',
+    errorCode: 'REQUEST_FAILED',
+    message: 'secret token',
+  });
+  assert.equal(records.length, 1);
+  assert.match(JSON.stringify(records), /REQUEST_FAILED/);
+  assert.doesNotMatch(JSON.stringify(records), /secret|token/);
+  assert.equal('browserDiagnosticsSnapshot' in browser, false);
 });
 
 test('debug events require an unexpired explicit deadline', () => {

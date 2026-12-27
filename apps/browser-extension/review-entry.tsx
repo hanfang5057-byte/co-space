@@ -17,11 +17,7 @@ import type {
   ReviewApiResultMap,
 } from '../../packages/adapter-contract/src/index.ts';
 import { safeErrorCode, safeOperation } from '../../packages/diagnostics/src/index.ts';
-import {
-  browserDiagnostic,
-  browserDiagnosticsSnapshot,
-  newRequestId,
-} from '../../packages/diagnostics/src/browser.ts';
+import { browserDiagnostic, newRequestId } from '../../packages/diagnostics/src/browser.ts';
 import '../../packages/review-ui/src/space.css';
 import './popup-tokens.css';
 import { translateExtension, translateReview } from './i18n.ts';
@@ -99,9 +95,6 @@ async function request<K extends ReviewApiMethod>(
       requestId,
       phase,
     });
-    const record = browserDiagnosticsSnapshot().at(-1);
-    if (record?.requestId === requestId)
-      console.error('[CoSpace diagnostics] request.failure', record);
   };
   let response: unknown;
   try {
@@ -122,18 +115,6 @@ async function request<K extends ReviewApiMethod>(
       typeof resultEnvelope.faultDomain === 'string' ? resultEnvelope.faultDomain : undefined,
     );
     throw Object.assign(new Error('Extension operation failed'), { code, requestId });
-  }
-  const payload = isRecord(resultEnvelope.result) ? resultEnvelope.result : {};
-  if (payload.status === 'conflicted' || payload.status === 'already_decided') {
-    browserDiagnostic('request.complete', {
-      level: 'info',
-      operation: safeOperation(method),
-      outcome: 'rejected',
-      errorCode: 'DECISION_CONFLICT',
-      faultDomain: 'core',
-      requestId,
-      ...(method === 'decide' ? { phase: 'decide-write' } : {}),
-    });
   }
   return validateReviewApiResult(method, resultEnvelope.result);
 }
@@ -184,14 +165,10 @@ const adapter = {
           const valid = validateReviewChangeEvent(event);
           if (valid) listener(valid);
         },
-        onStatus: (state) => {
-          browserDiagnostic('stream.state', { level: 'info', outcome: state });
-          onStatus?.(state);
-        },
+        onStatus,
       }),
   }),
   prompts: {},
-  diagnostics: { host: 'browser-extension', version: BROWSER_EXTENSION_VERSION },
   profileBackup: {
     export: async (): Promise<string> => {
       const result = await requestProfileBackup({ type: 'backup-export' });

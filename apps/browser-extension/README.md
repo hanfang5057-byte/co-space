@@ -214,9 +214,6 @@ verification.
 
 1. **Review page:** open the review tab's DevTools Console and reproduce the
    failure. The page emits sanitized `[CoSpace diagnostics]` records there.
-   Open **排障信息** in the page to copy the bounded, page-local event report.
-   It includes stable error codes and request IDs, but no page history, host
-   logs, document content or raw exception text.
 2. **Background/service worker:** open `chrome://extensions/`, find CoSpace,
    choose **Details**, then **Inspect views** → **service worker** (wording may
    vary by Chromium version). Keep that DevTools window open while reproducing;
