@@ -15,7 +15,7 @@ const session = (sessionId: string, updatedAt = 1, cwd?: string): Session => ({
 const workspace = (id: string, overrides: Partial<Workspace> = {}): Workspace => ({
   id,
   title: id,
-  path: `/workspace/${id}`,
+  defaultEnvironmentId: `env-${id}`,
   sessionIds: [],
   updatedAt: '2026-01-01T00:00:00.000Z',
   ...overrides,
@@ -125,7 +125,62 @@ test('a blank conversation already in the workspace is reused', async () => {
         },
       },
       workspaceRegistry: {
-        list: () => [workspace('active', { path: '/workspace/active', sessionIds: ['blank'] })],
+        list: () => [workspace('active', { sessionIds: ['blank'] })],
+        environments: { mainDirectory: () => '/workspace/active' },
+      },
+    }),
+  );
+  assert.equal(target.sessionId, 'blank');
+  assert.equal(target.created, true);
+  assert.deepEqual(calls, [{ workspaceId: 'active', sessionId: 'blank' }]);
+});
+
+test('the target reports the workspace main directory from the environment store', async () => {
+  const target = await resolveSendTarget(
+    {},
+    services({
+      workspaceRegistry: {
+        list: () => [workspace('active', { defaultEnvironmentId: 'env-main' })],
+        environments: {
+          mainDirectory: (id) => (id === 'env-main' ? '/workspaces/main-folder' : '/other'),
+        },
+      },
+    }),
+  );
+  assert.equal(target.workspace?.workspaceId, 'active');
+  assert.equal(target.workspace?.path, '/workspaces/main-folder');
+});
+
+test('a legacy 0.3 workspace path remains the reported main directory without an environment store', async () => {
+  const target = await resolveSendTarget(
+    {},
+    services({
+      workspaceRegistry: {
+        list: () => [workspace('legacy', { path: '/legacy/main-folder' })],
+      },
+    }),
+  );
+  assert.equal(target.workspace?.workspaceId, 'legacy');
+  assert.equal(target.workspace?.path, '/legacy/main-folder');
+});
+
+test('blank reuse follows workspace membership after the main directory changes', async () => {
+  const calls: Record<string, string | undefined>[] = [];
+  const target = await resolveSendTarget(
+    {},
+    services({
+      sessionController: {
+        list: async () => ({
+          items: [{ sessionId: 'blank', blank: true, cwd: '/workspace/old-main', updatedAt: 5 }],
+        }),
+        create: async (request) => {
+          calls.push(request);
+          return { sessionId: 'blank' };
+        },
+      },
+      workspaceRegistry: {
+        list: () => [workspace('active', { sessionIds: ['blank'] })],
+        environments: { mainDirectory: () => '/workspace/new-main' },
       },
     }),
   );

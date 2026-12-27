@@ -4,6 +4,8 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
+- Keep the supported DSH floor at `0.3.0-rc.1` while adding DSH `0.4.0-rc.1` compatibility: resolve workspace main directories through the new environment store while preserving the legacy `Workspace.path` fallback, reuse blank Sessions by workspace membership instead of directory equality, declare the split input-trigger and command service packages before their UI packages, and disambiguate duplicate workspace titles in the send target. Refresh the verified host policy and install surfaces to `0.4.0-rc.1`.
+
 ## DSH 0.4.1, Browser extension 0.1.11 and Companion 0.3.9
 
 - DSH plugin and the browser extension share the new manual editing workspace: a custom formatting toolbar and keyboard menu, block handles, slash commands, table and link dialogs, literal and rich-text paste, an outline, word count, and local image insertion and export. Switching between editing and review keeps the reading position, while the toolbar, bottom action bar, outline and comment column adapt from wide to narrow layouts. A fresh workspace now opens an ordinary sample document with preset suggestions instead of a separate onboarding surface.

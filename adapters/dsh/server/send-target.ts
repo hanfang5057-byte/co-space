@@ -22,10 +22,17 @@ export interface Session {
 export interface Workspace {
   id?: string | null;
   workspaceId?: string | null;
+  defaultEnvironmentId?: string | null;
   sessionIds?: string[];
   updatedAt?: string | null;
+  /** Legacy DSH 0.3 shape; DSH 0.4 Workspace entities no longer carry it. */
   path?: string | null;
   title?: string | null;
+}
+export interface WorkspaceRegistry {
+  list(): Workspace[];
+  /** DSH 0.4 workspace environment store; absent on 0.3 hosts. */
+  environments?: { mainDirectory(id: string): string };
 }
 export interface SessionController {
   list(input: Record<string, never>, signal: AbortSignal): Promise<{ items?: Session[] }>;
@@ -38,7 +45,7 @@ export interface WorkspaceController {
 }
 export interface SendTargetServices {
   sessionController?: SessionController;
-  workspaceRegistry?: { list(): Workspace[] };
+  workspaceRegistry?: WorkspaceRegistry;
   workspaceController?: WorkspaceController;
   workingDirectory?: { defaultDirectory?: string };
 }
@@ -49,6 +56,30 @@ const fail = (code: string, message: string, details?: Record<string, unknown>):
 
 const workspaceIdOf = (workspace: Workspace | undefined): string | undefined =>
   workspace?.workspaceId ?? workspace?.id ?? undefined;
+
+/** Resolve the main directory from the 0.4 environment store, falling back to legacy 0.3 workspaces. */
+function workspaceMainDirectory(
+  workspaceRegistry: WorkspaceRegistry,
+  workspace: Workspace,
+): string | null {
+  if (typeof workspace.path === 'string' && workspace.path !== '') return workspace.path;
+  const environmentId = workspace.defaultEnvironmentId;
+  const environments = workspaceRegistry.environments;
+  if (
+    typeof environmentId === 'string' &&
+    environmentId !== '' &&
+    environments &&
+    typeof environments.mainDirectory === 'function'
+  ) {
+    try {
+      const directory = environments.mainDirectory(environmentId);
+      return typeof directory === 'string' && directory !== '' ? directory : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 const workspaceScore = (workspace: Workspace, sessionsById: Map<string, Session>): number => {
   const sessionScore = (workspace?.sessionIds ?? []).reduce((latest, id) => {
@@ -126,7 +157,6 @@ async function createSessionInWorkspace(
       (session) =>
         session?.blank === true &&
         session.sessionId !== excludeSessionId &&
-        session.cwd === workspace.path &&
         (workspace.sessionIds ?? []).includes(session.sessionId),
     );
   if (blank) {
@@ -214,13 +244,14 @@ export async function resolveSendTarget(
     }
     if (excludeSessionId && created.sessionId === excludeSessionId)
       fail('SESSION_UNAVAILABLE', '无法创建不同于当前对话的新对话。');
+    const workspacePath = workspaceMainDirectory(workspaceRegistry, workspace);
     return {
       sessionId: created.sessionId,
       created: true,
       workspace: {
         workspaceId: workspaceIdOf(workspace),
         title: workspace.title ?? null,
-        path: workspace.path ?? null,
+        path: workspacePath,
       },
     };
   } catch (error: unknown) {
