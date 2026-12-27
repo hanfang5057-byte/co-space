@@ -100,7 +100,7 @@ const browserTests = new Set([
   'test/annotation-connector',
   'test/browser-bridge-access',
   'test/browser-bridge-protocol',
-  'test/browser-diagnostics-surface',
+  'test/browser-blocked-workbench',
   'test/browser-extension-dev-host',
   'test/browser-extension-dev-watch',
   'test/browser-extension-icons',

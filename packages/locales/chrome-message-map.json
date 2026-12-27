@@ -19,26 +19,6 @@
     "name": "review_dialog_close",
     "placeholders": []
   },
-  "review.diagnostics.title": {
-    "name": "review_diagnostics_title",
-    "placeholders": []
-  },
-  "review.diagnostics.description": {
-    "name": "review_diagnostics_description",
-    "placeholders": []
-  },
-  "review.diagnostics.copy": {
-    "name": "review_diagnostics_copy",
-    "placeholders": []
-  },
-  "review.diagnostics.copied": {
-    "name": "review_diagnostics_copied",
-    "placeholders": []
-  },
-  "review.diagnostics.failed": {
-    "name": "review_diagnostics_failed",
-    "placeholders": []
-  },
   "review.dialog.errorTitle": {
     "name": "review_dialog_errorTitle",
     "placeholders": []

@@ -16,7 +16,6 @@ export type SpaceReviewAdapter = ReviewSendAdapter & {
 export type SpaceAdapter = AdapterBridge & {
   theme?: { tokens?: Record<string, string> };
   prompts?: { mcpReady?: boolean };
-  diagnostics?: { host?: string; version?: string };
   /** Keep pushed document changes up to date while the workbench tab is hidden. */
   receiveChangesWhileHidden?: boolean;
   /** Profile-level data export and restore supplied only by hosts that support backups. */

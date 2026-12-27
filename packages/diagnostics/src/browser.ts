@@ -1,9 +1,6 @@
-import { createDiagnostics, type DiagnosticRecord } from './index.ts';
+import { createDiagnostics } from './index.ts';
 import { createId } from '@cospace/id';
 
-// A page-local buffer only. Nothing is transmitted or persisted automatically.
-const records: DiagnosticRecord[] = [];
-const MAX_RECORDS = 100;
 export function newRequestId() {
   try {
     return createId();
@@ -17,13 +14,11 @@ const log = createDiagnostics({
   component: 'browser',
   runtimeId,
   sink: (record) => {
-    records.push(record);
-    if (records.length > MAX_RECORDS) records.shift();
+    const label = `[CoSpace diagnostics] ${record.event}`;
+    if (record.level === 'error') console.error(label, record);
+    else if (record.level === 'warn') console.warn(label, record);
   },
 });
 export function browserDiagnostic(event: string, fields?: Record<string, unknown>): void {
   log(event, fields);
-}
-export function browserDiagnosticsSnapshot() {
-  return records.map((record) => ({ ...record }));
 }

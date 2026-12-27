@@ -1,6 +1,5 @@
 import { SpaceHome, type HomeDocument, type HomeFilter, type HomeSort } from './SpaceHome.tsx';
 import { ServiceGate } from './ServiceGate.tsx';
-import { browserDiagnosticsSnapshot } from '../../diagnostics/src/browser.ts';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { DraftGuardContext } from './service-context.ts';
 import {
@@ -16,7 +15,6 @@ import {
   Home,
   Clock3,
   StickyNote,
-  Activity,
   DatabaseBackup,
   PanelLeftClose,
   PanelLeftOpen,
@@ -44,7 +42,7 @@ import type { SpaceAdapter, SpaceApi } from './space-adapter.ts';
 import type { Translator } from './locale.ts';
 import { useSpaceReview } from './use-space-review.ts';
 import { createId as requestId } from '@cospace/id';
-import { SpaceAgentPromptDialog, copyTextWithFallback } from './DocumentActions.tsx';
+import { SpaceAgentPromptDialog } from './DocumentActions.tsx';
 import { IconButton } from './ReviewControls.tsx';
 import { SpaceDocumentView } from './SpaceDocumentView.tsx';
 import { SpaceProfileBackupDialog } from './SpaceProfileBackupDialog.tsx';
@@ -90,8 +88,6 @@ interface DropTarget {
   position?: 'before' | 'inside' | 'after';
   root?: true;
 }
-
-type DiagnosticSummary = string;
 
 /**
  * Backwards-compatible export of the core rename rule. Only an explicit
@@ -165,11 +161,8 @@ function SpaceAppContent({
     kind: 'create' | 'review';
     docId?: string;
   } | null>(null);
-  const [diagnosticSummary, setDiagnosticSummary] = useState<DiagnosticSummary | null>(null),
-    [diagnosticCopyState, setDiagnosticCopyState] = useState('');
   const [profileBackupOpen, setProfileBackupOpen] = useState(false);
   const [initialTreeLoaded, setInitialTreeLoaded] = useState(false);
-  const diagnosticTitleId = useId();
   const [narrowWorkbench, setNarrowWorkbench] = useState(false),
     [sidebarOpen, setSidebarOpen] = useState(() => !docId);
   const docIdRef = useRef(docId);
@@ -842,36 +835,6 @@ function SpaceAppContent({
       })}
     </ul>
   );
-  const openDiagnostics = () => {
-    setDiagnosticCopyState('');
-    setDiagnosticSummary(
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          host: adapter.diagnostics?.host || 'unknown',
-          version: adapter.diagnostics?.version || displayVersion,
-          generatedAt: new Date().toISOString(),
-          missing: [
-            'host logs unavailable in this summary',
-            'other processes unavailable',
-            'previous page sessions unavailable',
-          ],
-          events: browserDiagnosticsSnapshot(),
-        },
-        null,
-        2,
-      ),
-    );
-  };
-  const copyDiagnostics = async () => {
-    if (diagnosticSummary === null) return;
-    try {
-      await copyTextWithFallback(diagnosticSummary, adapter.clipboard?.writeText);
-      setDiagnosticCopyState('copied');
-    } catch {
-      setDiagnosticCopyState('failed');
-    }
-  };
   const versionIndicator = (
     <span className="space-build-version" title={t('build.versionTitle')}>
       {displayVersion}
@@ -929,15 +892,6 @@ function SpaceAppContent({
               <StickyNote size={16} />
               <span>{t('tree.pending')}</span>
               <i>{pendingTotal}</i>
-            </button>
-            <button
-              type="button"
-              title={t('diagnostics.title')}
-              aria-label={t('diagnostics.title')}
-              onClick={openDiagnostics}
-            >
-              <Activity size={16} aria-hidden="true" />
-              <span>{t('diagnostics.title')}</span>
             </button>
             {adapter.profileBackup && (
               <button
@@ -1057,34 +1011,6 @@ function SpaceAppContent({
           review.dismissError();
         }}
       />
-      <SpaceDialog
-        open={diagnosticSummary !== null}
-        allowWhenBlocked
-        onClose={() => setDiagnosticSummary(null)}
-        labelledBy={diagnosticTitleId}
-        title={t('diagnostics.title')}
-        closeLabel={t('dialog.close')}
-        actions={
-          <>
-            <button type="button" onClick={() => setDiagnosticSummary(null)}>
-              {t('dialog.close')}
-            </button>
-            <button type="button" className="is-primary" onClick={() => void copyDiagnostics()}>
-              {t('diagnostics.copy')}
-            </button>
-          </>
-        }
-      >
-        <p>{t('diagnostics.description')}</p>
-        <textarea
-          aria-label={t('diagnostics.title')}
-          readOnly
-          rows={12}
-          value={diagnosticSummary || ''}
-          style={{ width: '100%' }}
-        />
-        <p role="status">{diagnosticCopyState ? t(`diagnostics.${diagnosticCopyState}`) : ''}</p>
-      </SpaceDialog>
       {adapter.profileBackup && (
         <SpaceProfileBackupDialog
           adapter={adapter}

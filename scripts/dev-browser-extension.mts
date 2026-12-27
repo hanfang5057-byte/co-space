@@ -114,7 +114,7 @@ async function check() {
     process.execPath,
     [
       '--test',
-      'test/browser-diagnostics-surface.test.ts',
+      'test/browser-blocked-workbench.test.ts',
       'test/document-change-sync-surfaces.test.ts',
       'test/markdown-review.test.ts',
       'test/service-state.test.ts',
@@ -269,7 +269,7 @@ async function watchAndBuild() {
       '[dev:browser-extension] debug Host and MCP processes stay valid only while this command runs; stop it to invalidate them.',
     );
     console.log(
-      '[dev:browser-extension] page diagnostics are in “排障信息”; use chrome://extensions/ → CoSpace → Inspect views → service worker for background runtime errors.',
+      '[dev:browser-extension] inspect the review tab console for request failures; use chrome://extensions/ → CoSpace → Inspect views → service worker for background runtime errors.',
     );
     queued = true;
     void pump();

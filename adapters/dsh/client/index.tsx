@@ -319,7 +319,6 @@ export function apply(ctx: DshContext): void {
   });
   const mainDocument = createMainDocumentStore();
   const adapter: SpaceAdapter = {
-    diagnostics: { host: 'dsh', version: adapterDeclaration.version },
     reviewApi: createReviewApi({ request: api, subscribeChanges: subscribeDocumentChanges }),
     capabilities,
     conversation: sendBridge,

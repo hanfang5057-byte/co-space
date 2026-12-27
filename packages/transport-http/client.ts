@@ -91,7 +91,6 @@ const canShareConnection = () =>
 const setConnectionState = (state: ConnectionState, broadcast = true) => {
   if (connectionState === state) return;
   connectionState = state;
-  browserDiagnostic('stream.state', { outcome: state });
   for (const item of changeSubscribers) item.onStatus?.(state);
   if (broadcast && changeChannel && canShareConnection())
     changeChannel.postMessage({ source: 'cospace', state });
@@ -406,17 +405,6 @@ export async function api(
   const result = reviewMethod
     ? validateReviewApiResult(reviewMethod, envelope?.result)
     : envelope?.result;
-  const resultRecord = isRecord(result) ? result : undefined;
-  if (resultRecord?.status === 'conflicted' || resultRecord?.status === 'already_decided')
-    browserDiagnostic('request.complete', {
-      level: 'info',
-      requestId,
-      operationId,
-      operation: safeOperation(method),
-      outcome: 'rejected',
-      errorCode: 'DECISION_CONFLICT',
-      faultDomain: 'core',
-    });
   if (method === 'getUser') return parseUserIdentity(result);
   if (method === 'sendComments') return parseSendCommentsResult(result);
   return result;

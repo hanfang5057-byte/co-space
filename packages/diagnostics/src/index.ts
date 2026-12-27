@@ -35,7 +35,6 @@ const events = new Set([
   'stream.open',
   'stream.close',
   'stream.reset',
-  'stream.state',
   'mcp.heartbeat.failure',
   'mcp.heartbeat.recovered',
   'mcp.skill.failure',
@@ -57,16 +56,7 @@ const components = new Set([
 ]);
 const hosts = new Set(['local', 'dsh', 'browser', 'browser-extension']);
 const faultDomains = new Set(['core', 'edge', 'external', 'unknown']);
-const outcomes = new Set([
-  'success',
-  'failure',
-  'rejected',
-  'reset',
-  'connecting',
-  'connected',
-  'disconnected',
-  'idle',
-]);
+const outcomes = new Set(['success', 'failure', 'rejected', 'reset']);
 const phases = new Set([
   'request-send',
   'response-error',
