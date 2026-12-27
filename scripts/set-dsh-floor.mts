@@ -2,27 +2,32 @@
 /**
  * Move the supported DSH floor in one step.
  *
- * The floor lives in three places that must agree: the lower bound of
- * `engines.dsh` in the package manifest, the constant the engine test compares
- * it against, and every install surface that names the supported host version.
+ * The floor lives in three candidate-package places that must agree: the lower
+ * bound of `engines.dsh`, the constant the engine test compares it against, and
+ * the packaged `adapters/dsh/README.md`. Public README and site copy describe
+ * the published plugin and are not rewritten here.
  * Release history stays untouched:
  * `adapters/dsh/package-docs/` records what a dated verification run actually saw, so only the live
- * surfaces and the changelog's `## Unreleased` section are rewritten.
+ * candidate surfaces and the changelog's `## Unreleased` section are rewritten.
  *
  * Usage:
- *   npm run set:dsh-floor -- 0.3.0-rc.1
+ *   npm run set:dsh-floor -- 0.4.0-rc.1
  *   npm run set:dsh-floor -- --installed   # read the DSH installed on this machine
  *   npm run check:dsh-floor                # verify consistency, write nothing
- *   npm run set:dsh-floor -- 0.3.0-rc.1 --dry-run
+ *   npm run set:dsh-floor -- 0.4.0-rc.1 --dry-run
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import {
+  CANDIDATE_DSH_README,
+  candidateReadmeProblems,
+  syncCandidateReadme,
+} from './lib/dsh-host-copy.mts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const MANIFEST = 'adapters/dsh/package.json';
 const ENGINE_TEST = 'test/dsh-engine.test.ts';
 const CHANGELOG = 'CHANGELOG.md';
-const SURFACES = ['README.md', 'README.en.md', 'adapters/dsh/README.md', 'apps/site/copy.tsx'];
 const APP_INSTALL = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli';
 const SEMVER =
   /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
@@ -115,10 +120,9 @@ function check() {
   if (constant === current) console.log(`  ${ENGINE_TEST.padEnd(28)} ok`);
   else problems.push(`${ENGINE_TEST} names ${constant ?? 'no version'}`);
 
-  for (const file of SURFACES) {
-    if (read(file).includes(current)) console.log(`  ${file.padEnd(28)} ok`);
-    else problems.push(`${file} does not name ${current}`);
-  }
+  const readmeProblems = candidateReadmeProblems(read(CANDIDATE_DSH_README), current);
+  if (readmeProblems.length === 0) console.log(`  ${CANDIDATE_DSH_README.padEnd(28)} ok`);
+  else problems.push(...readmeProblems.map((problem) => `${CANDIDATE_DSH_README}: ${problem}`));
 
   const unreleased = readInUnreleasedPin(read(CHANGELOG));
   if (unreleased !== null && unreleased !== current) {
@@ -149,15 +153,6 @@ function setFloor(target: string, { dryRun }: { dryRun: boolean }): void {
   if (!current) usage(`${MANIFEST}: engines.dsh must be ">=<floor>" (for example ">=0.3.0-rc.1")`);
 
   const installed = installedDsh();
-  if (target === current) {
-    console.log(`dsh-plugin-space already supports DSH >= ${current}; nothing to do.`);
-    if (installed && installed.version !== target) {
-      console.log(
-        `note: the DSH installed here is ${installed.version}; verify it before moving the floor down.`,
-      );
-    }
-    return;
-  }
 
   const edits: Array<[string, string]> = [];
   // 1. The manifest is rewritten by string, never re-serialised, so formatting is preserved.
@@ -181,24 +176,26 @@ function setFloor(target: string, { dryRun }: { dryRun: boolean }): void {
     usage(`${ENGINE_TEST}: expected exactly one supportedDshFloor constant`);
   edits.push([ENGINE_TEST, testNext.text]);
 
-  // 3. Every user-facing surface that names the verified host.
-  const warnings = [];
-  for (const file of SURFACES) {
-    const next = replaceEverywhere(read(file), current, target);
-    if (next.count === 0)
-      warnings.push(`${file} names no DSH version; state ${target} there by hand`);
-    edits.push([file, next.text]);
+  // 3. The candidate package README ships inside the tarball and must describe
+  // the candidate floor, including when the manifest already names target.
+  try {
+    edits.push([CANDIDATE_DSH_README, syncCandidateReadme(read(CANDIDATE_DSH_README), target)]);
+  } catch (error) {
+    usage(error instanceof Error ? error.message : 'candidate README is invalid');
   }
 
   // 4. The unreleased changelog bullet, when it names the host version.
   const changelog = read(CHANGELOG);
   const unreleased = replaceInUnreleased(changelog, current, target);
+  const warnings: string[] = [];
   if (!unreleased.present)
     warnings.push(`${CHANGELOG} has no Unreleased section; record the verification there`);
   edits.push([CHANGELOG, unreleased.text]);
 
+  let changed = 0;
   for (const [file, text] of edits) {
     if (text === read(file)) continue;
+    changed += 1;
     if (dryRun) console.log(`  would update ${file}`);
     else {
       write(file, text);
@@ -206,7 +203,11 @@ function setFloor(target: string, { dryRun }: { dryRun: boolean }): void {
     }
   }
 
-  console.log(`\ndsh-plugin-space: DSH floor ${current} -> ${target}`);
+  console.log(
+    changed === 0
+      ? `\ndsh-plugin-space already supports DSH >= ${target}; candidate copy is current.`
+      : `\ndsh-plugin-space: DSH floor ${current} -> ${target}`,
+  );
   for (const warning of warnings) console.warn(`warn: ${warning}`);
   if (installed && installed.version !== target) {
     console.warn(

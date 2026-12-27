@@ -1,6 +1,14 @@
 /** Body of the CoSpace review decision card rendered under an answer. */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from 'react';
 import type { SpaceAdapter } from '../../../packages/review-ui/src/SpaceApp.tsx';
+import { parseReviewCardDetails, type ReviewCardDetails } from '../review-card-details.ts';
 import { SpaceLargeCard } from './large-card.tsx';
 
 /** Kind id shared with the host registration. */
@@ -13,15 +21,32 @@ export const REVIEW_CARD_ACTION = 'cospace-review';
  */
 interface CardProposal {
   cardId?: string;
-  details?: { suggestionIds?: unknown; docId?: string };
+  details?: unknown;
 }
 type CardDecision = { phase?: string } | null | undefined;
 type CardAdapter = Pick<SpaceAdapter, 'reviewApi' | 'navigation'>;
 type CardTranslator = (key: string, vars?: Record<string, string | number>) => string;
 type CardAction = (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
+interface FoldedTextProps {
+  readonly text: string;
+  readonly expandLabel: string;
+  readonly collapseLabel: string;
+}
 interface CardBodyProps {
   proposal?: CardProposal | null;
   decision?: CardDecision;
+  summary?: ReactNode;
+  fallback?: ReactNode;
+  Folded?: ComponentType<FoldedTextProps>;
+  t?: CardTranslator;
+  act: CardAction;
+}
+interface ReviewCardContentProps {
+  details: ReviewCardDetails;
+  decision?: CardDecision;
+  summary?: ReactNode;
+  Folded?: ComponentType<FoldedTextProps>;
+  t?: CardTranslator;
   act: CardAction;
 }
 interface CardSuggestion {
@@ -42,17 +67,21 @@ type CardDocState =
 
 export function createReviewCardBody({
   adapter,
-  t,
+  t: fallbackT,
 }: {
   adapter: CardAdapter;
   t: CardTranslator;
 }): React.ComponentType<CardBodyProps> {
-  return function SpaceReviewCard({ proposal, decision, act }: CardBodyProps) {
-    const details = proposal?.details ?? {};
-    const suggestionIds = Array.isArray(details.suggestionIds)
-      ? details.suggestionIds.map(String)
-      : [];
-    const docId = typeof details.docId === 'string' ? details.docId : '';
+  function SpaceReviewCardContent({
+    details,
+    decision,
+    summary,
+    Folded,
+    t: frameT,
+    act,
+  }: ReviewCardContentProps) {
+    const t = frameT ?? fallbackT;
+    const { docId, suggestionIds } = details;
     const [docState, setDocState] = useState<CardDocState>({ status: 'loading', doc: null });
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -278,6 +307,7 @@ export function createReviewCardBody({
     return (
       <SpaceLargeCard
         title={title}
+        summary={summary}
         subtitle={subtitle}
         note={
           docState.status === 'unavailable'
@@ -312,37 +342,66 @@ export function createReviewCardBody({
         )}
         {listed.length > 0 && (
           <ul className="space-card-large-changes">
-            {listed.map((change, index) => (
-              <li key={change.id} className="space-card-large-change">
-                <details className="space-card-change-details">
-                  <summary>
+            {listed.map((change, index) => {
+              const explanation = change.explanation?.trim() || t('suggestion.noExplanation');
+              return (
+                <li key={change.id} className="space-card-large-change">
+                  <div className="space-card-change-reason">
                     <span className="space-card-change-index">{index + 1}</span>
-                    <span className="space-card-change-explain">
-                      {change.explanation?.trim() || t('suggestion.noExplanation')}
-                    </span>
-                    {change.status === 'conflicted' && (
-                      <span className="space-card-change-status">
-                        {t('suggestion.conflictedStatus')}
-                      </span>
-                    )}
-                  </summary>
-                  <div className="space-card-change-full">
-                    <div className="space-card-change-side">
-                      <span className="space-card-change-label">{t('card.expected')}</span>
-                      <pre className="is-removed">{change.expected || t('card.insert')}</pre>
-                    </div>
-                    <div className="space-card-change-side">
-                      <span className="space-card-change-label">{t('card.replacement')}</span>
-                      <pre className="is-added">{change.replacement ?? ''}</pre>
+                    <div className="space-card-change-reason-body">
+                      {Folded ? (
+                        <Folded
+                          text={explanation}
+                          expandLabel={t('card.expand')}
+                          collapseLabel={t('card.collapse')}
+                        />
+                      ) : (
+                        <p className="space-card-change-explain">{explanation}</p>
+                      )}
+                      {change.status === 'conflicted' && (
+                        <span className="space-card-change-status">
+                          {t('suggestion.conflictedStatus')}
+                        </span>
+                      )}
                     </div>
                   </div>
-                </details>
-              </li>
-            ))}
+                  <details className="space-card-change-details">
+                    <summary>
+                      <span className="space-card-change-details-label">{t('card.changes')}</span>
+                    </summary>
+                    <div className="space-card-change-full">
+                      <div className="space-card-change-side">
+                        <span className="space-card-change-label">{t('card.expected')}</span>
+                        <pre className="is-removed">{change.expected || t('card.insert')}</pre>
+                      </div>
+                      <div className="space-card-change-side">
+                        <span className="space-card-change-label">{t('card.replacement')}</span>
+                        <pre className="is-added">{change.replacement ?? ''}</pre>
+                      </div>
+                    </div>
+                  </details>
+                </li>
+              );
+            })}
           </ul>
         )}
         {ready && listed.length === 0 && <p className="space-card-large-note">{t('card.none')}</p>}
       </SpaceLargeCard>
+    );
+  }
+
+  return function SpaceReviewCard(props: CardBodyProps) {
+    const details = parseReviewCardDetails(props.proposal?.details);
+    if (details === null) return <>{props.fallback ?? null}</>;
+    return (
+      <SpaceReviewCardContent
+        details={details}
+        decision={props.decision}
+        summary={props.summary}
+        Folded={props.Folded}
+        t={props.t}
+        act={props.act}
+      />
     );
   };
 }

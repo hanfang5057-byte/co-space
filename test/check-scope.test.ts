@@ -918,6 +918,10 @@ test('DSH evidence pins each host role to its trusted version, source, runtime, 
     };
     current: { version: string; sourceSha: string; runtimeIntegrity: string };
   };
+  const sameHostSpec =
+    policy.minimum.version === policy.current.version &&
+    policy.minimum.sourceSha === policy.current.sourceSha &&
+    policy.minimum.runtimeIntegrity === policy.current.runtimeIntegrity;
   const artifact = path.join(directory, 'dsh-plugin-space-v0.3.4.tgz');
   writeFileSync(artifact, 'candidate bytes');
   const commit = 'a'.repeat(40);
@@ -1002,14 +1006,15 @@ test('DSH evidence pins each host role to its trusted version, source, runtime, 
     writeFileSync(file, JSON.stringify(value));
     return file;
   };
-  assert.throws(
-    () =>
-      writeDshEvidence({
-        ...env,
-        COSPACE_DSH_FLOOR_REPORT: writeReport('same-runtime-as-floor.json', currentReportData),
-      }),
-    /evidence_mismatch/,
-  );
+  if (!sameHostSpec)
+    assert.throws(
+      () =>
+        writeDshEvidence({
+          ...env,
+          COSPACE_DSH_FLOOR_REPORT: writeReport('same-runtime-as-floor.json', currentReportData),
+        }),
+      /evidence_mismatch/,
+    );
   assert.throws(
     () =>
       writeDshEvidence({
@@ -1027,7 +1032,10 @@ test('DSH evidence pins each host role to its trusted version, source, runtime, 
         ...env,
         COSPACE_DSH_CURRENT_REPORT: writeReport('wrong-current-version.json', {
           ...currentReportData,
-          runtimeHostVersion: policy.minimum.version,
+          runtimeHostVersion:
+            policy.current.version === policy.minimum.version
+              ? '0.0.0-wrong'
+              : policy.minimum.version,
         }),
       }),
     /evidence_mismatch/,
@@ -1049,7 +1057,10 @@ test('DSH evidence pins each host role to its trusted version, source, runtime, 
         ...env,
         COSPACE_DSH_FLOOR_REPORT: writeReport('wrong-integrity.json', {
           ...floorReportData,
-          runtimeHostIntegrity: policy.current.runtimeIntegrity,
+          runtimeHostIntegrity:
+            policy.current.runtimeIntegrity === policy.minimum.runtimeIntegrity
+              ? 'sha512-wrong'
+              : policy.current.runtimeIntegrity,
         }),
       }),
     /evidence_mismatch/,
@@ -1105,16 +1116,18 @@ test('DSH evidence pins each host role to its trusted version, source, runtime, 
     () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
     /evidence_mismatch/,
   );
-  rewriteEvidence((value) => {
-    value.hosts = [
-      { ...value.hosts[1]!, role: 'minimum' },
-      { ...value.hosts[0]!, role: 'current' },
-    ];
-  });
-  assert.throws(
-    () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
-    /evidence_mismatch/,
-  );
+  if (!sameHostSpec) {
+    rewriteEvidence((value) => {
+      value.hosts = [
+        { ...value.hosts[1]!, role: 'minimum' },
+        { ...value.hosts[0]!, role: 'current' },
+      ];
+    });
+    assert.throws(
+      () => verifyDshEvidence({ ...env, COSPACE_DSH_EVIDENCE: output }),
+      /evidence_mismatch/,
+    );
+  }
   rewriteEvidence((value) => {
     const host = value.hosts[0]!;
     host.checks = host.checks.filter((name) => !name.startsWith('client_'));

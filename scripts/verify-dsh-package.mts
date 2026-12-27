@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import brand from '../packages/brand/metadata.json' with { type: 'json' };
 import { TOOL_NAMES } from '../packages/agent-contract/src/index.ts';
 import { clientCssProblems } from './lib/client-css.mts';
+import { candidateReadmeProblems } from './lib/dsh-host-copy.mts';
 import { inspectTarball } from './verify-tarball.mts';
 import type { DshContext } from '../adapters/dsh/index.ts';
 
@@ -90,6 +91,13 @@ const packageReadme = await readFile(path.join(packageRoot, 'README.md'), 'utf8'
 assert.ok(
   packageReadme.includes(`dsh plugin add dsh-plugin-space@${manifest.version}`),
   'the packaged README must advertise the packaged version',
+);
+const hostFloor = /^>=(.+)$/u.exec(manifest.engines?.dsh ?? '')?.[1];
+assert.ok(hostFloor, 'the packaged manifest must declare a >= DSH host floor');
+assert.deepEqual(
+  candidateReadmeProblems(packageReadme, hostFloor),
+  [],
+  'the packaged README host support statement must match engines.dsh',
 );
 for (const [locale, language] of [
   ['zh', 'zh'],

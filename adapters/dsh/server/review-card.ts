@@ -6,24 +6,24 @@
  * host kind that validates and executes it, plus the skill that teaches the
  * model the exact fence. Only user actions accept suggestions.
  */
+import {
+  REVIEW_CARD_MAX_ID,
+  REVIEW_CARD_MAX_SUGGESTIONS,
+  reviewCardDetailsSchema,
+  type ReviewCardDetails,
+} from '../review-card-details.ts';
+
 /** Kind id shared with the client body registration. */
 export const REVIEW_CARD_ACTION = 'cospace-review';
 
 /** Skill that documents the fence; model-invocable, not a user command. */
 export const REVIEW_CARD_SKILL = 'cospace-review-card';
 
-/** The fields a card may carry; extra fields are rejected rather than ignored. */
-const CARD_FIELDS = new Set(['docId', 'suggestionIds', 'summary']);
-const MAX_ID = 200;
-const MAX_SUGGESTIONS = 50;
-interface CardDetails {
-  docId: string;
-  suggestionIds: string[];
-  summary?: string;
-}
+const MAX_ID = REVIEW_CARD_MAX_ID;
+const MAX_SUGGESTIONS = REVIEW_CARD_MAX_SUGGESTIONS;
 interface CardProposal {
   cardId: string;
-  details: CardDetails;
+  details: ReviewCardDetails;
 }
 interface ReviewCardSpace {
   decideBatch(input: {
@@ -58,32 +58,6 @@ export interface ReviewCardScope {
 export interface ReviewCardContext {
   inject(names: ['actionCards'], callback: (scope: ReviewCardScope) => void): void;
 }
-
-/** Minimal `safeParse` contract the card service calls; no runtime schema library here. */
-const detailsSchema = {
-  safeParse(value: unknown): { success: boolean; data?: CardDetails } {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return { success: false };
-    const candidate = value as Partial<CardDetails> & Record<string, unknown>;
-    if (Object.keys(candidate).some((key) => !CARD_FIELDS.has(key))) return { success: false };
-    const { docId, suggestionIds, summary } = candidate;
-    if (typeof docId !== 'string' || docId === '' || docId.length > MAX_ID)
-      return { success: false };
-    if (
-      !Array.isArray(suggestionIds) ||
-      suggestionIds.length < 1 ||
-      suggestionIds.length > MAX_SUGGESTIONS
-    )
-      return { success: false };
-    if (
-      !suggestionIds.every((id) => typeof id === 'string' && id !== '' && id.length <= MAX_ID) ||
-      new Set(suggestionIds).size !== suggestionIds.length
-    )
-      return { success: false };
-    if (summary !== undefined && (typeof summary !== 'string' || summary.length > 500))
-      return { success: false };
-    return { success: true, data: { docId, suggestionIds, summary } };
-  },
-};
 
 const SKILL_BODY = `# CoSpace review decision card
 
@@ -170,7 +144,7 @@ export function createReviewCardKind({
 }) {
   return {
     action: REVIEW_CARD_ACTION,
-    details: detailsSchema,
+    details: reviewCardDetailsSchema,
     verbs: { 'accept-all': { writes: true } },
     openPhases: [],
     statusGuidance:
