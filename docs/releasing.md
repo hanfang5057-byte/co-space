@@ -118,6 +118,11 @@ Choose the product-specific version command and open a normal PR to `main`:
 The DSH host compatibility floor has its own commands:
 `npm run set:dsh-floor -- <version>` or `npm run set:dsh-floor -- --installed`,
 checked by `npm run check:dsh-floor`.
+`adapters/dsh/README.md` is copied into the candidate tarball and is synchronized
+with the candidate floor even when the manifest floor is already at the target;
+`npm run verify:dsh-package` rejects a candidate whose packaged README disagrees
+with `engines.dsh`. The root README and site copy describe the published release
+and are updated separately once the compatible plugin artifact is available.
 
 The DSH version commands also pin concrete install commands and preserve
 `@<version>` placeholders. The Companion commands update the marker, Cargo

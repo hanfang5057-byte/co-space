@@ -28,6 +28,7 @@ export function clipCardText(value: unknown, limit = 90): string {
  */
 export function SpaceLargeCard({
   title,
+  summary,
   subtitle,
   note,
   error,
@@ -35,6 +36,7 @@ export function SpaceLargeCard({
   children,
 }: {
   title: string;
+  summary?: ReactNode;
   subtitle?: string | null;
   note?: ReactNode;
   error?: string | null;
@@ -46,9 +48,13 @@ export function SpaceLargeCard({
       <header className="space-card-large-head">
         <img className="space-card-large-logo" src={brandIcon} alt="" aria-hidden="true" />
         <div className="space-card-large-heading">
-          <strong className="space-card-large-title" title={title}>
-            {title}
-          </strong>
+          {summary !== undefined ? (
+            <div className="space-card-large-summary">{summary}</div>
+          ) : (
+            <strong className="space-card-large-title" title={title}>
+              {title}
+            </strong>
+          )}
           {subtitle ? <span className="space-card-large-subtitle">{subtitle}</span> : null}
         </div>
       </header>

@@ -15,7 +15,7 @@ const session = (sessionId: string, updatedAt = 1, cwd?: string): Session => ({
 const workspace = (id: string, overrides: Partial<Workspace> = {}): Workspace => ({
   id,
   title: id,
-  path: `/workspace/${id}`,
+  defaultEnvironmentId: `env-${id}`,
   sessionIds: [],
   updatedAt: '2026-01-01T00:00:00.000Z',
   ...overrides,
@@ -23,10 +23,11 @@ const workspace = (id: string, overrides: Partial<Workspace> = {}): Workspace =>
 
 type ServiceOverrides = Omit<
   Partial<SendTargetServices>,
-  'sessionController' | 'workspaceController'
+  'sessionController' | 'workspaceController' | 'workspaceRegistry'
 > & {
   sessionController?: Partial<NonNullable<SendTargetServices['sessionController']>>;
   workspaceController?: Partial<NonNullable<SendTargetServices['workspaceController']>>;
+  workspaceRegistry?: Partial<NonNullable<SendTargetServices['workspaceRegistry']>>;
 };
 const services = (overrides: ServiceOverrides = {}): SendTargetServices => {
   const result: SendTargetServices = {
@@ -36,10 +37,16 @@ const services = (overrides: ServiceOverrides = {}): SendTargetServices => {
       state: async () => ({ active: false }),
       ...overrides?.sessionController,
     },
-    workspaceRegistry: { list: () => [], ...overrides?.workspaceRegistry },
+    workspaceRegistry: {
+      list: () => [],
+      environments: {
+        mainDirectory: (id) => (id.startsWith('env-') ? `/workspace/${id.slice(4)}` : '/workspace'),
+      },
+      ...overrides?.workspaceRegistry,
+    },
     workspaceController: {
       initializeDefault: async () => undefined,
-      create: async ({ path }) => ({ workspace: workspace('adopted', { path }) }),
+      create: async () => ({ workspace: workspace('adopted') }),
       ...overrides?.workspaceController,
     },
     workingDirectory: { defaultDirectory: '/default', ...overrides?.workingDirectory },
@@ -125,7 +132,49 @@ test('a blank conversation already in the workspace is reused', async () => {
         },
       },
       workspaceRegistry: {
-        list: () => [workspace('active', { path: '/workspace/active', sessionIds: ['blank'] })],
+        list: () => [workspace('active', { sessionIds: ['blank'] })],
+        environments: { mainDirectory: () => '/workspace/active' },
+      },
+    }),
+  );
+  assert.equal(target.sessionId, 'blank');
+  assert.equal(target.created, true);
+  assert.deepEqual(calls, [{ workspaceId: 'active', sessionId: 'blank' }]);
+});
+
+test('the target reports the workspace main directory from the environment store', async () => {
+  const target = await resolveSendTarget(
+    {},
+    services({
+      workspaceRegistry: {
+        list: () => [workspace('active', { defaultEnvironmentId: 'env-main' })],
+        environments: {
+          mainDirectory: (id) => (id === 'env-main' ? '/workspaces/main-folder' : '/other'),
+        },
+      },
+    }),
+  );
+  assert.equal(target.workspace?.workspaceId, 'active');
+  assert.equal(target.workspace?.path, '/workspaces/main-folder');
+});
+
+test('blank reuse follows workspace membership after the main directory changes', async () => {
+  const calls: Record<string, string | undefined>[] = [];
+  const target = await resolveSendTarget(
+    {},
+    services({
+      sessionController: {
+        list: async () => ({
+          items: [{ sessionId: 'blank', blank: true, cwd: '/workspace/old-main', updatedAt: 5 }],
+        }),
+        create: async (request) => {
+          calls.push(request);
+          return { sessionId: 'blank' };
+        },
+      },
+      workspaceRegistry: {
+        list: () => [workspace('active', { sessionIds: ['blank'] })],
+        environments: { mainDirectory: () => '/workspace/new-main' },
       },
     }),
   );
@@ -165,7 +214,7 @@ test('ungrouped sessions adopt their directory as a workspace', async () => {
         initializeDefault: async () => undefined,
         create: async ({ path }) => {
           created.push({ path });
-          return { workspace: workspace('adopted', { path }) };
+          return { workspace: workspace('adopted') };
         },
       },
     }),
@@ -185,7 +234,7 @@ test('no usable sessions or workspaces fails with a clear code', async () => {
           state: async () => null,
           create: async () => ({ sessionId: 'x' }),
         },
-        workspaceRegistry: { list: () => [] },
+        workspaceRegistry: { list: () => [], environments: { mainDirectory: () => '/workspace' } },
         workspaceController: { initializeDefault: async () => undefined, create: async () => ({}) },
         workingDirectory: { defaultDirectory: '' },
       },

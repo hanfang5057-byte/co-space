@@ -22,10 +22,17 @@ export interface Session {
 export interface Workspace {
   id?: string | null;
   workspaceId?: string | null;
+  defaultEnvironmentId?: string | null;
   sessionIds?: string[];
   updatedAt?: string | null;
-  path?: string | null;
   title?: string | null;
+}
+export interface ResolvedWorkspace extends Workspace {
+  path: string | null;
+}
+export interface WorkspaceRegistry {
+  list(): Workspace[];
+  environments: { mainDirectory(id: string): string };
 }
 export interface SessionController {
   list(input: Record<string, never>, signal: AbortSignal): Promise<{ items?: Session[] }>;
@@ -38,7 +45,7 @@ export interface WorkspaceController {
 }
 export interface SendTargetServices {
   sessionController?: SessionController;
-  workspaceRegistry?: { list(): Workspace[] };
+  workspaceRegistry?: WorkspaceRegistry;
   workspaceController?: WorkspaceController;
   workingDirectory?: { defaultDirectory?: string };
 }
@@ -49,6 +56,22 @@ const fail = (code: string, message: string, details?: Record<string, unknown>):
 
 const workspaceIdOf = (workspace: Workspace | undefined): string | undefined =>
   workspace?.workspaceId ?? workspace?.id ?? undefined;
+
+/** Resolve the main directory from the workspace environment store. */
+function workspaceMainDirectory(
+  workspaceRegistry: WorkspaceRegistry,
+  workspace: Workspace,
+): string | null {
+  const environmentId = workspace.defaultEnvironmentId;
+  const environments = workspaceRegistry.environments;
+  if (typeof environmentId !== 'string' || environmentId === '') return null;
+  try {
+    const directory = environments.mainDirectory(environmentId);
+    return typeof directory === 'string' && directory !== '' ? directory : null;
+  } catch {
+    return null;
+  }
+}
 
 const workspaceScore = (workspace: Workspace, sessionsById: Map<string, Session>): number => {
   const sessionScore = (workspace?.sessionIds ?? []).reduce((latest, id) => {
@@ -126,7 +149,6 @@ async function createSessionInWorkspace(
       (session) =>
         session?.blank === true &&
         session.sessionId !== excludeSessionId &&
-        session.cwd === workspace.path &&
         (workspace.sessionIds ?? []).includes(session.sessionId),
     );
   if (blank) {
@@ -154,7 +176,7 @@ export async function resolveSendTarget(
   }: { sessionId?: string; excludeSessionId?: string; forceNew?: boolean } = {},
   services: SendTargetServices = {},
   signal?: AbortSignal,
-): Promise<{ sessionId: string; created: boolean; workspace?: Workspace }> {
+): Promise<{ sessionId: string; created: boolean; workspace?: ResolvedWorkspace }> {
   const sessionController = services?.sessionController;
   const workspaceRegistry = services?.workspaceRegistry;
   const workspaceController = services?.workspaceController;
@@ -214,13 +236,14 @@ export async function resolveSendTarget(
     }
     if (excludeSessionId && created.sessionId === excludeSessionId)
       fail('SESSION_UNAVAILABLE', '无法创建不同于当前对话的新对话。');
+    const workspacePath = workspaceMainDirectory(workspaceRegistry, workspace);
     return {
       sessionId: created.sessionId,
       created: true,
       workspace: {
         workspaceId: workspaceIdOf(workspace),
         title: workspace.title ?? null,
-        path: workspace.path ?? null,
+        path: workspacePath,
       },
     };
   } catch (error: unknown) {
