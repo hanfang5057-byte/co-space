@@ -748,8 +748,8 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
   outline:none;
   overflow-wrap:anywhere;
 }
-/* Shared document typography. Keep editor-only node wrappers outside this block. */
-.space-app :is(.space-milkdown-root .milkdown .ProseMirror, .space-markdown-review-content) {
+/* Keep both roots at two classes so container and annotation styles can override defaults. */
+.space-app :is(:where(.space-milkdown-root .milkdown) .ProseMirror, .space-markdown-review-content) {
   --document-leading: 1.55;
   --document-gap: 8px;
   line-height: var(--document-leading);
@@ -769,7 +769,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
   & h4 { font-size: 1.0625rem; }
   & :is(h5, h6) { font-size: .9375rem; color: var(--cospace-text-secondary); }
   & h6 { font-weight: 400; font-style: italic; }
-  & p { margin: 0 0 var(--document-gap); padding: 0; line-height: var(--document-leading); text-wrap: pretty; }
+  & p { margin: 0 0 var(--document-gap); padding: 0; line-height: inherit; text-wrap: pretty; }
   & :is(ul, ol) { margin: 0 0 var(--document-gap); }
   & li { margin-block: 0; padding-inline-start: .15em; }
   & li :is(ul, ol) { margin-block: 2px 0; }
@@ -787,7 +787,6 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-milkdown-root .milkdown .ProseMirror a:hover { text-decoration-thickness:2px; }
 .space-app .space-milkdown-root .milkdown .ProseMirror ul,
 .space-app .space-milkdown-root .milkdown .ProseMirror ol { padding-inline-start:0; }
-.space-app .space-milkdown-root .milkdown .milkdown-list-item-block { margin:0; padding:0; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block > .list-item { gap:0; list-style:none; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper { flex:none; inline-size:1.6em; block-size:1lh; justify-content:flex-start; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label { inline-size:1.6em; block-size:1lh; padding:0; color:var(--cospace-text-secondary); font:inherit; line-height:var(--document-leading); text-align:start; }
@@ -807,7 +806,7 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-milkdown-root .milkdown .milkdown-code-block .cm-editor,
 .space-app .space-milkdown-root .milkdown .milkdown-code-block .cm-gutters { background:transparent; }
 .space-app .space-milkdown-root .milkdown .milkdown-table-block { max-inline-size:100%; margin:.9em 0; border:1px solid var(--cospace-border); border-radius:10px; background:var(--cospace-surface-raised); overflow:auto; overscroll-behavior-inline:contain; scrollbar-width:thin; }
-.space-app .space-milkdown-root .milkdown .milkdown-table-block table { inline-size:100%; min-inline-size:100%; margin:0; border:0; border-collapse:collapse; font-size:.95em; line-height:1.7; }
+.space-app .space-milkdown-root .milkdown .milkdown-table-block table { inline-size:100%; min-inline-size:100%; margin:0; border:0; border-collapse:collapse; table-layout:fixed; font-size:.95em; line-height:1.7; }
 .space-app .space-milkdown-root .milkdown .milkdown-table-block th,
 .space-app .space-milkdown-root .milkdown .milkdown-table-block td { padding:7px 10px; border:0; border-block-end:1px solid var(--cospace-border); text-align:start; vertical-align:top; }
 .space-app .space-milkdown-root .milkdown .milkdown-table-block th { background:color-mix(in srgb,var(--cospace-text-primary) 5%,var(--cospace-surface-raised)); color:var(--cospace-text-primary); font-weight:600; white-space:nowrap; }
