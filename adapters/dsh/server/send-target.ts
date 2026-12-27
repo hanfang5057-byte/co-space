@@ -25,14 +25,14 @@ export interface Workspace {
   defaultEnvironmentId?: string | null;
   sessionIds?: string[];
   updatedAt?: string | null;
-  /** Legacy DSH 0.3 shape; DSH 0.4 Workspace entities no longer carry it. */
-  path?: string | null;
   title?: string | null;
+}
+export interface ResolvedWorkspace extends Workspace {
+  path: string | null;
 }
 export interface WorkspaceRegistry {
   list(): Workspace[];
-  /** DSH 0.4 workspace environment store; absent on 0.3 hosts. */
-  environments?: { mainDirectory(id: string): string };
+  environments: { mainDirectory(id: string): string };
 }
 export interface SessionController {
   list(input: Record<string, never>, signal: AbortSignal): Promise<{ items?: Session[] }>;
@@ -57,28 +57,20 @@ const fail = (code: string, message: string, details?: Record<string, unknown>):
 const workspaceIdOf = (workspace: Workspace | undefined): string | undefined =>
   workspace?.workspaceId ?? workspace?.id ?? undefined;
 
-/** Resolve the main directory from the 0.4 environment store, falling back to legacy 0.3 workspaces. */
+/** Resolve the main directory from the workspace environment store. */
 function workspaceMainDirectory(
   workspaceRegistry: WorkspaceRegistry,
   workspace: Workspace,
 ): string | null {
-  if (typeof workspace.path === 'string' && workspace.path !== '') return workspace.path;
   const environmentId = workspace.defaultEnvironmentId;
   const environments = workspaceRegistry.environments;
-  if (
-    typeof environmentId === 'string' &&
-    environmentId !== '' &&
-    environments &&
-    typeof environments.mainDirectory === 'function'
-  ) {
-    try {
-      const directory = environments.mainDirectory(environmentId);
-      return typeof directory === 'string' && directory !== '' ? directory : null;
-    } catch {
-      return null;
-    }
+  if (typeof environmentId !== 'string' || environmentId === '') return null;
+  try {
+    const directory = environments.mainDirectory(environmentId);
+    return typeof directory === 'string' && directory !== '' ? directory : null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 const workspaceScore = (workspace: Workspace, sessionsById: Map<string, Session>): number => {
@@ -184,7 +176,7 @@ export async function resolveSendTarget(
   }: { sessionId?: string; excludeSessionId?: string; forceNew?: boolean } = {},
   services: SendTargetServices = {},
   signal?: AbortSignal,
-): Promise<{ sessionId: string; created: boolean; workspace?: Workspace }> {
+): Promise<{ sessionId: string; created: boolean; workspace?: ResolvedWorkspace }> {
   const sessionController = services?.sessionController;
   const workspaceRegistry = services?.workspaceRegistry;
   const workspaceController = services?.workspaceController;

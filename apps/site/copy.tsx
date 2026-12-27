@@ -313,7 +313,7 @@ const ZH: SiteCopy = {
       ],
       support: (
         <>
-          支持 DSH <code>0.3.0-rc.1</code>–<code>0.4.0-rc.1</code>，后续版本同样可用。
+          支持 DSH <code>0.3.0-rc.1</code>–<code>0.3.0-rc.4</code>，后续版本同样可用。
         </>
       ),
       nextStep: '下一步：在 DSH 左侧 Plugins → Add plugin 粘贴命令，安装后从侧栏打开 CoSpace。',
@@ -597,7 +597,7 @@ const EN: SiteCopy = {
       ],
       support: (
         <>
-          Supports DSH <code>0.3.0-rc.1</code>–<code>0.4.0-rc.1</code>; later releases work too.
+          Supports DSH <code>0.3.0-rc.1</code>–<code>0.3.0-rc.4</code>; later releases work too.
         </>
       ),
       nextStep:

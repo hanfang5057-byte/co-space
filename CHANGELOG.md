@@ -4,7 +4,7 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
-- Keep the supported DSH floor at `0.3.0-rc.1` while adding DSH `0.4.0-rc.1` compatibility: resolve workspace main directories through the new environment store while preserving the legacy `Workspace.path` fallback, reuse blank Sessions by workspace membership instead of directory equality, declare the split input-trigger and command service packages before their UI packages, and disambiguate duplicate workspace titles in the send target. Refresh the verified host policy and install surfaces to `0.4.0-rc.1`.
+- Raise the supported DSH floor to `>=0.4.0-rc.1` and drop the 0.3 compatibility branches: resolve workspace main directories through the environment store, reuse blank Sessions by Workspace membership instead of directory equality, declare the split input-trigger and command service packages before their UI packages, and disambiguate duplicate workspace titles in the send target. Verified against the real DSH `0.4.0-rc.1` host; published install copy stays on the last released plugin's requirement until the next release.
 - Review decision cards now use the shared action-card frame summary, folded text and invalid-details fallback: proposal titles and briefs use the frame's folding, long change explanations collapse with localized controls, and malformed details render the dismiss-only fallback instead of broken actions.
 
 ## DSH 0.4.1, Browser extension 0.1.11 and Companion 0.3.9
@@ -29,8 +29,8 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 - Browser extension 0.1.10 improves dark-mode contrast and keeps the popup, workbench and preview themes consistent. Development setup now distinguishes development and release Agent configurations.
 - Companion 0.3.8 checks Agent configuration against the active environment, improves native host diagnostics and hardens Windows uninstall handling.
 
-
 - Raise the DSH host floor to `0.3.0-rc.1` (including `0.3.0` and later): `engines.dsh` is now `>=0.3.0-rc.1`, and the release host policy pins `0.3.0-rc.1` as the minimum and `0.3.0-rc.4` as current. Remove the fallbacks for hosts without `ctx.get`, the unadmitted-peer fallback, and the pre-0.3.0 tool-registration signature allowance.
+
 ## Earlier 0.3.x changes
 
 - Finish the Phase 3 persistence boundary: revisions and tree revisions are finalized before strict validation, and values that would overflow JavaScript's safe integer range now roll back atomically. The shared decoder keeps one parser with explicit historical and canonical modes, so current writes reject legacy aliases/defaults, never infer empty context, and preserve legal canonical objects across SQLite and IndexedDB round trips.

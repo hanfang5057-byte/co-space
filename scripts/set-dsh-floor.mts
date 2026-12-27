@@ -2,9 +2,10 @@
 /**
  * Move the supported DSH floor in one step.
  *
- * The floor lives in three places that must agree: the lower bound of
- * `engines.dsh` in the package manifest, the constant the engine test compares
- * it against, and every install surface that names the supported host version.
+ * The floor lives in two places that must agree before release: the lower bound
+ * of `engines.dsh` in the package manifest and the constant the engine test
+ * compares it against. Install surfaces describe the currently published plugin
+ * and are rewritten together with this command at release preparation.
  * Release history stays untouched:
  * `adapters/dsh/package-docs/` records what a dated verification run actually saw, so only the live
  * surfaces and the changelog's `## Unreleased` section are rewritten.
@@ -114,11 +115,6 @@ function check() {
   console.log(`  ${MANIFEST.padEnd(28)} ok`);
   if (constant === current) console.log(`  ${ENGINE_TEST.padEnd(28)} ok`);
   else problems.push(`${ENGINE_TEST} names ${constant ?? 'no version'}`);
-
-  for (const file of SURFACES) {
-    if (read(file).includes(current)) console.log(`  ${file.padEnd(28)} ok`);
-    else problems.push(`${file} does not name ${current}`);
-  }
 
   const unreleased = readInUnreleasedPin(read(CHANGELOG));
   if (unreleased !== null && unreleased !== current) {

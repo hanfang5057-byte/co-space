@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 /**
  * `npm run set:dsh-floor` moves the supported DSH floor across the manifest, the
- * engine test constant, and the install surfaces. These checks keep that
+ * engine test constant, the changelog, and—at release preparation—the install
+ * surfaces. These checks keep that
  * one-step edit honest: the tree must agree before and after it, and a wrong
  * input must never leave a half-written requirement behind.
  */
@@ -18,7 +19,7 @@ const run = (...args: string[]) =>
   spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8' });
 const read = (relative: string) => readFileSync(path.join(root, relative), 'utf8');
 
-test('the supported DSH floor agrees across the manifest, the test, and every install surface', () => {
+test('the supported DSH floor agrees across the manifest, the test, and the changelog', () => {
   const result = run('--check');
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 });

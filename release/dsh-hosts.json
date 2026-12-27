@@ -2,10 +2,10 @@
   "schema": 1,
   "repository": "deepseek-ai/deepseek-harness",
   "minimum": {
-    "version": "0.3.0-rc.1",
-    "ref": "dsh-v0.3.0-rc.1",
-    "sourceSha": "bb6cdc38265d7e445b9ae6e18ff025cc918a9b87",
-    "runtimeIntegrity": "sha512-phmaf91dmom0fQ7aHhLz37fV8jl6NAbpZYCUd3/g8AJ6ifwRvly5bWRr9nzgoAFPJ/n0SGiGgJG9ksaSLmWPKA=="
+    "version": "0.4.0-rc.1",
+    "ref": "dsh-v0.4.0-rc.1",
+    "sourceSha": "a27af8b2726eccfcbdbffc1c79b5100248bb81bc",
+    "runtimeIntegrity": "sha512-Z255EeeCHrUA7b/4Wp2nR0NvlpqN/rG2Yd3Axci4/7ddnvGd/gsjLcnGjVSIEDp07eav5ZRci3g16hSOmHbJfQ=="
   },
   "current": {
     "version": "0.4.0-rc.1",

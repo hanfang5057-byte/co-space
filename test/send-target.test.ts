@@ -23,10 +23,11 @@ const workspace = (id: string, overrides: Partial<Workspace> = {}): Workspace =>
 
 type ServiceOverrides = Omit<
   Partial<SendTargetServices>,
-  'sessionController' | 'workspaceController'
+  'sessionController' | 'workspaceController' | 'workspaceRegistry'
 > & {
   sessionController?: Partial<NonNullable<SendTargetServices['sessionController']>>;
   workspaceController?: Partial<NonNullable<SendTargetServices['workspaceController']>>;
+  workspaceRegistry?: Partial<NonNullable<SendTargetServices['workspaceRegistry']>>;
 };
 const services = (overrides: ServiceOverrides = {}): SendTargetServices => {
   const result: SendTargetServices = {
@@ -36,10 +37,16 @@ const services = (overrides: ServiceOverrides = {}): SendTargetServices => {
       state: async () => ({ active: false }),
       ...overrides?.sessionController,
     },
-    workspaceRegistry: { list: () => [], ...overrides?.workspaceRegistry },
+    workspaceRegistry: {
+      list: () => [],
+      environments: {
+        mainDirectory: (id) => (id.startsWith('env-') ? `/workspace/${id.slice(4)}` : '/workspace'),
+      },
+      ...overrides?.workspaceRegistry,
+    },
     workspaceController: {
       initializeDefault: async () => undefined,
-      create: async ({ path }) => ({ workspace: workspace('adopted', { path }) }),
+      create: async () => ({ workspace: workspace('adopted') }),
       ...overrides?.workspaceController,
     },
     workingDirectory: { defaultDirectory: '/default', ...overrides?.workingDirectory },
@@ -151,19 +158,6 @@ test('the target reports the workspace main directory from the environment store
   assert.equal(target.workspace?.path, '/workspaces/main-folder');
 });
 
-test('a legacy 0.3 workspace path remains the reported main directory without an environment store', async () => {
-  const target = await resolveSendTarget(
-    {},
-    services({
-      workspaceRegistry: {
-        list: () => [workspace('legacy', { path: '/legacy/main-folder' })],
-      },
-    }),
-  );
-  assert.equal(target.workspace?.workspaceId, 'legacy');
-  assert.equal(target.workspace?.path, '/legacy/main-folder');
-});
-
 test('blank reuse follows workspace membership after the main directory changes', async () => {
   const calls: Record<string, string | undefined>[] = [];
   const target = await resolveSendTarget(
@@ -220,7 +214,7 @@ test('ungrouped sessions adopt their directory as a workspace', async () => {
         initializeDefault: async () => undefined,
         create: async ({ path }) => {
           created.push({ path });
-          return { workspace: workspace('adopted', { path }) };
+          return { workspace: workspace('adopted') };
         },
       },
     }),
@@ -240,7 +234,7 @@ test('no usable sessions or workspaces fails with a clear code', async () => {
           state: async () => null,
           create: async () => ({ sessionId: 'x' }),
         },
-        workspaceRegistry: { list: () => [] },
+        workspaceRegistry: { list: () => [], environments: { mainDirectory: () => '/workspace' } },
         workspaceController: { initializeDefault: async () => undefined, create: async () => ({}) },
         workingDirectory: { defaultDirectory: '' },
       },
