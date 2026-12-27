@@ -4,7 +4,7 @@ Changes to the DSH plugin `dsh-plugin-space` and coordinated CoSpace product rel
 
 ## Unreleased
 
-- Raise the supported DSH floor to `>=0.4.0-rc.1` and drop the 0.3 compatibility branches: resolve workspace main directories through the environment store, reuse blank Sessions by Workspace membership instead of directory equality, declare the split input-trigger and command service packages before their UI packages, and disambiguate duplicate workspace titles in the send target. Verified against the real DSH `0.4.0-rc.1` host; published install copy stays on the last released plugin's requirement until the next release.
+- Raise the supported DSH floor to `>=0.4.0-rc.1` and drop the 0.3 compatibility branches: resolve workspace main directories through the environment store, reuse blank Sessions by Workspace membership instead of directory equality, declare the split input-trigger and command service packages before their UI packages, and disambiguate duplicate workspace titles in the send target. The packaged README follows the candidate floor and is verified against the real DSH `0.4.0-rc.1` host; published install copy stays on the last released plugin's requirement until the next release.
 - Review decision cards now use the shared action-card frame summary, folded text and invalid-details fallback: proposal titles and briefs use the frame's folding, long change explanations collapse with localized controls, and malformed details render the dismiss-only fallback instead of broken actions.
 
 ## DSH 0.4.1, Browser extension 0.1.11 and Companion 0.3.9
