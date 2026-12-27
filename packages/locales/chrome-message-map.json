@@ -1467,6 +1467,18 @@
     "name": "review_card_reload",
     "placeholders": []
   },
+  "review.card.expand": {
+    "name": "review_card_expand",
+    "placeholders": []
+  },
+  "review.card.collapse": {
+    "name": "review_card_collapse",
+    "placeholders": []
+  },
+  "review.card.changes": {
+    "name": "review_card_changes",
+    "placeholders": []
+  },
   "review.card.acceptUnavailable": {
     "name": "review_card_acceptUnavailable",
     "placeholders": []

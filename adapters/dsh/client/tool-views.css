@@ -293,11 +293,21 @@
   font-size: calc(var(--cospace-font-size) * 0.8);
 }
 
+.space-card-large-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
 /* Every review-card change can be opened in full; the summary is not a substitute
    for the complete expected/replacement text. */
 .space-card-change-details { display:flex; flex-direction:column; gap:6px; }
 .space-card-change-details summary { display:flex; align-items:flex-start; gap:7px; cursor:pointer; list-style:none; }
 .space-card-change-details summary::-webkit-details-marker { display:none; }
+.space-card-change-details-label { color:var(--cospace-text-secondary); font-size:calc(var(--cospace-font-size) * 0.8); }
+.space-card-change-reason { display:flex; align-items:flex-start; gap:7px; }
+.space-card-change-reason-body { flex:1; min-inline-size:0; display:flex; flex-direction:column; gap:4px; }
 .space-card-change-index { flex:none; display:inline-grid; place-items:center; inline-size:18px; block-size:18px; border-radius:50%; background:var(--cospace-border); color:var(--cospace-text-primary); font-size:11px; }
 .space-card-change-explain { flex:1; min-inline-size:0; color:var(--cospace-text-secondary); font-size:calc(var(--cospace-font-size) * 0.85); white-space:pre-wrap; overflow-wrap:anywhere; }
 .space-card-change-status { flex:none; color:var(--cospace-danger); font-size:11px; }
