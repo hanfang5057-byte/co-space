@@ -739,7 +739,6 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
   color:var(--crepe-color-on-background);
   font-family:var(--crepe-font-default);
   font-size:var(--crepe-base-font-size);
-  line-height:1.7;
   box-shadow:0 1px 2px color-mix(in srgb, var(--cospace-shadow) 4%, transparent),0 20px 48px color-mix(in srgb, var(--cospace-shadow) 6%, transparent);
 }
 .space-app .space-milkdown-root .milkdown .ProseMirror {
@@ -749,29 +748,36 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
   outline:none;
   overflow-wrap:anywhere;
 }
-.space-app .space-milkdown-root .milkdown .ProseMirror > :first-child { margin-block-start:0; }
-.space-app .space-milkdown-root .milkdown .ProseMirror > :last-child { margin-block-end:0; }
-.space-app .space-milkdown-root .milkdown .ProseMirror h1,
-.space-app .space-milkdown-root .milkdown .ProseMirror h2,
-.space-app .space-milkdown-root .milkdown .ProseMirror h3,
-.space-app .space-milkdown-root .milkdown .ProseMirror h4,
-.space-app .space-milkdown-root .milkdown .ProseMirror h5,
-.space-app .space-milkdown-root .milkdown .ProseMirror h6 {
-  margin:1.15em 0 .4em;
-  color:var(--cospace-text-primary);
-  font-family:var(--cospace-font-reading);
-  font-weight:600;
-  line-height:1.3;
-  letter-spacing:-.015em;
-  text-wrap:balance;
+/* Shared document typography. Keep editor-only node wrappers outside this block. */
+.space-app :is(.space-milkdown-root .milkdown .ProseMirror, .space-markdown-review-content) {
+  --document-leading: 1.55;
+  --document-gap: 8px;
+  line-height: var(--document-leading);
+
+  & :is(h1, h2, h3, h4, h5, h6) {
+    margin: 16px 0 6px;
+    padding: 0;
+    color: var(--cospace-text-primary);
+    font-family: var(--cospace-font-reading);
+    font-weight: 500;
+    line-height: 1.3;
+    text-wrap: balance;
+  }
+  & h1 { margin-block: 28px 10px; font-size: 1.75rem; }
+  & h2 { margin-block: 24px 8px; font-size: 1.4375rem; }
+  & h3 { margin-block-start: 20px; font-size: 1.25rem; }
+  & h4 { font-size: 1.0625rem; }
+  & :is(h5, h6) { font-size: .9375rem; color: var(--cospace-text-secondary); }
+  & h6 { font-weight: 400; font-style: italic; }
+  & p { margin: 0 0 var(--document-gap); padding: 0; line-height: var(--document-leading); text-wrap: pretty; }
+  & :is(ul, ol) { margin: 0 0 var(--document-gap); }
+  & li { margin-block: 0; padding-inline-start: .15em; }
+  & li :is(ul, ol) { margin-block: 2px 0; }
+  & li > p { margin-block: 0; }
+  & li + li, & .milkdown-list-item-block + .milkdown-list-item-block { margin-block-start: 2px; }
+  & > :nth-child(1 of :not(.ProseMirror-widget)) { margin-block-start: 0; }
+  & > :nth-last-child(1 of :not(.ProseMirror-widget)) { margin-block-end: 0; }
 }
-.space-app .space-milkdown-root .milkdown .ProseMirror h1 { margin-block-start:0; padding-block-end:.32em; border-block-end:1px solid var(--cospace-border); font-size:clamp(1.625rem,calc(1.5rem + .5vw),1.9375rem); }
-.space-app .space-milkdown-root .milkdown .ProseMirror h2 { padding-block-end:.24em; border-block-end:1px solid var(--cospace-border); font-size:1.4375rem; }
-.space-app .space-milkdown-root .milkdown .ProseMirror h3 { font-size:1.1875rem; }
-.space-app .space-milkdown-root .milkdown .ProseMirror h4 { font-size:1.0625rem; }
-.space-app .space-milkdown-root .milkdown .ProseMirror h5 { font-size:.9375rem; }
-.space-app .space-milkdown-root .milkdown .ProseMirror h6 { color:var(--cospace-text-secondary); font-size:.8125rem; letter-spacing:.04em; text-transform:uppercase; }
-.space-app .space-milkdown-root .milkdown .ProseMirror p { margin:0 0 .55em; padding:0; line-height:1.7; text-wrap:pretty; }
 .space-app .space-milkdown-root .milkdown .ProseMirror strong,
 .space-app .space-milkdown-root .milkdown .ProseMirror b { color:var(--cospace-text-primary); font-weight:650; }
 .space-app .space-milkdown-root .milkdown .ProseMirror em,
@@ -780,28 +786,23 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-milkdown-root .milkdown .ProseMirror a { color:var(--cospace-accent); text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:3px; }
 .space-app .space-milkdown-root .milkdown .ProseMirror a:hover { text-decoration-thickness:2px; }
 .space-app .space-milkdown-root .milkdown .ProseMirror ul,
-.space-app .space-milkdown-root .milkdown .ProseMirror ol { margin:0 0 .6em; padding-inline-start:0; }
-.space-app .space-milkdown-root .milkdown .ProseMirror li { margin-block:0; padding-inline-start:.15em; }
-.space-app .space-milkdown-root .milkdown .ProseMirror li > p { margin-block:0; padding-block:0; }
+.space-app .space-milkdown-root .milkdown .ProseMirror ol { padding-inline-start:0; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block { margin:0; padding:0; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block > .list-item { gap:0; list-style:none; }
-.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li { gap:0; margin-block:0; padding-inline-start:.15em; }
-.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper { flex:none; inline-size:1.6em; block-size:1.7em; justify-content:flex-start; }
-.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label { inline-size:1.6em; block-size:1.7em; padding:0; color:var(--cospace-text-secondary); font:inherit; line-height:1.7; text-align:start; }
+.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper { flex:none; inline-size:1.6em; block-size:1lh; justify-content:flex-start; }
+.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label { inline-size:1.6em; block-size:1lh; padding:0; color:var(--cospace-text-secondary); font:inherit; line-height:var(--document-leading); text-align:start; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet svg { display:none; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .label-wrapper .label.bullet::before { inline-size:5px; block-size:5px; border-radius:50%; background:var(--cospace-text-secondary); content:""; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children { min-inline-size:0; }
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children > p,
 .space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > p { margin-block:0; padding-block:0; }
-.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ul,
-.space-app .space-milkdown-root .milkdown .milkdown-list-item-block li .children .content-dom > ol { margin-block-end:0; }
-.space-app .space-milkdown-root .milkdown .ProseMirror blockquote { box-sizing:border-box; margin:.85em 0; padding:.45em .85em .45em 1em; border-inline-start:3px solid var(--cospace-border-strong); border-radius:0 8px 8px 0; background:color-mix(in srgb,var(--cospace-text-primary) 4%,transparent); color:color-mix(in srgb,var(--cospace-text-primary) 82%,var(--cospace-text-secondary)); }
+.space-app .space-milkdown-root .milkdown .ProseMirror blockquote { box-sizing:border-box; margin:.85em 0; padding:.45em .85em .45em 1em; border-inline-start:2px solid var(--cospace-border-strong); border-radius:0 8px 8px 0; background:color-mix(in srgb,var(--cospace-text-primary) 2%,transparent); color:color-mix(in srgb,var(--cospace-text-primary) 82%,var(--cospace-text-secondary)); }
 .space-app .space-milkdown-root .milkdown .ProseMirror blockquote::before { display:none; content:none; }
 .space-app .space-milkdown-root .milkdown .ProseMirror blockquote > :last-child { margin-block-end:0; }
 .space-app .space-milkdown-root .milkdown .ProseMirror blockquote blockquote { margin-block:.8em; background:color-mix(in srgb,var(--cospace-text-primary) 3%,transparent); }
-.space-app .space-milkdown-root .milkdown .ProseMirror code { display:inline-block; padding:.14em .36em; border-radius:4px; background:color-mix(in srgb,var(--cospace-text-primary) 8%,transparent); color:var(--cospace-text-primary); font-family:var(--crepe-font-code); font-size:.87em; line-height:1.24; }
+.space-app .space-milkdown-root .milkdown .ProseMirror code { display:inline-block; padding:.08em .28em; border-radius:4px; background:color-mix(in srgb,var(--cospace-text-primary) 8%,transparent); color:var(--cospace-text-primary); font-family:var(--crepe-font-code); font-size:.87em; line-height:1.24; }
 .space-app .space-milkdown-root .milkdown .ProseMirror pre,
-.space-app .space-milkdown-root .milkdown .milkdown-code-block { max-inline-size:100%; margin:.9em 0; padding:12px 14px; border:1px solid var(--cospace-border); border-radius:10px; background:color-mix(in srgb,var(--cospace-text-primary) 6%,var(--cospace-surface-paper)); box-shadow:inset 0 1px 0 color-mix(in srgb,var(--cospace-surface-paper) 70%,transparent); overflow:auto; overscroll-behavior-inline:contain; line-height:1.55; tab-size:2; scrollbar-width:thin; white-space:pre; }
+.space-app .space-milkdown-root .milkdown .milkdown-code-block { max-inline-size:100%; margin:.9em 0; padding:12px 14px; border:1px solid var(--cospace-border); border-radius:6px; background:color-mix(in srgb,var(--cospace-text-primary) 6%,var(--cospace-surface-paper)); box-shadow:inset 0 1px 0 color-mix(in srgb,var(--cospace-surface-paper) 70%,transparent); overflow:auto; overscroll-behavior-inline:contain; line-height:1.55; tab-size:2; scrollbar-width:thin; white-space:pre; }
 .space-app .space-milkdown-root .milkdown .ProseMirror pre > code { display:block; padding:0; background:transparent; font-size:inherit; line-height:inherit; }
 .space-app .space-milkdown-root .milkdown .milkdown-code-block .cm-editor,
 .space-app .space-milkdown-root .milkdown .milkdown-code-block .cm-gutters { background:transparent; }
@@ -831,33 +832,21 @@ button.space-ref-card:focus-visible { outline:3px solid var(--cospace-accent); o
 .space-app .space-milkdown-root .milkdown .ProseMirror .space-suggestion-source-diff { display:inline; margin-inline:.2em; padding:1px 3px; border-radius:4px; background:transparent; }
 .space-app .space-milkdown-root .milkdown .ProseMirror tr.space-suggestion-insert-row { color:var(--cospace-success); background:color-mix(in srgb,var(--cospace-success) 8%,transparent); }
 .space-app .space-milkdown-root .milkdown .ProseMirror :focus-visible { outline:2px solid color-mix(in srgb,var(--cospace-accent) 40%,transparent); outline-offset:2px; }
-.space-app .space-markdown-review { box-sizing: border-box; min-block-size: 1123px; border: 1px solid var(--cospace-border); border-radius: 12px; background: var(--cospace-surface-paper); color: var(--cospace-text-primary); font-family: var(--cospace-font-reading); font-size: var(--cospace-font-size); line-height: 1.7; box-shadow: 0 1px 2px color-mix(in srgb, var(--cospace-shadow) 4%, transparent), 0 20px 48px color-mix(in srgb, var(--cospace-shadow) 6%, transparent); }
+.space-app .space-markdown-review { box-sizing: border-box; min-block-size: 1123px; border: 1px solid var(--cospace-border); border-radius: 12px; background: var(--cospace-surface-paper); color: var(--cospace-text-primary); font-family: var(--cospace-font-reading); font-size: var(--cospace-font-size); box-shadow: 0 1px 2px color-mix(in srgb, var(--cospace-shadow) 4%, transparent), 0 20px 48px color-mix(in srgb, var(--cospace-shadow) 6%, transparent); }
 .space-app .space-markdown-review-content { box-sizing: border-box; min-block-size: 1121px; padding: 72px 68px; overflow-wrap: anywhere; }
-.space-app .space-markdown-review-content > :first-child { margin-block-start: 0; }
-.space-app .space-markdown-review-content > :last-child { margin-block-end: 0; }
-.space-app .space-markdown-review-content h1, .space-app .space-markdown-review-content h2, .space-app .space-markdown-review-content h3, .space-app .space-markdown-review-content h4, .space-app .space-markdown-review-content h5, .space-app .space-markdown-review-content h6 { margin: 1.15em 0 0.4em; padding-block-start: 2px; color: var(--cospace-text-primary); font-family: var(--cospace-font-reading); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; text-wrap: balance; }
-.space-app .space-markdown-review-content h1 { margin-block-start: 0; padding-block-end: 0.32em; border-block-end: 1px solid var(--cospace-border); font-size: clamp(1.625rem, calc(1.5rem + 0.5vw), 1.9375rem); }
-.space-app .space-markdown-review-content h2 { padding-block-end: 0.24em; border-block-end: 1px solid var(--cospace-border); font-size: 1.4375rem; }
-.space-app .space-markdown-review-content h3 { font-size: 1.1875rem; }
-.space-app .space-markdown-review-content h4 { font-size: 1.0625rem; }
-.space-app .space-markdown-review-content h5 { font-size: 0.9375rem; }
-.space-app .space-markdown-review-content h6 { color: var(--cospace-text-secondary); font-size: 0.8125rem; letter-spacing: 0.04em; text-transform: uppercase; }
-.space-app .space-markdown-review-content p { margin: 0 0 0.55em; padding: 0; line-height: 1.7; text-wrap: pretty; }
 .space-app .space-markdown-review-content strong, .space-app .space-markdown-review-content b { color: var(--cospace-text-primary); font-weight: 650; }
 .space-app .space-markdown-review-content em, .space-app .space-markdown-review-content i { font-style: italic; }
 .space-app .space-markdown-review-content del { color: var(--cospace-text-secondary); text-decoration-thickness: 1.5px; }
 .space-app .space-markdown-review-content a { color: var(--cospace-accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .space-app .space-markdown-review-content a:hover { text-decoration-thickness: 2px; }
-.space-app .space-markdown-review-content ul, .space-app .space-markdown-review-content ol { margin: 0 0 0.6em; padding-inline-start: 1.6em; }
+.space-app .space-markdown-review-content ul, .space-app .space-markdown-review-content ol { padding-inline-start: 1.6em; }
 .space-app .space-markdown-review-content li.task-list-item { position: relative; list-style: none; }
-.space-app .space-markdown-review-content li { margin-block: 0; padding-inline-start: 0.15em; }
-.space-app .space-markdown-review-content li > p { margin-block: 0; padding-block: 0; }
 .space-app .space-markdown-review-content .space-task-checkbox { position: absolute; inset-block-start: 0.375em; inset-inline-start: -1.3em; inline-size: 14px; block-size: 14px; margin: 0; accent-color: var(--cospace-accent); pointer-events: none; }
-.space-app .space-markdown-review-content blockquote { box-sizing: border-box; margin: 0.85em 0; padding: 0.45em 0.85em 0.45em 1em; border-inline-start: 3px solid var(--cospace-border-strong); border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--cospace-text-primary) 4%, transparent); color: color-mix(in srgb, var(--cospace-text-primary) 82%, var(--cospace-text-secondary)); }
+.space-app .space-markdown-review-content blockquote { box-sizing: border-box; margin: 0.85em 0; padding: 0.45em 0.85em 0.45em 1em; border-inline-start: 2px solid var(--cospace-border-strong); border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--cospace-text-primary) 2%, transparent); color: color-mix(in srgb, var(--cospace-text-primary) 82%, var(--cospace-text-secondary)); }
 .space-app .space-markdown-review-content blockquote > :last-child { margin-block-end: 0; }
 .space-app .space-markdown-review-content blockquote blockquote { margin-block: 0.8em; background: color-mix(in srgb, var(--cospace-text-primary) 3%, transparent); }
-.space-app .space-markdown-review-content code { display: inline-block; padding: 0.14em 0.36em; border-radius: 4px; background: color-mix(in srgb, var(--cospace-text-primary) 8%, transparent); color: var(--cospace-text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.87em; line-height: 1.24; }
-.space-app .space-markdown-review-content .space-code-block { max-inline-size: 100%; margin: 0.9em 0; padding: 12px 14px; border: 1px solid var(--cospace-border); border-radius: 10px; background: color-mix(in srgb, var(--cospace-text-primary) 6%, var(--cospace-surface-paper)); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--cospace-surface-paper) 70%, transparent); overflow: auto; overscroll-behavior-inline: contain; line-height: 1.55; tab-size: 2; scrollbar-width: thin; }
+.space-app .space-markdown-review-content code { display: inline-block; padding: 0.08em 0.28em; border-radius: 4px; background: color-mix(in srgb, var(--cospace-text-primary) 8%, transparent); color: var(--cospace-text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.87em; line-height: 1.24; }
+.space-app .space-markdown-review-content .space-code-block { max-inline-size: 100%; margin: 0.9em 0; padding: 12px 14px; border: 1px solid var(--cospace-border); border-radius: 6px; background: color-mix(in srgb, var(--cospace-text-primary) 6%, var(--cospace-surface-paper)); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--cospace-surface-paper) 70%, transparent); overflow: auto; overscroll-behavior-inline: contain; line-height: 1.55; tab-size: 2; scrollbar-width: thin; }
 .space-app .space-markdown-review-content .space-code-block code { padding: 0; background: transparent; font-size: inherit; line-height: inherit; }
 .space-app .space-markdown-review-content .milkdown-table-block { max-inline-size: 100%; margin: 0.9em 0; border: 1px solid var(--cospace-border); border-radius: 10px; background: var(--cospace-surface-raised); overflow: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
 .space-app .space-markdown-review-content .milkdown-table-block table { inline-size: 100%; min-inline-size: 100%; margin: 0; border: 0; border-collapse: collapse; table-layout: fixed; font-size: 0.95em; line-height: 1.7; }

@@ -4121,3 +4121,45 @@ test(
     });
   },
 );
+
+test('document typography matches across reading and editing', writingOptions, async () => {
+  await writingPage(
+    '# 标题\n\n正文\n\n## 第二节\n\n### Three\n\n#### Four\n\n##### Five\n\n###### MixedCase\n\n- one\n- two\n\n结尾',
+    async (page) => {
+      const styles = async (selector: string) =>
+        JSON.parse(
+          String(
+            await page.evaluate(`(() => {
+              const root = document.querySelector('${selector}');
+              const top = root.getBoundingClientRect().top;
+              const tags = ['h1','h2','h3','h4','h5','h6','p','li',':scope > p:last-child'];
+              return JSON.stringify(tags.map(tag => {
+                const node = root.querySelector(tag);
+                const s = getComputedStyle(node);
+                return {
+                  border: s.borderBottomWidth, size: s.fontSize, weight: s.fontWeight,
+                  leading: s.lineHeight, before: s.marginTop, after: s.marginBottom,
+                  transform: s.textTransform, style: s.fontStyle,
+                  top: Math.round(node.getBoundingClientRect().top - top),
+                };
+              }));
+            })()`),
+          ),
+        );
+      const read = await styles('.space-markdown-review-content');
+      assert.equal(read[0].border, '0px');
+      assert.equal(read[1].border, '0px');
+      assert.equal(read[0].before, '0px');
+      assert.equal(read[5].transform, 'none');
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.ProseMirror h6')")),
+        'editor headings',
+      );
+      assert.deepEqual(await styles('.ProseMirror'), read);
+    },
+    '',
+    [],
+    false,
+  );
+});
