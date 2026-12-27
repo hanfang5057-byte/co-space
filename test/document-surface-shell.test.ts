@@ -4121,3 +4121,138 @@ test(
     });
   },
 );
+
+test('document typography matches across reading and editing', writingOptions, async () => {
+  const source = [
+    '# 标题',
+    '正文',
+    '## 第二节',
+    '### Three',
+    '#### Four',
+    '##### Five',
+    '###### MixedCase',
+    '> 单段',
+    '后续正文',
+    '> 首段\n>\n> 末段',
+    '> 外层\n>\n> > 内层',
+    '- one\n- two\n  - nested',
+    '1. first\n2. second',
+    '- [ ] todo\n- [x] done',
+    '| Key | Value |\n| --- | --- |\n| Alpha | Beta |',
+    '行内 `inline`',
+    '```js\nconst n = 1;\n```',
+    '---',
+    '结尾',
+  ].join('\n\n');
+  await writingPage(
+    source,
+    async (page) => {
+      const styles = async (selector: string) =>
+        JSON.parse(
+          String(
+            await page.evaluate(`(() => {
+              const root = document.querySelector('${selector}');
+              const origin = root.getBoundingClientRect();
+              const all = query => [...root.querySelectorAll(query)];
+              const blocks = all('h1,h2,h3,h4,h5,h6,:scope > p,blockquote,ul,ol,table,pre,hr,p > code').map(node => {
+                const s = getComputedStyle(node), r = node.getBoundingClientRect();
+                return {tag: node.tagName, border:s.borderBottomWidth, size:s.fontSize, weight:s.fontWeight,
+                  leading:s.lineHeight, before:s.marginTop, after:s.marginBottom, transform:s.textTransform,
+                  style:s.fontStyle, top:Math.round(r.top-origin.top), height:Math.round(r.height)};
+              });
+              const lines = [];
+              const walker = document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+              while (walker.nextNode()) {
+                const key = walker.currentNode.data.trim();
+                if (!key || walker.currentNode.parentElement.closest('.label-wrapper')) continue;
+                const range = document.createRange();
+                range.selectNodeContents(walker.currentNode);
+                const r = range.getBoundingClientRect();
+                lines.push([key, r.left - origin.left, r.top - origin.top]);
+              }
+              return JSON.stringify({blocks,lines,
+                quotes:all('blockquote > :last-child').map(n=>getComputedStyle(n).marginBottom),
+                cells:all('th,td').map(n => {
+                  const s = getComputedStyle(n.querySelector('p') || n);
+                  return [s.marginTop, s.marginBottom];
+                })});
+            })()`),
+          ),
+        );
+      const read = await styles('.space-markdown-review-content');
+      await page.evaluate("document.querySelector('.space-mode-switch').click();true");
+      await until(
+        async () => Boolean(await page.evaluate("!!document.querySelector('.ProseMirror h6')")),
+        'editor headings',
+      );
+      const edit = await styles('.ProseMirror');
+      // Exercise both boundary widgets without mutating the live editor state.
+      assert.equal(
+        await page.evaluate(`(() => {
+          const editor = document.querySelector('.ProseMirror');
+          const copy = editor.cloneNode(false);
+          const widget = editor.querySelector('.ProseMirror-widget');
+          copy.append(widget.cloneNode(false), editor.querySelector('h1').cloneNode(true),
+            editor.querySelector(':scope > p:last-of-type').cloneNode(true), widget.cloneNode(false));
+          editor.after(copy);
+          const aligned = getComputedStyle(copy.children[1]).marginTop === '0px' &&
+            getComputedStyle(copy.children[2]).marginBottom === '0px';
+          copy.remove();
+          return aligned;
+        })()`),
+        true,
+      );
+      for (const mode of [read, edit]) {
+        assert.deepEqual(mode.quotes, ['0px', '0px', '0px', '0px']);
+        assert.deepEqual(mode.cells, Array(4).fill(['0px', '0px']));
+        const block = (tag: string) =>
+          mode.blocks.find((item: { tag: string }) => item.tag === tag);
+        assert.equal(block('H1').border, '0px');
+        assert.equal(block('H2').border, '0px');
+        assert.equal(block('H1').before, '0px');
+        assert.equal(block('H6').transform, 'none');
+        assert.equal(mode.blocks.at(-1).after, '0px');
+        assert.equal(block('HR').height, 1);
+      }
+      assert.deepEqual(edit.blocks, read.blocks);
+      assert.deepEqual(edit.lines, read.lines);
+    },
+    '',
+    [],
+    false,
+  );
+
+  // Pending changes are displayed in review mode.
+  const from = source.indexOf('第二节');
+  const suggestions = [
+    {
+      id: 'typography',
+      status: 'pending',
+      baseVersion: 0,
+      from,
+      to: from + 3,
+      expected: '第二节',
+      replacement: '新章节',
+      order: 1,
+      createdAt: '2026-12-24T10:00:00.000Z',
+    },
+  ];
+  await writingPage(
+    source,
+    async (page) => {
+      const marks = await page.evaluate(`(() => {
+        const heading = document.querySelector('.space-markdown-review-content h2');
+        const removed = heading.querySelector('.space-suggestion-delete');
+        const added = heading.querySelector('.space-suggestion-insert');
+        return removed?.textContent === '第二节' && added?.textContent === '新章节' &&
+          getComputedStyle(removed).textDecorationLine === 'line-through' &&
+          getComputedStyle(added).textDecorationLine === 'none' &&
+          getComputedStyle(removed).color !== getComputedStyle(added).color;
+      })()`);
+      assert.equal(marks, true);
+    },
+    '',
+    suggestions,
+    false,
+  );
+});
